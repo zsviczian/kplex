@@ -9,6 +9,7 @@
     "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
     "build:local": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs local",
     "build:web": "tsc --noEmit --skipLibCheck && node scripts/build-web-runtime.mjs",
+    "pack:web": "npm pack ./dist-web/npm --pack-destination dist-web",
     "check:architecture": "node --test tests/architecture.test.mjs tests/numeric-controls.test.mjs && node scripts/check-architecture.mjs && node scripts/check-numeric-controls.mjs",
     "lint:obsidian": "eslint \"src/**/*.{ts,tsx}\"",
     "release:prepare": "node scripts/prepare-release.mjs",

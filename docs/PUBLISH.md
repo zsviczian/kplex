@@ -10,18 +10,21 @@ In desktop Obsidian, run **K-Plex: Publish static site**. Enter the public title
 and choose the entry note, which opens first. Under **Include notes**, use
 **All vault notes** to select every Markdown note, including subfolders.
 For a smaller selection, add rules for individual notes, folders, tags, or
-property conditions. Use **Include subfolders** to extend a folder rule to
-its descendants. **Exclude notes** takes precedence over inclusion. The entry
-note must be in the final selection.
+property conditions. Choose the rule type, fill in the fields below it, then
+select **Add rule**. Use **Include subfolders** to extend a folder rule to its
+descendants. **Exclude notes** takes precedence over inclusion. The entry note
+must be in the final selection.
 
-A **Property condition** matches a saved Obsidian note property. For example,
-enter `note["Status"] == "Public"` to match notes whose **Status** text
-property is **Public**. Replace the property name and value with the ones
-you use in your vault. Multiple inclusion rules add matching notes to the
-selection. A matching exclusion removes the note.
+A **Property condition** matches saved Obsidian note properties with the same
+editor used by lenses. For example, select **Status**, **Equals**, and `Public`
+to match notes whose **Status** text property is **Public**. Multiple
+inclusion rules add matching notes to the selection. A matching exclusion
+removes the note.
 
-Choose the public properties, aliases, and full-text search that you want to
-share. Public property names also opt in to matching relationship labels.
+Add public properties individually from the vault's property suggestions.
+Public property names also opt in to matching relationship labels. Choose
+whether to share note aliases and provide full-text search. **Note ID property**
+holds the stable identity used in publication links.
 **Match my current Obsidian theme** captures the active light or dark appearance,
 including supported colors, fonts, text sizes, and Markdown styles. Readers
 use fallback fonts when the chosen family is unavailable. **Save profile**
@@ -36,11 +39,17 @@ current indexing mode. If coverage remains unavailable, wait for indexing to
 settle or narrow the selection.
 
 Turn on **Review linked attachments** before previewing to list local images,
-audio, video and PDFs that selected notes link to or embed. Approve each
-attachment you want to include. These files can contain their own metadata,
-so check the originals before sharing. An
-attachment in an excluded folder stays excluded. Embedded notes must belong
-to the note selection.
+audio, video and PDFs that selected notes link to or embed. Approve attachments
+individually or use **Select all attachments** or **Clear attachment selection**.
+These files can contain their own metadata, so check the originals before sharing. An attachment in an
+excluded folder stays excluded. Embedded notes must belong to the selection.
+
+Choose SVG or PNG for Excalidraw drawings during setup. K-Plex generates the
+images during export with the installed Excalidraw plugin. SVG keeps links to
+selected notes interactive. PNG exports a flat image. If a drawing needs an
+attachment, the preview shows the file to approve. If a drawing can't be
+exported, the review shows its filename and the reason with the option to
+continue with the remaining content.
 
 If the preview proposes note IDs, check the listed changes and select
 **Apply these note IDs** to approve those edits. K-Plex writes the reviewed
@@ -49,39 +58,56 @@ preserved. Resolve duplicate IDs in Obsidian or exclude the affected notes.
 An interrupted write can leave already-saved IDs in place. Check the results
 and refresh the preview before exporting.
 
-## 3. Choose the web runtime pack
+## 3. Get the browser runtime
 
-The runtime pack contains the browser code that renders the Compass and
-Sidecar. In the review, choose `kplex-web-runtime-<version>.json` from the
-**Assets** of the [K-Plex release matching your installed version](https://github.com/zsviczian/kplex/releases).
-For a local build, run `npm run build:web` in the K-Plex repository and choose
-the JSON file from `dist-web/`. Use the current pack for offline HTML and the
-expanded theme matching. K-Plex checks the pack version, required files and
-SHA-256 digests before enabling export. If the notes or selection change
-after review, run **Preview publication** again.
+The browser runtime renders the Compass and Sidecar. In the review, select
+**Download web runtime** to get the exact installed version from the
+`@zsviczian/kplex-web` npm package through jsDelivr once that version is on npm.
+The request sends the version and downloads runtime files. Your publication
+content stays local. Exports include the runtime and work independently of
+the CDN.
+
+The npm package distributes JavaScript modules, CSS, and notices. It also
+contains `runtime-pack.json`, an export bundle holding those same files with
+their lengths and SHA-256 digests. K-Plex validates the bundle and writes its
+browser files into each publication. For a local build, `npm run build:web`
+creates `dist-web/kplex-web-runtime-<version>.json` for manual import, and
+`npm run pack:web` creates the npm tarball. You can also import a matching
+runtime pack from the [release assets](https://github.com/zsviczian/kplex/releases).
+If the notes or selection change after review, run **Preview publication** again.
 
 ## 4. Export to a folder
 
-After review, select **Export site** to generate a folder of files for hosting,
-or **Export offline HTML** for a self-contained `index.html`. Select the parent
-folder in the folder picker. K-Plex saves the export in a fresh subfolder.
-**Cancel export** appears while K-Plex is generating or writing the files.
+Choose a format and select the parent folder. K-Plex saves the export in a
+fresh subfolder.
+
+- **Export site** creates files for a static web host.
+- **Export offline folder** keeps notes and assets in separate files. Open
+  `index.html` directly and keep the whole folder together. The `local/` folder
+  contains additional encoded copies for browsers to read and verify under
+  `file:` URLs.
+- **Export offline HTML** creates a single self-contained `index.html` for
+  easy sharing.
+
+The progress bar counts notes during conversion and files during writing.
+**Cancel export** appears during generation and writing. On supported desktop
+hosts, K-Plex can open the finished folder automatically. You can turn this
+off in the review or open the folder from the completion message. Offline
+exports also offer a button to open `index.html`.
 
 Note, folder and tag rules select Markdown documents. Folder and tag rules do
 not publish the vault's structural index. Unselected targets are absent from
 the public graph and search. Preview the actual authored content before sharing.
 
-The converter supports static Markdown and approved local assets. Supported
-Excalidraw vector drawings use the installed companion's SVG link hook so
-links to selected notes remain interactive. Unsupported drawings and references
-are reported in the review. Safe drawing omission requires a separate choice.
-Script-driven Markdown, arbitrary postprocessors, remote embedded media,
-unapproved dependencies, and editable drawing scenes are excluded.
+The converter supports static Markdown and approved local assets, including
+sanitized static SVG images. Script-driven Markdown, arbitrary postprocessors,
+remote embedded media, unapproved dependencies, and editable drawing scenes
+stay in the vault.
 
 ## Open and navigate
 
-Open an offline HTML export directly in a browser. The reader, notes, search
-index, and approved media are in the file.
+Open either offline format directly in a browser. The reader, notes, search
+index, and approved media work without a server.
 
 To preview a site export, start a local static preview from the exported
 folder with `python -m http.server 8000 --bind 127.0.0.1` (or use `python3`), then open
@@ -91,6 +117,8 @@ Serve the public site over HTTPS, or use localhost for local preview.
 Drag the divider next to the Sidecar to resize it. The Sidecar header can
 move it below the graph or back to the right. Narrow readers place it below
 the graph automatically. You can also focus the divider and use the arrow keys.
+Use **Show siblings** in the reader to toggle sibling nodes. Scroll the sibling
+area to reach nodes beyond the visible list.
 
 ## Publish to GitHub Pages
 

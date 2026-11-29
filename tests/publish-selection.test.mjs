@@ -109,6 +109,9 @@ function fixture(initial, options = {}) {
 
 test('profiles validate their version and exact local paths, reserving native bookkeeping keys', () => {
   assert.equal(profile({}).uuidProperty,'kplex-id');
+  assert.equal(profile({}).drawingFormat,'svg');
+  assert.equal(profile({drawingFormat:'png'}).drawingFormat,'png');
+  assert.throws(()=>profile({drawingFormat:'pdf'}),/invalid-publish-profile/);
   assert.equal(profile({includePaths:['Public/Home.md','Public/Home.md']}).includePaths.length,1);
   assert.throws(()=>profile({version:2}),/invalid-publish-profile/);
   assert.throws(()=>profile({entryPath:'Public/../Home.md'}),/invalid-publish-profile/);

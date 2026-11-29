@@ -1,9 +1,9 @@
 /** Exercise the actual pinned runtime from a complete publication at two hosted paths. */
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {readFile, writeFile} from "node:fs/promises";
+import {mkdir, readFile, writeFile} from "node:fs/promises";
 import {createServer} from "node:http";
-import {join} from "node:path";
+import {dirname, join} from "node:path";
 import {pathToFileURL} from "node:url";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
@@ -22,7 +22,8 @@ const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const asset = `assets/${sha256(media)}.png`;
 const moduleWindow = {};
 runInNewContext(await browserBundle(["src/core/plex/publication.ts", "src/core/plex/publicationSearch.ts", "src/application/publish/sitePackage.ts", "src/application/publish/offlinePackage.ts"]), {window: moduleWindow, TextEncoder});
-const {isPublicationPath, buildPublicationSearch, readPublicationSearch, assemblePublicationSite, offlinePublicationHtml} = moduleWindow.sourceModules;
+const {isOfflineResourcePath, isPublicationPath, buildPublicationSearch, readPublicationSearch, assemblePublicationSite,
+  offlinePublicationHtml, offlinePublicationFolder} = moduleWindow.sourceModules;
 
 async function builtPack() {
   const version = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8")).version;
@@ -33,7 +34,8 @@ async function publicationSite(format = "hosted") {
   const pack = await builtPack();
   const notes = new Map();
   // Introduce adversarial content after the authoring boundary to prove the reader sanitizes again.
-  notes.set(notePath(home), Buffer.from(`<h2 id="h-introduction">Introduction</h2><p>Read the <a href="?node=${map}#h-projection">map</a>.</p>
+  const multiBlock = format === "offline-folder" ? `<!--${"a".repeat(110_000)}-->` : "";
+  notes.set(notePath(home), Buffer.from(`${multiBlock}<h2 id="h-introduction">Introduction</h2><p>Read the <a href="?node=${map}#h-projection">map</a>.</p>
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 60"><a href="?node=${map}#h-projection"><rect x="0" y="0" width="160" height="60" fill="#7543ab"/><text x="15" y="28" fill="white">Linked diagram</text></a></svg>
     <img src="./${asset}" alt="Verified media"/><a href="./${asset}">Download diagram pixels</a><img src="https://example.invalid/remote.png" alt="Outside"/>
     <script>window.publicNoteScriptRan = true</script><a href="javascript:alert(1)" onclick="alert(1)">Unsafe target</a>`));
@@ -56,16 +58,27 @@ async function publicationSite(format = "hosted") {
       {source: map, target: home, role: "right", relationType: 1, direction: 2, definition: "Shown", style: {endHead: "bar"}},
     ],
   };
+  if (format === "siblings") {
+    graph.appearance.maximum = 100;
+    for (let index = 0; index < 32; index++) {
+      const id = `eeeeeeee-eeee-4eee-8eee-${String(index).padStart(12, "0")}`;
+      graph.nodes.push({id, title: `Sibling ${String(index + 1).padStart(2, "0")}`, kind: "document"});
+      graph.relations.push({source: map, target: id, role: "child", relationType: 1, direction: 1});
+      notes.set(notePath(id), Buffer.from(`<p>Sibling document ${index + 1}.</p>`));
+    }
+  }
   const exported = await assemblePublicationSite(graph, [...notes].map(([path, bytes]) => ({path, bytes})), pack, {
     digest: async bytes => sha256(bytes), current: () => true, signal: new AbortController().signal, theme,
     search: [{id: map, text: "The diagram describes a rareword in rendered note text."}],
   });
-  if (format === "offline") {
+  if (format === "offline" || format === "offline-folder") {
     assert(!exported.files.some(({path}) => path === "runtime/offline.js"));
-    return Buffer.concat(await offlinePublicationHtml(exported, pack, {
+    const options = {
       digest: async bytes => sha256(bytes), base64: bytes => Buffer.from(bytes).toString("base64"),
       current: () => true, signal: new AbortController().signal, yieldWork: async () => {}, licensesLabel: "Runtime licenses",
-    }));
+    };
+    if (format === "offline-folder") return offlinePublicationFolder(exported, pack, options);
+    return Buffer.concat(await offlinePublicationHtml(exported, pack, options));
   }
   return serveSite(exported.files);
 }
@@ -171,6 +184,106 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
   }
 });
 
+test("the split publication double-clicks with isolated verified data, full text and separate raw assets", async () => {
+  const run = createValidationRun("publish-offline-split-browser");
+  const index = join(run.directory, "index.html");
+  let host;
+  try {
+    const files = await publicationSite("offline-folder");
+    for (const {path, bytes} of files) {
+      assert(path === "publication.json" || isPublicationPath(path) || isOfflineResourcePath(path));
+      const target = join(run.directory, path);
+      await mkdir(dirname(target), {recursive: true});
+      await writeFile(target, bytes);
+    }
+    assert.equal(isOfflineResourcePath("local/../index.html.css"), false);
+    const raw = JSON.parse(await readFile(join(run.directory, "publication.json"), "utf8"));
+    assert.ok(raw.resources.some(({path}) => path === notePath(home)));
+    for (const {path, sha256: digest} of raw.resources) assert.equal(sha256(await readFile(join(run.directory, path))), digest);
+    assert.deepEqual(await readFile(join(run.directory, asset)), media);
+    const dataPath = join(run.directory, `local/${notePath(home)}.css`);
+    const transport = await readFile(dataPath, "utf8");
+    assert.equal([...transport.matchAll(/--kplex-file-/g)].length, 3);
+    // An external style in the tested folder must not style the reader outside its temporary shadow root.
+    await writeFile(dataPath, `${transport}\n.kplex-publication {display:none !important}`);
+    await writeFile(join(run.directory, "local", "unexpected.js"), "window.offlineFolderExternalScriptRan = true;");
+    await writeFile(index, (await readFile(index, "utf8")).replace("</body>", '<script src="local/unexpected.js"></script></body>'));
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Network.enable");
+    await host.command("Network.setBlockedURLs", {urls: ["http://*", "https://*"]});
+    await host.command("Page.navigate", {url: pathToFileURL(index).href});
+    await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
+    assert.equal(await host.evaluate("getComputedStyle(document.querySelector('.kplex-publication')).display"), "grid");
+    assert.deepEqual(await host.evaluate("[...document.querySelectorAll('[data-kplex-resource]')].map(item => item.dataset.kplexResource)"), ["publication.json"]);
+    const picture = find(`${selectors.content} img[alt="Verified media"]`);
+    await waitFor(host, `${picture}?.naturalWidth === 1 && ${picture}.src.startsWith('blob:')`);
+    assert.equal(await host.evaluate(`location.protocol === 'file:' && window.publicNoteScriptRan === undefined && window.offlineFolderExternalScriptRan === undefined && !${find(`${selectors.content} a[href^="javascript:"]`)}`), true);
+    assert.equal(await host.evaluate(`${find(`${selectors.content} a[download]`)}.download`), asset.slice(7));
+    await click(host, `${selectors.content} a[href*="#node=${map}"]`);
+    await waitFor(host, `${center(map)} && ${bodyContains("shared topology")} && location.hash === '#node=${map}&fragment=h-projection'`);
+    await host.command("Page.reload");
+    await waitFor(host, `${center(map)} && ${bodyContains("shared topology")}`);
+    await click(host, '.kplex-publication-search-options button');
+    await type(host, '[aria-label="Find a thought"]', "rareword");
+    await waitFor(host, `${find(".kplex-search-result")}?.textContent.includes('rareword')`);
+    assert.equal(await host.evaluate(`performance.getEntriesByType('resource').some(entry => /^https?:/.test(entry.name))`), false);
+    // Keep the base64 payload structurally valid while changing what the note digest verifies.
+    await writeFile(dataPath, transport.replace(/(--kplex-file-0:")([A-Za-z])/, "$1Z"));
+    await host.command("Network.setCacheDisabled", {cacheDisabled: true});
+    await host.command("Page.navigate", {url: `${pathToFileURL(index).href}#node=${home}`});
+    await host.command("Page.reload", {ignoreCache: true});
+    await waitFor(host, "document.body.textContent.includes('Could not open this note')");
+    assert.equal(await host.evaluate(`${find(selectors.content)}.textContent.length`), 0);
+  } finally {
+    await host?.cleanup();
+    run.complete();
+  }
+});
+
+test("the reader can hide siblings and scroll a dense sibling column without zooming the graph", async () => {
+  const site = await publicationSite("siblings");
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Page.navigate", {url: `${site.url}/`});
+    const region = find("[data-publication-sibling-scroll]");
+    const toggle = '[data-publication-siblings-toggle]';
+    await waitFor(host, `${center(home)} && ${region}?.scrollHeight > ${region}?.clientHeight`);
+    assert.equal(await host.evaluate(`${find(toggle)}.getAttribute('aria-pressed')`), "true");
+    const routes = `(() => {
+      const siblings = new Set([...${region}.querySelectorAll('.kplex-role-sibling')].map(node => node.dataset.publicationOccurrence));
+      return [...document.querySelectorAll('[data-publication-target]')].filter(edge => siblings.has(edge.dataset.publicationTarget)).map(edge =>
+        [edge.dataset.publicationTarget, edge.querySelector('path').getAttribute('d')]);
+    })()`;
+    const visibleBefore = await host.evaluate(routes);
+    assert(visibleBefore.length > 0 && visibleBefore.length < 32, "draw only visible sibling routes");
+    const initial = await host.evaluate(`(() => {
+      const rect = ${region}.getBoundingClientRect();
+      return {x: Math.round(rect.left + rect.width/2), y: Math.round(rect.top + rect.height/2), scroll: ${region}.scrollTop,
+        transform: document.querySelector('.kplex-camera').style.transform};
+    })()`);
+    await host.command("Input.dispatchMouseEvent", {type: "mouseWheel", x: initial.x, y: initial.y, deltaX: 0, deltaY: 180});
+    await waitFor(host, `${region}.scrollTop > ${initial.scroll}`);
+    assert.equal(await host.evaluate("document.querySelector('.kplex-camera').style.transform"), initial.transform);
+    await waitFor(host, `JSON.stringify(${routes}) !== ${JSON.stringify(JSON.stringify(visibleBefore))}`);
+    const scrolled = await host.evaluate(`${region}.scrollTop`);
+    await host.evaluate(`${region}.focus({preventScroll:true})`);
+    await press(host, "Home", "Home", 36);
+    await waitFor(host, `${region}.scrollTop < ${scrolled}`);
+    assert.equal(await host.evaluate("document.querySelector('.kplex-camera').style.transform"), initial.transform);
+    await click(host, toggle);
+    await waitFor(host, `${center(home)} && !${region} && !document.querySelector('.kplex-role-sibling')`);
+    assert.equal(await host.evaluate(`${find(toggle)}.getAttribute('aria-pressed')`), "false");
+    assert.ok(await host.evaluate(`!!${find(`[data-publication-node="${map}"]`)}`), "a direct neighbor stays in the graph");
+    await click(host, toggle);
+    await waitFor(host, `${region}?.scrollHeight > ${region}?.clientHeight`);
+    assert.equal(await host.evaluate(`${region}.querySelectorAll('.kplex-role-sibling').length`), 32);
+  } finally {
+    await host?.cleanup();
+    await site.close();
+  }
+});
+
 /** Read actual hosted output, with support for earlier release fixtures stored as ZIP files. */
 async function nativeSiteFiles() {
   const bytes = new Map();
@@ -240,6 +353,28 @@ test("the exact offline HTML exported by Obsidian works directly from disk",
     await waitFor(host, `${bodyContains("Welcome")} && location.protocol === 'file:'`);
     const guide = `${selectors.content} a[href^="#node="]`;
     await click(host, guide);
+    await waitFor(host, bodyContains("Published guide text"));
+  } finally {
+    await host.cleanup();
+  }
+});
+
+test("the exact offline folder exported by Obsidian opens with its separate notes and assets",
+  {skip: !process.env.KPLEX_NATIVE_OFFLINE_FOLDER_PUBLICATION}, async () => {
+  const directory = process.env.KPLEX_NATIVE_OFFLINE_FOLDER_PUBLICATION;
+  const manifest = JSON.parse(await readFile(join(directory, "publication.json"), "utf8"));
+  for (const {path, sha256: checksum} of manifest.resources) {
+    assert(isPublicationPath(path));
+    assert.equal(sha256(await readFile(join(directory, path))), checksum);
+  }
+  const host = await chromiumHarness("window.sourceModules = {};");
+  try {
+    await host.command("Network.enable");
+    await host.command("Network.setBlockedURLs", {urls: ["http://*", "https://*"]});
+    await host.command("Page.navigate", {url: pathToFileURL(join(directory, "index.html")).href});
+    await waitFor(host, `${bodyContains("Welcome")} && location.protocol === 'file:'`);
+    await waitFor(host, `Array.from(document.querySelectorAll(${JSON.stringify(`${selectors.content} img`)})).some(image => image.naturalWidth > 0 && image.src.startsWith('blob:'))`);
+    await click(host, `${selectors.content} a[href^="#node="]`);
     await waitFor(host, bodyContains("Published guide text"));
   } finally {
     await host.cleanup();

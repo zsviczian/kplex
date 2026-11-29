@@ -1,23 +1,26 @@
 /** Read-only publication content adapter. Markdown-it parses inert syntax and the Vault resolves local targets. */
 import type {MarkdownIt, StateInline, Token} from "markdown-it";
 import {getFrontMatterInfo, parseLinktext, type App, type CachedMetadata, type TFile} from "obsidian";
+import type {PublicationDrawingFormat} from "../../application/publish/selection";
 import {parseBodyMetadataCore} from "../../core/parser/metadata";
 import {isPublicationId, isPublicationPath} from "../../core/plex/publication";
 import {PUBLICATION_CONTENT_MAX_CHARS, publicationExternalLink, publicationFragment, publicationNodeLink, sanitizePublicationContent, sanitizePublicationVector} from "../../ui/features/publicationContent";
 import {markdownBuffersMatchSaved} from "./embeddedMarkdownLeaf";
-import {PublicationDrawingError, renderPublicationDrawing, reviewPublicationDrawing, type PublicationDrawingDiagnostic} from "./publishDrawing";
+import {PublicationDrawingError, renderPublicationDrawing, reviewPublicationDrawing, savedDrawingProse, type PublicationDrawingDiagnostic} from "./publishDrawing";
 
 const maximumSource = 2 * 1024 * 1024;
 const maximumMedia = 32 * 1024 * 1024;
+const maximumDrawingMedia = 16 * 1024 * 1024;
 const maximumText = 64 * 1024 * 1024;
 const maximumEmbedDepth = 5;
 const maximumReferences = 200_000;
 const raster = /^(?:png|jpg|jpeg|gif|webp|avif)$/;
+const svgNamespace = "http://www.w3.org/2000/svg";
 const audio = /^(?:mp3|ogg|wav)$/;
 const video = /^(?:mp4|webm)$/;
 type WarningCode = "excluded" | "unresolved" | "remote-media" | "unsupported" | "cycle" | "fragment" | "drawing-unsupported" | "asset-metadata";
 export type PublicationContentWarning = Readonly<{source: string; target?: string; code: WarningCode; blocking?: boolean; drawing?: PublicationDrawingDiagnostic}>;
-export type PublicationAssetCandidate = Readonly<{path: string; bytes: number; retainsMetadata: boolean}>;
+export type PublicationAssetCandidate = Readonly<{path: string; bytes: number; retainsMetadata: boolean; requiredBy?: readonly string[]}>;
 export type CapturedPublicationContent = Readonly<{
   notes: ReadonlyMap<string, {html: string; text: string}>;
   assets: readonly {path: string; bytes: Uint8Array<ArrayBuffer>; sourcePath: string}[];
@@ -25,16 +28,19 @@ export type CapturedPublicationContent = Readonly<{
   isCurrent: () => boolean;
 }>;
 type Input = Readonly<{app: App; notes: ReadonlyMap<string, string>; current: () => boolean; signal?: AbortSignal;
-  yieldWork?: () => Promise<void>; mediaAllowed?: (file: TFile) => boolean}>;
-type CaptureInput = Input & Readonly<{ownerDocument: Document; approvedMedia: ReadonlySet<string>; allowUnsupportedDrawings?: boolean}>;
+  yieldWork?: () => Promise<void>; mediaAllowed?: (file: TFile) => boolean; drawingFormat?: PublicationDrawingFormat}>;
+type CaptureInput = Input & Readonly<{ownerDocument: Document; approvedMedia: ReadonlySet<string>; allowUnsupportedDrawings?: boolean;
+  onProgress?: (done: number, total: number) => void}>;
 type Reference = Readonly<{target: string; label: string; embed: boolean; wiki: boolean}>;
 type Resolved = Readonly<{file: TFile; fragment: string}>;
 type ReadNote = Readonly<{file: TFile; source: string; body: string; offset: number; cache: CachedMetadata; drawing: boolean}>;
+type DrawingAsset = Readonly<{id: string; file: TFile; extension: string}>;
+type DrawingReview = Readonly<{images: readonly DrawingAsset[]} | {diagnostic: PublicationDrawingDiagnostic; target?: string}>;
 
 export class PublicationContentError extends Error {
   /** Keep diagnostics local to the author and leave public copy to the caller. */
   constructor(readonly reason: "stale" | "limit" | "drawing-unsupported" | "media-invalid" | "dirty", readonly path?: string,
-    readonly drawing?: PublicationDrawingDiagnostic) { super(reason); }
+    readonly drawing?: PublicationDrawingDiagnostic, readonly target?: string) { super(reason); }
 }
 
 /** Mark Obsidian references in the ordinary Markdown inline stream, respecting fenced/code syntax. */
@@ -94,14 +100,26 @@ function publicBody(body: string): string {
   return visible.replace(/%%[\s\S]*?(?:%%|$)/g, "");
 }
 
-/** Classify only local, explicitly supported media containers. SVG input from arbitrary files is excluded. */
+/** Classify only local media that the publisher can validate or reconstruct. */
 function assetExtension(file: TFile): string | null {
   const extension = file.extension.toLowerCase();
-  return raster.test(extension) || audio.test(extension) || video.test(extension) || extension === "pdf" ? extension : null;
+  return raster.test(extension) || audio.test(extension) || video.test(extension) || extension === "pdf" || extension === "svg" ? extension : null;
 }
 
 /** Report containers whose approved bytes retain authored or embedded metadata. */
-function retainsMetadata(extension: string): boolean { return extension !== "png"; }
+function retainsMetadata(extension: string): boolean { return extension !== "png" && extension !== "svg"; }
+
+/** Rebuild an authored SVG attachment with no links, active markup, metadata or subresources. */
+function cleanSvg(bytes: Uint8Array<ArrayBuffer>, owner: Window & typeof window): Uint8Array<ArrayBuffer> {
+  const raw = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+  if (raw.length > PUBLICATION_CONTENT_MAX_CHARS || /<!\s*(?:doctype|entity)|<\?(?!xml\s)/i.test(raw)) throw new Error("Unsupported SVG format");
+  const vector = new owner.DOMParser().parseFromString(raw, "image/svg+xml");
+  if (vector.documentElement.namespaceURI !== svgNamespace || vector.documentElement.localName !== "svg" || vector.querySelector("parsererror")) {
+    throw new Error("Invalid SVG");
+  }
+  const copy = sanitizePublicationVector(vector.documentElement, owner.document, {nodeIds: new Set(), assetPaths: new Set(), allowExternalLinks: false});
+  return new TextEncoder().encode(new owner.XMLSerializer().serializeToString(copy));
+}
 
 /** Read actual binary magic before labeling a downloaded resource as media. */
 function supportedBinary(bytes: Uint8Array<ArrayBuffer>, extension: string): boolean {
@@ -225,9 +243,31 @@ class ContentCapture {
     const frontmatter = getFrontMatterInfo(source);
     if (!frontmatter.exists && /^\uFEFF?---\r?\n/.test(source)) throw new PublicationContentError("stale", path);
     const drawing = file.path.toLowerCase().endsWith(".excalidraw.md") || Boolean(Reflect.getOwnPropertyDescriptor(cache.frontmatter ?? {}, "excalidraw-plugin"));
-    const note = {file, source, body: source.slice(frontmatter.contentStart), offset: frontmatter.contentStart, cache, drawing};
+    const body = source.slice(frontmatter.contentStart);
+    const note = {file, source, body: drawing ? savedDrawingProse(body) : body, offset: frontmatter.contentStart, cache, drawing};
     this.readNotes.set(path, note);
     return note;
+  }
+
+  /** Resolve only reviewed local image files and account for the total dependency read budget. */
+  drawing(note: ReadNote): DrawingReview {
+    const review = reviewPublicationDrawing(this.input.app, note.file, note.source, this.input.drawingFormat ?? "svg");
+    if ("diagnostic" in review) return review;
+    let bytes = 0;
+    const images: DrawingAsset[] = [];
+    for (const {id, target} of review.references) {
+      const app = this.input.app;
+      const file = app.metadataCache.getFirstLinkpathDest(target, note.file.path);
+      const extension = file && assetExtension(file);
+      bytes += file?.stat.size ?? 0;
+      if (!file || app.vault.getFileByPath(file.path) !== file || !extension || !(extension === "svg" || raster.test(extension))
+        || bytes > maximumDrawingMedia || (this.input.mediaAllowed && !this.input.mediaAllowed(file))) {
+        return {diagnostic: {phase: "review", stage: "dependency-unavailable"}, target: file?.path ?? target};
+      }
+      this.observe(file);
+      images.push({id, file, extension});
+    }
+    return {images};
   }
 
   /** Walk the actual Markdown token tree instead of scanning arbitrary text or code. */
@@ -284,7 +324,7 @@ class ContentCapture {
     if (asset && extension) {
       const src = `./${asset}`, label = escape(ref.label);
       if (!ref.embed || extension === "pdf") return {inner: label || escape(extension.toUpperCase()), href: src};
-      if (raster.test(extension)) return {inner: `<img src="${src}" alt="${label}" />`};
+      if (extension === "svg" || raster.test(extension)) return {inner: `<img src="${src}" alt="${label}" />`};
       if (audio.test(extension)) return {inner: `<audio src="${src}">${label}</audio>`};
       return {inner: `<video src="${src}">${label}</video>`};
     }
@@ -352,17 +392,26 @@ class ContentCapture {
 type AssetFor = (file: TFile, extension: string) => Promise<string | null>;
 type DrawingFor = (note: ReadNote) => Promise<string>;
 
-/** Review discovered asset paths without exporting bytes or modifying notes. */
+/** Review exact asset paths, including safe drawing dependencies, without exporting bytes or modifying notes. */
 export async function inspectPublicationContent(input: Input): Promise<{assets: readonly PublicationAssetCandidate[]; warnings: readonly PublicationContentWarning[]}> {
   const work = new ContentCapture(input, await markdownConverter()), assets = new Map<string, PublicationAssetCandidate>();
+  /** Merge the path's strongest requirement when prose and one or more drawings refer to it. */
+  const addCandidate = (file: TFile, extension: string, source: string, required: boolean): void => {
+    work.observe(file);
+    const existing = assets.get(file.path);
+    const requiredBy = existing?.requiredBy;
+    assets.set(file.path, {path: file.path, bytes: file.stat.size, retainsMetadata: retainsMetadata(extension),
+      requiredBy: required && !requiredBy?.includes(source) ? [...(requiredBy ?? []), source] : requiredBy});
+    if (retainsMetadata(extension)) work.warn(source, "asset-metadata", file.path);
+  };
   for (const path of input.notes.keys()) {
     const note = await work.note(path);
     const pause = work.checkpoint(path, 16);
     if (pause) await pause;
     if (note.drawing) {
-      const drawing = reviewPublicationDrawing(input.app, note.file, note.source);
-      if (drawing) work.warn(path, "drawing-unsupported", undefined, true, drawing);
-      continue;
+      const drawing = work.drawing(note);
+      if ("diagnostic" in drawing) work.warn(path, "drawing-unsupported", drawing.target, true, drawing.diagnostic);
+      else for (const {file, extension} of drawing.images) addCandidate(file, extension, path, true);
     }
     for (const reference of work.referencesIn(note.body)) {
       const pause = work.checkpoint(path, 128);
@@ -374,9 +423,7 @@ export async function inspectPublicationContent(input: Input): Promise<{assets: 
       if (!extension) { work.warn(path, hit.file.extension === "md" ? "excluded" : "unsupported", hit.file.path); continue; }
       if (input.mediaAllowed && !input.mediaAllowed(hit.file)) { work.warn(path, "excluded", hit.file.path); continue; }
       if (hit.file.stat.size > maximumMedia) { work.warn(path, "unsupported", hit.file.path); continue; }
-      work.observe(hit.file);
-      assets.set(hit.file.path, {path: hit.file.path, bytes: hit.file.stat.size, retainsMetadata: retainsMetadata(extension)});
-      if (retainsMetadata(extension)) work.warn(path, "asset-metadata", hit.file.path);
+      addCandidate(hit.file, extension, path, false);
     }
   }
   work.finish();
@@ -406,28 +453,117 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
     return path;
   };
 
-  /** Resolve only exact preapproved media and deduplicate by staged public bytes. */
-  const useAsset: AssetFor = async (file, extension) => {
+  /** Validate only declared and explicitly approved local bytes, reusing staged copies. */
+  const admitAsset = async (file: TFile, extension: string): Promise<Uint8Array<ArrayBuffer> | null> => {
     const sourcePath = file.path;
     if (!input.approvedMedia.has(sourcePath) || input.mediaAllowed && !input.mediaAllowed(file)) return null;
     const previous = bySource.get(sourcePath);
-    if (previous) return previous;
+    if (previous) return assets.get(previous)!.bytes;
     work.observe(file);
     if (file.stat.size > maximumMedia) throw new PublicationContentError("limit", sourcePath);
     const raw = new Uint8Array(await input.app.vault.readBinary(file));
     work.current(sourcePath);
-    if (raw.length > maximumMedia || !supportedBinary(raw, extension)) throw new PublicationContentError("media-invalid", sourcePath);
-    return stageAsset(sourcePath, extension, extension === "png" ? cleanPng(raw) : raw);
+    try {
+      if (raw.length > maximumMedia) throw new Error("Media is too large");
+      if (extension === "svg") return cleanSvg(raw, owner);
+      if (!supportedBinary(raw, extension)) throw new Error("Invalid media container");
+      return extension === "png" ? cleanPng(raw) : raw;
+    } catch { throw new PublicationContentError("media-invalid", sourcePath); }
   };
-  /** Cache conversion of an explicitly selected vector drawing for this publication only. */
+
+  /** Resolve only approved media and deduplicate by staged public bytes. */
+  const useAsset: AssetFor = async (file, extension) => {
+    const previous = bySource.get(file.path);
+    if (previous) { work.current(file.path); return previous; }
+    const bytes = await admitAsset(file, extension);
+    return bytes ? stageAsset(file.path, extension, bytes) : null;
+  };
+
+  /** Build a data URL for the isolated loader while keeping the original vault filename private. */
+  const prepareImage = async (file: TFile, extension: string, bytes: Uint8Array<ArrayBuffer>) => {
+    const mimeType = `image/${extension === "svg" ? "svg+xml" : extension === "jpg" ? "jpeg" : extension}`;
+    const url = owner.URL.createObjectURL(new owner.Blob([bytes], {type: mimeType}));
+    try {
+      const image = new owner.Image();
+      image.src = url;
+      await image.decode();
+      work.current(file.path);
+      const size = {width: image.naturalWidth, height: image.naturalHeight};
+      if (!size.width || !size.height || size.width * size.height > 36_000_000) throw new Error("Image dimensions exceed publication limits");
+      const parts: string[] = [];
+      const blockSize = 12 * 1024;
+      for (let index = 0; index < bytes.length; index += blockSize) {
+        const block = bytes.subarray(index, index + blockSize);
+        parts.push(owner.btoa(String.fromCharCode(...block)));
+        const pause = work.checkpoint(file.path, 64);
+        if (pause) await pause;
+      }
+      return {dataURL: `data:${mimeType};base64,${parts.join("")}`, mimeType, size, bytes, file, extension};
+    } finally { owner.URL.revokeObjectURL(url); }
+  };
+
+  /** Render selected drawings once, including only the image derivatives authorized in review. */
   const drawingFor: DrawingFor = async note => {
     const path = note.file.path, previous = drawingCache.get(path);
     if (previous !== undefined) return previous;
+    const format = input.drawingFormat ?? "svg";
     try {
-      const svg = await renderPublicationDrawing({app: input.app, owner, file: note.file, source: note.source, notes: input.notes,
-        current: () => work.current(path)});
+      const review = work.drawing(note);
+      if ("diagnostic" in review) throw new PublicationContentError("drawing-unsupported", path, review.diagnostic, review.target);
+      for (const {file} of review.images) {
+        if (!input.approvedMedia.has(file.path)) throw new PublicationContentError("drawing-unsupported", path,
+          {phase: "export", stage: "dependency-approval"}, file.path);
+      }
+      const prepared = new Map<string, Awaited<ReturnType<typeof prepareImage>>>();
+      const images = [];
+      for (const {id, file, extension} of review.images) {
+        let ready = prepared.get(file.path);
+        if (!ready) {
+          try {
+            const bytes = await admitAsset(file, extension);
+            if (!bytes || bytes.length > maximumDrawingMedia) throw new Error("Drawing image unavailable");
+            ready = await prepareImage(file, extension, bytes);
+          } catch (error) {
+            work.current(path);
+            work.current(file.path);
+            if (error instanceof PublicationContentError && error.reason !== "media-invalid") throw error;
+            throw new PublicationContentError("drawing-unsupported", path, {phase: "export", stage: "image"}, file.path);
+          }
+          prepared.set(file.path, ready);
+        }
+        images.push({id, mimeType: ready.mimeType, dataURL: ready.dataURL, size: ready.size, created: 0, hasSVGwithBitmap: false, shouldScale: false});
+      }
+      const result = await renderPublicationDrawing({app: input.app, owner, file: note.file, source: note.source, notes: input.notes, format,
+        images, current: () => work.current(path)});
       work.current(path);
-      const clean = sanitizePublicationVector(svg, input.ownerDocument, {nodeIds, assetPaths: new Set()});
+      if (result.format === "png") {
+        if (result.png.size > maximumMedia) throw new PublicationDrawingError({phase: "export", stage: "size"});
+        const bytes = new Uint8Array(await result.png.arrayBuffer());
+        work.current(path);
+        if (!supportedBinary(bytes, "png")) throw new PublicationDrawingError({phase: "export", stage: "image"});
+        const clean = cleanPng(bytes);
+        const publicPath = await stageAsset(path, "png", clean);
+        const markup = `<img src="./${publicPath}" alt="" />`;
+        drawingCache.set(path, markup);
+        return markup;
+      }
+      // The exported SVG may reference only bytes injected through this loader. Rewrite the
+      // resulting data URLs to public package resources before either serialization.
+      const publicImages = new Map(Array.from(prepared.values(), asset => [asset.dataURL, asset])), occupied = new Set<string>();
+      const xlink = "http://www.w3.org/1999/xlink";
+      const imageSources = [];
+      for (const image of Array.from(result.svg.querySelectorAll("image"))) {
+        const approved = publicImages.get(image.getAttribute("href") ?? image.getAttributeNS(xlink, "href") ?? "");
+        if (!approved) throw new PublicationDrawingError({phase: "export", stage: "image"});
+        imageSources.push({image, approved});
+      }
+      for (const {image, approved} of imageSources) {
+        const publicPath = bySource.get(approved.file.path) ?? await stageAsset(approved.file.path, approved.extension, approved.bytes);
+        occupied.add(publicPath);
+        image.removeAttributeNS(xlink, "href");
+        image.setAttribute("href", `./${publicPath}`);
+      }
+      const clean = sanitizePublicationVector(result.svg, input.ownerDocument, {nodeIds, assetPaths: occupied});
       const root = clean.firstElementChild;
       if (!root || root.localName !== "svg") throw new PublicationContentError("drawing-unsupported", path);
       // A standalone asset lives one directory below index.html. The inline copy stays rooted at
@@ -436,6 +572,9 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
       for (const anchor of Array.from(standalone.querySelectorAll("a[href^='?node=']"))) {
         anchor.setAttribute("href", `../${anchor.getAttribute("href") ?? ""}`);
       }
+      for (const image of Array.from(standalone.querySelectorAll("image[href^='./assets/']"))) {
+        image.setAttribute("href", `./${image.getAttribute("href")!.slice("./assets/".length)}`);
+      }
       await stageAsset(path, "svg", new TextEncoder().encode(serializer.serializeToString(standalone)));
       const inline = serializer.serializeToString(root);
       drawingCache.set(path, inline);
@@ -443,18 +582,24 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
     } catch (error) {
       work.current(path);
       if (error instanceof PublicationContentError && error.reason !== "drawing-unsupported") throw error;
-      const drawing: PublicationDrawingDiagnostic = error instanceof PublicationDrawingError ? error.diagnostic : {phase: "export", stage: "sanitization"};
-      if (!input.allowUnsupportedDrawings) throw new PublicationContentError("drawing-unsupported", path, drawing);
-      work.warn(path, "drawing-unsupported", undefined, true, drawing);
+      const diagnostic: PublicationDrawingDiagnostic = (error instanceof PublicationContentError ? error.drawing
+        : error instanceof PublicationDrawingError ? error.diagnostic : undefined) ?? {phase: "export", stage: "sanitization"};
+      const target = error instanceof PublicationContentError ? error.target : undefined;
+      if (!input.allowUnsupportedDrawings) throw new PublicationContentError("drawing-unsupported", path, diagnostic, target);
+      work.warn(path, "drawing-unsupported", target, true, diagnostic);
       drawingCache.set(path, "");
       return "";
     }
   };
+  let done = 0;
+  input.onProgress?.(done, input.notes.size);
   for (const [path, id] of input.notes) {
     const note = await work.note(path);
     const pause = work.checkpoint(path, 16);
     if (pause) await pause;
-    const raw = note.drawing ? await drawingFor(note) : await work.renderMarkdown(note, note.body, [path], useAsset, drawingFor);
+    const prose = await work.renderMarkdown(note, note.body, [path], useAsset, drawingFor);
+    const figure = note.drawing ? await drawingFor(note) : "";
+    const raw = figure ? `${prose}<figure>${figure}</figure>` : prose;
     work.current(path);
     const document = sanitizePublicationContent(raw, input.ownerDocument, {nodeIds, assetPaths: new Set(assets.keys())});
     const html = Array.from(document.childNodes, child => serializer.serializeToString(child)).join("");
@@ -462,6 +607,8 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
     totalHtml += html.length;
     if (totalHtml > maximumText) throw new PublicationContentError("limit", path);
     notes.set(id, {html, text});
+    done++;
+    input.onProgress?.(done, input.notes.size);
   }
   work.finish();
   const stamps = Array.from(work.files), {app, signal, current} = input;

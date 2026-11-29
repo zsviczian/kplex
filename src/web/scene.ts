@@ -1,10 +1,11 @@
+/** Resolve shared Classic projection and paint geometry for a standalone publication. */
 import type {NodeId} from "../core/graph/model";
 import {LinkDirection, RelationType} from "../core/graph/relations";
 import {connectorGatePoint, edgeGeometry} from "../core/plex/connectorGeometry";
 import {gateDiameter, nodeLabelFontSize, nodeSize, siblingNodeSize} from "../core/plex/nodeGeometry";
 import {classicNodePorts, classicViewDefinition} from "../core/plex/views/classic/definition";
 import {siblingScale, type ClassicGeometryPreferences} from "../core/plex/views/classic/geometry";
-import type {PhysicalPort} from "../core/plex/views/contracts";
+import type {PhysicalPort, PlexArea} from "../core/plex/views/contracts";
 import type {Publication} from "./publication";
 
 const defaultGeometry: ClassicGeometryPreferences = {
@@ -15,7 +16,7 @@ const defaultGeometry: ClassicGeometryPreferences = {
 const defaultTypography = {baseFontSize: 12.4, wrapNodeLabels: false, propertyFontSize: 10};
 
 /** Resolve the publication's presentation around the same projection and layout used in Obsidian. */
-export function publicationScene(publication: Publication, attention: NodeId) {
+export function publicationScene(publication: Publication, attention: NodeId, renderSiblings = true) {
   const {read} = publication;
   const appearance = publication.manifest?.appearance;
   const flipped = appearance?.flip ?? false;
@@ -24,7 +25,7 @@ export function publicationScene(publication: Publication, attention: NodeId) {
     wrapNodeLabels: appearance?.typography?.wrapNodeLabels ?? defaultTypography.wrapNodeLabels,
     propertyFontSize: appearance?.typography?.propertyFontSize ?? defaultTypography.propertyFontSize};
   const ports = classicNodePorts(flipped);
-  const projection = classicViewDefinition.project({attention, read, maximum: appearance?.maximum ?? 100, state: null,
+  const projection = classicViewDefinition.project({attention, read, maximum: appearance?.maximum ?? 100, state: {renderSiblings},
     configuration: {status: "available", values: {flipEastWest: flipped}}});
   if (!projection) throw new Error("Publication attention is unavailable");
   const measured = projection.occurrences.map(occurrence => {
@@ -60,6 +61,7 @@ export function publicationScene(publication: Publication, attention: NodeId) {
     }),
   }));
   const cardById = new Map(cards.map(card => [card.id, card]));
+  const siblingViewport = layout.areas.find(area => area.id === "sibling")?.viewport;
   const edges = projection.edges.map(edge => {
     const source = cardById.get(edge.source)!, target = cardById.get(edge.target)!;
     const route = edgeGeometry(connectorGatePoint(source.bounds, edge.sourcePort, source.gateSize),
@@ -68,9 +70,32 @@ export function publicationScene(publication: Publication, attention: NodeId) {
     const label = edge.kind === "semantic" ? edge.relation.definition ?? null : null;
     const style = edge.kind === "semantic" ? publication.linkStyle(edge.sourceNode, edge.targetNode, edge.relation.role) : undefined;
     return {id: edge.id, source: edge.source, target: edge.target, route, label,
+      sourcePort: edge.sourcePort, targetPort: edge.targetPort,
       stroke: style?.stroke, strokeWidth: style?.width,
       startHead: style?.startHead ?? ((style?.arrowStart ?? (direction === LinkDirection.FROM || direction === LinkDirection.BOTH)) ? "arrow" : undefined),
       endHead: style?.endHead ?? ((style?.arrowEnd ?? (direction === LinkDirection.TO || direction === LinkDirection.BOTH)) ? "arrow" : undefined)};
   });
-  return {cards, edges, wrap: typography.wrapNodeLabels, truncated: projection.truncated};
+  return {cards, cardById, edges, siblingViewport, wrap: typography.wrapNodeLabels, truncated: projection.truncated};
+}
+
+type Scene = ReturnType<typeof publicationScene>;
+type Card = Scene["cards"][number];
+type Edge = Scene["edges"][number];
+
+/** Align a connector endpoint to its clipped sibling's actual position during scrolling. */
+function displayedGate(card: Card, port: PhysicalPort, panel: NonNullable<PlexArea["viewport"]>, scrollTop: number) {
+  const point = connectorGatePoint(card.bounds, port, card.gateSize);
+  if (card.role !== "sibling") return point;
+  const y = point.y + panel.y - panel.contentTop - scrollTop;
+  return y >= panel.y && y <= panel.y + panel.height ? {...point, y} : null;
+}
+
+/** Keep direct routes intact and paint sibling routes only while their endpoints are visible. */
+export function publicationEdgeRoute(scene: Scene, edge: Edge, scrollTop: number): Edge["route"] | null {
+  const panel = scene.siblingViewport;
+  if (!panel) return edge.route;
+  const source = scene.cardById.get(edge.source)!, target = scene.cardById.get(edge.target)!;
+  if (source.role !== "sibling" && target.role !== "sibling") return edge.route;
+  const from = displayedGate(source, edge.sourcePort, panel, scrollTop), to = displayedGate(target, edge.targetPort, panel, scrollTop);
+  return from && to ? edgeGeometry(from, to, edge.sourcePort, edge.targetPort, "bezier") : null;
 }

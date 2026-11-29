@@ -7,6 +7,7 @@ export const compassControls = {
   address: "Note address", open: "Open", nodeUnavailable: "That thought is unavailable in this publication",
   chooseNote: "Choose a matching thought", chooseAddress: "Enter a note ID to select another match",
   showSidecar: "Show Sidecar", hideSidecar: "Hide Sidecar", closeSidecar: "Close Sidecar",
+  showSiblings: "Show siblings", siblings: "Siblings",
   resizeSidecar: "Resize Sidecar", dockSidecarBottom: "Move Sidecar below", dockSidecarRight: "Move Sidecar right",
   noteUnavailable: "Could not open this note", mediaUnavailable: "Some media could not be opened", noDocument: "No document is available for this thought",
   downloadAsset: "Download file", sceneLimited: "Some connections are outside this view’s display limit", themeUnavailable: "Using the default colors",

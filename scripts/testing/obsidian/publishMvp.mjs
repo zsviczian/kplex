@@ -1,4 +1,4 @@
-/** Exercise native publication review and real filesystem handles using owned fixtures. */
+/** Exercise native publication review and real destination writes using owned fixtures. */
 import {existsSync, readFileSync, realpathSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {runControlledProbe} from './controlledProbe.mjs';
@@ -12,13 +12,16 @@ async function scenario(app, c) {
   const theme = {light: document.body.classList.contains('theme-light'), dark: document.body.classList.contains('theme-dark')};
   const folder = `Kplex-Publish-${Date.now()}`, files = [], releases = [], cases = [];
   const restoreHelpFiles = [];
-  const originalPicker = Object.getOwnPropertyDescriptor(window, 'showDirectoryPicker');
-  let parent, storageRoot, storage, failure, drawing, picture;
+  const originalElectron = Object.getOwnPropertyDescriptor(window, 'electron');
+  const openedOutputs = [];
+  let parent, failure, drawing, picture, pictureSvg;
   const wait = ms => new Promise(done => window.setTimeout(done, ms));
   const check = (value, message) => {if (!value) throw Error(message);};
   const modal = () => document.querySelector('.kplex-publish-modal');
   const status = () => modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
   const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
+  const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
+    row.querySelector('.setting-item-name')?.textContent === translate(key));
   const until = async (read, message, maximum = 40_000) => {
     const deadline = Date.now() + maximum;
     while (!read()) {check(!c.closed && Date.now() < deadline, message + ' · ' + status());await wait(50);}
@@ -36,6 +39,22 @@ async function scenario(app, c) {
   };
   const loadPack = async () => {
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
+    if (c.download) {
+      const fetch = window.fetch, expected = `https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@${plugin.manifest.version}/runtime-pack.json`;
+      let requests = 0;
+      window.fetch = (url, options) => {
+        if (url !== expected) return fetch.call(window, url, options);
+        check(options.credentials === 'omit' && options.referrerPolicy === 'no-referrer', 'Runtime download did not preserve local-only data');
+        requests++;
+        return Promise.resolve(new Response(fs.readFileSync(c.pack)));
+      };
+      try {
+        await click('publish.packDownload');
+        await until(() => status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
+        check(requests === 1, 'The exact installed runtime URL was not requested once');
+      } finally {window.fetch = fetch;}
+      return;
+    }
     const input = modal().querySelector('input[type=file]');
     const transfer = new DataTransfer();
     transfer.items.add(new File([fs.readFileSync(c.pack)], 'kplex-web-runtime.json', {type: 'application/json'}));
@@ -43,45 +62,49 @@ async function scenario(app, c) {
     input.dispatchEvent(new Event('change', {bubbles: true}));
     await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
   };
-  /** The OS picker is observed independently. Use real Chromium directory handles for repeatable writes. */
+  /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
+  const selectDestination = choose => {
+    check(originalElectron?.value?.remote && originalElectron?.value?.shell, 'Native destination APIs unavailable');
+    Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
+      remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose}},
+      shell: {...originalElectron.value.shell, openPath: async output => {openedOutputs.push(output);return '';}}}});
+  };
+  /** Verify completed files and the progress observed through the installed native modal. */
   const saveFolder = async (name, format) => {
     const destination = path.join(c.directory, name);
-    const chosen = await storage.getDirectoryHandle(name, {create: true});
-    const getFolder = chosen.getDirectoryHandle.bind(chosen);
-    Object.defineProperty(chosen, 'getDirectoryHandle', {value: async (...args) => {
-      await wait(120);
-      return getFolder(...args);
-    }});
+    fs.mkdirSync(destination);
     let pickerCalls = 0;
-    Object.defineProperty(window, 'showDirectoryPicker', {configurable: true, value: async options => {
-      check(options.mode === 'readwrite', 'Export did not request writable access from the chooser');
+    selectDestination(async (owner, options) => {
+      check(owner === win && options.properties.includes('openDirectory'), 'The native chooser lost its window or directory option');
       pickerCalls++;
-      return chosen;
-    }});
-    const child = format === 'site' ? 'Owned publication' : 'Owned publication (offline)';
+      return {canceled: false, filePaths: [destination]};
+    });
+    const child = format === 'site' ? 'Owned publication' : format === 'offline-folder' ? 'Owned publication (offline folder)' : 'Owned publication (offline)';
     const success = translate(format === 'site' ? 'publish.exportSiteComplete' : 'publish.exportOfflineComplete', {folder: child});
-    await click(format === 'site' ? 'publish.export' : 'publish.exportOffline');
-    await until(() => button('publish.cancelWork'), 'The in-progress export did not show Cancel');
-    await until(() => status() === success || [translate('publish.drawing'), translate('publish.failed'), translate('publish.stale')].includes(status()), 'Folder export did not finish');
+    const trigger = format === 'site' ? 'publish.export' : format === 'offline-folder' ? 'publish.exportOfflineFolder' : 'publish.exportOffline';
+    const publishing = plugin.publishModal, originalStatus = publishing.status, observed = [];
+    let sawCancel = false;
+    const observer = new MutationObserver(() => {sawCancel ||= !!button('publish.cancelWork');});
+    observer.observe(modal(), {subtree: true, childList: true});
+    publishing.status = function (message) {observed.push(message);return originalStatus.call(this, message);};
+    try {
+      await click(trigger);
+      await until(() => status() === success || [translate('publish.drawing'), translate('publish.failed'), translate('publish.stale')].includes(status()), 'Folder export did not finish');
+    } finally {publishing.status = originalStatus;observer.disconnect();}
     check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status());
+    check(sawCancel, 'The in-progress export did not show Cancel');
     check(!button('publish.cancelWork'), 'Cancel remained visible after export completed');
     const entries = new Map();
-    /** Copy only generated evidence from the isolated Chromium output handle. */
-    const collect = async (directory, prefix = '') => {
-      for await (const [name, handle] of directory.entries()) {
-        check(!name.includes('/') && !name.includes('\\') && name !== '..', 'Unexpected output path');
-        const relative = prefix + name;
-        if (handle.kind === 'directory') await collect(handle, relative + '/');
-        else {
-          const bytes = Buffer.from(await (await handle.getFile()).arrayBuffer());
-          entries.set(relative, bytes);
-          const output = path.join(destination, relative);
-          fs.mkdirSync(path.dirname(output), {recursive: true});
-          fs.writeFileSync(output, bytes, {flag: 'wx'});
-        }
+    const collect = (directory, prefix = '') => {
+      for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+        const relative = prefix + entry.name, source = path.join(directory, entry.name);
+        if (entry.isDirectory()) collect(source, relative + '/');
+        else if (entry.isFile()) entries.set(relative, fs.readFileSync(source));
       }
     };
-    await collect(await chosen.getDirectoryHandle(child));
+    collect(path.join(destination, child));
+    check(observed.includes(translate('publish.writingProgress', {done: 0, total: entries.size}))
+      && observed.includes(translate('publish.writingProgress', {done: entries.size, total: entries.size})), 'File writing did not report start and completion');
     return entries;
   };
   const saveSite = async name => {
@@ -138,16 +161,18 @@ async function scenario(app, c) {
   try {
     check(plugin && app.vault.getFiles().length < 1000, 'An initialized Small vault is required');
     win.restore();win.show();win.focus();win.webContents.focus();
-    storageRoot = await navigator.storage.getDirectory();
-    storage = await storageRoot.getDirectoryHandle(folder, {create: true});
     if (c.help) return await helpPublication();
     parent = await app.vault.createFolder(folder);
     const guideId = '5a6cc009-ad52-4744-a541-725bd4aac8a6';
     const sentinel = 'KPLEX_PRIVATE_PUBLISH_8025';
     const picturePath = `${folder}/Example.png`;
+    const svgPath = `${folder}/Stopwatch.svg`;
     const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN2sAAAAASUVORK5CYII=';
     picture = await app.vault.createBinary(picturePath, Uint8Array.from(Buffer.from(pixel, 'base64')).buffer);
-    const homeText = `# Welcome\n\nSee [[${folder}/Guide|Reader guide]] and [[${folder}/${sentinel}]].\n\nSafe body marker.\n\n![[${picturePath}]]`;
+    const stopwatch = fs.existsSync(c.stopwatch) ? fs.readFileSync(c.stopwatch)
+      : Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>');
+    pictureSvg = await app.vault.createBinary(svgPath, Uint8Array.from(stopwatch).buffer);
+    const homeText = `# Welcome\n\nSee [[${folder}/Guide|Reader guide]] and [[${folder}/${sentinel}]].\n\nSafe body marker.\n\n![[${picturePath}]]\n\n![[${svgPath}]]`;
     const childField = plugin.settings.hierarchy.children[0];
     check(childField, 'A known native child-field configuration is required');
     const home = await create('Home', homeText), guide = await create('Guide', `---\nkplex-id: ${guideId}\n${JSON.stringify(childField)}: ${JSON.stringify(`[[${folder}/Home]]`)}\n---\n# Guide\n\nPublished guide text.`);
@@ -159,6 +184,8 @@ async function scenario(app, c) {
       try {
         const element = automation.getElement(automation.addRect(12, 12, 100, 50));
         element.link = `[[${folder}/Guide#Guide]]`;
+        const pictureId = await automation.addImage(40, 100, pictureSvg, false, false);
+        check(pictureId, 'Companion could not attach the local SVG fixture');
         const name = await automation.create({filename: 'Publication diagram', foldername: folder, silent: true,
           frontmatterKeys: {'excalidraw-plugin': 'parsed', 'kplex-id': drawingId}});
         drawing = app.vault.getFileByPath(name);
@@ -178,7 +205,12 @@ async function scenario(app, c) {
     await until(modal, 'Command did not open the shared modal');
     check(button('publish.allVaultNotes') && !button('publish.export') && !button('publish.cancelWork') && !modal().querySelector('input[type=file]'),
       'Setup should offer all vault notes and defer pack/export actions');
+    const idRow = setting('publish.idProperty');
+    check(idRow?.compareDocumentPosition(modal().querySelector('.kplex-publish-rules')) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'The note ID property belongs before the selection rules');
+    await until(() => modal().querySelector(`[aria-label="${translate('publish.properties')}"]`), 'Public property suggestions did not render');
     const selector = modal().querySelector('.kplex-publish-rules select');
+    await until(() => modal().querySelector(`[aria-label="${translate('publish.ruleNote')}"]`), 'The note rule picker did not appear before Add');
     selector.value = 'predicate';
     selector.dispatchEvent(new Event('change', {bubbles: true}));
     await until(() => modal().textContent.includes(translate('publish.conditionHelp')), 'Property condition had no concrete example');
@@ -225,21 +257,29 @@ async function scenario(app, c) {
     check(!button('publish.export') && !button('publish.exportOffline') && !button('publish.cancelWork'),
       'Export actions appeared before the runtime pack was verified');
     await loadPack();
-    check(button('publish.export') && button('publish.exportOffline') && !button('publish.cancelWork'),
-      'Completed preview did not reveal exactly the export actions');
+    if (drawing) check(!button('publish.export') && modal().textContent.includes(svgPath),
+      'The review offered to publish a drawing before its exact embedded SVG was approved');
     const attachment = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
       row.querySelector('.setting-item-name')?.textContent === picturePath);
     const approval = attachment?.querySelector('.checkbox-container');
     check(approval && !approval.classList.contains('is-enabled'), 'Referenced media must appear unapproved in preview');
     approval.click();
-    Object.defineProperty(window, 'showDirectoryPicker', {configurable: true, value: async () => {
-      throw new DOMException('Dismissed', 'AbortError');
-    }});
+    await click('publish.selectAllAttachments');
+    check([...modal().querySelectorAll('.kplex-publish-list .checkbox-container')].every(toggle => toggle.classList.contains('is-enabled')),
+      'Select all did not enable every reviewed attachment');
+    await click('publish.selectNoAttachments');
+    check([...modal().querySelectorAll('.kplex-publish-list .checkbox-container')].every(toggle => !toggle.classList.contains('is-enabled')),
+      'Select none did not clear every reviewed attachment');
+    await click('publish.selectAllAttachments');
+    check(button('publish.export') && button('publish.exportOffline') && button('publish.exportOfflineFolder') && !button('publish.cancelWork'),
+      'Completed preview did not reveal exactly the export actions');
+    selectDestination(async () => ({canceled: true, filePaths: []}));
     await click('publish.export');
     await until(() => status() === translate('publish.exportCancelled') && button('publish.export'), 'Dismissing the picker did not return to the completed preview');
     cases.push('Setup, note IDs, and runtime pack reveal their next action without disabled exports');
     c.progress = {phase: 'native-export', cases};
     const {manifest, entries} = await saveSite('owned-publication');
+    await until(() => openedOutputs.some(output => path.basename(output) === 'Owned publication'), 'Completed output did not auto-open the export folder');
     check(manifest.version === 2 && manifest.entry === reviewedId, 'Unexpected public entry');
     check(manifest.nodes.length === (drawing ? 3 : 2) && manifest.nodes.some(node => node.id === guideId), 'Selected documents split from private ones incorrectly');
     check(manifest.relations.some(row => row.source === guideId && row.target === reviewedId && row.role === 'child'
@@ -248,16 +288,23 @@ async function scenario(app, c) {
     'Package did not preserve the native defined relation and inverse role');
     for (const [name, bytes] of entries) check(!name.includes(sentinel) && !bytes.includes(Buffer.from(sentinel)), 'Excluded sentinel leaked');
     check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.png')), 'Approved referenced image was not carried into the site');
+    check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.svg')), 'Approved Stopwatch SVG was not carried into the site');
     check(entries.get(`notes/${reviewedId}.html`).includes(Buffer.from(`?node=${guideId}`)), 'Public link did not point to the selected UUID');
     if (drawing) {
       const svg = entries.get(manifest.nodes.find(node => node.id === drawingId)?.asset)?.toString('utf8');
       const html = entries.get(`notes/${drawingId}.html`)?.toString('utf8');
       check(svg?.includes(`../?node=${guideId}`) && html?.includes(`?node=${guideId}`), 'Real drawing did not preserve its published vector link');
+      check(svg?.includes('<image') && /href="\.\/[a-f0-9]{64}\.svg"/.test(svg), 'Real drawing did not embed the verified companion SVG asset');
       cases.push('Unopened Excalidraw vector drawing kept the selected UUID link inside HTML and in the standalone SVG');
     }
     cases.push('The fulfilled folder export contained every digest-verified resource without the private sentinel');
     c.progress = {phase: 'offline-export', cases};
+    const autoReveal = setting('publish.revealOnExport')?.querySelector('.checkbox-container');
+    check(autoReveal?.classList.contains('is-enabled'), 'Folder reveal did not default on');
+    autoReveal.click();
+    const alreadyOpened = openedOutputs.length;
     const offline = (await saveFolder('owned-publication-offline', 'offline')).get('index.html');
+    check(openedOutputs.length === alreadyOpened, 'The author disabled automatic folder reveal');
     const embedded = new Map([...offline.toString('utf8').matchAll(/data-kplex-resource="([^"]+)">([A-Za-z0-9+/=]*)<\/script>/g)]
       .map(([, name, content]) => [name, Buffer.from(content, 'base64')]));
     const offlineManifest = JSON.parse(embedded.get('publication.json').toString('utf8'));
@@ -267,6 +314,16 @@ async function scenario(app, c) {
       'An offline resource does not match its reviewed digest');
     for (const bytes of embedded.values()) check(!bytes.includes(Buffer.from(sentinel)), 'Private content leaked through offline encoding');
     cases.push('Native HTML handoff carried the same reviewed nodes and verified embedded resources');
+    c.progress = {phase: 'offline-folder-export', cases};
+    const offlineFolder = await saveFolder('owned-publication-offline-folder', 'offline-folder');
+    const offlineFolderManifest = JSON.parse(offlineFolder.get('publication.json').toString('utf8'));
+    check(offlineFolderManifest.entry === manifest.entry && offlineFolder.has(`notes/${reviewedId}.html`)
+      && [...offlineFolder.keys()].some(name => name.startsWith('assets/'))
+      && [...offlineFolder.keys()].some(name => name.startsWith('local/')), 'The local folder did not split reviewed notes and assets');
+    await click('publish.openOffline');
+    await until(() => openedOutputs.some(output => path.basename(output) === 'index.html' && path.dirname(output).endsWith('(offline folder)')),
+      'Open offline HTML did not open the newly created file');
+    cases.push('Native offline folder contained distinct assets, progress and desktop open actions');
     c.progress = {phase: 'native-layout', cases};
     const widths = [];
     for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
@@ -281,13 +338,30 @@ async function scenario(app, c) {
       check(columns.split(' ').length === 1 && modal().querySelector('.kplex-publish-fields').hidden,
         'Only the active review step should be visible');
       const modalBounds = modal().getBoundingClientRect();
-      for (const key of ['publish.editSelection', 'publish.export', 'publish.exportOffline']) {
+      for (const key of ['publish.editSelection', 'publish.export', 'publish.exportOffline', 'publish.exportOfflineFolder',
+        'publish.showExportFolder', 'publish.openOffline']) {
         const bounds = button(key).getBoundingClientRect();
         check(bounds.height > 0 && bounds.top >= modalBounds.top && bounds.bottom <= modalBounds.bottom && bounds.bottom <= innerHeight,
           'An action is hidden below the visible review: ' + key);
       }
       fs.writeFileSync(path.join(c.directory, `${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
       widths.push({width, mode, columns});
+    }
+    if (drawing) {
+      c.progress = {phase: 'png-export', cases};
+      await click('publish.editSelection');
+      const format = setting('publish.drawingFormat')?.querySelector('select');
+      check(format, 'The drawing format choice is missing');
+      format.value = 'png';
+      format.dispatchEvent(new Event('change', {bubbles: true}));
+      await click('publish.preview');
+      await awaitReviewedSite();
+      await click('publish.selectAllAttachments');
+      const png = await saveSite('png-drawing-site');
+      const asset = png.manifest.nodes.find(node => node.id === drawingId)?.asset;
+      check(asset?.endsWith('.png') && png.entries.get(asset)?.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+        'The actual companion did not generate a usable PNG drawing');
+      cases.push('The actual Excalidraw companion generated a verified PNG when selected');
     }
     if (c.republish) {
       c.progress = {phase: 'rename-and-republish', cases};
@@ -326,11 +400,10 @@ async function scenario(app, c) {
   finally {
     const problems = [], clean = async (name, fn) => {try{await fn();}catch(error){problems.push(name + ' · ' + error);}};
     await clean('modal', () => plugin.publishModal?.close());
-    await clean('directory picker', () => {
-      if (originalPicker) Object.defineProperty(window, 'showDirectoryPicker', originalPicker);
-      else delete window.showDirectoryPicker;
+    await clean('desktop output hooks', () => {
+      if (originalElectron) Object.defineProperty(window, 'electron', originalElectron);
+      else delete window.electron;
     });
-    if (storage) await clean('owned browser filesystem', () => storageRoot.removeEntry(folder, {recursive: true}));
     for (const {file, bytes, reviewed} of restoreHelpFiles) if (reviewed !== undefined && reviewed !== bytes) await clean('restore owned Help file', async () => {
       check(app.vault.getFileByPath(file.path) === file && await app.vault.read(file) === reviewed, 'The reviewed Help file changed during testing');
       await app.vault.modify(file, bytes);
@@ -339,6 +412,7 @@ async function scenario(app, c) {
     for (const release of releases.reverse()) await clean('demand', release);
     for (const file of files.reverse()) if (app.vault.getFileByPath(file.path) === file) await clean('fixture', () => app.vault.delete(file, true));
     if (picture && app.vault.getFileByPath(picture.path) === picture) await clean('owned image', () => app.vault.delete(picture, true));
+    if (pictureSvg && app.vault.getFileByPath(pictureSvg.path) === pictureSvg) await clean('owned SVG', () => app.vault.delete(pictureSvg, true));
     if (parent && app.vault.getFolderByPath(folder) === parent && !parent.children.length) await clean('folder', () => app.vault.delete(parent, true));
     await clean('native window', () => {
       document.body.classList.toggle('theme-light', theme.light);document.body.classList.toggle('theme-dark', theme.dark);
@@ -367,8 +441,11 @@ const pack = resolve(`dist-web/kplex-web-runtime-${name}.json`);
 if (!existsSync(pack)) throw Error('Build the matching web runtime pack first');
 const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, 'plugins/k-plex/data.json'), 'utf8'))+';'
   +'Object.assign(c,'+JSON.stringify({pack, directory: process.env.KPLEX_HOST_REPORT_DIR,
+    stopwatch: resolve('..', 'kplex-help', 'Assets', 'Icon - Stopwatch.svg'),
+    download: process.env.KPLEX_PUBLISH_DOWNLOAD === 'true',
     help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,
   ['src/adapters/obsidian/PublishModal.tsx', 'src/adapters/obsidian/publishSelection.ts', 'src/adapters/obsidian/publishGraph.ts', 'src/adapters/obsidian/publishContent.ts',
-    'src/adapters/obsidian/publishDestination.ts'], {maximumMs: 300_000});
+    'src/adapters/obsidian/publishDestination.ts', 'src/adapters/obsidian/publishNativeDestination.ts', 'src/adapters/obsidian/publishRuntimeDownload.ts'],
+  {maximumMs: 300_000});

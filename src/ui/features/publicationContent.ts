@@ -15,7 +15,7 @@ const plainSvgValue = /^[a-z0-9][a-z0-9 .,%'"-]{0,191}$/i;
 const svgColor = /^(?:#[\da-f]{3,8}|[a-z]{1,32}|rgba?\([\d., %]+\)|hsla?\([\d., %+-]+\))$/i;
 const svgLocalReference = /^url\(#([a-z0-9_.:-]{1,160})\)$/i;
 const assetResource = /^\.\/assets\/[a-f0-9]{64}\.[a-z0-9]{2,5}$/;
-const assetMedia = /\.(?:png|jpe?g|gif|webp|avif)$/;
+const assetImage = /\.(?:png|jpe?g|gif|webp|avif|svg)$/;
 export const PUBLICATION_CONTENT_MAX_CHARS = 4 * 1024 * 1024;
 
 export type PublicationContentPolicy = Readonly<{
@@ -27,6 +27,8 @@ export type PublicationContentPolicy = Readonly<{
   idPrefix?: string;
   /** Leave the canonical media path inert until the reader has verified its bytes. */
   deferMedia?: boolean;
+  /** Standalone authored SVG attachments display geometry without actionable external navigation. */
+  allowExternalLinks?: boolean;
 }>;
 
 /** Generate case-independent reader fragments from public headings or authored block IDs. */
@@ -76,7 +78,7 @@ function destination(raw: string, policy: PublicationContentPolicy): string | nu
     if (!isPublicationFragment(fragment)) return null;
     return `#${encodeURIComponent(policy.idPrefix ? `${policy.idPrefix}-${fragment}` : fragment)}`;
   }
-  return assetDestination(raw, policy) ?? publicationExternalLink(raw);
+  return assetDestination(raw, policy) ?? (policy.allowExternalLinks === false ? null : publicationExternalLink(raw));
 }
 
 /** Only a content-addressed, manifest-owned relative file can be loaded automatically. */
@@ -121,7 +123,7 @@ function htmlAttributes(input: Element, output: HTMLElement, policy: Publication
   if (tag === "a") linkTo(output, destination(input.getAttribute("href") ?? "", policy));
   if (tag === "img" || tag === "audio" || tag === "video") {
     const src = input.getAttribute("src") ?? "";
-    const family = tag === "img" ? /\.(?:png|jpe?g|gif|webp|avif)$/ : tag === "audio" ? /\.(?:mp3|ogg|wav)$/ : /\.(?:mp4|webm)$/;
+    const family = tag === "img" ? assetImage : tag === "audio" ? /\.(?:mp3|ogg|wav)$/ : /\.(?:mp4|webm)$/;
     if (family.test(src)) mediaSource(output, "src", src, policy);
     if (tag === "img") {
       output.setAttribute("alt", (input.getAttribute("alt") ?? "").slice(0, 512));
@@ -149,7 +151,7 @@ function svgAttributes(input: Element, output: Element, scope: ReadonlyMap<strin
     if (value.length > 65_536) continue;
     if (key === "href" && (attr.namespaceURI === null || attr.namespaceURI === XLINK)) {
       if (input.localName === "a") linkTo(output, destination(value, policy));
-      else if (input.localName === "image" && assetMedia.test(value)) mediaSource(output, "href", value, policy);
+      else if (input.localName === "image" && assetImage.test(value)) mediaSource(output, "href", value, policy);
       else if ((input.localName === "use" || input.localName === "textPath" || input.localName.endsWith("Gradient")) && value.startsWith("#")) {
         const id = scope.get(value.slice(1));
         if (id) output.setAttribute("href", `#${id}`);
@@ -225,7 +227,7 @@ export function sanitizePublicationContent(raw: string, document: Document, poli
 }
 
 /** Copy a native vector DOM before serialization, stripping companion metadata and namespace attrs. */
-export function sanitizePublicationVector(svg: SVGSVGElement, document: Document, policy: PublicationContentPolicy): DocumentFragment {
+export function sanitizePublicationVector(svg: Element, document: Document, policy: PublicationContentPolicy): DocumentFragment {
   if (svg.namespaceURI !== SVG || svg.localName !== "svg") throw new Error("Invalid publication SVG");
   return reconstruct([svg], document, policy);
 }

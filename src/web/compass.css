@@ -53,6 +53,7 @@
   cursor: pointer;
 }
 .kplex-publication-controls button:disabled { opacity: .5; cursor: default; }
+.kplex-publication-controls button[aria-pressed="true"] { background: var(--background-primary); border-color: var(--interactive-accent); }
 .kplex-publication :focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
 .kplex-publication-viewport {
   overflow: hidden;
@@ -66,6 +67,8 @@
 }
 .kplex-publication-viewport:active { cursor: grabbing; }
 .kplex-publication .kplex-camera { left: 50%; top: 50%; }
+.kplex-publication .kplex-publication-sibling-scroll { touch-action: pan-y; scrollbar-color: var(--background-modifier-border) transparent; }
+.kplex-publication .kplex-publication-sibling-scroll:focus-visible { outline-offset: -2px; }
 .kplex-publication .kplex-thought {
   background: var(--kplex-publication-card);
   color: var(--text-normal);

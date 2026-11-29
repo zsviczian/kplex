@@ -1,10 +1,10 @@
 import {build} from "esbuild";
 import {createHash} from "node:crypto";
-import {copyFile, readFile, writeFile} from "node:fs/promises";
+import {copyFile, mkdir, readFile, writeFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {checkArchitecture} from "./check-architecture.mjs";
 import {compactLocalization} from "./compact-localization.mjs";
-import {readRuntimePack} from "../src/application/publish/runtimePack.ts";
+import {readRuntimePack, WEB_RUNTIME_PACKAGE_NAME, WEB_RUNTIME_PACK_ENTRY} from "../src/application/publish/runtimePack.ts";
 
 const root = new URL("../", import.meta.url);
 const output = new URL("dist-web/", root);
@@ -62,5 +62,40 @@ const files = await Promise.all(packFiles.map(async ([path, text]) => {
   const encoded = new TextEncoder().encode(text);
   return {path, text, bytes: encoded.byteLength, sha256: await hash(encoded)};
 }));
-const pack = await readRuntimePack({schema: 1, version, files}, version, hash);
-await writeFile(new URL(`kplex-web-runtime-${version}.json`, output), JSON.stringify(pack) + "\n");
+const pack = await readRuntimePack({schema: 1, version, offlineFolder: true, files}, version, hash);
+const packText = JSON.stringify(pack) + "\n";
+await Promise.all([
+  writeFile(new URL(`kplex-web-runtime-${version}.json`, output), packText),
+  writeNpmPackage(pack, packText),
+]);
+
+/** Stage just the verified browser files and notices in a public npm package directory. */
+async function writeNpmPackage({files, version}, packText) {
+  const directory = new URL("npm/", output);
+  await mkdir(new URL("LICENSES/", directory), {recursive: true});
+  const packageFiles = files.map(({path, text}) => ({name: path.replace(/^runtime\//, ""), text}));
+  const manifest = {
+    name: WEB_RUNTIME_PACKAGE_NAME,
+    version,
+    description: "Read-only K-Plex Compass and Sidecar for static publications.",
+    license: "AGPL-3.0-only",
+    type: "module",
+    exports: {
+      ".": "./compass.js",
+      "./compass.js": "./compass.js",
+      "./compass.css": "./compass.css",
+      "./runtime-pack.json": `./${WEB_RUNTIME_PACK_ENTRY}`,
+    },
+    jsdelivr: "./compass.js",
+    unpkg: "./compass.js",
+    repository: {type: "git", url: "git+https://github.com/zsviczian/kplex.git"},
+    publishConfig: {access: "public"},
+    files: ["LICENSES/", ...packageFiles.filter(({name}) => !name.startsWith("LICENSES/")).map(({name}) => name), WEB_RUNTIME_PACK_ENTRY],
+  };
+  await Promise.all([
+    ...packageFiles.map(({name, text}) => writeFile(new URL(name, directory), text)),
+    writeFile(new URL(WEB_RUNTIME_PACK_ENTRY, directory), packText),
+    writeFile(new URL("package.json", directory), JSON.stringify(manifest, null, 2) + "\n"),
+    writeFile(new URL("README.md", directory), await readText("src/web/npm-readme.md")),
+  ]);
+}

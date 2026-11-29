@@ -8,6 +8,8 @@ export const PUBLICATION_MAX_BYTES = 256 * 1024 * 1024;
 export const PUBLICATION_MANIFEST_MAX_BYTES = 24 * 1024 * 1024;
 export const publicationSearchPath = "data/search.json";
 export const publicationThemePath = "theme/publication.css";
+/** Complete base64 blocks make each generated local data property independently decodable. */
+export const offlineResourceChunkBytes = 48 * 1024;
 export const publicationRoles: readonly RelationshipRole[] = ["parent", "child", "left", "right", "previous", "next"];
 
 const kinds = ["document", "drawing", "attachment", "folder", "tag", "url"] as const;
@@ -53,6 +55,24 @@ export function publicationNotePath(id: string): string {
 /** Allow only package-owned paths using an unambiguous ASCII spelling. */
 export function isPublicationPath(path: unknown): path is string {
   return typeof path === "string" && path.length <= 180 && fileName.test(path);
+}
+
+/** Identify reviewed content used by both offline formats, excluding hosted runtime assets. */
+export function isOfflineContentPath(path: string): boolean {
+  return isPublicationPath(path) && (path.startsWith("notes/") || path.startsWith("assets/")
+    || path === publicationSearchPath || path === publicationThemePath);
+}
+
+/** Map a manifest content path to its parser-only local-file byte transport. */
+export function offlineResourcePath(path: string): string {
+  if (!isOfflineContentPath(path)) throw new Error("Invalid offline publication resource");
+  return `local/${path}.css`;
+}
+
+/** Allow only generated transport files in the local folder output, outside the hosted manifest. */
+export function isOfflineResourcePath(path: unknown): path is string {
+  return typeof path === "string" && path.startsWith("local/") && path.endsWith(".css")
+    && isOfflineContentPath(path.slice("local/".length, -".css".length));
 }
 
 /** Narrow an untrusted JSON value to a record for the field-specific validators below. */

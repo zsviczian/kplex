@@ -4301,6 +4301,20 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   padding-block-start: var(--size-4-2);
 }
 
+.kplex-publish-output-actions[hidden] { display: none; }
+
+.kplex-publish-progress {
+  display: block;
+  width: min(14rem, 100%);
+  margin-block-start: var(--size-4-1);
+  accent-color: var(--interactive-accent);
+}
+
+.kplex-publish-rules .setting-item-description code {
+  display: block;
+  margin-block-start: var(--size-4-1);
+}
+
 .kplex-publish-fields,
 .kplex-publish-review {
   min-width: 0;

@@ -168,3 +168,84 @@ test("drawing export rewrites public links and restores the shared hook and isol
     assert.deepEqual(result.diagnostic, {phase: "review", stage: "scene"});
   } finally { await host.cleanup(); }
 });
+
+test("approved SVG attachments and native PNG or SVG drawings publish only reviewed media", async () => {
+  const host = await fixture();
+  try {
+    const result = await host.evaluate(String.raw`(async()=>{
+      const a='00000000-0000-4000-8000-000000000001',b='00000000-0000-4000-8000-000000000002';
+      const asset='Assets/Stopwatch.svg',drawing='Diagram.md',home='Home.md',hidden='Assets/PRIVATE_HIDDEN.svg';
+      const marker='PRIVATE_SVG_SENTINEL', svgNamespace='http://www.w3.org/2000/svg';
+      const svg='<?xml version="1.0"?><svg xmlns="'+svgNamespace+'" width="64" height="64" viewBox="0 0 64 64" onload="'+marker+'"><title>'+marker+'</title><metadata>'+marker+'</metadata><script>'+marker+'</script><image href="https://example.invalid/'+marker+'"/><a href="https://example.invalid/'+marker+'"><circle cx="32" cy="32" r="21" /></a></svg>';
+      const imageId='7e03a6cf1aec0d0e0ca9ca258df9acaa08d88631';
+      const scene=JSON.stringify({elements:[{type:'image',fileId:imageId,width:64,height:64},{type:'iframe',isDeleted:true}],files:{}});
+      const source='---\nexcalidraw-plugin: parsed\n---\nAuthored description ![[Assets/Stopwatch.svg]]\n\n# Excalidraw Data\n\n## Text Elements\n\n## Embedded Files\n'+imageId+': [[Assets/Stopwatch.svg]]\n\n%%\n## Drawing\n\x60\x60\x60json\n'+scene+'\n\x60\x60\x60\n%%\nTrailing authored text';
+      const content=new Map([[home,'![[Assets/Stopwatch.svg]]'],[drawing,source],[asset,svg],[hidden,svg]]);
+      const files=new Map([...content].map(([path,data])=>[path,{path,basename:path.split('/').at(-1).split('.')[0],extension:path.split('.').at(-1),stat:{size:data.length,mtime:1}}]));
+      const reads=[], formatCalls=[], cleaned=[], progress=[];
+      const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jAtsAAAAASUVORK5CYII='),x=>x.charCodeAt(0));
+      const before=()=>'/existing-hook';
+      const registry={onUpdateElementLinkForExportHook:before,verifyMinimumPluginVersion:()=>true,decompressFromBase64:()=>'',getAPI:()=>( {
+        decompressFromBase64:()=>'',destroy(){cleaned.push('api')},
+        getEmbeddedFilesLoader(){return {terminate:false,loadSceneFiles:async()=>{throw Error('Foreign loader ran')},emptyPDFDocsMap(){cleaned.push('loader')}}},
+        async createSVG(path,fonts,settings,loader){
+          if(path!==drawing||fonts)throw Error('Unexpected drawing');
+          formatCalls.push('svg');
+          let files; await loader.loadSceneFiles({addFiles:rows=>{files=rows}});
+          const image=files[0];
+          if(files.length!==1||image.id!==imageId||image.size.width!==64||image.mimeType!=='image/svg+xml')throw Error('Unexpected derivative');
+          const root=document.createElementNS(svgNamespace,'svg');
+          const child=document.createElementNS(svgNamespace,'image');child.setAttribute('href',image.dataURL);child.setAttribute('width','64');root.append(child);
+          return root;
+        },
+        async createPNG(path,scale,settings,loader){
+          if(path!==drawing||scale!==1||registry.onUpdateElementLinkForExportHook!==before)throw Error('Unexpected PNG setup');
+          formatCalls.push('png');
+          let files;await loader.loadSceneFiles({addFiles:rows=>{files=rows}});
+          if(files.length!==1||files[0].id!==imageId)throw Error('Expected admitted drawing image');
+          return new Blob([png],{type:'image/png'});
+        }
+      })};
+      window.ExcalidrawAutomate=registry;
+      const app={workspace:{iterateAllLeaves(){}},vault:{getFileByPath:path=>files.get(path)??null,
+        read:async file=>content.get(file.path),readBinary:async file=>{reads.push(file.path);return new TextEncoder().encode(content.get(file.path)).buffer}},
+        metadataCache:{getFileCache:file=>file.path===drawing?{frontmatter:{'excalidraw-plugin':'parsed'}}:{},getFirstLinkpathDest:path=>files.get(path)??null}};
+      const request={app,ownerDocument:document,notes:new Map([[drawing,a],[home,b]]),current:()=>true};
+      const preview=await contentTest.inspectPublicationContent(request);
+      const captureDenied=async()=>{try{await contentTest.capturePublicationContent({...request,approvedMedia:new Set([hidden])});return null}catch(error){return {stage:error.drawing?.stage,path:error.path,target:error.target}}};
+      const denied=await captureDenied();
+      const readsBefore=reads.slice();
+      const missing=await contentTest.inspectPublicationContent({...request,mediaAllowed:file=>file.path!==asset});
+      const approvedMedia=new Set([asset]);
+      const vector=await contentTest.capturePublicationContent({...request,approvedMedia,onProgress:(done,total)=>progress.push([done,total])});
+      const bitmap=await contentTest.capturePublicationContent({...request,approvedMedia,drawingFormat:'png'});
+      const vectorAssets=vector.assets.map(file=>({path:file.path,source:file.sourcePath,text:new TextDecoder().decode(file.bytes)}));
+      return {asset,drawing,marker,home,formatCalls,cleaned,readsBefore,reads,preview,denied,progress,missing:missing.warnings.find(row=>row.blocking),
+        vectorAssets,vectorNote:vector.notes.get(a).html,homeNote:vector.notes.get(b).html,bitmap:bitmap.notes.get(a).html,bitmapAssets:bitmap.assets.map(file=>file.path)};
+    })()`);
+    assert.deepEqual(result.preview.assets.map(({path, retainsMetadata, requiredBy}) => ({path, retainsMetadata, requiredBy})),
+      [{path: result.asset, retainsMetadata: false, requiredBy: [result.drawing]}]);
+    assert.deepEqual(result.preview.warnings, []);
+    assert.deepEqual(result.readsBefore, []);
+    assert.deepEqual(result.denied, {stage: "dependency-approval", path: result.drawing, target: result.asset});
+    assert.deepEqual(result.missing, {code: "drawing-unsupported", source: result.drawing, target: result.asset, blocking: true,
+      drawing: {phase: "review", stage: "dependency-unavailable"}});
+    assert.deepEqual(result.formatCalls, ["svg", "png"]);
+    assert.deepEqual(result.cleaned, ["loader", "api", "loader", "api"]);
+    assert.equal(result.reads.length, 2);
+    assert(result.reads.every(path => path === result.asset));
+    assert.deepEqual(result.progress, [[0,2],[1,2],[2,2]]);
+    assert.match(result.vectorNote, /Authored description/);
+    assert.match(result.vectorNote, /Trailing authored text/);
+    assert.doesNotMatch(result.vectorNote, /Excalidraw Data|data:|7e03a6cf/);
+    assert.match(result.homeNote, /<img[^>]+src="\.\/assets\/[a-f0-9]{64}\.svg"/);
+    const image = result.vectorAssets.find(file => file.source === result.asset);
+    assert.match(image.text, /<circle/);
+    assert.doesNotMatch(image.text, /<script|<metadata|onload|href=|PRIVATE_SVG_SENTINEL/);
+    const drawing = result.vectorAssets.find(file => file.source === result.drawing);
+    assert.match(drawing.text, /<image href="\.\/[a-f0-9]{64}\.svg"/);
+    assert.match(result.vectorNote, /<image href="\.\/assets\/[a-f0-9]{64}\.svg"/);
+    assert.match(result.bitmap, /<img src="\.\/assets\/[a-f0-9]{64}\.png"/);
+    assert(result.bitmapAssets.some(path => path.endsWith(".png")));
+  } finally { await host.cleanup(); }
+});

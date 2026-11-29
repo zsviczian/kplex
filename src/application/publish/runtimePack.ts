@@ -1,6 +1,8 @@
 /** Validates the independently built files copied into a static publication. */
 
 export const RUNTIME_PACK_MAX_BYTES = 16 * 1024 * 1024;
+export const WEB_RUNTIME_PACKAGE_NAME = "@zsviczian/kplex-web";
+export const WEB_RUNTIME_PACK_ENTRY = "runtime-pack.json";
 export const offlineRuntimePath = "runtime/offline.js";
 
 const requiredFiles = [
@@ -13,7 +15,7 @@ const releaseVersion = /^\d+\.\d+\.\d+$/;
 const sha256 = /^[0-9a-f]{64}$/;
 
 export type RuntimeFile = Readonly<{path: string; bytes: number; sha256: string; text: string}>;
-export type RuntimePack = Readonly<{schema: 1; version: string; files: readonly RuntimeFile[]}>;
+export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; files: readonly RuntimeFile[]}>;
 export type PublicationDigest = (bytes: Uint8Array<ArrayBuffer>) => Promise<string>;
 type PackFailure = "format" | "version" | "limit" | "integrity";
 
@@ -54,8 +56,11 @@ export async function readRuntimePack(raw: unknown, expectedVersion: string, dig
     files.push({path, text, bytes: bytes.byteLength, sha256: input.sha256});
   }
   if (!requiredFiles.every(path => paths.has(path))) throw new RuntimePackError("format");
+  const offlineFolder = "offlineFolder" in raw ? raw.offlineFolder : undefined;
+  if (offlineFolder !== undefined && (offlineFolder !== true || !paths.has(offlineRuntimePath))) throw new RuntimePackError("format");
   signal?.throwIfAborted();
-  return {schema: 1, version: raw.version, files: files.sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))};
+  return {schema: 1, version: raw.version, ...(offlineFolder && {offlineFolder}),
+    files: files.sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))};
 }
 
 /** Escape supplied text before placing it in ordinary generated HTML content. */

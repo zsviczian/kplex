@@ -10,6 +10,10 @@ import {tryParseGraphPredicateExpression} from "../../core/plex/predicateParser"
 export const DEFAULT_PUBLISH_UUID_PROPERTY = "kplex-id";
 export const MAX_PUBLISH_NOTES = 10_000;
 export const MAX_PUBLISH_INVENTORY = 100_000;
+export const MAX_PUBLISH_PROFILE_RULES = 64;
+export const MAX_PUBLISH_PROFILE_PROPERTIES = 64;
+
+export type PublicationDrawingFormat = "svg" | "png";
 
 export type PublishRule = Readonly<
   | {kind: "note"; path: string}
@@ -33,6 +37,7 @@ export type PublishProfile = Readonly<{
   fullText: boolean;
   includeMedia: boolean;
   theme: boolean;
+  drawingFormat: PublicationDrawingFormat;
   runtimeVersion?: string;
 }>;
 
@@ -94,7 +99,7 @@ function validPath(path: unknown, folder = false): path is string {
 }
 
 /** Property names are literal frontmatter keys. Host metadata and prototype keys are reserved. */
-function validProperty(value: unknown): value is string {
+export function isPublishPropertyName(value: unknown): value is string {
   return typeof value === "string" && value.length <= 128 && value === value.trim() && Boolean(value)
     && !hasControlCharacter(value) && !["__proto__", "constructor", "prototype", "position", "<<"].includes(normalizeFieldName(value));
 }
@@ -128,9 +133,11 @@ function readList<T>(value: unknown, limit: number, parse: (item: unknown) => T)
 export function parsePublishProfile(value: unknown): PublishProfile {
   const profile = record(value), id = publishUuid(profile.id), title = profile.title;
   const uuidProperty = profile.uuidProperty ?? DEFAULT_PUBLISH_UUID_PROPERTY;
+  const drawingFormat = profile.drawingFormat ?? "svg";
   const runtimeVersion = profile.runtimeVersion;
   if (profile.version !== 1 || !id || typeof title !== "string" || !title.trim() || title.length > 200
-    || !validPath(profile.entryPath) || !profile.entryPath.toLowerCase().endsWith(".md") || !validProperty(uuidProperty)
+    || !validPath(profile.entryPath) || !profile.entryPath.toLowerCase().endsWith(".md") || !isPublishPropertyName(uuidProperty)
+    || drawingFormat !== "svg" && drawingFormat !== "png"
     || runtimeVersion !== undefined && (typeof runtimeVersion !== "string" || !/^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(runtimeVersion))) {
     throw new Error("invalid-publish-profile");
   }
@@ -148,14 +155,15 @@ export function parsePublishProfile(value: unknown): PublishProfile {
   };
   return {
     version: 1, id, title: title.trim(), entryPath: profile.entryPath, uuidProperty,
-    include: readList(profile.include, 64, parseRule), exclude: readList(profile.exclude, 64, parseRule),
+    include: readList(profile.include, MAX_PUBLISH_PROFILE_RULES, parseRule),
+    exclude: readList(profile.exclude, MAX_PUBLISH_PROFILE_RULES, parseRule),
     includePaths: [...new Set(readList(profile.includePaths, MAX_PUBLISH_NOTES, notePath))],
     excludePaths: [...new Set(readList(profile.excludePaths, MAX_PUBLISH_NOTES, notePath))],
-    properties: [...new Set(readList(profile.properties, 64, /** Preserve only authored allowlist keys. */ property => {
-      if (!validProperty(property)) throw new Error("invalid-publish-profile");
+    properties: [...new Set(readList(profile.properties, MAX_PUBLISH_PROFILE_PROPERTIES, /** Preserve only authored allowlist keys. */ property => {
+      if (!isPublishPropertyName(property)) throw new Error("invalid-publish-profile");
       return property;
     }))],
-    aliases: flag("aliases"), fullText: flag("fullText"), includeMedia: flag("includeMedia"), theme: flag("theme"),
+    aliases: flag("aliases"), fullText: flag("fullText"), includeMedia: flag("includeMedia"), theme: flag("theme"), drawingFormat,
     ...(runtimeVersion === undefined ? {} : {runtimeVersion}),
   };
 }

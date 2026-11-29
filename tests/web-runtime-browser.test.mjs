@@ -5,7 +5,7 @@ import {createServer} from "node:http";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
 import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
-import {publicationShell, readRuntimePack} from "../src/application/publish/runtimePack.ts";
+import {publicationShell, readRuntimePack, offlineRuntimePath, WEB_RUNTIME_PACKAGE_NAME} from "../src/application/publish/runtimePack.ts";
 
 const artifacts = new URL("../dist-web/", import.meta.url);
 
@@ -72,6 +72,9 @@ test("the versioned runtime pack yields a working local static site at root and 
   const hash = async bytes => createHash("sha256").update(bytes).digest("hex");
   const pack = await readRuntimePack(raw, version, hash);
   assert.deepEqual(pack, raw);
+  assert.equal(pack.offlineFolder, true);
+  await assert.rejects(() => readRuntimePack({...raw, files: raw.files.filter(({path}) => path !== offlineRuntimePath)}, version, hash),
+    {reason: "format"});
   await assert.rejects(() => readRuntimePack(raw, "0.0.0", hash), {reason: "version"});
   for (const bad of [
     {...raw, files: raw.files.slice(1)},
@@ -79,6 +82,16 @@ test("the versioned runtime pack yields a working local static site at root and 
     {...raw, files: [...raw.files, {...raw.files[0], path: raw.files[0].path.toUpperCase()}]},
     {...raw, files: [{...raw.files[0], text: `${raw.files[0].text}a`}, ...raw.files.slice(1)]},
   ]) await assert.rejects(() => readRuntimePack(bad, version, hash));
+  const npm = new URL("npm/", artifacts);
+  const packageManifest = JSON.parse(await readFile(new URL("package.json", npm), "utf8"));
+  assert.equal(packageManifest.name, WEB_RUNTIME_PACKAGE_NAME);
+  assert.equal(packageManifest.version, pack.version);
+  assert.equal(packageManifest.exports["."], "./compass.js");
+  assert.equal(packageManifest.jsdelivr, packageManifest.unpkg);
+  assert.equal(await readFile(new URL("runtime-pack.json", npm), "utf8"), encoded);
+  for (const {path, text} of pack.files) {
+    assert.equal(await readFile(new URL(path.replace(/^runtime\//, ""), npm), "utf8"), text);
+  }
   const files = new Map(pack.files.map(({path, text}) => [path, text]));
   files.set("index.html", publicationShell());
   files.set("publication.json", await readFile(new URL("publication.json", artifacts), "utf8"));

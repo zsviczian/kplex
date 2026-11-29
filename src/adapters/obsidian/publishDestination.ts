@@ -1,8 +1,19 @@
 /** Write reviewed publication files only through a folder explicitly granted by the operating system. */
-import {isPublicationPath} from "../../core/plex/publication";
+import {isOfflineResourcePath, isPublicationPath} from "../../core/plex/publication";
 import {suggestedArtifactFilename} from "../../core/plex/export/artifactFilename";
 
 export type PublicationOutputFile = Readonly<{path: string; parts: readonly Uint8Array<ArrayBuffer>[]}>;
+export type PublicationExportFormat = "site" | "offline" | "offline-folder";
+export type PublicationOpenTarget = "folder" | "index";
+type RemoveEntry = () => Promise<void>;
+export interface PublicationOutputDirectory {
+  /** Atomically reserve a fresh child where the destination API supports exclusive creation. */
+  createDirectory(name: string): Promise<{directory: PublicationOutputDirectory; remove: RemoveEntry} | null>;
+  /** Reserve a fresh file and expose only the writer and cleanup for that entry. */
+  createFile(name: string): Promise<{write: (parts: readonly Uint8Array<ArrayBuffer>[], checked: () => void) => Promise<void>; remove: RemoveEntry}>;
+}
+type DesktopDestination = Readonly<{directory: PublicationOutputDirectory; openOutput: (folder: string, target: PublicationOpenTarget) => Promise<boolean>}>;
+export type PublicationDestination = FileSystemDirectoryHandle | DesktopDestination;
 type FolderPicker = Window & {
   showDirectoryPicker?: (options: {id: string; mode: "readwrite"}) => Promise<FileSystemDirectoryHandle>;
 };
@@ -43,20 +54,48 @@ async function entryExists(parent: FileSystemDirectoryHandle, name: string, kind
 }
 
 /** Use the public title in a portable folder name, including Windows reserved basenames. */
-function exportFolderName(title: string, format: "site" | "offline"): string {
+function exportFolderName(title: string, format: PublicationExportFormat): string {
   const stem = suggestedArtifactFilename(title, "html").slice(0, -5).replace(/[. ]+$/, "") || "publication";
   const portable = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem) ? "K-Plex " + stem : stem;
-  return format === "offline" ? portable + " (offline)" : portable;
+  return format === "offline" ? portable + " (offline)" : format === "offline-folder" ? portable + " (offline folder)" : portable;
 }
 
-type OwnedEntry = Readonly<{parent: FileSystemDirectoryHandle; handle: FileSystemHandle}>;
+/** Keep exact File System Access handles as removal authority for fallback exports. */
+function browserOutputDirectory(parent: FileSystemDirectoryHandle): PublicationOutputDirectory {
+  /** Remove an owned entry only while the directory still points to the same handle. */
+  const remove = (handle: FileSystemHandle): RemoveEntry => async () => {
+    const current = handle.kind === "directory" ? await parent.getDirectoryHandle(handle.name) : await parent.getFileHandle(handle.name);
+    if (await handle.isSameEntry(current)) await parent.removeEntry(handle.name);
+  };
+  return {
+    async createDirectory(name) {
+      if (await entryExists(parent, name, "directory")) return null;
+      const directory = await parent.getDirectoryHandle(name, {create: true});
+      return {directory: browserOutputDirectory(directory), remove: remove(directory)};
+    },
+    async createFile(name) {
+      if (await entryExists(parent, name, "file")) throw new Error("Publication folder changed");
+      const file = await parent.getFileHandle(name, {create: true});
+      return {remove: remove(file), async write(parts, checked) {
+        const stream = await file.createWritable();
+        try {
+          for (const part of parts) {checked(); await stream.write(part);}
+          checked();
+          await stream.close();
+        } catch (error) {
+          await stream.abort().catch(/** Ignore a stream already closed by the browser. */ () => undefined);
+          throw error;
+        }
+      }};
+    },
+  };
+}
 
 /** Undo only the entries created by this operation. A folder with foreign entries is kept. */
-async function removeOwnedEntries(entries: readonly OwnedEntry[]): Promise<void> {
-  for (const {parent, handle} of [...entries].reverse()) {
+async function removeOwnedEntries(entries: readonly RemoveEntry[]): Promise<void> {
+  for (const remove of [...entries].reverse()) {
     try {
-      const current = handle.kind === "directory" ? await parent.getDirectoryHandle(handle.name) : await parent.getFileHandle(handle.name);
-      if (await handle.isSameEntry(current)) await parent.removeEntry(handle.name);
+      await remove();
     } catch {
       // Never recursively delete a folder when anything outside this export remains inside it.
       continue;
@@ -66,10 +105,11 @@ async function removeOwnedEntries(entries: readonly OwnedEntry[]): Promise<void>
 
 /** Save a completed publication to a fresh child. The entry page is written last. */
 export async function writePublicationFolder(
-  parent: FileSystemDirectoryHandle, title: string, format: "site" | "offline", files: readonly PublicationOutputFile[],
-  signal: AbortSignal, current: () => boolean,
+  destination: PublicationDestination, title: string, format: PublicationExportFormat, files: readonly PublicationOutputFile[],
+  signal: AbortSignal, current: () => boolean, progress?: (written: number, total: number) => void,
 ): Promise<string> {
-  const owned: OwnedEntry[] = [];
+  const owned: RemoveEntry[] = [];
+  const parent = "directory" in destination ? destination.directory : browserOutputDirectory(destination);
   /** Reject stale preview data before each write and before each file is committed. */
   const checked = (): void => {
     signal.throwIfAborted();
@@ -78,49 +118,43 @@ export async function writePublicationFolder(
   try {
     const paths = new Set(files.map(file => file.path));
     const entry = files.find(file => file.path === "index.html");
-    if (!entry || paths.size !== files.length || files.some(({path}) => path !== "publication.json" && !isPublicationPath(path))
+    if (!entry || paths.size !== files.length || files.some(({path}) => path !== "publication.json" && !isPublicationPath(path)
+      && !(format === "offline-folder" && isOfflineResourcePath(path)))
       || (format === "offline" ? files.length !== 1 : !paths.has("publication.json") || !paths.has(".nojekyll"))) {
       throw new Error("Incomplete publication output");
     }
     checked();
+    progress?.(0, files.length);
     const base = exportFolderName(title, format);
     let name = base;
-    for (let suffix = 2; await entryExists(parent, name, "directory"); suffix++) {
+    let root = await parent.createDirectory(name);
+    for (let suffix = 2; !root; suffix++) {
       checked();
       name = `${base} (${suffix})`;
+      root = await parent.createDirectory(name);
     }
-    checked();
-    const root = await parent.getDirectoryHandle(name, {create: true});
-    owned.push({parent, handle: root});
-    const directories = new Map([["", root]]);
+    owned.push(root.remove);
+    const directories = new Map([["", root.directory]]);
+    let written = 0;
     for (const file of [...files.filter(row => row !== entry), entry]) {
       checked();
       const segments = file.path.split("/"), filename = segments.pop()!;
-      let directory = root, prefix = "";
+      let directory = root.directory, prefix = "";
       for (const segment of segments) {
         prefix += segment + "/";
         const cached = directories.get(prefix);
         if (cached) {directory = cached;continue;}
-        if (await entryExists(directory, segment, "directory")) throw new Error("Publication folder changed");
+        const next = await directory.createDirectory(segment);
+        if (!next) throw new Error("Publication folder changed");
+        owned.push(next.remove);
         checked();
-        const handle = await directory.getDirectoryHandle(segment, {create: true});
-        owned.push({parent: directory, handle});
-        directories.set(prefix, handle);
-        directory = handle;
+        directories.set(prefix, next.directory);
+        directory = next.directory;
       }
-      if (await entryExists(directory, filename, "file")) throw new Error("Publication folder changed");
-      checked();
-      const handle = await directory.getFileHandle(filename, {create: true});
-      owned.push({parent: directory, handle});
-      const stream = await handle.createWritable();
-      try {
-        for (const part of file.parts) {checked();await stream.write(part);}
-        checked();
-        await stream.close();
-      } catch (error) {
-        await stream.abort().catch(() => {});
-        throw error;
-      }
+      const output = await directory.createFile(filename);
+      owned.push(output.remove);
+      await output.write(file.parts, checked);
+      progress?.(++written, files.length);
     }
     checked();
     return name;
