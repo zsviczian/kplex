@@ -9,6 +9,7 @@ import type {PublicationResources} from "./resources";
 import {type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
+import {PublicationWorkspace} from "./PublicationWorkspace";
 import {publicationScene} from "./scene";
 import {readPublicationTheme} from "./theme";
 
@@ -214,8 +215,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </div>
       {resources && <PublicationTools publication={publication} resources={resources} onChoose={id => activate(id, false)} />}
     </header>
-    {resources ? <div className={`kplex-publication-workspace${sidecarOpen ? " is-sidecar-open" : ""}`}>
-      <div className="kplex-publication-canvas">
+    {resources ? <PublicationWorkspace sidecarId={`sidecar-${captionId}`} sidecarOpen={sidecarOpen}
+      canvas={<div className="kplex-publication-canvas">
         {canvas}
         <div className="kplex-publication-controls kplex-publication-camera-actions">{zoomControls}</div>
         <div className="kplex-publication-status" aria-live="polite">
@@ -223,11 +224,11 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           {scene.truncated && <p>{compassControls.sceneLimited}</p>}
           {themeFailed && <p>{compassControls.themeUnavailable}</p>}
         </div>
-      </div>
-      {sidecarOpen && <PublicationSidecar publication={publication} resources={resources} id={`sidecar-${captionId}`} contentScope={`${markerPrefix}-document`}
-        location={navigation.attention} onClose={closeSidecar} onNavigate={activateDocument} />}
-      {!sidecarOpen && <div id={`sidecar-${captionId}`} hidden />}
-    </div> : <>
+      </div>}
+      renderSidecar={/** Keep the same document instance when layout alone changes. */ (dock, switchDock) =>
+        <PublicationSidecar publication={publication} resources={resources} id={`sidecar-${captionId}`} contentScope={`${markerPrefix}-document`}
+          location={navigation.attention} onClose={closeSidecar} onNavigate={activateDocument} dock={dock} onSwitchDock={switchDock} />}
+    /> : <>
       {canvas}
       <section className="kplex-publication-note" aria-labelledby={captionId} aria-live="polite">
         <h2 id={captionId}>{entry.node.name}</h2>

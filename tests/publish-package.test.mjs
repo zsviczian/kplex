@@ -7,7 +7,7 @@ import {browserBundle} from "./support/browserTypeScript.mjs";
 const window = {};
 runInNewContext(await browserBundle(["src/application/publish/sitePackage.ts", "src/core/plex/publication.ts"]),
   {window, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView});
-const {assemblePublicationSite, zipPublication, readPublicationManifest, publicationNotePath} = window.sourceModules;
+const {assemblePublicationSite, readPublicationManifest, publicationNotePath} = window.sourceModules;
 const a = "cc8d4052-1363-4ac8-834a-50bc688da1d8", b = "32bfa9f4-7162-4bbf-94e2-bfc810aed96b";
 const publication = {id: "39dd0b40-6990-41e1-b2e4-a4911cfe3d00", title: "Public notes", entry: a,
   nodes: [{id: a, title: "Overview", kind: "document"}, {id: b, title: "Example", kind: "drawing"}],
@@ -51,26 +51,4 @@ test("the shared manifest rejects private and malformed identities, paths, bound
   await assert.rejects(assemblePublicationSite(publication, [...notes, notes[0]], pack, options), /duplicate/);
   await assert.rejects(assemblePublicationSite(publication, notes, pack, {...options, search: [{id: publication.id, text: "Private sentinel"}]}), /search/);
   await assert.rejects(assemblePublicationSite(publication, notes, pack, {...options, current: () => false}), /changed/);
-});
-
-test("the deterministic stored ZIP has matching central rows and refuses stale or unsafe entries", async () => {
-  const {files} = await assemblePublicationSite(publication, notes, pack, options);
-  const bytes = Buffer.concat(await zipPublication(files, signal, () => true, async () => {}));
-  const end = bytes.length - 22;
-  assert.equal(bytes.readUInt32LE(end), 0x06054b50);
-  assert.equal(bytes.readUInt16LE(end + 10), files.length);
-  let central = bytes.readUInt32LE(end + 16);
-  for (const file of files) {
-    assert.equal(bytes.readUInt32LE(central), 0x02014b50);
-    const nameLength = bytes.readUInt16LE(central + 28), local = bytes.readUInt32LE(central + 42);
-    assert.equal(bytes.readUInt32LE(local), 0x04034b50);
-    assert.equal(bytes.readUInt16LE(local + 12), 0x21);
-    assert.equal(bytes.toString("utf8", central + 46, central + 46 + nameLength), file.path);
-    assert.deepEqual(bytes.subarray(local + 30 + nameLength, local + 30 + nameLength + file.bytes.length), Buffer.from(file.bytes));
-    if (file.path === "runtime/demo.js") assert.equal(bytes.readUInt32LE(central + 16), 0xcbf43926);
-    central += 46 + nameLength;
-  }
-  assert.equal(central, end);
-  await assert.rejects(zipPublication([...files, {path: "../outside", bytes: enc.encode("bad")}], signal, () => true, async () => {}), /path/);
-  await assert.rejects(zipPublication(files, signal, () => false, async () => {}), /changed/);
 });

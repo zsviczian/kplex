@@ -80,7 +80,7 @@ test("the versioned runtime pack yields a working local static site at root and 
     {...raw, files: [{...raw.files[0], text: `${raw.files[0].text}a`}, ...raw.files.slice(1)]},
   ]) await assert.rejects(() => readRuntimePack(bad, version, hash));
   const files = new Map(pack.files.map(({path, text}) => [path, text]));
-  files.set("index.html", publicationShell);
+  files.set("index.html", publicationShell());
   files.set("publication.json", await readFile(new URL("publication.json", artifacts), "utf8"));
   const site = await localPublication(files);
   let host;

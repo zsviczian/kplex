@@ -1,14 +1,16 @@
-/** Native publication authoring, review and download. Selection, mutation and graph authority are separate owners. */
-import {getAllTags, type App, type ButtonComponent} from "obsidian";
+/** Native publication setup, review and folder export. */
+import {getAllTags, type App} from "obsidian";
 import {createRoot, type Root} from "react-dom/client";
 import {readPublicationProfiles, type PublicationProfiles} from "../../application/publish/profiles";
 import {DEFAULT_PUBLISH_UUID_PROPERTY, parsePublishProfile, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
-import {readRuntimePack, RUNTIME_PACK_MAX_BYTES, type PublicationDigest, type RuntimePack} from "../../application/publish/runtimePack";
-import {assemblePublicationSite, zipPublication} from "../../application/publish/sitePackage";
+import {offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES, type PublicationDigest, type RuntimePack} from "../../application/publish/runtimePack";
+import {assemblePublicationSite} from "../../application/publish/sitePackage";
+import {offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {publicationNotePath} from "../../core/plex/publication";
-import {suggestedArtifactFilename} from "../../core/plex/export/artifactFilename";
+import {tryParseGraphPredicateExpression} from "../../core/plex/predicateParser";
 import type {GraphIndex} from "../../index/GraphIndex";
 import type {Translator} from "../../lang";
+import {compassControls} from "../../lang/webPublication";
 import type {KplexSettings} from "../../settings";
 import {ActionTargetPicker, type ActionPickerItem} from "../../ui/ActionTargetPicker";
 import {PredicateExpressionField} from "../../ui/predicates/PredicateExpressionField";
@@ -16,11 +18,13 @@ import {formActions, formSelect, FormSetting, KplexModal} from "./KplexModal";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
 import {capturePublicationContent, inspectPublicationContent, PublicationContentError} from "./publishContent";
-import {downloadNativeArtifact} from "./pngExport";
+import {choosePublicationFolder, PublicationFolderError, writePublicationFolder, type PublicationOutputFile} from "./publishDestination";
 
 type RuleGroup = "include" | "exclude";
 type RuleKind = PublishRule["kind"];
 const ruleKinds: readonly RuleKind[] = ["note", "folder", "tag", "predicate"];
+const allVaultNotes = {kind: "folder", path: "/", recursive: true} as const;
+const exampleCondition = 'note["Status"] == "Public"';
 type PublishPorts = Readonly<{
   translate: Translator; version: string; index: GraphIndex; revision: () => number;
   settings: () => KplexSettings; saveProfiles: (opening: unknown, next: PublicationProfiles, current: () => boolean) => Promise<boolean>;
@@ -37,6 +41,8 @@ export class PublishModal extends KplexModal {
   private opened = false;
   private generation = 0;
   private work: AbortController | null = null;
+  private exporting = false;
+  private phase: "setup" | "review" = "setup";
   private graphAudit: AbortSignal | null = null;
   private draft: PublishProfile;
   private opening: unknown;
@@ -46,15 +52,16 @@ export class PublishModal extends KplexModal {
   private graph: PreviewGraph | null = null;
   private media: PreviewContent | null = null;
   private pack: RuntimePack | null = null;
+  private packFilename = "";
   private approvedMedia = new Set<string>();
   private omitDrawings = false;
   private prepareAvailable = false;
   private confirmDelete = false;
+  private setupEl: HTMLElement | null = null;
   private previewEl: HTMLElement | null = null;
+  private actions: ReturnType<typeof formActions> | null = null;
   private statusEl: HTMLElement | null = null;
-  private exportButton: ButtonComponent | null = null;
-  private cancelButton: ButtonComponent | null = null;
-  private previewButton: ButtonComponent | null = null;
+  private statusText = "";
   private picker: ActionTargetPicker<string> | null = null;
   private ruleRoots: Root[] = [];
 
@@ -81,14 +88,14 @@ export class PublishModal extends KplexModal {
   /** Local draft identity never derives from a path, title or existing publishable UUID. */
   private newProfile(): PublishProfile {
     return {version: 1, id: this.owner().crypto.randomUUID(), title: "", entryPath: "", uuidProperty: DEFAULT_PUBLISH_UUID_PROPERTY,
-      include: [], exclude: [], includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: false};
+      include: [], exclude: [], includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: true};
   }
 
   /** Render fields with the complete shared native layout and preserve edited controls during review. */
   override onOpen(): void {
     this.opened = true;
     this.setTitle(this.ports.translate("publish.title"));
-    this.modalEl.addClass("kplex-publish-modal");
+    this.modalEl.addClasses(["kplex-publish-modal", "kplex-scroll-editor-modal"]);
     this.renderForm();
   }
 
@@ -99,6 +106,7 @@ export class PublishModal extends KplexModal {
     this.generation++;
     this.work?.abort();
     this.work = null;
+    this.exporting = false;
     this.graphAudit = null;
     this.ports.indexActivity();
     this.#selection.dispose();
@@ -127,6 +135,7 @@ export class PublishModal extends KplexModal {
     this.generation++;
     this.work?.abort();
     this.work = null;
+    this.exporting = false;
     this.#selection.invalidate();
     this.review = this.graph = this.media = null;
     this.ids = null;
@@ -146,8 +155,10 @@ export class PublishModal extends KplexModal {
     this.releaseRules();
     this.contentEl.replaceChildren();
     const sections = this.contentEl.createDiv({cls: "kplex-publish-sections"});
-    const fields = sections.createDiv({cls: "kplex-publish-fields"});
+    const fields = this.setupEl = sections.createDiv({cls: "kplex-publish-fields"});
     this.previewEl = sections.createDiv({cls: "kplex-publish-review"});
+    fields.createEl("h3", {text: t("publish.setupHeading")});
+    fields.createEl("p", {text: t("publish.setupHelp")});
     formSelect(new FormSetting(fields).setName(t("publish.profile"))).addDropdown(control => {
       control.addOption("", t("publish.newProfile"));
       for (const profile of this.profiles?.profiles ?? []) control.addOption(profile.id, profile.title);
@@ -155,6 +166,7 @@ export class PublishModal extends KplexModal {
         this.retireReview();
         this.confirmDelete = false;
         this.draft = this.profiles?.profiles.find(item => item.id === id) ?? this.newProfile();
+        this.status("");
         this.renderForm();
       });
     });
@@ -166,13 +178,11 @@ export class PublishModal extends KplexModal {
     new FormSetting(fields).setName(t("publish.idProperty")).addText(input => input.setValue(this.draft.uuidProperty).onChange(uuidProperty => this.update({uuidProperty})));
     new FormSetting(fields).setName(t("publish.properties")).setDesc(t("publish.propertiesHelp")).addTextArea(input => input.setValue(this.draft.properties.join("\n"))
       .onChange(text => this.update({properties: text.split("\n").map(name => name.trim()).filter(Boolean)})));
-    for (const [key, label] of [["aliases", "publish.aliases"], ["fullText", "publish.fullText"], ["includeMedia", "publish.media"], ["theme", "publish.theme"]] as const) {
+    for (const [key, label] of [["aliases", "publish.aliases"], ["fullText", "publish.fullText"], ["theme", "publish.theme"]] as const) {
       new FormSetting(fields).setName(t(label)).addToggle(input => input.setValue(this.draft[key]).onChange(value => this.update({[key]: value})));
     }
-    const pack = new FormSetting(fields).setName(t("publish.pack")).setDesc(t("publish.packHelp"));
-    formSelect(pack);
-    const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack")}});
-    fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
+    new FormSetting(fields).setName(t("publish.media")).setDesc(t("publish.mediaHelp"))
+      .addToggle(input => input.setValue(this.draft.includeMedia).onChange(value => this.update({includeMedia: value})));
     const localActions = formActions(fields);
     localActions.addButton(button => button.setButtonText(t("publish.save")).setDisabled(!this.profiles).onClick(() => {void this.saveDraft(false);}));
     localActions.addButton(button => button.setButtonText(t("publish.duplicate")).setDisabled(!this.profiles).onClick(() => {
@@ -184,17 +194,11 @@ export class PublishModal extends KplexModal {
       this.confirmDelete = true;
       this.renderForm();
     }));
-    const actions = formActions(this.contentEl);
+    const actions = this.actions = formActions(this.contentEl);
     this.statusEl = actions.descEl;
     this.statusEl.setAttribute("role", "status");
-    this.previewButton = this.exportButton = this.cancelButton = null;
-    actions.addButton(button => {this.cancelButton = button;button.setButtonText(t("publish.cancelWork")).onClick(() => {
-      this.work?.abort();this.status(t("publish.stale"));
-    });});
-    actions.addButton(button => {this.previewButton = button;button.setButtonText(t("publish.preview")).onClick(() => {void this.preview();});});
-    actions.addButton(button => {this.exportButton = button;button.setButtonText(t("publish.export")).setCta().onClick(() => {void this.exportSite();});});
+    this.statusEl.setText(this.statusText);
     this.renderReview();
-    if (this.pack) this.status(t("publish.packReady"));
   }
 
   /** Use the same rule controls and native item selectors for inclusion and exclusion. */
@@ -202,9 +206,19 @@ export class PublishModal extends KplexModal {
     const t = this.ports.translate;
     const section = container.createDiv({cls: "kplex-publish-rules"});
     section.createEl("h3", {text: t(group === "include" ? "publish.include" : "publish.exclude")});
+    if (group === "include") {
+      section.createEl("p", {text: t("publish.includeHelp")});
+      if (!this.draft.include.some(rule => rule.kind === "folder" && rule.path === "/" && rule.recursive)) {
+        new FormSetting(section).addButton(button => button.setButtonText(t("publish.allVaultNotes")).onClick(() => {
+          this.update({include: [...this.draft.include, allVaultNotes]});this.renderForm();
+        }));
+      }
+    }
     for (const [index, rule] of this.draft[group].entries()) {
-      const value = rule.kind === "predicate" ? rule.expression : rule.kind === "tag" ? rule.tag : rule.path;
-      new FormSetting(section).setName(value).setDesc(t(`publish.${rule.kind}`)).addButton(button => button.setButtonText(t("publish.remove"))
+      const wholeVault = group === "include" && rule.kind === "folder" && rule.path === "/" && rule.recursive;
+      const value = wholeVault ? t("publish.allVaultNotes") : rule.kind === "predicate" ? rule.expression : rule.kind === "tag" ? rule.tag : rule.path;
+      const description = rule.kind === "folder" && rule.recursive ? t("publish.recursive") : t(`publish.${rule.kind}`);
+      new FormSetting(section).setName(value).setDesc(description).addButton(button => button.setButtonText(t("publish.remove"))
         .onClick(() => {this.update({[group]: this.draft[group].filter((_, position) => position !== index)});this.renderForm();}));
     }
     let kind: RuleKind = "note", recursive = false, expression = "";
@@ -215,12 +229,13 @@ export class PublishModal extends KplexModal {
     folder.settingEl.hidden = predicate.hidden = true;
     const expressionRoot = createRoot(predicate);
     this.ruleRoots.push(expressionRoot);
-    expressionRoot.render(<PredicateExpressionField label={t("filter.expression")} value={expression} maxLength={2048} onChange={change} />);
     /** Let the shared field retain focus as its private draft changes. */
     function change(value: string): void {
       expression = value;
-      expressionRoot.render(<PredicateExpressionField label={t("filter.expression")} value={expression} maxLength={2048} onChange={change} />);
+      expressionRoot.render(<PredicateExpressionField label={t("publish.conditionLabel")} value={expression} maxLength={2048}
+        placeholder={exampleCondition} hint={t("publish.conditionHelp") + " " + exampleCondition} onChange={change} />);
     }
+    change(expression);
     row.addDropdown(control => {
       for (const option of ruleKinds) control.addOption(option, t(`publish.${option}`));
       control.onChange(value => {
@@ -229,7 +244,14 @@ export class PublishModal extends KplexModal {
     });
     row.addButton(button => button.setButtonText(t("publish.add")).onClick(() => {
       const add = (rule: PublishRule): void => {this.update({[group]: [...this.draft[group], rule]});this.renderForm();};
-      if (kind === "predicate") {if (expression.trim()) add({kind, expression: expression.trim()});return;}
+      if (kind === "predicate") {
+        const value = expression.trim();
+        if (!value || !tryParseGraphPredicateExpression(value).expression) {
+          this.status(t("publish.conditionInvalid"));predicate.querySelector("textarea")?.focus();return;
+        }
+        add({kind, expression: value});
+        return;
+      }
       const type = kind;
       this.openPicker(type, value => {
         if (type === "folder") add({kind: type, path: value, recursive});
@@ -282,22 +304,23 @@ export class PublishModal extends KplexModal {
   }
 
   /** Work ownership fences every asynchronous command, including cancellation and draft edits. */
-  private async run(task: (work: Work) => Promise<void>): Promise<void> {
+  private async run(task: (work: Work) => Promise<void>, chooseDestination = false): Promise<void> {
     if (!this.opened || this.work) return;
     const t = this.ports.translate, controller = new (this.owner().AbortController)(), generation = this.generation;
     this.work = controller;
     delete this.contentEl.dataset.publishDrawingDiagnostic;
     const current = (): boolean => this.opened && !controller.signal.aborted && generation === this.generation;
-    this.status(t("publish.working"));this.updateActions();
+    this.status(t(chooseDestination ? "publish.choosingFolder" : "publish.working"));this.updateActions();
     try {await task({current, signal: controller.signal});}
     catch (error) {
       if (current() && error instanceof PublicationContentError && error.drawing) {
         this.contentEl.dataset.publishDrawingDiagnostic = `${error.drawing.phase}:${error.drawing.stage}`;
       }
       if (current()) this.status(error instanceof PublishGraphError ? t(error.reason === "stale" ? "publish.stale" : error.reason === "limit" ? "publish.scopeLimit" : "publish.unavailable")
+        : error instanceof PublicationFolderError ? t(error.reason === "unavailable" ? "publish.destinationUnavailable" : "publish.destinationFailed")
         : error instanceof PublicationContentError && error.reason === "drawing-unsupported" ? t("publish.drawing") : t("publish.failed"));
     } finally {
-      if (this.work === controller) this.work = null;
+      if (this.work === controller) {this.work = null;this.exporting = false;}
       if (this.opened) this.renderReview();
     }
   }
@@ -318,7 +341,11 @@ export class PublishModal extends KplexModal {
         const contents = await file.text();
         if (!current()) return;
         const pack = await readRuntimePack(JSON.parse(contents), this.ports.version, this.digest(), signal);
-        if (current()) {this.pack = pack;this.status(t("publish.packReady"));}
+        if (current()) {
+          this.pack = pack;
+          this.packFilename = file.name;
+          this.status(pack.files.some(file => file.path === offlineRuntimePath) ? t("publish.packReady") : t("publish.packHostedOnly"));
+        }
       } catch {if (current()) this.status(t("publish.packInvalid"));}
     });
   }
@@ -327,9 +354,14 @@ export class PublishModal extends KplexModal {
   private async preview(allowPreparation = false): Promise<void> {
     if (this.work) return;
     const t = this.ports.translate;
+    if (!this.draft.include.length && !this.draft.includePaths.length) {this.status(t("publish.selectNotes"));return;}
     let profile: PublishProfile;
     try {profile = parsePublishProfile(this.draft);} catch {this.status(t("publish.invalid"));return;}
     this.retireReview();
+    const opening = this.phase === "setup";
+    this.phase = "review";
+    this.renderReview();
+    if (opening) this.previewEl?.querySelector("h3")?.focus();
     await this.run(async work => {
       const review = await this.#selection.preview(profile, work.current);
       if (!work.current()) return;
@@ -344,7 +376,8 @@ export class PublishModal extends KplexModal {
         if (error instanceof PublishGraphError && error.reason === "approval") {this.prepareAvailable = true;this.status(t("publish.prepareHelp"));return;}
         throw error;
       }
-      if (!work.current() || !graph.isCurrent()) return;
+      if (!work.current()) return;
+      if (!graph.isCurrent()) {this.status(t("publish.stale"));return;}
       this.graph = graph;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
       const media = await inspectPublicationContent({app: this.app, notes, current: graph.isCurrent, signal: work.signal,
@@ -378,16 +411,23 @@ export class PublishModal extends KplexModal {
     });
   }
 
-  /** Finalize every resource and digest before handing off the complete immutable archive. */
-  private async exportSite(): Promise<void> {
+  /** Ask for a destination from the click, then write only fully reviewed files. */
+  private async exportSite(format: "site" | "offline"): Promise<void> {
     const {graph, review, pack} = this;
     const t = this.ports.translate;
     if (!graph || !review?.reviewId || !pack || !this.media) return;
     const scope = this.#selection.capture(review.reviewId);
-    if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.updateActions();return;}
+    if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.renderReview();return;}
     const approved = new Set(review.profile.includeMedia ? this.approvedMedia : []), allowUnsupportedDrawings = this.omitDrawings;
     await this.run(async work => {
+      const owner = this.owner();
+      const folder = await choosePublicationFolder(owner);
+      if (!work.current()) return;
+      if (!folder) {this.status(t("publish.exportCancelled"));return;}
+      this.exporting = true;
+      this.status(t("publish.exporting"));this.updateActions();
       const live = (): boolean => work.current() && graph.isCurrent();
+      if (!live()) {this.status(t("publish.stale"));return;}
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
       const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, current: live, signal: work.signal,
@@ -399,19 +439,34 @@ export class PublishModal extends KplexModal {
       const search = review.profile.fullText ? [...content.notes].map(([id, note]) => ({id, text: note.text.slice(0, 100_000)})) : undefined;
       const assetPaths = new Map(content.assets.map(asset => [notes.get(asset.sourcePath), asset.path]));
       const nodes = graph.nodes.map(node => ({...node, asset: assetPaths.get(node.id)}));
-      const site = await assemblePublicationSite({...graph, nodes}, files, pack, {digest: this.digest(), current, signal: work.signal, theme: graph.theme, search});
-      const parts = await zipPublication(site.files, work.signal, current, () => this.yieldWork());
+      const site = await assemblePublicationSite({...graph, nodes}, files, pack, {digest: this.digest(), current, signal: work.signal,
+        theme: graph.theme, search, previewHint: compassControls.insecure});
+      const yieldWork = (): Promise<void> => this.yieldWork();
+      let outputs: readonly PublicationOutputFile[];
+      try {
+        outputs = format === "site" ? site.files.map(({path, bytes}) => ({path, parts: [bytes]}))
+          : [{path: "index.html", parts: await offlinePublicationHtml(site, pack, {
+            digest: this.digest(), current, signal: work.signal, yieldWork, licensesLabel: compassControls.licenses,
+            base64: bytes => owner.btoa(String.fromCharCode(...bytes)),
+          })}];
+      } catch (error) {
+        if (!(error instanceof OfflinePublicationLimit)) throw error;
+        this.status(t("publish.scopeLimit"));
+        return;
+      }
       if (!current()) {this.status(t("publish.stale"));return;}
-      const owner = this.owner();
-      downloadNativeArtifact(document, suggestedArtifactFilename(graph.title, "zip"), new owner.Blob([...parts], {type: "application/zip"}));
-      this.status(t("publish.handedOff") + " " + t("publish.instructions"));
-    });
+      const destination = await writePublicationFolder(folder, graph.title, format, outputs, work.signal, current);
+      if (work.current()) this.status(t(format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: destination}));
+    }, true);
   }
 
   /** Keep local-only issue labels near debug paths, away from every exported file. */
   private issueText(issue: PublishSelectionIssue): string {
     const t = this.ports.translate;
     return t(issue.code === "metadata-unavailable" ? "publish.metadata" : issue.code === "uuid-conflict" || issue.code === "unsupported-uuid-value" ? "publish.conflict"
+      : issue.code === "entry-not-selected" ? "publish.entryExcluded"
+      : issue.code === "missing-folder" || issue.code === "missing-note" ? "publish.missingRuleTarget"
+      : issue.code === "invalid-predicate" || issue.code === "unavailable-predicate" ? "publish.conditionInvalid"
       : issue.code === "limit" ? "publish.scopeLimit" : issue.code === "stale" ? "publish.stale" : "publish.invalid");
   }
 
@@ -419,8 +474,11 @@ export class PublishModal extends KplexModal {
   private renderReview(): void {
     const root = this.previewEl, t = this.ports.translate;
     if (!root) return;
+    root.hidden = this.phase === "setup";
+    if (this.setupEl) this.setupEl.hidden = this.phase === "review";
     root.replaceChildren();
-    root.createEl("h3", {text: t("publish.previewHeading")});
+    if (root.hidden) {this.updateActions();return;}
+    root.createEl("h3", {text: t("publish.previewHeading"), attr: {tabindex: "-1"}});
     root.createEl("p", {text: t("publish.publicWarning")});
     if (this.ids) this.renderList(root, t("publish.ids"), this.ids.receipts.map(({path, state}) => `${path} · ${state}`));
     const {review, graph, media} = this;
@@ -430,11 +488,12 @@ export class PublishModal extends KplexModal {
       if (review.changes.length) {
         this.renderList(root, `${t("publish.ids")} · ${review.changes.length}`,
           review.changes.map(({path, property, before, after}) => `${path} · ${property} · ${before === undefined ? "∅" : JSON.stringify(before)} → ${after}`));
-        new FormSetting(root).addButton(button => button.setButtonText(t("publish.applyIds")).setDisabled(!review.reviewId || Boolean(this.work)).onClick(() => {void this.applyIds();}));
+        if (review.reviewId) new FormSetting(root).setDesc(t("publish.idsPending")).addButton(button => button
+          .setButtonText(t("publish.applyIds")).setCta().setDisabled(Boolean(this.work)).onClick(() => {void this.applyIds();}));
       }
     }
     if (this.prepareAvailable) new FormSetting(root).setDesc(t("publish.prepareHelp")).addButton(button => button.setButtonText(t("publish.prepare"))
-      .setDisabled(Boolean(this.work)).onClick(() => {void this.preview(true);}));
+      .setCta().setDisabled(Boolean(this.work)).onClick(() => {void this.preview(true);}));
     if (graph) new FormSetting(root).setName(t("publish.relations")).setDesc(String(graph.relations.length));
     if (media && review) {
       const blocks = media.warnings.some(warning => warning.blocking);
@@ -443,6 +502,7 @@ export class PublishModal extends KplexModal {
         .onChange(value => {this.omitDrawings = value;}));
       if (review.profile.includeMedia && media.assets.length) {
         const assets = root.createEl("details", {cls: "kplex-publish-list"});
+        assets.open = true;
         assets.createEl("summary", {text: `${t("publish.assets")} · ${media.assets.length}`});
         assets.createEl("p", {text: t("publish.mediaWarning")});
         for (const {path, bytes} of media.assets) new FormSetting(assets).setName(path).setDesc(new Intl.NumberFormat().format(bytes) + " B")
@@ -450,8 +510,33 @@ export class PublishModal extends KplexModal {
             if (value) this.approvedMedia.add(path);else this.approvedMedia.delete(path);
           }));
       }
+      if (review.profile.includeMedia && !media.assets.length) root.createEl("p", {text: t("publish.noMedia")});
     }
+    if (this.canExport()) this.renderRuntimePack(root);
     this.updateActions();
+  }
+
+  /** Show source, expected filename and verification state next to the pack chooser. */
+  private renderRuntimePack(root: HTMLElement): void {
+    const t = this.ports.translate;
+    const filename = `kplex-web-runtime-${this.ports.version}.json`;
+    root.createEl("h3", {text: t("publish.exportHeading")});
+    root.createEl("p", {text: t("publish.exportHelp")});
+    if (!this.pack) root.createEl("p", {text: t("publish.packNeeded")});
+    const pack = formSelect(new FormSetting(root).setName(t("publish.pack")).setDesc(
+      this.pack ? t("publish.packFile", {filename: this.packFilename}) : t("publish.packHelp")));
+    const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
+    fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
+    pack.addButton(button => button.setButtonText(t("publish.choose")).onClick(() => fileInput.click()));
+    if (this.pack && !this.pack.files.some(file => file.path === offlineRuntimePath)) {
+      root.createEl("p", {text: t("publish.packHostedOnly")});
+    }
+    if (!this.pack || !this.pack.files.some(file => file.path === offlineRuntimePath)) {
+      const help = root.createEl("p", {text: t("publish.packBuildHint", {filename}) + " "});
+      help.createEl("a", {text: t("publish.packDownload"), attr: {
+        href: "https://github.com/zsviczian/kplex/releases", target: "_blank", rel: "noopener noreferrer",
+      }});
+    }
   }
 
   /** Large reviews render their exact list only when the author opens the disclosure. */
@@ -465,15 +550,42 @@ export class PublishModal extends KplexModal {
     });
   }
 
-  /** A cancelled or stale result cannot enable Export. */
+  /** Navigation exposes only actions appropriate to the current phase. */
   private updateActions(): void {
-    this.exportButton?.setDisabled(Boolean(this.work) || !this.pack || !this.media || !this.graph?.isCurrent());
-    this.previewButton?.setDisabled(Boolean(this.work));
-    this.cancelButton?.setDisabled(!this.work);
+    const actions = this.actions, t = this.ports.translate;
+    if (!actions) return;
+    actions.controlEl.replaceChildren();
+    if (this.work) {
+      if (this.exporting && !this.work.signal.aborted) actions.addButton(button => button.setButtonText(t("publish.cancelWork")).onClick(() => {
+        this.work?.abort();this.status(t("publish.exportCancelled"));this.updateActions();
+      }));
+      return;
+    }
+    if (this.phase === "review") actions.addButton(button => button.setButtonText(t("publish.editSelection")).onClick(() => {
+      this.retireReview();this.phase = "setup";this.status("");this.renderReview();
+      this.setupEl?.querySelector<HTMLElement>("select")?.focus();
+    }));
+    if (this.phase === "review" && this.canExport()) {
+      if (!this.pack) return;
+      actions.addButton(button => button.setButtonText(t("publish.export")).setCta().onClick(() => {void this.exportSite("site");}));
+      if (this.pack.files.some(file => file.path === offlineRuntimePath)) {
+        actions.addButton(button => button.setButtonText(t("publish.exportOffline")).onClick(() => {void this.exportSite("offline");}));
+      }
+      return;
+    }
+    if ((this.review?.reviewId && this.review.changes.length) || this.prepareAvailable) return;
+    actions.addButton(button => button.setButtonText(t("publish.preview")).setCta().onClick(() => {void this.preview();}));
   }
 
+  /** Reviewed resources become exportable only while their exact source scope is current. */
+  private canExport(): boolean {return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent());}
+
   /** One shared footer owns local status and action spacing. */
-  private status(text: string): void {if (this.opened) this.statusEl?.setText(text);}
+  private status(text: string): void {
+    if (!this.opened) return;
+    this.statusText = text;
+    this.statusEl?.setText(text);
+  }
 
   /** Yield archive work in its owning native window. */
   private yieldWork(): Promise<void> {return new Promise(resolve => this.owner().setTimeout(resolve, 0));}

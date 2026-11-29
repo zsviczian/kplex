@@ -3811,7 +3811,8 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
 /* Explicit appearance drafts share one scrolling body; native Save/Cancel stay visible. */
 .modal.kplex-scroll-editor-modal { display: flex; flex-direction: column; max-height: 90vh; }
 .modal.kplex-scroll-editor-modal .modal-content { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.kplex-style-editor-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-inline-end: var(--size-4-2); padding-bottom: var(--size-4-3); }
+.kplex-style-editor-body,
+.kplex-publish-sections { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-inline-end: var(--size-4-2); padding-bottom: var(--size-4-3); }
 .kplex-style-editor-actions { flex: 0 0 auto; padding-top: var(--size-4-2); background: var(--modal-background, var(--background-primary)); }
 .kplex-style-editor-actions .setting-item { border-top: var(--border-width) solid var(--background-modifier-border); padding-bottom: 0; }
 /* Shared native modal controls leave room for scrollbars, chevrons and button icons. */
@@ -4291,13 +4292,13 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   .kplex-drawing-template.has-actions > .kplex-field-actions { grid-column: 2; }
 }
 .kplex-publish-modal {
-  width: min(920px, 94vw);
+  width: min(760px, 94vw);
 }
 
-.kplex-publish-sections {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr);
-  gap: 16px;
+.modal.kplex-publish-modal .modal-content > .kplex-form-actions {
+  flex: 0 0 auto;
+  margin-block-start: var(--size-4-2);
+  padding-block-start: var(--size-4-2);
 }
 
 .kplex-publish-fields,
@@ -4306,11 +4307,7 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   overflow-wrap: anywhere;
 }
 
-.kplex-publish-review {
-  border-inline-start: 1px solid var(--background-modifier-border);
-  padding-inline-start: 16px;
-}
-
+.kplex-publish-fields > h3,
 .kplex-publish-review > h3,
 .kplex-publish-rules > h3 {
   margin-block: 12px 4px;
@@ -4324,23 +4321,6 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   cursor: pointer;
 }
 
-.kplex-publish-fields input[type="file"] {
-  max-width: 100%;
-}
-
-.kplex-publish-rules [hidden] {
+.kplex-publish-modal [hidden] {
   display: none;
-}
-
-@media (max-width: 640px) {
-  .kplex-publish-sections {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .kplex-publish-review {
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--background-modifier-border);
-    padding-inline-start: 0;
-    padding-block-start: 8px;
-  }
 }

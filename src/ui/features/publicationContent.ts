@@ -20,6 +20,7 @@ export const PUBLICATION_CONTENT_MAX_CHARS = 4 * 1024 * 1024;
 
 export type PublicationContentPolicy = Readonly<{
   siteURL?: URL;
+  nodeAddress?: (id: string, fragment: string) => string;
   nodeIds: ReadonlySet<string>;
   assetPaths: ReadonlySet<string>;
   /** A fresh scope per mounted reader document prevents cross-publication SVG ID collisions. */
@@ -65,6 +66,7 @@ function destination(raw: string, policy: PublicationContentPolicy): string | nu
     let fragment = "";
     try { fragment = decodeURIComponent(match[2] ?? ""); } catch { return null; }
     if (fragment && !isPublicationFragment(fragment)) return null;
+    if (policy.nodeAddress) return policy.nodeAddress(match[1], fragment);
     const link = publicationNodeLink(match[1], fragment);
     return policy.siteURL ? new URL(link, policy.siteURL).href : link;
   }

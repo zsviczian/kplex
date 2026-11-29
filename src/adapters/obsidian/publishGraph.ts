@@ -1,7 +1,6 @@
 /** Detach an induced public graph from K-Plex's existing certified relation and style owners. */
 import type {App, TFile} from "obsidian";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
-import type {ColorValue} from "../../core/contracts/colorValue";
 import {LinkDirection, RelationType} from "../../core/graph/relations";
 import {PUBLICATION_MAX_RELATIONS, type PublicationAppearance, type PublishedNode, type PublishedRelation, type PublishedStyle, type PublishedValue} from "../../core/plex/publication";
 import {classicFlipped} from "../../core/plex/views/classic/configuration";
@@ -13,7 +12,7 @@ import {captureSettingsPolicy} from "../../core/graph/settingsPolicy";
 import type {KplexSettings} from "../../settings";
 import type {NodeStyle} from "../../types";
 import type {NativePublishSelection} from "./publishSelection";
-import {colorValueCss} from "./colorPresentation";
+import {publicationColors} from "./publishTheme";
 
 type GraphPorts = Readonly<{
   app: App; index: GraphIndex; settings: () => KplexSettings; revision: () => number;
@@ -25,51 +24,6 @@ export class PublishGraphError extends Error {
 
   /** Errors describe local graph state without exposing note or property paths. */
   constructor(reason: PublishGraphError["reason"]) {super(reason);this.reason = reason;}
-}
-
-/** Sample only allowed theme colors and serialize them to safe hex values. */
-export function publicationColors(document: Document): Readonly<{resolve: (color: ColorValue | undefined) => string | undefined; stylesheet: () => string}> {
-  const element = document.querySelector(".kplex-app") ?? document.body;
-  const tokens = document.defaultView?.getComputedStyle(element);
-  const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas") as HTMLCanvasElement;
-  const context = canvas.getContext("2d");
-  /** Parsing a color on a detached canvas cannot resolve arbitrary CSS or load a resource. */
-  const hex = (value: string): string | undefined => {
-    const color = value.trim();
-    if (!context || !/^(?:#[a-f0-9]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d.% ,/+-]+\)|[a-z]+)$/i.test(color)) return undefined;
-    context.fillStyle = "#010203";
-    context.fillStyle = color;
-    if (context.fillStyle === "#010203" && color.toLowerCase() !== "#010203") return undefined;
-    const result = context.fillStyle;
-    if (/^#[a-f0-9]{6}$/i.test(result)) return result;
-    const rgba = /^rgba\((\d+), (\d+), (\d+), ([.\d]+)\)$/.exec(result);
-    return rgba ? "#" + rgba.slice(1).map((part, index) => Math.round(Number(part) * (index === 3 ? 255 : 1)).toString(16).padStart(2, "0")).join("") : undefined;
-  };
-  /** Resolve a bounded known style token, dropping source identifiers from the DTO. */
-  const resolve = (color: ColorValue | undefined): string | undefined => {
-    if (color === undefined || color === null) return undefined;
-    if (typeof color === "string") return hex(colorValueCss(color));
-    const css = colorValueCss(color);
-    const property = /^var\((--[a-z0-9-]+),/.exec(css)?.[1];
-    return (property && hex(tokens?.getPropertyValue(property) ?? "")) ||
-      (color.kind === "theme" ? hex(tokens?.getPropertyValue(color.variable) ?? "") : undefined);
-  };
-  /** Emit only the reader's explicit CSS variables and public, resolved color literals. */
-  const stylesheet = (): string => {
-    const names = new Map([
-      ["--background-primary", "--background-primary"], ["--text-normal", "--text-normal"], ["--text-muted", "--text-muted"],
-      ["--background-modifier-border", "--background-modifier-border"], ["--interactive-accent", "--interactive-accent"],
-      ["--kplex-publication-panel", "--background-secondary"], ["--kplex-publication-link", "--link-color"],
-    ]);
-    const declarations: string[] = [];
-    for (const [name, source] of names) {
-      const color = hex(tokens?.getPropertyValue(source) ?? "");
-      if (color) declarations.push(`  ${name}: ${color};`);
-    }
-    const mode = document.body.classList.contains("theme-dark") ? "dark" : "light";
-    return `@media (prefers-color-scheme: ${mode}) {\n.kplex-publication {\n${declarations.join("\n")}\n}\n}\n`;
-  };
-  return {resolve, stylesheet};
 }
 
 /** Export approved scalar properties, resolving local references through native metadata. */
@@ -129,7 +83,7 @@ async function awaitPublicationAuthority(index: GraphIndex, owner: Window, signa
 export async function capturePublishGraph(ports: GraphPorts) {
   const {app, index, scope, signal, owner, document} = ports;
   const settings = ports.settings(), sourceRevision = ports.revision(), policy = JSON.stringify(captureSettingsPolicy(settings));
-  const color = publicationColors(document);
+  const color = publicationColors(document, settings);
   const {profile, identities: approvedIdentities} = scope.selection;
   const identities = new Map(approvedIdentities.map(row => [row.path, row.id]));
   const targets = new Set(identities.keys());

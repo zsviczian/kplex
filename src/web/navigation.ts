@@ -24,10 +24,19 @@ function decodeFragment(value: string): string | undefined {
 
 /** Read the public URL with a non-disclosing fallback for a missing ID. */
 function locationFrom(publication: Publication, url: URL): {location: PublicationLocation; missing: boolean} {
-  const raw = url.searchParams.get("node");
+  const local = url.protocol === "file:" && url.hash.startsWith("#node=") ? new URLSearchParams(url.hash.slice(1)) : null;
+  const raw = local ? local.get("node") : url.searchParams.get("node");
   const node = raw && publication.nodes.get(raw.toLowerCase());
-  return {location: {id: node ? node.id : publication.entry, fragment: node || !raw ? decodeFragment(url.hash) : undefined},
+  const fragment = local ? decodeFragment(encodeURIComponent(local.get("fragment") ?? "")) : decodeFragment(url.hash);
+  return {location: {id: node ? node.id : publication.entry, fragment: node || !raw ? fragment : undefined},
     missing: Boolean(raw && !node)};
+}
+
+/** File navigation can update its fragment without changing the opened file URL. */
+export function offlineNodeAddress(id: string, fragment: string): string {
+  const parts = new URLSearchParams({node: id});
+  if (fragment) parts.set("fragment", fragment);
+  return `#${parts}`;
 }
 
 /** Admit a document or diagram link only when it refers to this publication and a known public thought. */
@@ -35,6 +44,10 @@ export function documentDestination(raw: string, site: URL, publication: Publica
   try {
     const url = new URL(raw, site);
     if (url.origin !== site.origin || url.pathname !== site.pathname && url.pathname !== `${site.pathname}index.html`) return undefined;
+    if (raw.startsWith("#node=") && site.protocol === "file:") {
+      const {location, missing} = locationFrom(publication, url);
+      return missing ? undefined : location;
+    }
     if (raw.startsWith("#")) return {id: currentId, fragment: decodeFragment(url.hash)};
     const value = url.searchParams.get("node");
     if (!value) return undefined;
@@ -48,6 +61,10 @@ export function documentDestination(raw: string, site: URL, publication: Publica
 /** Use the current standalone page path even when it is hosted under a non-root directory. */
 function navigateURL(owner: Window, location: PublicationLocation): URL {
   const url = new URL(owner.location.href);
+  if (url.protocol === "file:") {
+    url.hash = offlineNodeAddress(location.id, location.fragment ?? "");
+    return url;
+  }
   url.searchParams.set("node", location.id);
   url.hash = location.fragment ? encodeURIComponent(location.fragment) : "";
   return url;

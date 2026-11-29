@@ -548,7 +548,7 @@ Use `npx skills update kplex-obsidian-cli` to pick up changes. The skill uses K-
 
 ## Publish a static site
 
-On desktop, **K-Plex: Publish static site** reviews a selected part of your vault and exports a ZIP with a read-only Compass, linked notes and drawings, and optional full-text search. Readers can open the extracted site on an ordinary static host. [Publishing guide](docs/PUBLISH.md)
+On desktop, **K-Plex: Publish static site** lets you review selected notes and export a read-only Compass with linked notes and drawings. Save a site folder for static hosting or a single HTML file for offline reading. [Publishing guide](docs/PUBLISH.md)
 
 ## Help, issues and contributing
 

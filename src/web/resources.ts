@@ -2,6 +2,7 @@
 import {PUBLICATION_MANIFEST_MAX_BYTES, type PublicationManifest} from "../core/plex/publication";
 
 type ResourceOwner = Pick<Window, "fetch" | "crypto">;
+type ReadPublicationBytes = (path: string, limit: number, signal: AbortSignal) => Promise<Uint8Array<ArrayBuffer>>;
 
 /** Read actual decoded bytes with a hard bound, including chunked HTTP responses. */
 async function readBytes(owner: ResourceOwner, url: URL, limit: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
@@ -42,7 +43,8 @@ export async function fetchManifest(owner: ResourceOwner, url: URL, signal?: Abo
 }
 
 /** Scope immutable resource descriptors and asset paths to this exact mount/publication. */
-export function publicationResources(owner: ResourceOwner, publicationUrl: URL, manifest: PublicationManifest) {
+export function publicationResources(owner: ResourceOwner, publicationUrl: URL, manifest: PublicationManifest,
+  embedded?: ReadPublicationBytes, nodeAddress?: (id: string, fragment: string) => string) {
   const siteURL = new URL("./", publicationUrl);
   const byPath = new Map(manifest.resources.map(resource => [resource.path, resource]));
   const assetPaths = new Set([...byPath.keys()].filter(path => path.startsWith("assets/")));
@@ -53,7 +55,7 @@ export function publicationResources(owner: ResourceOwner, publicationUrl: URL, 
     if (!descriptor || url.origin !== siteURL.origin || url.pathname !== `${siteURL.pathname}${path}` || !owner.crypto.subtle) {
       throw new Error("Publication resource unavailable");
     }
-    const value = await readBytes(owner, url, descriptor.bytes, signal);
+    const value = embedded ? await embedded(path, descriptor.bytes, signal) : await readBytes(owner, url, descriptor.bytes, signal);
     if (value.byteLength !== descriptor.bytes) throw new Error("Publication resource size mismatch");
     const digest = await owner.crypto.subtle.digest("SHA-256", value);
     signal.throwIfAborted();
@@ -61,7 +63,7 @@ export function publicationResources(owner: ResourceOwner, publicationUrl: URL, 
     if (checksum !== descriptor.sha256) throw new Error("Publication resource checksum mismatch");
     return value;
   }
-  return {siteURL, assetPaths, bytes, has: (path: string) => byPath.has(path),
+  return {siteURL, assetPaths, bytes, nodeAddress, has: (path: string) => byPath.has(path),
     /** Decode public text as UTF-8 without accepting malformed replacement data. */
     async text(path: string, signal: AbortSignal): Promise<string> {
       return new TextDecoder("utf-8", {fatal: true}).decode(await bytes(path, signal));

@@ -1,6 +1,7 @@
 /** Validates the independently built files copied into a static publication. */
 
 export const RUNTIME_PACK_MAX_BYTES = 16 * 1024 * 1024;
+export const offlineRuntimePath = "runtime/offline.js";
 
 const requiredFiles = [
   "runtime/demo.js", "runtime/compass.js", "runtime/compass.css",
@@ -42,7 +43,7 @@ export async function readRuntimePack(raw: unknown, expectedVersion: string, dig
       || !("sha256" in input) || typeof input.sha256 !== "string" || !sha256.test(input.sha256)) throw new RuntimePackError("format");
     const {path, text} = input;
     const folded = path.toLowerCase();
-    if ((!runtimePath.test(path) && !requiredFiles.includes(path)) || names.has(folded)) throw new RuntimePackError("format");
+    if ((!runtimePath.test(path) && path !== offlineRuntimePath && !requiredFiles.includes(path)) || names.has(folded)) throw new RuntimePackError("format");
     if (text.length > RUNTIME_PACK_MAX_BYTES) throw new RuntimePackError("limit");
     const bytes = encoder.encode(text);
     total += bytes.byteLength;
@@ -57,8 +58,13 @@ export async function readRuntimePack(raw: unknown, expectedVersion: string, dig
   return {schema: 1, version: raw.version, files: files.sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))};
 }
 
+/** Escape supplied text before placing it in ordinary generated HTML content. */
+export function publicationHtmlText(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 /** Bootstrap a publication from the same page at any static hosting base path. */
-export const publicationShell = `<!doctype html>
+export const publicationShell = (previewHint = ""): string => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -69,7 +75,7 @@ export const publicationShell = `<!doctype html>
   <link rel="stylesheet" href="./runtime/compass.css">
 </head>
 <body class="kplex-publication-demo">
-  <div data-kplex-demo></div>
+  <div data-kplex-demo><p class="kplex-publication-opening" role="status">${publicationHtmlText(previewHint)}</p></div>
   <script type="module" src="./runtime/demo.js"></script>
 </body>
 </html>

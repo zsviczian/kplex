@@ -132,6 +132,21 @@ test('selection uses exact paths, explicit recursion, canonical nested tags and 
   assert.equal(f.listeners(),0);
 });
 
+test('all vault notes covers the root and subfolders while property exclusions still win',async()=>{
+  const f=fixture([['Public/Home.md',{Status:'Public','kplex-id':'4e1e4d15-cb4a-4ab5-8f3f-ce8ec1c15e53'}],['Loose.md',{Status:'Public'}],
+    ['Nested/Level/Second.md',{Status:'Public'}],['Nested/Sensitive.md',{Status:'Private'}]]);
+  try{
+    const result=await f.selection.preview(profile({
+      include:[{kind:'folder',path:'/',recursive:true}],
+      exclude:[{kind:'predicate',expression:'note["Status"] == "Private"'}],
+    }));
+    assert.ok(result.reviewId, JSON.stringify(result.issues));
+    assert.deepEqual(result.selectedPaths,['Loose.md','Nested/Level/Second.md','Public/Home.md']);
+    assert.deepEqual(f.reads,[]);
+    assert.deepEqual(f.writes,[]);
+  }finally{f.selection.dispose();}
+});
+
 test('unsupported and unavailable exclusions and relocated exact rules block the review',async()=>{
   const f=fixture([['Public/Home.md',{rating:2,complex:{private:true}}],['Private.md']]);
   try{

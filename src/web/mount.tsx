@@ -1,7 +1,8 @@
 import {createRoot} from "react-dom/client";
 import {Compass} from "./Compass";
 import {readPublication} from "./publication";
-import {publicationResources} from "./resources";
+import {publicationResources, type PublicationResources} from "./resources";
+import type {PublicationManifest} from "../core/plex/publication";
 
 declare const __KPLEX_WEB_RUNTIME_VERSION__: string;
 
@@ -18,18 +19,26 @@ export function mountStandaloneCompass(element: HTMLElement, fixture: unknown, p
   return mount(element, fixture, publicationUrl, true);
 }
 
+/** Mount the same standalone reader with the resource owner from its single-file document. */
+export function mountOfflineCompass(element: HTMLElement, fixture: unknown, resources: (manifest: PublicationManifest) => PublicationResources) {
+  return mount(element, fixture, undefined, true, resources);
+}
+
 /** Retain the original update/dispose contract for both the demo and complete publication sites. */
-function mount(element: HTMLElement, fixture: unknown, publicationUrl?: URL, standalone = false) {
+function mount(element: HTMLElement, fixture: unknown, publicationUrl?: URL, standalone = false,
+  embedded?: (manifest: PublicationManifest) => PublicationResources) {
   const owner = element.ownerDocument.defaultView;
   const url = new URL(publicationUrl ?? "./publication.json", element.ownerDocument.baseURI);
   /** Prepare a full revision before it can replace the previously admitted publication. */
   const prepare = (input: unknown) => {
     const publication = readPublication(input);
-    if (publication.manifest && (!owner?.crypto.subtle || url.origin !== owner.location.origin)) throw new Error("Secure publication context unavailable");
+    if (publication.manifest && (!owner?.crypto.subtle || !embedded && url.origin !== owner.location.origin)) throw new Error("Secure publication context unavailable");
     if (publication.manifest && typeof __KPLEX_WEB_RUNTIME_VERSION__ !== "undefined" && publication.manifest.runtimeVersion !== __KPLEX_WEB_RUNTIME_VERSION__) {
       throw new Error("Incompatible publication runtime");
     }
-    const resources = publication.manifest && owner ? publicationResources(owner, url, publication.manifest) : undefined;
+    const resources = publication.manifest && owner
+      ? embedded?.(publication.manifest) ?? publicationResources(owner, url, publication.manifest)
+      : undefined;
     return {publication, resources};
   };
   const prepared = prepare(fixture);

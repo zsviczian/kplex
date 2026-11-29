@@ -6,6 +6,7 @@ import {sanitizePublicationContent} from "../ui/features/publicationContent";
 import {documentDestination, type PublicationLocation} from "./navigation";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
+import type {SidecarDock} from "./PublicationWorkspace";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 const mimeByExtension: Readonly<Record<string, string>> = {
@@ -20,9 +21,9 @@ function fragmentTarget(slot: HTMLElement, fragment: string | undefined) {
 }
 
 /** Load this note and attach only approved media, with checksum validation before the browser decodes them. */
-export function PublicationSidecar({publication, resources, location, id, contentScope, onClose, onNavigate}: {
+export function PublicationSidecar({publication, resources, location, id, contentScope, onClose, onNavigate, dock, onSwitchDock}: {
   publication: Publication; resources: PublicationResources; location: PublicationLocation; id: string; contentScope: string;
-  onClose: () => void; onNavigate: (location: PublicationLocation) => void;
+  onClose: () => void; onNavigate: (location: PublicationLocation) => void; dock: SidecarDock; onSwitchDock?: () => void;
 }) {
   const content = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -67,7 +68,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
         return;
       }
       const raw = await resources.text(publicationNotePath(node.id), signal);
-      const clean = sanitizePublicationContent(raw, slot.ownerDocument, {siteURL: resources.siteURL,
+      const clean = sanitizePublicationContent(raw, slot.ownerDocument, {siteURL: resources.siteURL, nodeAddress: resources.nodeAddress,
         nodeIds: new Set(publication.nodes.keys()), assetPaths: resources.assetPaths, idPrefix: contentScope, deferMedia: true});
       const media = Array.from(clean.querySelectorAll("[data-publication-asset]"), element => ({element,
         path: element.getAttribute("data-publication-asset")!, download: false}));
@@ -124,7 +125,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
     const destination = documentDestination(href, resources.siteURL, publication, location.id);
     if (!destination) return;
     event.preventDefault();
-    const heading = href.startsWith("#") && content.current ? fragmentTarget(content.current, destination.fragment) : null;
+    const heading = href.startsWith("#") && destination.id === location.id && content.current ? fragmentTarget(content.current, destination.fragment) : null;
     focusNextHeading.current = event.detail === 0 && destination.id !== location.id;
     onNavigate(heading ? {...destination, fragment: heading.getAttribute("data-publication-fragment") ?? undefined} : destination);
   }
@@ -132,7 +133,12 @@ export function PublicationSidecar({publication, resources, location, id, conten
   return <aside id={id} className="kplex-publication-note" aria-labelledby={`${id}-heading`}>
     <header className="kplex-publication-sidecar-heading">
       <h2 ref={headingRef} id={`${id}-heading`} tabIndex={-1}>{node.title}</h2>
-      <button type="button" onClick={onClose} aria-label={compassControls.closeSidecar}>×</button>
+      <div className="kplex-publication-sidecar-actions">
+        {onSwitchDock && <button type="button" onClick={onSwitchDock}>
+          {dock === "right" ? compassControls.dockSidecarBottom : compassControls.dockSidecarRight}
+        </button>}
+        <button type="button" onClick={onClose} aria-label={compassControls.closeSidecar}>×</button>
+      </div>
     </header>
     {status === "loading" && <p role="status">{compassControls.loadingNote}</p>}
     {status === "failed" && <div role="alert"><p>{compassControls.noteUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}

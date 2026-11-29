@@ -15,26 +15,30 @@ const version = JSON.parse(await readText("manifest.json")).version;
 const architecture = checkArchitecture(rootPath);
 if (architecture.errors.length) throw new Error(architecture.errors.join("\n"));
 
-const result = await build({
+const sharedOptions = {
   absWorkingDir: rootPath,
-  entryPoints: {demo: "src/web/demo.ts", compass: "src/web/mount.tsx"},
-  outdir: fileURLToPath(output),
-  bundle: true, splitting: true, chunkNames: "[name]", format: "esm", platform: "browser", target: "es2021",
-  minify: true, charset: "utf8", metafile: true, legalComments: "linked", logLevel: "info",
+  bundle: true, platform: "browser", target: "es2021", minify: true, charset: "utf8", metafile: true, logLevel: "info",
   define: {__KPLEX_WEB_RUNTIME_VERSION__: JSON.stringify(version)},
   plugins: [compactLocalization(rootPath)],
-});
-for (const file of Object.keys(result.metafile.inputs)) {
+};
+const [result, offline] = await Promise.all([
+  build({...sharedOptions, entryPoints: {demo: "src/web/demo.ts", compass: "src/web/mount.tsx"},
+    outdir: fileURLToPath(output), splitting: true, chunkNames: "[name]", format: "esm", legalComments: "linked"}),
+  build({...sharedOptions, entryPoints: ["src/web/offline.ts"], outfile: fileURLToPath(new URL("offline.js", output)),
+    format: "iife", legalComments: "none", write: false}),
+]);
+for (const file of [...Object.keys(result.metafile.inputs), ...Object.keys(offline.metafile.inputs)]) {
   if (!/^(src\/(?:web|core|lang|ui\/features|ui\/components)\/|node_modules\/(?:react|react-dom|scheduler)\/)/.test(file)) {
     throw new Error(`Unexpected browser input ${file}`);
   }
 }
-const [shared, browser] = await Promise.all([
+const [shared, browser, appearance] = await Promise.all([
   readText("styles.css"),
   readText("src/web/compass.css"),
+  readText("src/web/publicationAppearance.css"),
 ]);
 await Promise.all([
-  writeFile(new URL("compass.css", output), `@scope (.kplex-publication) {\n${shared}\n}\n${browser}`),
+  writeFile(new URL("compass.css", output), `@scope (.kplex-publication) {\n${shared}\n}\n${browser}\n${appearance}`),
   ...["index.html", "publication.json"].map(file => copyFile(new URL(`src/web/${file}`, root), new URL(file, output))),
 ]);
 
@@ -45,10 +49,13 @@ const licenses = {
   Scheduler: "node_modules/scheduler/LICENSE",
 };
 const hash = async bytes => createHash("sha256").update(bytes).digest("hex");
+const offlineScript = offline.outputFiles[0].text;
+if (/<\/script|<!--/i.test(offlineScript)) throw new Error("Offline runtime contains an HTML script boundary");
 const packFiles = await Promise.all([
   ...Object.keys(result.metafile.outputs).map(path => path.split("/").at(-1)).concat("compass.css").map(async name =>
     [`runtime/${name}`, await readFile(new URL(name, output), "utf8")]),
   ...Object.entries(licenses).map(async ([name, path]) => [`LICENSES/${name}.txt`, await readText(path)]),
+  ["runtime/offline.js", offlineScript],
   ["LICENSES/Source.txt", `K-Plex Web ${version}\nCopyright K-Plex contributors. Distributed under AGPL-3.0-only.\nCorresponding source: https://github.com/zsviczian/kplex/releases\nUse the source archive for the exact official release that supplied this runtime pack. When redistributing a custom build, make its exact corresponding source available.\n`],
 ]);
 const files = await Promise.all(packFiles.map(async ([path, text]) => {
