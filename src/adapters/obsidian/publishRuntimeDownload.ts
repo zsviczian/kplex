@@ -3,10 +3,17 @@ import {RUNTIME_PACK_MAX_BYTES, RuntimePackError, WEB_RUNTIME_PACKAGE_NAME, WEB_
 
 const jsDelivrPackages = "https://cdn.jsdelivr.net/npm/";
 
-/** Request only the exact installed version, omitting credentials, referrer and vault data. */
+/** Map a K-Plex compatibility version to its published npm release. */
+export function officialRuntimePackageVersion(pluginVersion: string): string {
+  // The first browser package used its own release number. Its pack targets K-Plex 0.4.6.
+  return pluginVersion === "0.4.6" ? "0.0.1" : pluginVersion;
+}
+
+/** Request the pinned npm package, omitting credentials, referrer and vault data. */
 export async function loadOfficialRuntimePack(owner: Window, version: string, signal: AbortSignal): Promise<unknown> {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new RuntimePackError("version");
-  const response = await owner.fetch(`${jsDelivrPackages}${WEB_RUNTIME_PACKAGE_NAME}@${version}/${WEB_RUNTIME_PACK_ENTRY}`, {
+  const packageVersion = officialRuntimePackageVersion(version);
+  const response = await owner.fetch(`${jsDelivrPackages}${WEB_RUNTIME_PACKAGE_NAME}@${packageVersion}/${WEB_RUNTIME_PACK_ENTRY}`, {
     credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal,
   });
   const advertisedLength = Number(response.headers.get("content-length"));

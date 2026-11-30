@@ -29,7 +29,7 @@ import {PublicationFolderError, writePublicationFolder, type PublicationDestinat
   type PublicationOutputFile} from "./publishDestination";
 import type {PublicationDrawingDiagnostic} from "./publishDrawing";
 import {chooseDesktopPublicationFolder, openPublicationOutput, publicationOutputCanOpen} from "./publishNativeDestination";
-import {loadOfficialRuntimePack} from "./publishRuntimeDownload";
+import {loadOfficialRuntimePack, officialRuntimePackageVersion} from "./publishRuntimeDownload";
 
 type RuleGroup = "include" | "exclude";
 type RuleKind = PublishRule["kind"];
@@ -945,7 +945,7 @@ export class PublishModal extends KplexModal {
     new FormSetting(root).setName(t("publish.revealOnExport")).addToggle(control => control.setValue(this.revealOnExport)
       .onChange(value => {this.revealOnExport = value;}));
     if (!this.pack || !this.pack.offlineFolder) {
-      new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
+      new FormSetting(root).setDesc(t("publish.packDownloadHelp", {version: officialRuntimePackageVersion(this.ports.version)})).addButton(button => {
         button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
         if (!this.pack) button.setCta();
       });

@@ -42,18 +42,20 @@ async function scenario(app, c) {
   const loadPack = async () => {
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
     if (c.download) {
-      const fetch = window.fetch, expected = `https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@${plugin.manifest.version}/runtime-pack.json`;
+      const version = plugin.manifest.version === '0.4.6' ? '0.0.1' : plugin.manifest.version;
+      const fetch = window.fetch, expected = `https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@${version}/runtime-pack.json`;
       let requests = 0;
       window.fetch = (url, options) => {
         if (url !== expected) return fetch.call(window, url, options);
         check(options.credentials === 'omit' && options.referrerPolicy === 'no-referrer', 'Runtime download did not preserve local-only data');
         requests++;
-        return Promise.resolve(new Response(fs.readFileSync(c.pack)));
+        return c.download === 'live' ? fetch.call(window, url, options) : Promise.resolve(new Response(fs.readFileSync(c.pack)));
       };
       try {
         await click('publish.packDownload');
-        await until(() => status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
-        check(requests === 1, 'The exact installed runtime URL was not requested once');
+        await until(() => ['publish.packReady', 'publish.packDownloadFailed'].some(key => status() === translate(key)), 'The runtime request did not finish');
+        check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
+        check(requests === 1, 'The pinned package URL was not requested once');
       } finally {window.fetch = fetch;}
       return;
     }
@@ -209,7 +211,11 @@ async function scenario(app, c) {
     const compassAsset = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
       row.querySelector('.setting-item-name')?.textContent === 'Assets/Icon - Compass.svg')?.querySelector('.checkbox-container');
     check(compassAsset, 'The Idea Compass dependency is missing from the attachment review');
+    const pendingCompass = () => [...modal().querySelectorAll('.kplex-publish-review li')].some(li =>
+      li.textContent.includes('Assets/Icon - Compass.svg') && li.textContent.includes(translate('publish.drawingApprovalNeeded')));
+    check(pendingCompass(), 'The SVG must be described as awaiting attachment approval');
     compassAsset.click();
+    check(!pendingCompass(), 'Approving the SVG did not clear the drawing dependency warning');
     c.progress = {phase: 'help-site', selected: exact.length};
     const {manifest, entries} = await saveSite('help-publication');
     check(manifest.nodes.length === selected.length && manifest.nodes.every(node => exact.some(file => file.basename === node.title)), 'Publication exposed unselected Help nodes');
@@ -629,7 +635,7 @@ if (!existsSync(pack)) throw Error('Build the matching web runtime pack first');
 const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, 'plugins/k-plex/data.json'), 'utf8'))+';'
   +'Object.assign(c,'+JSON.stringify({pack, directory: process.env.KPLEX_HOST_REPORT_DIR,
     stopwatch: resolve('..', 'kplex-help', 'Assets', 'Icon - Stopwatch.svg'),
-    download: process.env.KPLEX_PUBLISH_DOWNLOAD === 'true',
+    download: ['true', 'live'].includes(process.env.KPLEX_PUBLISH_DOWNLOAD) ? process.env.KPLEX_PUBLISH_DOWNLOAD : false,
     help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,

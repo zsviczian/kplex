@@ -87,11 +87,12 @@ and refresh the preview before exporting.
 ## 3. Get the browser runtime
 
 The browser runtime renders the Compass and Sidecar. In the review, select
-**Download web runtime** to get the exact installed version from the
-`@zsviczian/kplex-web` npm package through jsDelivr once that version is on npm.
-The request sends the version and downloads runtime files. Your publication
-content stays local. Exports include the runtime and work independently of
-the CDN.
+**Download web runtime** to fetch the matching runtime from the
+`@zsviczian/kplex-web` npm package through jsDelivr. The npm release number
+appears beside the button. For K-Plex 0.4.6, the compatible npm release is
+0.0.1. The request sends the package version and downloads runtime files.
+Your publication content stays local. Exports include the runtime and work
+independently of the CDN.
 
 The npm package distributes JavaScript modules, CSS, and notices. It also
 contains `runtime-pack.json`, an export bundle holding those same files with
