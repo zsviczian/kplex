@@ -3,43 +3,33 @@ import {FileView, parseLinktext, type App, type TFile} from "obsidian";
 import type {PublicationDrawingFormat} from "../../application/publish/selection";
 import {publicationFragment, publicationNodeLink} from "../../ui/features/publicationContent";
 
-type LinkContext = {originalLink: string; obsidianLink: string; linkedFile: TFile | null; hostFile: TFile};
-type ExportLinkHook = (data: LinkContext) => string;
-type DrawingImage = Readonly<{id: string; mimeType: string; dataURL: string; size: {width: number; height: number};
-  created: number; hasSVGwithBitmap: boolean; shouldScale: boolean}>;
-type DrawingLoad = {addFiles: (files: DrawingImage[]) => void; fileIDWhiteList?: ReadonlySet<string>};
-type DrawingLoader = {loadSceneFiles: (args: DrawingLoad) => Promise<void>; terminate: boolean; emptyPDFDocsMap?: () => void};
-type ExportSettings = {withBackground?: boolean; withTheme?: boolean; isMask: boolean; skipInliningFonts: boolean;
-  drawingThumbnail: boolean; frameRendering?: {enabled: boolean; name: boolean; outline: boolean; clip: boolean}};
-type DrawingAPI = {
-  createSVG(path: string, includeFonts: boolean, settings: ExportSettings, loader: DrawingLoader, theme: string | undefined,
-    padding: number | undefined, rewriteObsidianLinks: boolean, includeInternalLinks: boolean): Promise<SVGSVGElement | null>;
-  createPNG(path: string, scale: number, settings: ExportSettings, loader: DrawingLoader, theme?: string, padding?: number): Promise<Blob | null>;
-  getEmbeddedFilesLoader(isDark?: boolean): DrawingLoader;
-  getSceneFromFile?(file: TFile): Promise<{elements?: unknown} | null>;
-  decompressFromBase64(data: string): string;
-  destroy(): void;
-};
+type DrawingImage = Readonly<{id: string; file: TFile; mimeType: string; dataURL: string; size: {width: number; height: number}}>;
+type DrawingEmbedDisplay = Readonly<{width?: string; height?: string}>;
+/** The subset of the public Excalidraw Automate contract Publish consumes. */
+type DrawingEmbedOptions = Readonly<{
+  sourcePath: string; format: PublicationDrawingFormat; document: Document; signal?: AbortSignal; scale?: number; inlineFonts: boolean;
+  resolveAsset: (asset: Readonly<{drawing: TFile; id: string; file: TFile | null}>) => DrawingImage;
+  mapLink: (link: string, drawing: TFile) => string | null;
+}>;
+type DrawingEmbedResult = (Readonly<{kind: "svg"; svg: SVGSVGElement} | {kind: "png"; png: Blob}> & DrawingEmbedDisplay
+  | Readonly<{kind: "markdown"; subpath: string}>) & Readonly<{file: TFile}>;
 type DrawingBridge = {
-  getAPI?: () => DrawingAPI | null;
-  verifyMinimumPluginVersion?: (minimum: string) => boolean;
-  decompressFromBase64?: (data: string) => string;
-  onUpdateElementLinkForExportHook?: ExportLinkHook;
+  renderMarkdownDrawingEmbed: (reference: string, options: DrawingEmbedOptions) => Promise<DrawingEmbedResult | null>;
+  getSceneFromFile?: (file: TFile) => Promise<{elements?: unknown} | null>;
+  decompressFromBase64: (data: string) => string;
 };
 type DrawingWindow = Window & typeof window & {ExcalidrawAutomate?: DrawingBridge};
 type DrawingOptions = Readonly<{fragment?: string; useThumbnail?: boolean; pngScale?: number}>;
 type SourceInput = DrawingOptions & Readonly<{app: App; owner: Window & typeof window; file: TFile; source: string;
-  notes: ReadonlyMap<string, string>; format: PublicationDrawingFormat; images: readonly DrawingImage[]; current: () => void}>;
-type DrawingExport = Readonly<{format: "svg"; svg: SVGSVGElement} | {format: "png"; png: Blob}>;
+  notes: ReadonlyMap<string, string>; format: PublicationDrawingFormat; images: readonly DrawingImage[]; current: () => void; signal?: AbortSignal}>;
+type DrawingExport = Readonly<{format: "svg"; svg: SVGSVGElement} | {format: "png"; png: Blob}> & DrawingEmbedDisplay;
 type DrawingReference = Readonly<{id: string; target: string}>;
 type DrawingCrop = "group" | "area" | "frame" | "clippedframe";
 type DrawingSelection = Readonly<{mode: DrawingCrop; target: string; bySection: boolean}>;
-type ThumbnailFrame = Readonly<{id: string; width: number; height: number}>;
-type DrawingImageReference = Readonly<{kind: "image"; suffix: string; thumbnail: boolean; padding?: number; selection?: DrawingSelection}>;
+type DrawingImageReference = Readonly<{kind: "image"; suffix: string; padding?: number; selection?: DrawingSelection}>;
 type DrawingEmbedReference = DrawingImageReference | Readonly<{kind: "text" | "invalid"; suffix: string}>;
 type DrawingElement = Readonly<Record<string, unknown>>;
 type DrawingScene = Readonly<{elements: readonly unknown[]; json: string; files?: unknown}>;
-const activeExports = new WeakMap<DrawingBridge, Promise<DrawingExport>>();
 const maxVectorSource = 1024 * 1024;
 const maxCompressedScene = 96 * 1024;
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -49,12 +39,11 @@ const transclusion = /!\[\[|!\[[^\]\n]*\]\(/;
 const imageId = /^[\w-]{1,128}$/;
 const maxDrawingImages = 64;
 const maxPadding = 4_096;
-const clippedFrameRendering = {enabled: true, name: false, outline: false, clip: true};
 
 export type PublicationDrawingDiagnostic = Readonly<{
   phase: "review" | "export";
   stage: "bridge" | "template" | "format" | "dependencies" | "size" | "compression" | "scene" | "element" | "font" | "reference"
-    | "hook" | "loader" | "render" | "svg" | "sanitization" | "cleanup" | "dependency-unavailable" | "dependency-approval" | "image";
+    | "render" | "svg" | "sanitization" | "dependency-unavailable" | "dependency-approval" | "image";
 }>;
 
 export class PublicationDrawingError extends Error {
@@ -62,18 +51,18 @@ export class PublicationDrawingError extends Error {
   constructor(readonly diagnostic: PublicationDrawingDiagnostic) { super(diagnostic.stage); }
 }
 
-/** Vector publication requires the version that supports dependency isolation and link rewriting. */
+/** Use the public gateway only when it exposes saved embed rendering and scene decompression. */
 function bridgeFor(owner: Window): DrawingBridge | null {
   // Excalidraw installs its public gateway in the app window. A modal can be owned by a popout.
   const bridge = (window as DrawingWindow).ExcalidrawAutomate ?? (owner as DrawingWindow).ExcalidrawAutomate;
-  if (!bridge?.getAPI || bridge.verifyMinimumPluginVersion?.("2.29.0") !== true) return null;
+  if (typeof bridge?.renderMarkdownDrawingEmbed !== "function" || typeof bridge.decompressFromBase64 !== "function") return null;
   return bridge;
 }
 
 /** Prevent drawing-template compatibility redirects and separate dirty drawing lifetimes. */
 function canAdmitTemplate(app: App, file: TFile): boolean {
   if (file.extension !== "md" || /[#|^\u005b\u005d\p{Cc}]/u.test(file.path)
-    || app.metadataCache.getFirstLinkpathDest(file.path, "") !== file) return false;
+    || app.vault.getFileByPath(file.path) !== file) return false;
   const legacyCompanion = app.vault.getFileByPath(`${file.path.slice(0, -3)}.excalidraw`);
   if (legacyCompanion && legacyCompanion.stat.mtime > file.stat.mtime) return false;
   let open = false;
@@ -156,7 +145,7 @@ export function savedDrawingTextRanges(body: string): readonly Readonly<{id: str
 export function publicationDrawingReference(fragment = ""): DrawingEmbedReference {
   let suffix = fragment;
   try { suffix = decodeURIComponent(fragment); } catch { /* Literal percent signs are valid frame names. */ }
-  if (!suffix) return {kind: "image", suffix, thumbnail: true};
+  if (!suffix) return {kind: "image", suffix};
   if (suffix.length > 512 || /[|\p{Cc}]/u.test(suffix) || !suffix.startsWith("#")) return {kind: "invalid", suffix};
   const image = /^#(\^?)(?:(group|area|frame|clippedframe)=([\s\S]*)|(as-image)(?=,|$)([\s\S]*))$/.exec(suffix);
   if (!image) return {kind: "text", suffix};
@@ -166,10 +155,10 @@ export function publicationDrawingReference(fragment = ""): DrawingEmbedReferenc
   const reference = paddingMatch ? value.slice(0, -paddingMatch[0].length) : value;
   if (padding !== undefined && (!Number.isFinite(padding) || padding > maxPadding)
     || /[#^|,\u005b\u005d\\]/u.test(reference) || reference.length > 240) return {kind: "invalid", suffix};
-  if (asImage) return caret && !reference ? {kind: "image", suffix, thumbnail: true, padding} : {kind: "text", suffix};
-  if (mode === "frame" && !reference) return {kind: "image", suffix: `#^frame=${paddingMatch?.[0] ?? ""}`, thumbnail: false, padding};
+  if (asImage) return caret && !reference ? {kind: "image", suffix, padding} : {kind: "text", suffix};
+  if (mode === "frame" && !reference) return {kind: "image", suffix: `#^frame=${paddingMatch?.[0] ?? ""}`, padding};
   if (!reference.trim() || caret && (mode === "group" || mode === "area") && !imageId.test(reference)) return {kind: "invalid", suffix};
-  return {kind: "image", suffix, thumbnail: false, padding, selection: {mode: mode as DrawingCrop, target: reference, bySection: !caret}};
+  return {kind: "image", suffix, padding, selection: {mode: mode as DrawingCrop, target: reference, bySection: !caret}};
 }
 
 /** Parse one explicit width and height using the companion's dimension/alias precedence. */
@@ -287,26 +276,18 @@ function preflightDrawing(source: string, decompress: (data: string) => string, 
   return {references: Array.from(usedImages, id => ({id, target: bindings.get(id)!})), elements: liveElements};
 }
 
-/** Distinguish explicitly marked author options from defaults that the companion owns. */
-function drawingAppearance(app: App, file: TFile, image: DrawingImageReference, useThumbnail: boolean):
-  Readonly<{settings: ExportSettings; padding?: number; theme?: "light" | "dark"}> {
-  const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter;
-  /** Capture only exact frontmatter keys modelled by the Markdown preview. */
-  const setting = (property: string): unknown => frontmatter && Object.getOwnPropertyDescriptor(frontmatter, property)?.value;
-  const transparent = setting("excalidraw-export-transparent"), dark = setting("excalidraw-export-dark");
-  /** Match Excalidraw's documented integer property, keeping allocation within publication limits. */
-  const readPadding = (value: unknown): number | undefined => {
-    const parsed = typeof value === "number" || typeof value === "string" ? parseInt(String(value), 10) : NaN;
-    return Number.isFinite(parsed) && parsed >= 0 && parsed <= maxPadding ? parsed : undefined;
-  };
-  const padding = image.padding ?? readPadding(setting("excalidraw-export-padding")) ?? readPadding(setting("excalidraw-export-svgpadding"));
-  return {padding, theme: dark === null || dark === undefined ? undefined : dark ? "dark" : "light", settings: {
-    withBackground: transparent === null || transparent === undefined ? undefined : !transparent,
-    withTheme: dark === null || dark === undefined ? undefined : true,
-    isMask: Boolean(setting("excalidraw-mask")), skipInliningFonts: false,
-    drawingThumbnail: useThumbnail && image.thumbnail,
-    ...(image.selection?.mode === "clippedframe" ? {frameRendering: clippedFrameRendering} : {}),
-  }};
+/** Bound author-supplied padding before the native renderer allocates any image. */
+function drawingPadding(app: App, file: TFile, image: DrawingImageReference, phase: PublicationDrawingDiagnostic["phase"]): number | undefined {
+  if (image.padding !== undefined) return image.padding;
+  const metadata = app.metadataCache.getFileCache(file)?.frontmatter;
+  for (const property of ["excalidraw-export-padding", "excalidraw-export-svgpadding"]) {
+    const raw: unknown = metadata && Object.getOwnPropertyDescriptor(metadata, property)?.value;
+    const padding = typeof raw === "string" || typeof raw === "number" ? parseInt(String(raw), 10) : NaN;
+    if (Number.isNaN(padding)) continue;
+    if (padding < 0 || padding > maxPadding) throw new PublicationDrawingError({phase, stage: "size"});
+    return padding;
+  }
+  return undefined;
 }
 
 /** Match a saved Text Element heading against Excalidraw's case-insensitive heading lookup. */
@@ -332,65 +313,17 @@ function cropAnchor(selection: DrawingSelection, elements: readonly DrawingEleme
   return id;
 }
 
-/** Find a unique saved thumbnail frame, matching the companion's metadata validation. */
-function thumbnailFrame(app: App, file: TFile, elements: readonly DrawingElement[]): ThumbnailFrame | undefined {
-  const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter;
-  const name: unknown = frontmatter && Object.getOwnPropertyDescriptor(frontmatter, "excalidraw-thumbnail")?.value;
-  if (typeof name !== "string" || !name.trim()) return;
-  const frames = elements.filter(element => element.type === "frame" && element.name === name);
-  if (frames.length !== 1) return;
-  const {id, x, y, width, height} = frames[0];
-  if (typeof id !== "string" || !imageId.test(id) || typeof width !== "number" || typeof height !== "number"
-    || ![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return;
-  return {id, width, height};
-}
-
-/** Compare the output rectangle with the expected frame, allowing pixel rounding and equal outer padding. */
-function thumbnailBoundsMatch(width: number, height: number, frame: ThumbnailFrame, padding: number | undefined, scale = 1): boolean {
-  const dimensionSlack = 2 / scale;
-  const dx = width / scale - frame.width, dy = height / scale - frame.height;
-  return Number.isFinite(dx) && Number.isFinite(dy) && dx >= -dimensionSlack && dy >= -dimensionSlack
-    && (padding === undefined ? dx <= 100 + dimensionSlack && dy <= 100 + dimensionSlack && Math.abs(dx - dy) <= dimensionSlack
-      : Math.abs(dx - 2 * padding) <= dimensionSlack && Math.abs(dy - 2 * padding) <= dimensionSlack);
-}
-
-/** Inspect SVG geometry without adding the companion DOM to a live document. */
-function svgMatchesThumbnail(svg: SVGSVGElement | null, frame: ThumbnailFrame, padding: number | undefined): boolean {
-  if (svg?.namespaceURI !== svgNamespace || svg.localName !== "svg") return false;
-  const [, , width, height] = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
-  return thumbnailBoundsMatch(width, height, frame, padding);
-}
-
-/** Inspect only the PNG header before deciding whether an older companion ignored the thumbnail. */
-async function pngMatchesThumbnail(png: Blob | null, frame: ThumbnailFrame, padding: number | undefined, scale: number): Promise<boolean> {
-  if (!png || png.size < 24) return false;
-  const header = new DataView(await png.slice(0, 24).arrayBuffer());
-  return header.getUint32(0) === 0x89504E47 && header.getUint32(12) === 0x49484452
-    && thumbnailBoundsMatch(header.getUint32(16), header.getUint32(20), frame, padding, scale);
-}
-
-/** Build a validated native clipped-frame fallback for companions that do not honor implicit thumbnails. */
-function thumbnailFallback(file: TFile, frame: ThumbnailFrame, elements: readonly DrawingElement[], padding?: number): string {
-  if (cropAnchor({mode: "clippedframe", target: frame.id, bySection: false}, elements) !== frame.id) {
-    throw new PublicationDrawingError({phase: "export", stage: "reference"});
-  }
-  return `${file.path}#^clippedframe=${frame.id}${padding ? `,padding=${padding}` : ""}`;
-}
-
-/** Use canonical caret template references so aliases or section spelling cannot select a different file. */
-async function templateFor(input: SourceInput, api: DrawingAPI, image: DrawingImageReference, elements: readonly DrawingElement[]): Promise<string> {
+/** Anchor the rendition in the exact source file and reject crops that could fall back to the whole drawing. */
+async function embedReference(input: SourceInput, bridge: DrawingBridge, image: DrawingImageReference, elements: readonly DrawingElement[]): Promise<string> {
   const selection = image.selection;
   if (!selection) {
-    // `frame=` is a UI marker for the full drawing. Passing the file directly avoids
-    // older legacy implementations interpreting the empty frame reference as a crop.
-    return !image.thumbnail ? input.file.path : input.file.path + image.suffix;
+    return image.suffix || (input.useThumbnail ? "#^as-image" : "#^frame=");
   }
   let candidates = elements;
   if (selection.bySection && (selection.mode === "area" || selection.mode === "group")) {
-    if (!api.getSceneFromFile) throw new PublicationDrawingError({phase: "export", stage: "bridge"});
-    // Raw text in a saved JSON scene can predate the author's Markdown Text Elements. Ask
-    // the companion for its parsed scene (which does not load dependencies) to resolve the heading.
-    const scene = await api.getSceneFromFile(input.file);
+    if (!bridge.getSceneFromFile) throw new PublicationDrawingError({phase: "export", stage: "bridge"});
+    // The saved Markdown Text Elements can be newer than the JSON scene text.
+    const scene = await bridge.getSceneFromFile(input.file);
     input.current();
     const rows: unknown = scene?.elements;
     if (!Array.isArray(rows) || rows.length > elements.length) throw new PublicationDrawingError({phase: "export", stage: "reference"});
@@ -399,7 +332,7 @@ async function templateFor(input: SourceInput, api: DrawingAPI, image: DrawingIm
   const id = cropAnchor(selection, candidates);
   if (!id || !elements.some(element => element.id === id)) throw new PublicationDrawingError({phase: "export", stage: "reference"});
   const padding = image.padding === undefined ? "" : /,padding=[\d.]+$/.exec(image.suffix)?.[0] ?? "";
-  return `${input.file.path}#^${selection.mode}=${id}${padding}`;
+  return `#^${selection.mode}=${id}${padding}`;
 }
 
 /** Review the saved template without opening a drawing, running a loader, or reading dependencies. */
@@ -416,132 +349,70 @@ export function reviewPublicationDrawing(app: App, file: TFile, source: string, 
     const image = publicationDrawingReference(options.fragment);
     if (image.kind !== "image" || image.selection && (!image.selection.bySection || image.selection.mode === "frame" || image.selection.mode === "clippedframe")
       && !cropAnchor(image.selection, result.elements)) return {diagnostic: {phase: "review", stage: "reference"}};
-    const {padding} = drawingAppearance(app, file, image, options.useThumbnail ?? false);
+    const padding = drawingPadding(app, file, image, "review");
     if (format === "png" && pngExportScale(result.elements, options.pngScale, padding) < 0.001) return {diagnostic: {phase: "review", stage: "size"}};
     return {references: result.references};
   } catch (error) { return {diagnostic: error instanceof PublicationDrawingError ? error.diagnostic : {phase: "review", stage}}; }
 }
 
-/** Recover only the fragment from a proven companion-resolved link. */
-function linkFragment(source: string): string {
-  const target = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/.exec(source)?.[1]
-    ?? /^\[[^\]]*\]\(([^)]+)\)$/.exec(source)?.[1] ?? source;
-  return publicationFragment(parseLinktext(target).subpath);
-}
-
-/** Restore the unrelated hook, retire this loader and destroy the local API on every exit. */
-function releaseDrawing(bridge: DrawingBridge, descriptor: PropertyDescriptor | undefined, hook: ExportLinkHook | undefined,
-  loader: DrawingLoader | undefined, api: DrawingAPI): void {
-  let failed = false;
-  try {
-    if (hook && bridge.onUpdateElementLinkForExportHook === hook) {
-      if (descriptor) Object.defineProperty(bridge, "onUpdateElementLinkForExportHook", descriptor);
-      else Reflect.deleteProperty(bridge, "onUpdateElementLinkForExportHook");
-    }
-  } catch { failed = true; }
-  try { if (loader) { loader.terminate = true; loader.emptyPDFDocsMap?.(); } }
-  catch { failed = true; }
-  try { api.destroy(); }
-  catch { failed = true; }
-  if (failed) throw new PublicationDrawingError({phase: "export", stage: "cleanup"});
-}
-
-/** Export one exact saved file and restore the companion's hook and loader on every exit. */
-async function exportDrawing(input: SourceInput, bridge: DrawingBridge): Promise<DrawingExport> {
-  input.current();
-  if (!canAdmitTemplate(input.app, input.file)) throw new PublicationDrawingError({phase: "export", stage: "template"});
-  let api: DrawingAPI | null | undefined;
-  try { api = bridge.getAPI?.(); } catch { throw new PublicationDrawingError({phase: "export", stage: "bridge"}); }
-  if (!api || api === bridge || (input.format === "svg" ? typeof api.createSVG !== "function" : typeof api.createPNG !== "function")
-    || typeof api.getEmbeddedFilesLoader !== "function"
-    || typeof api.decompressFromBase64 !== "function" || typeof api.destroy !== "function") throw new PublicationDrawingError({phase: "export", stage: "bridge"});
-  const scopedApi = api;
-  const descriptor = input.format === "svg" ? Object.getOwnPropertyDescriptor(bridge, "onUpdateElementLinkForExportHook") : undefined;
-  const old = input.format === "svg" ? bridge.onUpdateElementLinkForExportHook : undefined;
-  let activeHook: ExportLinkHook | undefined;
-  let loader: DrawingLoader | undefined;
-  let stage: PublicationDrawingDiagnostic["stage"] = "hook";
-  try {
-    const checked = preflightDrawing(input.source, data => scopedApi.decompressFromBase64(data), "export");
-    stage = "reference";
-    const image = publicationDrawingReference(input.fragment);
-    if (image.kind !== "image") throw new PublicationDrawingError({phase: "export", stage});
-    const template = await templateFor(input, scopedApi, image, checked.elements);
-    input.current();
-    const {settings, theme, padding} = drawingAppearance(input.app, input.file, image, input.useThumbnail ?? false);
-    const thumbnail = settings.drawingThumbnail ? thumbnailFrame(input.app, input.file, checked.elements) : undefined;
-    if (checked.references.length !== input.images.length || checked.references.some(({id}, index) => id !== input.images[index]?.id)) {
-      throw new PublicationDrawingError({phase: "export", stage: "dependency-approval"});
-    }
-    stage = "loader";
-    loader = scopedApi.getEmbeddedFilesLoader(theme === undefined ? undefined : theme === "dark");
-    if (!loader || typeof loader.loadSceneFiles !== "function" || typeof loader.terminate !== "boolean") throw new PublicationDrawingError({phase: "export", stage});
-    // Feed only the bytes K-Plex already resolved and approved. The companion never runs
-    // its loader, so no network, Markdown postprocessor, nested drawing or PDF reads occur.
-    loader.loadSceneFiles = async ({addFiles, fileIDWhiteList}) => {
-      input.current();
-      const images = input.images.filter(({id}) => !fileIDWhiteList || fileIDWhiteList.has(id));
-      if (images.length) addFiles(images);
-    };
-    if (input.format === "png") {
-      const scale = pngExportScale(checked.elements, input.pngScale, padding);
-      if (scale < 0.001) throw new PublicationDrawingError({phase: "export", stage: "size"});
-      stage = "render";
-      let png = await scopedApi.createPNG(template, scale, settings, loader, theme, padding);
-      input.current();
-      if (thumbnail && !await pngMatchesThumbnail(png, thumbnail, padding, scale)) {
-        input.current();
-        const fallback = thumbnailFallback(input.file, thumbnail, checked.elements, padding);
-        png = await scopedApi.createPNG(fallback, scale, {...settings, drawingThumbnail: false, frameRendering: clippedFrameRendering}, loader, theme, padding);
-        input.current();
-        if (!await pngMatchesThumbnail(png, thumbnail, padding, scale)) throw new PublicationDrawingError({phase: "export", stage: "reference"});
-      }
-      input.current();
-      if (!png || png.type !== "image/png" || !png.size) throw new PublicationDrawingError({phase: "export", stage: "image"});
-      return {format: "png", png};
-    }
-    stage = "hook";
-    if (descriptor && !descriptor.configurable) throw new PublicationDrawingError({phase: "export", stage});
-    /** Rewrite only links that resolve to exact included native identities. */
-    activeHook = data => {
-      if (data.hostFile !== input.file) return old ? Reflect.apply(old, bridge, [data]) : data.obsidianLink;
-      const linked = data.linkedFile;
-      const id = linked && input.app.vault.getFileByPath(linked.path) === linked && input.notes.get(linked.path);
-      return id ? publicationNodeLink(id, linkFragment(data.originalLink)) : "about:blank";
-    };
-    Object.defineProperty(bridge, "onUpdateElementLinkForExportHook", {value: activeHook, configurable: true, writable: true, enumerable: descriptor?.enumerable ?? true});
-    input.current();
-    stage = "render";
-    let svg = await scopedApi.createSVG(template, true, settings, loader, theme, padding, true, true);
-    input.current();
-    if (bridge.onUpdateElementLinkForExportHook !== activeHook) throw new PublicationDrawingError({phase: "export", stage: "hook"});
-    if (thumbnail && !svgMatchesThumbnail(svg, thumbnail, padding)) {
-      const fallback = thumbnailFallback(input.file, thumbnail, checked.elements, padding);
-      svg = await scopedApi.createSVG(fallback, true, {...settings, drawingThumbnail: false, frameRendering: clippedFrameRendering}, loader, theme, padding, true, true);
-      input.current();
-      if (bridge.onUpdateElementLinkForExportHook !== activeHook) throw new PublicationDrawingError({phase: "export", stage: "hook"});
-      if (!svgMatchesThumbnail(svg, thumbnail, padding)) throw new PublicationDrawingError({phase: "export", stage: "reference"});
-    }
-    if (svg?.namespaceURI !== svgNamespace || svg.localName !== "svg" || svg.querySelector("foreignObject,iframe")) {
-      throw new PublicationDrawingError({phase: "export", stage: "svg"});
-    }
-    // Copy the SVG before serializing. Companion-created namespaces and metadata are not part
-    // of the transfer, and the consumer independently reconstructs only safe geometry and links.
-    return {format: "svg", svg};
-  } catch (error) {
-    throw error instanceof PublicationDrawingError ? error : new PublicationDrawingError({phase: "export", stage});
-  } finally {
-    releaseDrawing(bridge, descriptor, activeHook, loader, scopedApi);
+/** Resolve authored element links against the drawing and map only selected publication nodes. */
+function publicDrawingLink(input: SourceInput, source: string): string | null {
+  const wiki = /^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/.exec(source);
+  const markdown = /^\[[^\]]*\]\(([^)]+)\)$/.exec(source);
+  const {path: linkPath, subpath} = parseLinktext(wiki?.[1] ?? markdown?.[1] ?? source);
+  let path = linkPath;
+  if (markdown) {
+    try { path = decodeURIComponent(path); } catch { return null; }
   }
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\p{Cc}\\]/iu.test(path)) return null;
+  const linked = path ? input.app.metadataCache.getFirstLinkpathDest(path, input.file.path) : input.file;
+  const id = linked && input.app.vault.getFileByPath(linked.path) === linked && input.notes.get(linked.path);
+  return id ? publicationNodeLink(id, publicationFragment(subpath)) : null;
 }
 
-/** Serialize drawing exports while the shared companion hook belongs to one publisher. */
+/** Render the reviewed file with a per-call asset resolver, allowing only the reviewed image bytes. */
 export async function renderPublicationDrawing(input: SourceInput): Promise<DrawingExport> {
+  const failure = (stage: PublicationDrawingDiagnostic["stage"]): PublicationDrawingError =>
+    new PublicationDrawingError({phase: "export", stage});
+  input.current();
   const bridge = bridgeFor(input.owner);
-  if (!bridge) throw new PublicationDrawingError({phase: "export", stage: "bridge"});
-  const predecessor = activeExports.get(bridge);
-  const current = (predecessor ? predecessor.catch(() => undefined) : Promise.resolve()).then(() => exportDrawing(input, bridge));
-  activeExports.set(bridge, current);
-  try { return await current; }
-  finally { if (activeExports.get(bridge) === current) activeExports.delete(bridge); }
+  if (!bridge) throw failure("bridge");
+  if (!canAdmitTemplate(input.app, input.file)) throw failure("template");
+  const checked = preflightDrawing(input.source, data => bridge.decompressFromBase64(data), "export");
+  const image = publicationDrawingReference(input.fragment);
+  if (image.kind !== "image") throw failure("reference");
+  const padding = drawingPadding(input.app, input.file, image, "export");
+  const scale = input.format === "png" ? pngExportScale(checked.elements, input.pngScale, padding) : undefined;
+  if (scale !== undefined && scale < 0.001) throw failure("size");
+  const images = new Map(input.images.map(asset => [asset.id, asset]));
+  if (images.size !== checked.references.length || checked.references.some(({id}) => !images.has(id))) throw failure("dependency-approval");
+
+  let result: DrawingEmbedResult | null;
+  try {
+    const reference = await embedReference(input, bridge, image, checked.elements);
+    input.current();
+    result = await bridge.renderMarkdownDrawingEmbed(reference, {
+      sourcePath: input.file.path, format: input.format, document: input.owner.document, signal: input.signal, scale, inlineFonts: true,
+      resolveAsset: ({drawing, id, file}) => {
+        input.current();
+        const asset = images.get(id);
+        if (drawing !== input.file || !asset || file !== asset.file || input.app.vault.getFileByPath(file.path) !== file) throw failure("image");
+        return asset;
+      },
+      mapLink: (link, drawing) => drawing === input.file ? publicDrawingLink(input, link) : null,
+    });
+  } catch (error) {
+    input.current();
+    throw error instanceof PublicationDrawingError ? error : failure("render");
+  }
+  input.current();
+  if (!result || result.file !== input.file || result.kind !== input.format) throw failure("reference");
+  const {width, height} = result;
+  if (result.kind === "png") {
+    if (!result.png || result.png.type !== "image/png" || !result.png.size) throw failure("image");
+    return {format: "png", png: result.png, width, height};
+  }
+  const {svg} = result;
+  if (svg?.namespaceURI !== svgNamespace || svg.localName !== "svg" || svg.querySelector("foreignObject,iframe")) throw failure("svg");
+  return {format: "svg", svg, width, height};
 }

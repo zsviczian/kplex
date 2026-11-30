@@ -42,7 +42,7 @@ type ReadNote = Readonly<{file: TFile; source: string; body: string; bodyStart: 
 type DrawingRequest = Readonly<{fragment: string; useThumbnail: boolean}>;
 type DrawingAsset = Readonly<{id: string; file: TFile; extension: string}>;
 type DrawingReview = Readonly<{images: readonly DrawingAsset[]} | {diagnostic: PublicationDrawingDiagnostic; target?: string}>;
-type DrawingMarkup = Readonly<{markup: string; asset: string}>;
+type DrawingMarkup = Readonly<{markup: string; asset: string; width?: string; height?: string}>;
 const primaryDrawing: DrawingRequest = {fragment: "", useThumbnail: false};
 
 export class PublicationContentError extends Error {
@@ -122,13 +122,13 @@ function drawingKey(note: ReadNote, request: DrawingRequest): string {
   return JSON.stringify([note.file.path, request.fragment, request.useThumbnail]);
 }
 
-/** Carry only authored image dimensions into the sanitized reader. */
-function drawingFigure(markup: string, alias?: string): string {
-  if (!markup) return "";
-  const {width, height} = publicationDrawingEmbedAlias(alias ?? "");
-  // The companion defaults unsized Markdown embeds to 400px. Raster density must not change the display width.
-  const displayWidth = width ?? (alias !== undefined && !height ? "400" : undefined);
-  return `<figure data-publication-drawing="true"${displayWidth ? ` data-publication-width="${escape(displayWidth)}"` : ""}${height ? ` data-publication-height="${escape(height)}"` : ""}>${markup}</figure>`;
+/** Apply per-occurrence dimensions to shared drawing bytes, using the companion's embed defaults. */
+function drawingFigure(drawing: DrawingMarkup | null, alias?: string): string {
+  if (!drawing) return "";
+  const authored = publicationDrawingEmbedAlias(alias ?? "");
+  const width = authored.width ?? (alias === undefined ? undefined : drawing.width);
+  const height = authored.height ?? (alias === undefined ? undefined : drawing.height);
+  return `<figure data-publication-drawing="true"${width && /^\d{1,5}%?$/.test(width) ? ` data-publication-width="${width}"` : ""}${height && /^\d{1,5}%?$/.test(height) ? ` data-publication-height="${height}"` : ""}>${drawing.markup}</figure>`;
 }
 
 /** Use the canonical metadata grammar and omit private inline fields and Obsidian comments. */
@@ -296,7 +296,7 @@ class ContentCapture {
       : [{start: offset, end: source.length}];
     const note = {file, source, body: authoredSlice(source, prose), bodyStart: offset, prose, cache, drawing,
       openMarkdown: drawing && Reflect.getOwnPropertyDescriptor(metadata, "excalidraw-open-md")?.value === true,
-      embedMarkdown: drawing && Reflect.getOwnPropertyDescriptor(metadata, "excalidraw-embed-md")?.value === true};
+      embedMarkdown: drawing && Boolean(Reflect.getOwnPropertyDescriptor(metadata, "excalidraw-embed-md")?.value)};
     this.readNotes.set(path, note);
     return note;
   }
@@ -411,7 +411,7 @@ class ContentCapture {
       // An image rendition is terminal. A two-sided note can embed its own drawing without recursively transcluding its Markdown.
       if (request) {
         const drawing = await drawingFor(nested, request);
-        return {inner: drawingFigure(drawing?.markup ?? "", ref.alias)};
+        return {inner: drawingFigure(drawing, ref.alias ?? "")};
       }
       if (stack.includes(path) || stack.length >= maximumEmbedDepth) {
         this.warn(note.file.path, "cycle", path); return {inner: escape(ref.label)};
@@ -670,10 +670,11 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
           }
           prepared.set(file.path, ready);
         }
-        images.push({id, mimeType: ready.mimeType, dataURL: ready.dataURL, size: ready.size, created: 0, hasSVGwithBitmap: false, shouldScale: false});
+        images.push({id, file, mimeType: ready.mimeType, dataURL: ready.dataURL, size: ready.size});
       }
       const result = await renderPublicationDrawing({app: input.app, owner, file: note.file, source: note.source, notes: input.notes, format,
-        ...request, pngScale: input.drawingPngScale, images, current: () => work.current(path)});
+        ...request, pngScale: input.drawingPngScale, images, signal: input.signal, current: () => work.current(path)});
+      const {width, height} = result;
       work.current(path);
       if (result.format === "png") {
         if (result.png.size > maximumMedia) throw new PublicationDrawingError({phase: "export", stage: "size"});
@@ -682,7 +683,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
         if (!supportedBinary(bytes, "png")) throw new PublicationDrawingError({phase: "export", stage: "image"});
         const clean = cleanPng(bytes);
         const publicPath = await stageAsset(path, "png", clean);
-        const drawing = {markup: `<img src="./${publicPath}" alt="" />`, asset: publicPath};
+        const drawing = {markup: `<img src="./${publicPath}" alt="" />`, asset: publicPath, width, height};
         drawingCache.set(key, drawing);
         return drawing;
       }
@@ -715,7 +716,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
         image.setAttribute("href", `./${image.getAttribute("href")!.slice("./assets/".length)}`);
       }
       const asset = await stageAsset(path, "svg", new TextEncoder().encode(serializer.serializeToString(standalone)));
-      const drawing = {markup: serializer.serializeToString(root), asset};
+      const drawing = {markup: serializer.serializeToString(root), asset, width, height};
       drawingCache.set(key, drawing);
       return drawing;
     } catch (error) {
@@ -748,7 +749,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
     const figure = note.drawing && !note.openMarkdown && !authoredDrawing ? await drawingFor(note, primaryDrawing) : null;
     const drawing = authoredDrawing ?? figure;
     if (drawing && !note.openMarkdown) drawingAssets.set(id, drawing.asset);
-    const raw = drawingFigure(figure?.markup ?? "") + prose;
+    const raw = drawingFigure(figure) + prose;
     work.current(path);
     const document = sanitizePublicationContent(raw, input.ownerDocument, {nodeIds, assetPaths: new Set(assets.keys())});
     const html = Array.from(document.childNodes, child => serializer.serializeToString(child)).join("");

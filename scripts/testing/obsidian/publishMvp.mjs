@@ -13,6 +13,9 @@ async function scenario(app, c) {
   const folder = `Kplex-Publish-${Date.now()}`, files = [], releases = [], cases = [];
   const restoreHelpFiles = [];
   const originalElectron = Object.getOwnPropertyDescriptor(window, 'electron');
+  const automate = window.ExcalidrawAutomate, eaMethod = 'renderMarkdownDrawingEmbed';
+  const renderEmbed = automate?.[eaMethod], eaDescriptor = automate && Object.getOwnPropertyDescriptor(automate, eaMethod);
+  const eaFormats = new Set();
   const openedOutputs = [];
   let parent, failure, drawing, twoSided, embedMarkdown, picture, pictureSvg, nativeThumbnail;
   const wait = ms => new Promise(done => window.setTimeout(done, ms));
@@ -242,12 +245,21 @@ async function scenario(app, c) {
     const back = markup(approved.entries.get(`notes/${integration.id}.html`).toString('utf8'));
     check(back.documentElement.firstElementChild?.localName === 'figure' && back.querySelector('h1,h2')
       && !back.documentElement.textContent.includes('Switch to EXCALIDRAW VIEW'), 'Approved back lost its authored prose or the drawing was appended');
-    cases.push('Help video review identifies link conversions and drawing backs require explicit approval with embedded SVG fonts');
+    check(eaFormats.has('svg'), 'The Help export did not exercise the Excalidraw Automate embed renderer');
+    cases.push('Help publication uses Excalidraw Automate for SVGs with embedded fonts and preserves separate drawing-back approval');
     return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
   };
   try {
     check(plugin && app.vault.getFiles().length < 1000, 'An initialized Small vault is required');
+    if (c.help || c.drawing) {
+      check(typeof renderEmbed === 'function', 'Stage an Excalidraw build exposing renderMarkdownDrawingEmbed before running this lane');
+      Object.defineProperty(automate, eaMethod, {configurable:true, value:async function (reference, options) {
+        const result = await renderEmbed.call(this, reference, options);
+        if (result?.kind === options.format) eaFormats.add(result.kind);
+        return result;
+      }});
+    }
     win.restore();win.show();win.focus();win.webContents.focus();
     if (c.help) return await helpPublication();
     parent = await app.vault.createFolder(folder);
@@ -554,7 +566,8 @@ async function scenario(app, c) {
       const authored = pngGuide.querySelector('figure[data-publication-width="180"] img')?.getAttribute('src')?.slice(2);
       const imageBytes = authored && png.entries.get(authored);
       check(imageBytes?.readUInt32BE(16) >= 360, 'The PNG resolution did not increase actual thumbnail pixels');
-      cases.push('The actual Excalidraw companion generated a verified PNG when selected');
+      check(eaFormats.has('svg') && eaFormats.has('png'), 'The SVG and PNG publications did not both use the EA embed renderer');
+      cases.push('The actual Excalidraw Automate embed renderer generated verified SVG and PNG assets');
     }
     if (c.republish) {
       c.progress = {phase: 'rename-and-republish', cases};
@@ -593,6 +606,11 @@ async function scenario(app, c) {
   finally {
     const problems = [], clean = async (name, fn) => {try{await fn();}catch(error){problems.push(name + ' · ' + error);}};
     await clean('modal', () => plugin.publishModal?.close());
+    await clean('EA call tracking', () => {
+      if (!automate || !renderEmbed || (!c.help && !c.drawing)) return;
+      if (eaDescriptor) Object.defineProperty(automate, eaMethod, eaDescriptor);
+      else delete automate[eaMethod];
+    });
     await clean('desktop output hooks', () => {
       if (originalElectron) Object.defineProperty(window, 'electron', originalElectron);
       else delete window.electron;

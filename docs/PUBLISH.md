@@ -47,7 +47,8 @@ excluded folder stays excluded. Embedded notes must belong to the selection.
 Choose SVG or PNG under **Excalidraw image format**. The **PNG resolution**
 slider sets the export density from 1× to 3×. Large drawings can be scaled
 down to fit the export limit. SVG embeds supported drawing fonts and keeps links
-to selected notes interactive.
+to selected notes interactive. Drawing images require an Excalidraw plugin
+build with the `renderMarkdownDrawingEmbed()` Excalidraw Automate API.
 
 K-Plex exports the Markdown side of a two-sided drawing that has
 `excalidraw-open-md: true`. Drawings that open on the canvas publish as drawings.
@@ -67,10 +68,7 @@ its own filename as an image embed when its embed setting uses the image.
 Thumbnail, group, area, frame and clipped-frame references render through
 Excalidraw. An explicit `#^frame=` selects the whole drawing. Authored
 padding and display dimensions such as `|320x200` apply to the occurrence.
-Unsized embeds use the standard 400 px display width. If Excalidraw returns
-the full scene for a configured thumbnail, K-Plex verifies a clipped-frame
-render instead. For regular frames, that fallback uses the frame's assigned
-elements.
+Unsized embeds use the configured Excalidraw preview dimensions.
 
 If a drawing needs an attachment, the preview shows the file to approve.
 If a drawing cannot be exported, the review shows its filename and the

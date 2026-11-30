@@ -123,22 +123,23 @@ test("reader strips active content, scopes local SVG and never starts deferred m
   } finally { await host.cleanup(); }
 });
 
-test("drawing export rewrites public links and restores the shared hook and isolated loader", async () => {
+test("drawing export uses invocation-local EA link mapping and guards scene dependencies", async () => {
   const host = await fixture();
   try {
     const result = await host.evaluate(`(async()=>{
       const a='00000000-0000-4000-8000-000000000001',b='00000000-0000-4000-8000-000000000002';
-      const title='Drawing.excalidraw.md',target='Other.md',privateName='PRIVATE_DRAWING_DESTINATION.md';
+      const title='!Drawing.excalidraw.md',target='Other.md',privateName='PRIVATE_DRAWING_DESTINATION.md';
       const bases=new Map([title,target,privateName].map(path=>[path,{path,basename:path.slice(0,-3),extension:'md',stat:{size:10,mtime:1}}]));
       const drawing=bases.get(title), selected=bases.get(target), excluded=bases.get(privateName);
       const markdown='---\\nexcalidraw-plugin: parsed\\n---\\n\\n## Drawing\\n\\x60\\x60\\x60compressed-json\\nQU\\n\\nJD\\n\\x60\\x60\\x60\\n';
       const decompress=input=>{if(input!=='QUJD')throw Error('Public companion decoder requires clean base64');return JSON.stringify({elements:[{type:'rectangle'}],files:{}})};
-      const base=()=>'/existing-hook'; let exportCount=0,cleaned=0,released=0,foreignReads=0;
-      const registry={verifyMinimumPluginVersion:minimum=>minimum==='2.29.0',decompressFromBase64:decompress,onUpdateElementLinkForExportHook:base,getAPI:()=>({
-        destroy(){released++},decompressFromBase64:decompress,getEmbeddedFilesLoader(){return {terminate:false,loadSceneFiles:async()=>{foreignReads++},emptyPDFDocsMap(){cleaned++}}},
-        async createSVG(path,fonts,settings,loader,theme,padding,rewrite,internal){
-          if(path!==title||!fonts||!rewrite||!internal||settings.skipInliningFonts)throw Error('Unsafe drawing invocation');
-          exportCount++;await loader.loadSceneFiles({});
+      const base=()=>'/existing-hook'; let exportCount=0;
+      const signal=new AbortController().signal;
+      const registry={decompressFromBase64:decompress,onUpdateElementLinkForExportHook:base,
+        async renderMarkdownDrawingEmbed(path,options){
+          if(path!=='#^frame='||options.sourcePath!==title||options.format!=='svg'||!options.inlineFonts
+            ||options.document!==document||options.signal!==signal)throw Error('Unsafe drawing invocation');
+          exportCount++;
           const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
           svg.setAttribute('xmlns',svg.namespaceURI);
           const defs=document.createElementNS(svg.namespaceURI,'defs'), style=document.createElementNS(svg.namespaceURI,'style');
@@ -149,22 +150,28 @@ test("drawing export rewrites public links and restores the shared hook and isol
           label.setAttribute('font-family','Virgil, sans-serif');label.textContent='Hello';svg.append(label);
           for(const file of [selected,excluded]){
             const anchor=document.createElementNS(svg.namespaceURI,'a');
-            anchor.setAttribute('href',registry.onUpdateElementLinkForExportHook({hostFile:drawing,linkedFile:file,originalLink:'[['+file.path+'#Heading]]',obsidianLink:'obsidian://open?file='+file.path}));
+            const href=options.mapLink('[['+file.path+'#Heading]]',drawing);
+            if(href)anchor.setAttribute('href',href);
             anchor.appendChild(document.createElementNS(svg.namespaceURI,'rect'));svg.appendChild(anchor);
           }
-          return svg;
+          return {kind:'svg',file:drawing,svg};
         }
-      })};
+      };
       window.ExcalidrawAutomate=registry;
       const app={vault:{getFileByPath:path=>bases.get(path)??null,read:async file=>file===drawing?markdown:'# Heading'},workspace:{iterateAllLeaves(){}},
         metadataCache:{getFileCache:file=>file===drawing?{frontmatter:{'excalidraw-plugin':'parsed'}}:{},getFirstLinkpathDest:path=>bases.get(path)??null}};
-      const request={app,ownerDocument:document,notes:new Map([[title,a],[target,b]]),approvedMedia:new Set(),current:()=>true};
+      const request={app,ownerDocument:document,notes:new Map([[title,a],[target,b]]),approvedMedia:new Set(),current:()=>true,signal};
       const preview=await contentTest.inspectPublicationContent(request);
       const next=await contentTest.capturePublicationContent(request);
       registry.decompressFromBase64=()=>'{';
       const invalid=await contentTest.inspectPublicationContent(request);
-      return {html:next.notes.get(a).html,text:next.notes.get(a).text,asset:new TextDecoder().decode(next.assets[0].bytes),restored:registry.onUpdateElementLinkForExportHook===base,exportCount,cleaned,released,foreignReads,
-        preview:preview.warnings,diagnostic:invalid.warnings[0]?.drawing};
+      const rejectExport=async()=>{try{await contentTest.capturePublicationContent(request);return null}catch(error){return error.drawing?.stage}};
+      registry.decompressFromBase64=()=>JSON.stringify({elements:[{type:'text',fontFamily:1,rawText:'![[Private note]]'}],files:{}});
+      const rejectedText=await rejectExport();
+      delete registry.renderMarkdownDrawingEmbed;
+      const missing=await contentTest.inspectPublicationContent(request);
+      return {html:next.notes.get(a).html,text:next.notes.get(a).text,asset:new TextDecoder().decode(next.assets[0].bytes),untouched:registry.onUpdateElementLinkForExportHook===base,
+        exportCount,rejectedText,missing:missing.warnings[0]?.drawing,preview:preview.warnings,diagnostic:invalid.warnings[0]?.drawing};
     })()`);
     assert.match(result.html, /\?node=00000000-0000-4000-8000-000000000002#h-heading/);
     assert.match(result.asset, /href="\.\.\/\?node=00000000-0000-4000-8000-000000000002#h-heading"/);
@@ -176,11 +183,10 @@ test("drawing export rewrites public links and restores the shared hook and isol
       assert.match(output, /font-family="svg-s1-font-1, sans-serif"/);
       assert.doesNotMatch(output, /forbidden\.woff2|color:red/);
     }
-    assert.equal(result.restored, true);
-    assert.equal(result.cleaned, 1);
-    assert.equal(result.released, 1);
+    assert.equal(result.untouched, true);
     assert.equal(result.exportCount, 1);
-    assert.equal(result.foreignReads, 0);
+    assert.equal(result.rejectedText, "dependencies");
+    assert.deepEqual(result.missing, {phase: "review", stage: "bridge"});
     assert.deepEqual(result.preview, []);
     assert.deepEqual(result.diagnostic, {phase: "review", stage: "scene"});
   } finally { await host.cleanup(); }
@@ -199,30 +205,26 @@ test("approved SVG attachments and native PNG or SVG drawings publish only revie
       const source='---\nexcalidraw-plugin: parsed\n---\nAuthored description ![[Assets/Stopwatch.svg]]\n\n# Excalidraw Data\n\n## Text Elements\n\n## Embedded Files\n'+imageId+': [[Assets/Stopwatch.svg]]\n\n%%\n## Drawing\n\x60\x60\x60json\n'+scene+'\n\x60\x60\x60\n%%\nTrailing authored text';
       const content=new Map([[home,'![[Assets/Stopwatch.svg]]'],[drawing,source],[asset,svg],[hidden,svg]]);
       const files=new Map([...content].map(([path,data])=>[path,{path,basename:path.split('/').at(-1).split('.')[0],extension:path.split('.').at(-1),stat:{size:data.length,mtime:1}}]));
-      const reads=[], formatCalls=[], cleaned=[], progress=[];
+      const reads=[], formatCalls=[], progress=[];
+      let swapAttachment=false;
       const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jAtsAAAAASUVORK5CYII='),x=>x.charCodeAt(0));
       const before=()=>'/existing-hook';
-      const registry={onUpdateElementLinkForExportHook:before,verifyMinimumPluginVersion:()=>true,decompressFromBase64:()=>'',getAPI:()=>( {
-        decompressFromBase64:()=>'',destroy(){cleaned.push('api')},
-        getEmbeddedFilesLoader(){return {terminate:false,loadSceneFiles:async()=>{throw Error('Foreign loader ran')},emptyPDFDocsMap(){cleaned.push('loader')}}},
-        async createSVG(path,fonts,settings,loader){
-          if(path!==drawing||!fonts)throw Error('Unexpected drawing');
-          formatCalls.push('svg');
-          let files; await loader.loadSceneFiles({addFiles:rows=>{files=rows}});
-          const image=files[0];
-          if(files.length!==1||image.id!==imageId||image.size.width!==64||image.mimeType!=='image/svg+xml')throw Error('Unexpected derivative');
+      const registry={onUpdateElementLinkForExportHook:before,decompressFromBase64:()=>'',
+        async renderMarkdownDrawingEmbed(path,options){
+          if(path!=='#^frame='||options.sourcePath!==drawing||!options.inlineFonts||registry.onUpdateElementLinkForExportHook!==before)throw Error('Unexpected drawing');
+          formatCalls.push(options.format);
+          const drawingFile=files.get(drawing);
+          const image=options.resolveAsset({drawing:drawingFile,id:imageId,file:files.get(swapAttachment?hidden:asset)});
+          if(image.size.width!==64||image.mimeType!=='image/svg+xml')throw Error('Unexpected derivative');
+          if(options.format==='png'){
+            if(options.scale!==1)throw Error('Unexpected PNG density');
+            return {kind:'png',file:drawingFile,png:new Blob([png],{type:'image/png'})};
+          }
           const root=document.createElementNS(svgNamespace,'svg');
           const child=document.createElementNS(svgNamespace,'image');child.setAttribute('href',image.dataURL);child.setAttribute('width','64');root.append(child);
-          return root;
-        },
-        async createPNG(path,scale,settings,loader){
-          if(path!==drawing||scale!==1||registry.onUpdateElementLinkForExportHook!==before)throw Error('Unexpected PNG setup');
-          formatCalls.push('png');
-          let files;await loader.loadSceneFiles({addFiles:rows=>{files=rows}});
-          if(files.length!==1||files[0].id!==imageId)throw Error('Expected admitted drawing image');
-          return new Blob([png],{type:'image/png'});
+          return {kind:'svg',file:drawingFile,svg:root};
         }
-      })};
+      };
       window.ExcalidrawAutomate=registry;
       const app={workspace:{iterateAllLeaves(){}},vault:{getFileByPath:path=>files.get(path)??null,
         read:async file=>content.get(file.path),readBinary:async file=>{reads.push(file.path);return new TextEncoder().encode(content.get(file.path)).buffer}},
@@ -236,8 +238,12 @@ test("approved SVG attachments and native PNG or SVG drawings publish only revie
       const approvedMedia=new Set([asset]);
       const vector=await contentTest.capturePublicationContent({...request,approvedMedia,approvedDrawingBacks:new Set([drawing]),onProgress:(done,total)=>progress.push([done,total])});
       const bitmap=await contentTest.capturePublicationContent({...request,approvedMedia,approvedDrawingBacks:new Set([drawing]),drawingFormat:'png'});
+      swapAttachment=true;
+      let mismatchedAttachment;
+      try{await contentTest.capturePublicationContent({...request,approvedMedia});}
+      catch(error){mismatchedAttachment=error.drawing?.stage;}
       const vectorAssets=vector.assets.map(file=>({path:file.path,source:file.sourcePath,text:new TextDecoder().decode(file.bytes)}));
-      return {asset,drawing,marker,home,formatCalls,cleaned,readsBefore,reads,preview,denied,progress,missing:missing.warnings.find(row=>row.blocking),
+      return {asset,drawing,marker,home,formatCalls,readsBefore,reads,preview,denied,mismatchedAttachment,progress,missing:missing.warnings.find(row=>row.blocking),
         vectorAssets,vectorNote:vector.notes.get(a).html,homeNote:vector.notes.get(b).html,bitmap:bitmap.notes.get(a).html,bitmapAssets:bitmap.assets.map(file=>file.path)};
     })()`);
     assert.deepEqual(result.preview.assets.map(({path, retainsMetadata, requiredBy}) => ({path, retainsMetadata, requiredBy})),
@@ -247,9 +253,9 @@ test("approved SVG attachments and native PNG or SVG drawings publish only revie
     assert.deepEqual(result.denied, {stage: "dependency-approval", path: result.drawing, target: result.asset});
     assert.deepEqual(result.missing, {code: "drawing-unsupported", source: result.drawing, target: result.asset, blocking: true,
       drawing: {phase: "review", stage: "dependency-unavailable"}});
-    assert.deepEqual(result.formatCalls, ["svg", "png"]);
-    assert.deepEqual(result.cleaned, ["loader", "api", "loader", "api"]);
-    assert.equal(result.reads.length, 2);
+    assert.deepEqual(result.formatCalls, ["svg", "png", "svg"]);
+    assert.equal(result.mismatchedAttachment, "image");
+    assert.equal(result.reads.length, 3);
     assert(result.reads.every(path => path === result.asset));
     assert.deepEqual(result.progress, [[0,2],[1,2],[2,2]]);
     assert.deepEqual(result.preview.drawingBacks, [result.drawing]);
@@ -282,28 +288,18 @@ test("drawing references call the isolated companion with exact templates, thumb
         {...geometry,id:'text1234',type:'text',fontFamily:1,rawText:'# Stale title'},
         {...geometry,id:'deleted1',type:'frame',name:'Retired',isDeleted:true}];
       const source='First public paragraph.\r\n\r\n%%\r\n# Excalidraw Data\r\n\r\n## Text Elements\r\n%% hidden ^fake0001\r\n secret %%# Updated title ^text1234\r\n\r\n[[PRIVATE_SHAPE_LINK]] ^element1\r\n\r\n## Drawing\r\n\x60\x60\x60json\r\n'+JSON.stringify({elements,files:{}})+'\r\n\x60\x60\x60\r\n%%\r\nLast public paragraph.';
-      const app={workspace:{iterateAllLeaves(){}},vault:{getFileByPath:()=>null},metadataCache:{getFirstLinkpathDest:path=>path===file.path?file:null,getFileCache:()=>({frontmatter})}};
+      const app={workspace:{iterateAllLeaves(){}},vault:{getFileByPath:path=>path===file.path?file:null},metadataCache:{getFirstLinkpathDest:path=>path===file.path?file:null,getFileCache:()=>({frontmatter})}};
       const calls=[], parsed=[], previous=()=>'/previous';
-      let ignoreThumbnail=false;
-      const registry={verifyMinimumPluginVersion:()=>true,decompressFromBase64:()=>'',onUpdateElementLinkForExportHook:previous,getAPI:()=>( {
-        destroy(){},decompressFromBase64:()=>'',
-        getEmbeddedFilesLoader(isDark){if(isDark!==true)throw Error('Expected drawing theme');return {terminate:false,async loadSceneFiles(){throw Error('Foreign loader ran')}}},
+      const registry={decompressFromBase64:()=>'',onUpdateElementLinkForExportHook:previous,
         async getSceneFromFile(target){if(target!==file)throw Error('An unrelated scene was requested');parsed.push(target.path);return {elements:elements.filter(e=>!e.isDeleted).map(e=>e.id==='text1234'?{...e,rawText:'## Updated title'}:e)}},
-        async createSVG(path,fonts,settings,loader,theme,padding,rewrite,internal){
-          await loader.loadSceneFiles({}); if(!fonts||!rewrite||!internal||settings.skipInliningFonts)throw Error('Unsafe SVG call');
-          calls.push({format:'svg',path,theme,padding,...settings});
-          const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'), crop=settings.drawingThumbnail&&!ignoreThumbnail||path.includes('#^clippedframe=');
-          svg.setAttribute('viewBox','0 0 '+(crop?90+2*padding:450)+' '+(crop?60+2*padding:300));return svg;
-        },
-        async createPNG(path,scale,settings,loader,theme,padding){
-          await loader.loadSceneFiles({});if(registry.onUpdateElementLinkForExportHook!==previous)throw Error('PNG changed SVG linkage');
-          calls.push({format:'png',path,scale,theme,padding,...settings});
-          const header=new DataView(new ArrayBuffer(24)), crop=settings.drawingThumbnail&&!ignoreThumbnail||path.includes('#^clippedframe=');
-          header.setUint32(0,0x89504e47);header.setUint32(12,0x49484452);
-          header.setUint32(16,(crop?90+2*padding:450)*scale);header.setUint32(20,(crop?60+2*padding:300)*scale);
-          return new Blob([header.buffer],{type:'image/png'});
+        async renderMarkdownDrawingEmbed(path,options){
+          if(options.sourcePath!==file.path||!options.inlineFonts||registry.onUpdateElementLinkForExportHook!==previous)throw Error('Unsafe EA call');
+          calls.push({format:options.format,path,scale:options.scale});
+          if(options.format==='png')return {kind:'png',file,png:new Blob(['png'],{type:'image/png'}),width:'500'};
+          const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+          return {kind:'svg',file,svg,width:'500'};
         }
-      })};
+      };
       window.ExcalidrawAutomate=registry;
       const input={app,file,owner:window,source,notes,images:[],format:'svg',current:()=>undefined};
       await renderPublicationDrawing(input);
@@ -313,7 +309,6 @@ test("drawing references call the isolated companion with exact templates, thumb
       await renderPublicationDrawing({...input,useThumbnail:true,fragment:'#^area=element1,padding=.5'});
       await renderPublicationDrawing({...input,useThumbnail:true,fragment:'#group=Updated%20title'});
       await renderPublicationDrawing({...input,useThumbnail:true,fragment:'#^clippedframe=Feature Frame,padding=6',format:'png',pngScale:3});
-      ignoreThumbnail=true;
       await renderPublicationDrawing({...input,useThumbnail:true,fragment:'#^as-image,padding=4'});
       await renderPublicationDrawing({...input,useThumbnail:true,fragment:'#^as-image,padding=2',format:'png',pngScale:2});
       const failures={};
@@ -328,15 +323,11 @@ test("drawing references call the isolated companion with exact templates, thumb
         noCaption:publicationDrawingEmbedAlias('x240')};
     })()`);
     const paths = report.calls.map(({path}) => path);
-    assert.deepEqual(paths, ["Public/Drawing.md", "Public/Drawing.md", "Public/Drawing.md#^as-image,padding=3", "Public/Drawing.md",
-      "Public/Drawing.md#^area=element1,padding=.5", "Public/Drawing.md#^group=text1234", "Public/Drawing.md#^clippedframe=frame123,padding=6",
-      "Public/Drawing.md#^as-image,padding=4", "Public/Drawing.md#^clippedframe=frame123,padding=4",
-      "Public/Drawing.md#^as-image,padding=2", "Public/Drawing.md#^clippedframe=frame123,padding=2"]);
-    assert.deepEqual(report.calls.map(({drawingThumbnail}) => drawingThumbnail), [false, true, true, false, false, false, false, true, false, true, false]);
-    assert.deepEqual(report.calls.map(({padding}) => padding), [8, 8, 3, 8, 0.5, 8, 6, 4, 4, 2, 2]);
-    assert(report.calls.every(({theme, withBackground, withTheme, isMask, skipInliningFonts}) => theme === "dark" && withBackground && withTheme && !isMask && !skipInliningFonts));
+    assert.deepEqual(paths, ["#^frame=", "#^as-image", "#^as-image,padding=3", "#^frame=",
+      "#^area=element1,padding=.5", "#^group=text1234", "#^clippedframe=frame123,padding=6",
+      "#^as-image,padding=4", "#^as-image,padding=2"]);
     assert.equal(report.calls[6].scale, 3);
-    assert.deepEqual(report.calls[6].frameRendering, {enabled: true, name: false, outline: false, clip: true});
+    assert.equal(report.calls[8].scale, 2);
     assert.deepEqual(report.parsed, ["Public/Drawing.md"]);
     assert.deepEqual(Object.values(report.failures), Array(5).fill(["reference", "reference"]));
     assert.deepEqual(report.ranges, ["First public paragraph.\r\n", "Last public paragraph."]);
@@ -360,10 +351,9 @@ test("drawing-first notes need opt-in and honor authored self-embed placement", 
       const file={path,basename:'Diagram',extension:'md',stat:{size:body.length,mtime:1}};
       const app={vault:{getFileByPath:target=>target===path?file:null,read:async()=>body},workspace:{iterateAllLeaves(){}},
         metadataCache:{getFileCache:()=>({frontmatter:{'excalidraw-plugin':'parsed'}}),getFirstLinkpathDest:target=>target===path?file:null}};
-      window.ExcalidrawAutomate={verifyMinimumPluginVersion:()=>true,decompressFromBase64:()=>'',getAPI:()=>({
-        destroy(){},decompressFromBase64:()=>'',getEmbeddedFilesLoader:()=>({terminate:false,loadSceneFiles:async()=>{}}),
-        createSVG:async()=>{const svg=document.createElementNS(svgNamespace,'svg');svg.append(document.createElementNS(svgNamespace,'rect'));return svg}
-      })};
+      window.ExcalidrawAutomate={decompressFromBase64:()=>'',
+        renderMarkdownDrawingEmbed:async()=>{const svg=document.createElementNS(svgNamespace,'svg');svg.append(document.createElementNS(svgNamespace,'rect'));return {kind:'svg',file,svg}}
+      };
       const request={app,ownerDocument:document,notes:new Map([[path,id]]),current:()=>true,approvedMedia:new Set()};
       const preview=await contentTest.inspectPublicationContent(request);
       const ordinary=await contentTest.capturePublicationContent(request);
@@ -416,15 +406,14 @@ test("drawing open and embed preferences are independent and Markdown fragments 
         blocks:{'block-id':{position:position(defaultBody.indexOf(selectedBlock),defaultBody.indexOf(selectedBlock)+selectedBlock.length)}},
       });
       put(home,['![[Open in Markdown]]','![[Embed as Markdown]]','![[Drawing by default#back-of-the-note-section]]','![[Drawing by default#^block-id]]'].join('\n\n'));
-      window.ExcalidrawAutomate={verifyMinimumPluginVersion:()=>true,decompressFromBase64:()=>'',getAPI:()=>({
-        destroy(){},decompressFromBase64:()=>'',getEmbeddedFilesLoader:()=>({terminate:false,loadSceneFiles:async()=>{}}),
-        createSVG:async path=>{
-          calls.push(path);
+      window.ExcalidrawAutomate={decompressFromBase64:()=>'',
+        renderMarkdownDrawingEmbed:async (path,options)=>{
+          calls.push(options.sourcePath + path);
           const result=document.createElementNS('http://www.w3.org/2000/svg','svg');
           result.append(document.createElementNS(result.namespaceURI,'rect'));
-          return result;
+          return {kind:'svg',file:files.get(options.sourcePath),svg:result,width:'520'};
         }
-      })};
+      };
       const app={vault:{getFileByPath:path=>files.get(path)??null,read:async file=>bodies.get(file.path),
         readBinary:async file=>new TextEncoder().encode(bodies.get(file.path)).buffer},workspace:{iterateAllLeaves(){}},
         metadataCache:{getFileCache:file=>metadata.get(file.path),getFirstLinkpathDest:path=>files.get(path)??files.get(path+'.md')??null}};
@@ -441,6 +430,7 @@ test("drawing open and embed preferences are independent and Markdown fragments 
     assert.match(result.html[0], /Explicit section text/);
     assert.match(result.html[0], /Explicit block text/);
     assert.equal(result.html[0].match(/<figure\b/g).length, 1);
+    assert.match(result.html[0], /data-publication-width="520"/);
     assert.equal(result.html[0].match(/<img\b/g).length, 3);
     assert.doesNotMatch(result.html[0], /Markdown-first body|Excluded source text/);
     assert.match(result.html[1], /Markdown-first body[\s\S]*<figure/);
