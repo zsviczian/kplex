@@ -54,8 +54,11 @@ K-Plex exports the Markdown side of a two-sided drawing that has
 In Preview, use **Include Markdown backs of drawings** to share the back of
 specific drawings as well. A drawing goes above its Markdown back unless the
 Markdown already embeds that drawing. An authored self-embed appears where it was written.
-`excalidraw-embed-md: true` controls the default
-presentation when another note embeds the file. `![[Drawing#^as-image]]`
+`excalidraw-embed-md: true` controls a whole-file embed in another note.
+An embed such as `![[Drawing#Back of the note section]]` or
+`![[Drawing#^block-id]]` shows the requested Markdown excerpt independently
+of both settings and the drawing's direct page. Preview includes any attachments
+referenced by that excerpt. `![[Drawing#^as-image]]`
 selects the image explicitly and `![[#^as-image]]` selects the drawing side
 of the containing note. A two-sided note that opens in Markdown can also use
 its own filename as an image embed when its embed setting uses the image.

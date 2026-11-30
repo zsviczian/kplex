@@ -381,3 +381,74 @@ test("drawing-first notes need opt-in and honor authored self-embed placement", 
     assert.equal(result.hasDrawingAsset, true);
   } finally { await host.cleanup(); }
 });
+
+
+test("drawing open and embed preferences are independent and Markdown fragments are reviewed before export", async () => {
+  const host = await fixture();
+  try {
+    const result = await host.evaluate(String.raw`(async()=>{
+      const prefix='00000000-0000-4000-8000-00000000000';
+      const names=['Home','Open in Markdown','Embed as Markdown','Drawing by default'];
+      const paths=names.map(name=>name+'.md');
+      const files=new Map(), bodies=new Map(), metadata=new Map(), calls=[];
+      const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" /></svg>';
+      const imagePaths=['section-icon.svg','block-icon.svg','whole-icon.svg','private-icon.svg'];
+      const home=paths[0];
+      const put=(path,body,cache={})=>{
+        bodies.set(path,body);
+        files.set(path,{path,basename:path.slice(0,path.lastIndexOf('.')),extension:path.split('.').at(-1),stat:{size:body.length,mtime:1}});
+        metadata.set(path,cache);
+      };
+      for (const path of imagePaths) put(path,svg);
+      const drawingData='# Excalidraw Data\n## Text Elements\n\n%%\n## Drawing\n\x60\x60\x60json\n{"elements":[{"type":"rectangle"}],"files":{}}\n\x60\x60\x60\n%%\n';
+      const selectedBlock='Explicit block text ![[block-icon.svg]] ^block-id';
+      const fragments='## Back of the note section\n\nExplicit section text ![[section-icon.svg]]\n\n'
+        +'## Block container\n\n'+selectedBlock+'\n\n## Private section\n\nExcluded source text ![[private-icon.svg]]';
+      const defaultBody=drawingData+'\n'+fragments;
+      const position=(start,end=start)=>({start:{offset:start},end:{offset:end}});
+      put(paths[1],'Markdown-first body.\n\n![[#^as-image]]\n\n'+drawingData,{frontmatter:{'excalidraw-plugin':'parsed','excalidraw-open-md':true}});
+      put(paths[2],'Text from a whole-note embed. ![[whole-icon.svg]]\n\n'+drawingData,{frontmatter:{'excalidraw-plugin':'parsed','excalidraw-embed-md':true}});
+      put(paths[3],defaultBody,{
+        frontmatter:{'excalidraw-plugin':'parsed','excalidraw-open-md':false,'excalidraw-embed-md':false},
+        headings:[['Back of the note section',2],['Block container',2],['Private section',2]].map(([heading,level])=>({
+          heading,level,position:position(defaultBody.indexOf('## '+heading)),
+        })),
+        blocks:{'block-id':{position:position(defaultBody.indexOf(selectedBlock),defaultBody.indexOf(selectedBlock)+selectedBlock.length)}},
+      });
+      put(home,['![[Open in Markdown]]','![[Embed as Markdown]]','![[Drawing by default#back-of-the-note-section]]','![[Drawing by default#^block-id]]'].join('\n\n'));
+      window.ExcalidrawAutomate={verifyMinimumPluginVersion:()=>true,decompressFromBase64:()=>'',getAPI:()=>({
+        destroy(){},decompressFromBase64:()=>'',getEmbeddedFilesLoader:()=>({terminate:false,loadSceneFiles:async()=>{}}),
+        createSVG:async path=>{
+          calls.push(path);
+          const result=document.createElementNS('http://www.w3.org/2000/svg','svg');
+          result.append(document.createElementNS(result.namespaceURI,'rect'));
+          return result;
+        }
+      })};
+      const app={vault:{getFileByPath:path=>files.get(path)??null,read:async file=>bodies.get(file.path),
+        readBinary:async file=>new TextEncoder().encode(bodies.get(file.path)).buffer},workspace:{iterateAllLeaves(){}},
+        metadataCache:{getFileCache:file=>metadata.get(file.path),getFirstLinkpathDest:path=>files.get(path)??files.get(path+'.md')??null}};
+      const notes=new Map(paths.map((path,i)=>[path,prefix+(i+1)]));
+      const request={app,notes,ownerDocument:document,current:()=>true,approvedMedia:new Set(imagePaths)};
+      const preview=await contentTest.inspectPublicationContent(request);
+      const captured=await contentTest.capturePublicationContent(request);
+      return {reviewed:preview.assets.map(asset=>asset.path),backs:preview.drawingBacks,calls,
+        html:[...captured.notes.values()].map(note=>note.html)};
+    })()`);
+    assert.deepEqual(result.reviewed, ["block-icon.svg", "section-icon.svg", "whole-icon.svg"]);
+    assert.deepEqual(result.backs, ["Drawing by default.md", "Embed as Markdown.md"]);
+    assert.match(result.html[0], /Text from a whole-note embed/);
+    assert.match(result.html[0], /Explicit section text/);
+    assert.match(result.html[0], /Explicit block text/);
+    assert.equal(result.html[0].match(/<figure\b/g).length, 1);
+    assert.equal(result.html[0].match(/<img\b/g).length, 3);
+    assert.doesNotMatch(result.html[0], /Markdown-first body|Excluded source text/);
+    assert.match(result.html[1], /Markdown-first body[\s\S]*<figure/);
+    assert.equal(result.html[1].match(/<figure\b/g).length, 1);
+    assert.match(result.html[2], /^<figure/);
+    assert.doesNotMatch(result.html[2], /Text from a whole-note embed/);
+    assert.match(result.html[3], /^<figure/);
+    assert.doesNotMatch(result.html[3], /Explicit section text|Explicit block text|Excluded source text/);
+    assert(result.calls.includes("Open in Markdown.md#^as-image"));
+  } finally { await host.cleanup(); }
+});

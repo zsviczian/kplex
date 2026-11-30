@@ -347,7 +347,7 @@ class ContentCapture {
   }
 
   /** Match heading and block snapshots using native cached source ranges. */
-  private section(note: ReadNote, subpath: string): string | null {
+  section(note: ReadNote, subpath: string): string | null {
     if (!subpath) return note.body;
     const canonical = publicationFragment(subpath);
     /** Body offsets from Obsidian may also address the saved drawing scene. Only authored ranges can enter XHTML. */
@@ -497,7 +497,7 @@ type DrawingFor = (note: ReadNote, request: DrawingRequest) => Promise<DrawingMa
 /** Review exact asset paths, including safe drawing dependencies, without exporting bytes or modifying notes. */
 export async function inspectPublicationContent(input: Input): Promise<{assets: readonly PublicationAssetCandidate[]; warnings: readonly PublicationContentWarning[]; drawingBacks: readonly string[]}> {
   const work = new ContentCapture(input, await markdownConverter()), assets = new Map<string, PublicationAssetCandidate>();
-  const requested = new Set<string>(), referencedText = new Set<string>(), drawingBacks: string[] = [];
+  const requested = new Set<string>(), reviewedMarkdown = new Map<string, number>(), drawingBacks: string[] = [];
   /** Merge the path's strongest requirement when prose and one or more drawings refer to it. */
   const addCandidate = (file: TFile, extension: string, source: string, required: boolean): void => {
     work.observe(file);
@@ -516,8 +516,8 @@ export async function inspectPublicationContent(input: Input): Promise<{assets: 
     if ("diagnostic" in drawing) work.warn(path, "drawing-unsupported", drawing.target ?? (request.fragment || undefined), true, drawing.diagnostic);
     else for (const {file, extension} of drawing.images) addCandidate(file, extension, path, true);
   };
-  /** An explicit Excalidraw text block can introduce references outside the ordinary prose pass. */
-  const reviewReferences = async (note: ReadNote, body: string, depth: number): Promise<void> => {
+  /** Follow drawing Markdown actually requested by an embed, including prose skipped in the direct view. */
+  const reviewReferences = async (note: ReadNote, body: string, stack: readonly string[]): Promise<void> => {
     const path = note.file.path;
     for (const reference of work.referencesIn(body)) {
       const pause = work.checkpoint(path, 128);
@@ -529,12 +529,20 @@ export async function inspectPublicationContent(input: Input): Promise<{assets: 
         if (reference.embed) {
           const nested = await work.note(hit.file.path), request = requestedEmbed(nested, hit.fragment);
           if (request) reviewDrawing(nested, request);
-          else if (depth < maximumEmbedDepth && nested.drawing && hit.fragment.startsWith("#^")) {
-            const key = JSON.stringify([nested.file.path, hit.fragment]);
-            if (referencedText.has(key)) continue;
-            referencedText.add(key);
-            const text = work.drawingText(nested, hit.fragment);
-            if (text) await reviewReferences(nested, text, depth + 1);
+          else if (nested.drawing) {
+            const nestedPath = nested.file.path;
+            if (stack.includes(nestedPath) || stack.length >= maximumEmbedDepth) {
+              work.warn(path, "cycle", nestedPath);
+              continue;
+            }
+            // A plain whole-note embed is already covered when the direct page publishes its Markdown.
+            if (!hit.fragment && includesDrawingProse(nested, input)) continue;
+            const key = JSON.stringify([nestedPath, hit.fragment]);
+            if ((reviewedMarkdown.get(key) ?? maximumEmbedDepth) <= stack.length) continue;
+            const text = work.section(nested, hit.fragment);
+            if (text === null) {work.warn(path, "fragment", nestedPath + hit.fragment);continue;}
+            reviewedMarkdown.set(key, stack.length);
+            await reviewReferences(nested, text, [...stack, nestedPath]);
           }
         }
         continue;
@@ -554,7 +562,7 @@ export async function inspectPublicationContent(input: Input): Promise<{assets: 
       reviewDrawing(note, primaryDrawing);
       if (publicBody(note.body).trim()) drawingBacks.push(path);
     }
-    if (includesDrawingProse(note, input)) await reviewReferences(note, note.body, 1);
+    if (includesDrawingProse(note, input)) await reviewReferences(note, note.body, [path]);
   }
   work.finish();
   return {assets: [...assets.values()].sort((a, b) => a.path.localeCompare(b.path)), warnings: work.warnings, drawingBacks: drawingBacks.sort((a, b) => a.localeCompare(b))};
