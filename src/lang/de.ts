@@ -43,6 +43,8 @@ const germanTranslations = {
   "publish.ruleTag": "Passender Tag",
   "publish.ruleTargetPlaceholder": "Zum Suchen eingeben",
   "publish.ruleValueMissing": "Wähle eine gültige Notiz, einen Ordner oder einen Tag aus oder gib den Namen ein, bevor du die Regel hinzufügst.",
+  "publish.selectAllDrawingBacks": "Alle Markdown-Rückseiten auswählen",
+  "publish.selectNoDrawingBacks": "Auswahl der Markdown-Rückseiten aufheben",
   "publish.selectAllAttachments": "Alle Anhänge auswählen",
   "publish.selectNoAttachments": "Anhangauswahl aufheben",
   "publish.showExportFolder": "Exportordner anzeigen",

@@ -20,7 +20,7 @@ import {FuzzySuggester} from "../../ui/components/FuzzySuggester";
 import {fuzzyFilterStrings} from "../../ui/components/fuzzyFilterStrings";
 import {numberSlider} from "../../ui/numberSlider";
 import {PredicateRuleEditor} from "../../ui/predicates/PredicateRuleEditor";
-import {formActions, formField, formSelect, FormSetting, KplexModal} from "./KplexModal";
+import {formActions, formField, formSelect, FormSetting, iconButton, KplexModal} from "./KplexModal";
 import {readCachedPropertyNames} from "./hiddenPropertyName";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
@@ -662,15 +662,25 @@ export class PublishModal extends KplexModal {
     this.status("");
   }
 
-  /** Refresh attachment and link review before a newly selected Markdown back can be published. */
-  private async selectDrawingBack(path: string, selected: boolean): Promise<void> {
+  /** Refresh attachments and references once for an individual or bulk Markdown-back change. */
+  private async setDrawingBacks(paths: readonly string[], selected: boolean, trigger?: HTMLButtonElement): Promise<void> {
     const {review, graph, sectionsEl} = this;
-    if (!review || !graph?.isCurrent() || this.work) return;
+    if (!review || !graph?.isCurrent() || this.work
+      || paths.every(path => this.approvedDrawingBacks.has(path) === selected)) return;
     const scroll = sectionsEl?.scrollTop ?? 0, backs = new Set(this.approvedDrawingBacks);
-    if (selected) backs.add(path);
-    else backs.delete(path);
+    const document = this.contentEl.ownerDocument;
+    const focusedLabel = trigger && document.activeElement === trigger ? trigger.getAttribute("aria-label") : null;
+    for (const path of paths) {
+      if (selected) backs.add(path);
+      else backs.delete(path);
+    }
     await this.run(work => this.reviewContent(review, graph, work, backs));
-    if (sectionsEl === this.sectionsEl && sectionsEl) sectionsEl.scrollTop = scroll;
+    if (sectionsEl !== this.sectionsEl || !sectionsEl) return;
+    sectionsEl.scrollTop = scroll;
+    if (focusedLabel && document.activeElement === document.body) {
+      Array.from(sectionsEl.querySelectorAll("button"))
+        .find(button => button.getAttribute("aria-label") === focusedLabel)?.focus({preventScroll: true});
+    }
   }
 
   /** A graph request always uses the exact selection lease and host configuration revision. */
@@ -818,9 +828,18 @@ export class PublishModal extends KplexModal {
         const backs = root.createEl("details", {cls: "kplex-publish-list"});
         backs.open = true;
         backs.createEl("summary", {text: t("publish.drawingBacks")});
-        backs.createEl("p", {text: t("publish.drawingBacksHelp")});
+        new FormSetting(backs).setDesc(t("publish.drawingBacksHelp"))
+          .addButton(/** Admit every listed back in a single review refresh. */ button => {
+            iconButton(button, t("publish.selectAllDrawingBacks"), "list-checks").setDisabled(Boolean(this.work))
+              .onClick(() => {void this.setDrawingBacks(media.drawingBacks, true, button.buttonEl);});
+          })
+          .addButton(/** Withdraw every listed back and retire its exclusive attachment candidates. */ button => {
+            iconButton(button, t("publish.selectNoDrawingBacks"), "list-x").setDisabled(Boolean(this.work))
+              .onClick(() => {void this.setDrawingBacks(media.drawingBacks, false, button.buttonEl);});
+          });
         for (const path of media.drawingBacks) new FormSetting(backs).setName(path).addToggle(control => {
-          control.setValue(this.approvedDrawingBacks.has(path)).setDisabled(Boolean(this.work)).onChange(selected => {void this.selectDrawingBack(path, selected);});
+          control.setValue(this.approvedDrawingBacks.has(path)).setDisabled(Boolean(this.work))
+            .onChange(selected => {void this.setDrawingBacks([path], selected);});
         });
       }
       const groups = new Map<PlainTranslationKey, string[]>();
@@ -838,10 +857,10 @@ export class PublishModal extends KplexModal {
         const assets = root.createEl("details", {cls: "kplex-publish-list"});
         assets.open = true;
         assets.createEl("summary", {text: `${t("publish.assets")} · ${media.assets.length}`});
-        assets.createEl("p", {text: t("publish.mediaWarning")});
         const selections = new Map<string, ToggleComponent>();
         /** Both bulk choices change the exact set used by individual switches. */
         const selectAll = (selected: boolean): void => {
+          if (this.work) return;
           for (const [path, control] of selections) {
             control.setValue(selected);
             this.selectAttachment(path, selected);
@@ -849,9 +868,11 @@ export class PublishModal extends KplexModal {
           this.renderDrawingWarnings(drawingReview);
           this.updateActions();
         };
-        formActions(assets)
-          .addButton(button => button.setButtonText(t("publish.selectAllAttachments")).onClick(() => selectAll(true)))
-          .addButton(button => button.setButtonText(t("publish.selectNoAttachments")).onClick(() => selectAll(false)));
+        new FormSetting(assets).setDesc(t("publish.mediaWarning"))
+          .addButton(/** Approve the entire reviewed list. */ button => iconButton(button, t("publish.selectAllAttachments"), "list-checks")
+            .setDisabled(Boolean(this.work)).onClick(() => selectAll(true)))
+          .addButton(/** Revoke every attachment approval in this preview. */ button => iconButton(button, t("publish.selectNoAttachments"), "list-x")
+            .setDisabled(Boolean(this.work)).onClick(() => selectAll(false)));
         for (const {path, bytes} of media.assets) new FormSetting(assets).setName(path).setDesc(new Intl.NumberFormat().format(bytes) + " B")
           .addToggle(input => {
             selections.set(path, input);

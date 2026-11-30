@@ -52,7 +52,9 @@ to selected notes interactive.
 K-Plex exports the Markdown side of a two-sided drawing that has
 `excalidraw-open-md: true`. Drawings that open on the canvas publish as drawings.
 In Preview, use **Include Markdown backs of drawings** to share the back of
-specific drawings as well. A drawing goes above its Markdown back unless the
+specific drawings as well. Use the list's **Select all Markdown backs** and
+**Clear Markdown back selection** icon buttons to change the whole list. A
+drawing goes above its Markdown back unless the
 Markdown already embeds that drawing. An authored self-embed appears where it was written.
 `excalidraw-embed-md: true` controls a whole-file embed in another note.
 An embed such as `![[Drawing#Back of the note section]]` or

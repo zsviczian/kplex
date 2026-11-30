@@ -43,6 +43,8 @@ const spanishTranslations = {
   "publish.ruleTag": "Etiqueta que coincide",
   "publish.ruleTargetPlaceholder": "Escribe para buscar",
   "publish.ruleValueMissing": "Elige o introduce una nota, una carpeta o una etiqueta válida antes de añadir la regla.",
+  "publish.selectAllDrawingBacks": "Seleccionar todos los reversos Markdown",
+  "publish.selectNoDrawingBacks": "Borrar la selección de reversos Markdown",
   "publish.selectAllAttachments": "Seleccionar todos los adjuntos",
   "publish.selectNoAttachments": "Borrar la selección de adjuntos",
   "publish.showExportFolder": "Mostrar carpeta de exportación",

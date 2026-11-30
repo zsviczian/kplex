@@ -154,6 +154,36 @@ async function scenario(app, c) {
       return [...(heading?.parentElement.querySelectorAll('.setting-item') ?? [])].find(row =>
         row.querySelector('.setting-item-name')?.textContent === integrationPath)?.querySelector('.checkbox-container');
     };
+    const drawingToggles = () => [...(integrationBack()?.closest('details').querySelectorAll('.checkbox-container') ?? [])];
+    const attachmentToggles = () => [...(button('publish.selectAllAttachments')?.closest('details').querySelectorAll('.checkbox-container') ?? [])];
+    for (const key of ['publish.selectAllDrawingBacks', 'publish.selectNoDrawingBacks', 'publish.selectAllAttachments', 'publish.selectNoAttachments']) {
+      const action = button(key);
+      check(action?.querySelector('svg.kplex-lucide') && action.getAttribute('aria-label') === translate(key) && !action.hasAttribute('title'),
+        'Selection action lacks its accessible native icon: ' + key);
+    }
+    check(drawingToggles().length > 1 && attachmentToggles().length > 1, 'Bulk review needs multiple notes and attachments');
+    const publishing = plugin.publishModal, reviewContent = publishing.reviewContent;
+    let refreshes = 0;
+    publishing.reviewContent = function (...args) {refreshes++; return reviewContent.apply(this, args);};
+    try {
+      for (const [key, selected] of [['publish.selectAllDrawingBacks', true], ['publish.selectNoDrawingBacks', false]]) {
+        const previous = refreshes;
+        const action = button(key);
+        action.focus();
+        await click(key);
+        await until(() => button(key) !== action && drawingToggles().length > 1
+          && drawingToggles().every(toggle => toggle.classList.contains('is-enabled') === selected), 'Bulk drawing consent did not settle');
+        check(refreshes === previous + 1 && document.activeElement === button(key), 'Bulk drawing consent lost focus or repeated review');
+        check(attachmentToggles().every(toggle => !toggle.classList.contains('is-enabled')), 'Bulk drawing consent selected attachments');
+      }
+    } finally {publishing.reviewContent = reviewContent;}
+    for (const [key, selected] of [['publish.selectAllAttachments', true], ['publish.selectNoAttachments', false]]) {
+      await click(key);
+      check(attachmentToggles().length > 1 && attachmentToggles().every(toggle => toggle.classList.contains('is-enabled') === selected),
+        'Bulk attachment consent did not change every attachment');
+      check(drawingToggles().every(toggle => !toggle.classList.contains('is-enabled')), 'Bulk attachment consent selected drawing backs');
+    }
+    cases.push('Accessible bulk icons independently select and clear drawing backs and attachments');
     const external = [...modal().querySelectorAll('summary')].find(element => element.textContent === translate('publish.referencesExternal'));
     check(external, 'Preview did not explain how YouTube embeds are published');
     external.parentElement.open = true;

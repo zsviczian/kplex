@@ -43,6 +43,8 @@ const traditionalChineseTranslations = {
   "publish.ruleTag": "要比對的標籤",
   "publish.ruleTargetPlaceholder": "輸入以搜尋",
   "publish.ruleValueMissing": "新增規則前，請先選擇或輸入有效的筆記、資料夾或標籤。",
+  "publish.selectAllDrawingBacks": "選取所有 Markdown 背面",
+  "publish.selectNoDrawingBacks": "清除 Markdown 背面選取",
   "publish.selectAllAttachments": "選取所有附件",
   "publish.selectNoAttachments": "清除附件選取",
   "publish.showExportFolder": "顯示匯出資料夾",

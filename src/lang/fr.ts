@@ -43,6 +43,8 @@ const frenchTranslations = {
   "publish.ruleTag": "Étiquette correspondante",
   "publish.ruleTargetPlaceholder": "Saisissez du texte pour rechercher",
   "publish.ruleValueMissing": "Choisissez ou saisissez une note, un dossier ou une étiquette valide avant d’ajouter la règle.",
+  "publish.selectAllDrawingBacks": "Sélectionner tous les versos Markdown",
+  "publish.selectNoDrawingBacks": "Désélectionner tous les versos Markdown",
   "publish.selectAllAttachments": "Sélectionner toutes les pièces jointes",
   "publish.selectNoAttachments": "Désélectionner toutes les pièces jointes",
   "publish.showExportFolder": "Afficher le dossier d’exportation",

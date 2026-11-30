@@ -43,6 +43,8 @@ const japaneseTranslations = {
   "publish.ruleTag": "対象タグ",
   "publish.ruleTargetPlaceholder": "入力して検索",
   "publish.ruleValueMissing": "ルールを追加する前に、有効なノート、フォルダー、またはタグを選択するか、入力してください。",
+  "publish.selectAllDrawingBacks": "すべての Markdown 裏面を選択",
+  "publish.selectNoDrawingBacks": "Markdown 裏面の選択を解除",
   "publish.selectAllAttachments": "すべての添付ファイルを選択",
   "publish.selectNoAttachments": "添付ファイルの選択を解除",
   "publish.showExportFolder": "エクスポート先のフォルダーを表示",

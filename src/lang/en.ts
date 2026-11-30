@@ -43,6 +43,8 @@ export const englishCatalog = {
   "publish.ruleTag": {message: "Tag to match", context: "Label for the publication tag rule input.", params: []},
   "publish.ruleTargetPlaceholder": {message: "Type to search", context: "Placeholder for a rule’s searchable target.", params: []},
   "publish.ruleValueMissing": {message: "Choose or enter a valid note, folder, or tag before adding the rule.", context: "Shown when a rule does not have a valid target.", params: []},
+  "publish.selectAllDrawingBacks": {message: "Select all Markdown backs", context: "Approves all listed Markdown backs for this preview.", params: []},
+  "publish.selectNoDrawingBacks": {message: "Clear Markdown back selection", context: "Clears all Markdown back approvals for this preview.", params: []},
   "publish.selectAllAttachments": {message: "Select all attachments", context: "Approves every attachment currently in this preview.", params: []},
   "publish.selectNoAttachments": {message: "Clear attachment selection", context: "Clears all attachment approvals in this preview.", params: []},
   "publish.showExportFolder": {message: "Show export folder", context: "Reveals the newly created child folder in the operating system.", params: []},

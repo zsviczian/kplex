@@ -43,6 +43,8 @@ const russianTranslations = {
   "publish.ruleTag": "Тег для отбора",
   "publish.ruleTargetPlaceholder": "Введите текст для поиска",
   "publish.ruleValueMissing": "Выберите или введите допустимую заметку, папку или тег перед добавлением правила.",
+  "publish.selectAllDrawingBacks": "Выбрать все обратные стороны Markdown",
+  "publish.selectNoDrawingBacks": "Снять выбор обратных сторон Markdown",
   "publish.selectAllAttachments": "Выбрать все вложения",
   "publish.selectNoAttachments": "Снять выбор всех вложений",
   "publish.showExportFolder": "Показать папку экспорта",

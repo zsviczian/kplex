@@ -43,6 +43,8 @@ const dutchTranslations = {
   "publish.ruleTag": "Overeenkomende tag",
   "publish.ruleTargetPlaceholder": "Typ om te zoeken",
   "publish.ruleValueMissing": "Kies of voer een geldige notitie, map of tag in voordat je de regel toevoegt.",
+  "publish.selectAllDrawingBacks": "Alle Markdown-achterkanten selecteren",
+  "publish.selectNoDrawingBacks": "Selectie van Markdown-achterkanten wissen",
   "publish.selectAllAttachments": "Alle bijlagen selecteren",
   "publish.selectNoAttachments": "Bijlageselectie wissen",
   "publish.showExportFolder": "Exportmap weergeven",
