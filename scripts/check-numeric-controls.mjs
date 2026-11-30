@@ -38,7 +38,8 @@ export function numericControlViolations(source,path) {
 export function auditNumericControls(root=process.cwd()) {
  const files=[];
  const walk=dir=>{for(const entry of readdirSync(dir,{withFileTypes:true})){const path=resolve(dir,entry.name);if(entry.isDirectory())walk(path);else if(/\.tsx?$/.test(entry.name))files.push(path);}};
- walk(resolve(root,'src/ui'));files.push(resolve(root,'src/settings.ts'));
+ walk(resolve(root,'src/ui'));
+ files.push(resolve(root,'src/settings.ts'),resolve(root,'src/adapters/obsidian/PublishModal.tsx'));
  return {files:files.length,errors:files.flatMap(file=>numericControlViolations(readFileSync(file,'utf8'),relative(root,file).replaceAll('\\','/')))};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){const result=auditNumericControls();if(result.errors.length){console.error(result.errors.join('\n'));process.exitCode=1;}else console.log(`Numeric controls: ${result.files} UI/settings sources, shared slider owners only.`);}

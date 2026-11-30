@@ -111,6 +111,10 @@ test('profiles validate their version and exact local paths, reserving native bo
   assert.equal(profile({}).uuidProperty,'kplex-id');
   assert.equal(profile({}).drawingFormat,'svg');
   assert.equal(profile({drawingFormat:'png'}).drawingFormat,'png');
+  assert.equal(profile({drawingFormat:'png'}).drawingPngScale,1);
+  assert.equal(profile({drawingFormat:'png',drawingPngScale:2}).drawingPngScale,2);
+  assert.equal(profile({drawingFormat:'svg',drawingPngScale:3}).drawingPngScale,3);
+  for(const invalid of [null,'2',0,1.5,4]) assert.throws(()=>profile({drawingFormat:'png',drawingPngScale:invalid}),/invalid-publish-profile/);
   assert.throws(()=>profile({drawingFormat:'pdf'}),/invalid-publish-profile/);
   assert.equal(profile({includePaths:['Public/Home.md','Public/Home.md']}).includePaths.length,1);
   assert.throws(()=>profile({version:2}),/invalid-publish-profile/);

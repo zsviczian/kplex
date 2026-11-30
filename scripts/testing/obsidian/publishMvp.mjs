@@ -14,7 +14,7 @@ async function scenario(app, c) {
   const restoreHelpFiles = [];
   const originalElectron = Object.getOwnPropertyDescriptor(window, 'electron');
   const openedOutputs = [];
-  let parent, failure, drawing, picture, pictureSvg;
+  let parent, failure, drawing, twoSided, embedMarkdown, picture, pictureSvg, nativeThumbnail;
   const wait = ms => new Promise(done => window.setTimeout(done, ms));
   const check = (value, message) => {if (!value) throw Error(message);};
   const modal = () => document.querySelector('.kplex-publish-modal');
@@ -22,6 +22,8 @@ async function scenario(app, c) {
   const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
   const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
     row.querySelector('.setting-item-name')?.textContent === translate(key));
+  const markup = bytes => new DOMParser().parseFromString(`<article xmlns="http://www.w3.org/1999/xhtml">${bytes}</article>`, 'application/xhtml+xml');
+  const figureBox = figure => (figure?.querySelector('svg')?.getAttribute('viewBox') ?? '').split(/\s+/).map(Number);
   const until = async (read, message, maximum = 40_000) => {
     const deadline = Date.now() + maximum;
     while (!read()) {check(!c.closed && Date.now() < deadline, message + ' · ' + status());await wait(50);}
@@ -123,8 +125,9 @@ async function scenario(app, c) {
     check(ready(), 'Publication graph is blocked · ' + JSON.stringify(c.progress.graph) + ' · ' + status());
   };
   const helpPublication = async () => {
+    const integrationPath = '03 Build and edit/Excalidraw integration.md';
     const selected = ['00 Start Here/K-Plex Help.md', '00 Start Here/Get started.md', '00 Start Here/First 5 minutes.md',
-      '01 Core concepts/Idea Compass.md', '01 Core concepts/Relationship roles.md', '01 Core concepts/Ontology and relationship fields.md'];
+      '01 Core concepts/Idea Compass.md', '01 Core concepts/Relationship roles.md', '01 Core concepts/Ontology and relationship fields.md', integrationPath];
     const exact = selected.map(item => app.vault.getFileByPath(item));
     check(exact.every(Boolean) && app.vault.getMarkdownFiles().length >= 150, 'The approved Help copy is incomplete');
     for (const file of exact) restoreHelpFiles.push({file, bytes: await app.vault.read(file), reviewed: undefined});
@@ -146,7 +149,37 @@ async function scenario(app, c) {
       await click('publish.preview');
     }
     await awaitReviewedSite();
+    const integrationBack = () => {
+      const heading = [...modal().querySelectorAll('summary')].find(row => row.textContent === translate('publish.drawingBacks'));
+      return [...(heading?.parentElement.querySelectorAll('.setting-item') ?? [])].find(row =>
+        row.querySelector('.setting-item-name')?.textContent === integrationPath)?.querySelector('.checkbox-container');
+    };
+    const external = [...modal().querySelectorAll('summary')].find(element => element.textContent === translate('publish.referencesExternal'));
+    check(external, 'Preview did not explain how YouTube embeds are published');
+    external.parentElement.open = true;
+    await until(() => external.parentElement.textContent.includes('https://www.youtube.com/watch?v=pQbv5jSaW9Q'),
+      'Review did not identify the source video and disposition');
+    check(integrationBack(), 'Review did not offer the saved drawing back');
+    check(!integrationBack().classList.contains('is-enabled'), 'Drawing back was enabled without approval');
+    const scroll = modal().querySelector('.kplex-publish-sections');
+    for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+      win.setSize(width, 760);
+      document.body.classList.toggle('theme-light', mode === 'light');
+      document.body.classList.toggle('theme-dark', mode === 'dark');
+      integrationBack().scrollIntoView({block: 'center'});
+      await wait(200);
+      check(scroll.scrollWidth <= scroll.clientWidth + 1 && integrationBack().getBoundingClientRect().width > 0,
+        'Drawing-back and link review overflowed the publication modal');
+      fs.writeFileSync(path.join(c.directory, `help-drawing-review-${mode}.png`), (await win.webContents.capturePage()).toPNG());
+    }
+    win.setBounds(bounds);
+    document.body.classList.toggle('theme-light', theme.light);
+    document.body.classList.toggle('theme-dark', theme.dark);
     await loadPack();
+    const compassAsset = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
+      row.querySelector('.setting-item-name')?.textContent === 'Assets/Icon - Compass.svg')?.querySelector('.checkbox-container');
+    check(compassAsset, 'The Idea Compass dependency is missing from the attachment review');
+    compassAsset.click();
     c.progress = {phase: 'help-site', selected: exact.length};
     const {manifest, entries} = await saveSite('help-publication');
     check(manifest.nodes.length === selected.length && manifest.nodes.every(node => exact.some(file => file.basename === node.title)), 'Publication exposed unselected Help nodes');
@@ -155,7 +188,26 @@ async function scenario(app, c) {
       && manifest.nodes.some(node => node.id === row.target)), 'Help graph relations did not preserve the induced selection');
     const noteHtml = entries.get(`notes/${manifest.entry}.html`).toString('utf8');
     check(noteHtml.includes('?node='), 'Help entry links did not rewrite to published UUIDs');
-    return {notes: manifest.nodes.length, relations: manifest.relations.length,
+    const getStarted = manifest.nodes.find(node => node.title === 'Get started');
+    check(entries.get(`notes/${getStarted.id}.html`).toString('utf8').includes('https://www.youtube.com/watch?v=pQbv5jSaW9Q'),
+      'The published video title does not open the public video');
+    const integration = manifest.nodes.find(node => node.title === 'Excalidraw integration');
+    const exportedDrawing = entries.get(integration.asset).toString('utf8');
+    const defaultDrawing = markup(entries.get(`notes/${integration.id}.html`).toString('utf8'));
+    check(defaultDrawing.documentElement.firstElementChild?.localName === 'figure' && !defaultDrawing.querySelector('h1,h2'),
+      'Unapproved Markdown back was exported or the drawing did not lead');
+    check(/@font-face[^}]+data:font\/(woff2|woff|ttf|otf);base64,/.test(exportedDrawing)
+      && /font-family="[^"]+-font-/.test(exportedDrawing) && /@font-face/.test(defaultDrawing.querySelector('svg style')?.textContent ?? ''),
+      'SVG text is missing the actual Excalidraw embedded font in the reader or standalone file');
+    integrationBack().click();
+    await until(() => integrationBack()?.classList.contains('is-enabled') && button('publish.export') && !button('publish.cancelWork'),
+      'Approved drawing back did not refresh publication review');
+    const approved = await saveSite('help-publication-with-back');
+    const back = markup(approved.entries.get(`notes/${integration.id}.html`).toString('utf8'));
+    check(back.documentElement.firstElementChild?.localName === 'figure' && back.querySelector('h1,h2')
+      && !back.documentElement.textContent.includes('Switch to EXCALIDRAW VIEW'), 'Approved back lost its authored prose or the drawing was appended');
+    cases.push('Help video review identifies link conversions and drawing backs require explicit approval with embedded SVG fonts');
+    return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
   };
   try {
@@ -175,9 +227,11 @@ async function scenario(app, c) {
     const homeText = `# Welcome\n\nSee [[${folder}/Guide|Reader guide]] and [[${folder}/${sentinel}]].\n\nSafe body marker.\n\n![[${picturePath}]]\n\n![[${svgPath}]]`;
     const childField = plugin.settings.hierarchy.children[0];
     check(childField, 'A known native child-field configuration is required');
-    const home = await create('Home', homeText), guide = await create('Guide', `---\nkplex-id: ${guideId}\n${JSON.stringify(childField)}: ${JSON.stringify(`[[${folder}/Home]]`)}\n---\n# Guide\n\nPublished guide text.`);
+    const sideRefs = c.drawing ? `\n\n![[${folder}/Two-sided drawing|180]]\n\n![[${folder}/Embed Markdown drawing]]\n\n![[${folder}/Embed Markdown drawing#^as-image|125]]\n\n![[${folder}/Two-sided drawing#Authored heading]]\n\n![[${folder}/Two-sided drawing#Drawing]]` : '';
+    const home = await create('Home', homeText), guide = await create('Guide', `---\nkplex-id: ${guideId}\n${JSON.stringify(childField)}: ${JSON.stringify(`[[${folder}/Home]]`)}\n---\n# Guide\n\nPublished guide text.${sideRefs}`);
     const hidden = await create(sentinel, `---\nkplex-id: c777cb08-b740-46cb-8168-28fbad70ea67\n---\n${sentinel} in private body.`);
     const drawingId = 'a6c3c02f-1d14-43ae-b4da-5257760834cb';
+    const twoSidedId = 'a6c3c02f-1d14-43ae-b4da-5257760834cc', embedMarkdownId = 'a6c3c02f-1d14-43ae-b4da-5257760834cd';
     if (c.drawing) {
       const automation = window.ExcalidrawAutomate?.getAPI();
       check(automation, 'Real Excalidraw companion is required for this lane');
@@ -194,9 +248,52 @@ async function scenario(app, c) {
         plugin.index.insertCreatedFile(drawing);
         releases.push(plugin.index.acquireSemanticDemand(drawing.path));
       } finally {automation.destroy();}
+      const twoSidedAutomation = window.ExcalidrawAutomate.getAPI();
+      try {
+        const frame = twoSidedAutomation.addFrame(0, 0, 180, 100, 'Publish inset');
+        const included = twoSidedAutomation.addRect(22, 20, 32, 28);
+        twoSidedAutomation.getElement(included).frameId = frame;
+        const neighbour = twoSidedAutomation.addRect(64, 28, 20, 20);
+        twoSidedAutomation.getElement(neighbour).frameId = frame;
+        twoSidedAutomation.addToGroup([included, neighbour]);
+        twoSidedAutomation.addRect(410, 180, 45, 50);
+        const source = `${folder}/Two-sided drawing`;
+        const plaintext = `# Authored heading\n\nTwo-sided Markdown marker.\n\n![[${source}|176x100]]\n\n![[#^as-image,padding=4|165]]\n\n![[#^frame=|155]]\n\n![[#^clippedframe=Publish inset|145]]\n\n![[#^group=${included}|135]]\n\n![[#^area=${included},padding=0|115]]\n\n![[#^frame=Publish inset|105]]`;
+        const name = await twoSidedAutomation.create({exactPath: `${source}.md`, silent: true, plaintext,
+          frontmatterKeys: {'excalidraw-plugin': 'parsed', 'excalidraw-open-md': true, 'excalidraw-thumbnail': 'Publish inset', 'kplex-id': twoSidedId}});
+        twoSided = app.vault.getFileByPath(name);
+      } finally {twoSidedAutomation.destroy();}
+      const embedAutomation = window.ExcalidrawAutomate.getAPI();
+      try {
+        embedAutomation.addRect(0, 0, 90, 50);
+        const name = await embedAutomation.create({exactPath: `${folder}/Embed Markdown drawing.md`, silent: true,
+          plaintext: 'Embedded Markdown side marker.', frontmatterKeys: {'excalidraw-plugin': 'parsed', 'excalidraw-embed-md': true, 'kplex-id': embedMarkdownId}});
+        embedMarkdown = app.vault.getFileByPath(name);
+      } finally {embedAutomation.destroy();}
+      for (const file of [twoSided, embedMarkdown]) {
+        check(file?.path.startsWith(folder + '/'), 'Two-sided companion fixture escaped the owned folder');
+        files.push(file);
+        plugin.index.insertCreatedFile(file);
+        releases.push(plugin.index.acquireSemanticDemand(file.path));
+      }
     }
     await until(() => files.every(file => app.metadataCache.getFileCache(file)) && app.metadataCache.isCacheClean?.() !== false,
       'Fixture metadata did not settle');
+    if (twoSided) {
+      const automation = window.ExcalidrawAutomate.getAPI(), saved = await app.vault.read(twoSided);
+      try {
+        const options = {drawingThumbnail: true, withBackground: false, withTheme: true};
+        const source = await automation.getSceneFromFile(twoSided);
+        const native = await automation.createSVG(twoSided.path, false, options, undefined, 'light', 4);
+        const full = await automation.createSVG(twoSided.path, false, {...options, drawingThumbnail: false}, undefined, 'light', 4);
+        nativeThumbnail = {raw: /^excalidraw-thumbnail: *(.*)$/m.exec(saved)?.[1],
+          property: app.metadataCache.getFileCache(twoSided)?.frontmatter?.['excalidraw-thumbnail'],
+          frames: source.elements.filter(element => element.type === 'frame').map(({name, width, height}) => ({name, width, height})),
+          native: native?.getAttribute('viewBox'), full: full?.getAttribute('viewBox')};
+        check(nativeThumbnail.raw && nativeThumbnail.property === 'Publish inset' && nativeThumbnail.frames.some(frame => frame.name === 'Publish inset'),
+          `Invalid native thumbnail fixture ${JSON.stringify(nativeThumbnail)}`);
+      } finally {automation.destroy();}
+    }
     c.progress = {phase: 'open', cases};
     plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: home.path,
       uuidProperty: 'kplex-id', include: [{kind: 'folder', path: folder, recursive: true}], exclude: [{kind: 'note', path: hidden.path}],
@@ -208,7 +305,7 @@ async function scenario(app, c) {
     const idRow = setting('publish.idProperty');
     check(idRow?.compareDocumentPosition(modal().querySelector('.kplex-publish-rules')) & Node.DOCUMENT_POSITION_FOLLOWING,
       'The note ID property belongs before the selection rules');
-    await until(() => modal().querySelector(`[aria-label="${translate('publish.properties')}"]`), 'Public property suggestions did not render');
+    await until(() => modal().querySelector(`[aria-label="${translate('publish.propertyName')}"]`), 'Public property suggestions did not render');
     const selector = modal().querySelector('.kplex-publish-rules select');
     await until(() => modal().querySelector(`[aria-label="${translate('publish.ruleNote')}"]`), 'The note rule picker did not appear before Add');
     selector.value = 'predicate';
@@ -217,6 +314,40 @@ async function scenario(app, c) {
     await click('publish.allVaultNotes');
     check(plugin.publishModal.draft.include.some(rule => rule.kind === 'folder' && rule.path === '/' && rule.recursive),
       'All vault notes did not select the recursive vault root');
+    const sections = modal().querySelector('.kplex-publish-sections');
+    const include = modal().querySelector('[data-publish-selection="include"]');
+    const properties = modal().querySelector('[data-publish-selection="properties"]');
+    const selectionFollowsControls = element => element.querySelector('.kplex-publish-setup-actions').compareDocumentPosition(
+      element.querySelector('.kplex-publish-selected')) & Node.DOCUMENT_POSITION_FOLLOWING;
+    check(selectionFollowsControls(include) && selectionFollowsControls(properties) && properties.firstElementChild.tagName === 'H3',
+      'Selection lists must follow the controls under section headings');
+    const property = properties.querySelector('input[role=combobox]');
+    const propertyField = property.closest('.kplex-publish-choice');
+    check(propertyField && !propertyField.querySelector('.kplex-search-icon'), 'The property suggestion included a search icon');
+    const width = propertyField.getBoundingClientRect().width;
+    check(width > 0 && property.getBoundingClientRect().width >= width - 50, 'The authored property field did not fill the row');
+    property.scrollIntoView({block: 'center'});
+    const beforeProperty = sections.scrollTop;
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(property, 'publish-fixture-field');
+    property.dispatchEvent(new InputEvent('input', {bubbles: true}));
+    await click('publish.addProperty');
+    check(properties.querySelector('.kplex-publish-selected').textContent.includes('publish-fixture-field'), 'The public property was not added');
+    check(Math.abs(sections.scrollTop - beforeProperty) <= 1, 'Adding a public property moved the setup scroll position');
+    const addedProperty = [...properties.querySelectorAll('.kplex-publish-selected .setting-item')].find(row => row.textContent.includes('publish-fixture-field'));
+    addedProperty.querySelector('button').click();
+    check(Math.abs(sections.scrollTop - beforeProperty) <= 1, 'Removing a public property moved the setup scroll position');
+    cases.push('Full-width suggestion controls, selection order and stable add/remove scroll positions were verified in the desktop form');
+    for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+      win.setSize(width, 760);
+      document.body.classList.toggle('theme-light', mode === 'light'); document.body.classList.toggle('theme-dark', mode === 'dark');
+      await wait(200);
+      check(sections.scrollWidth <= sections.clientWidth + 1, 'Publish setup overflows horizontally');
+      const field = properties.querySelector('input[role=combobox]'), position = field?.closest('.setting-item')?.getBoundingClientRect();
+      check(position && field.getBoundingClientRect().width > position.width / 2, 'Property suggestions shrink unexpectedly in the narrower form');
+      fs.writeFileSync(path.join(c.directory, `setup-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
+    }
+    win.setBounds(bounds);
+    document.body.classList.toggle('theme-light', theme.light); document.body.classList.toggle('theme-dark', theme.dark);
     plugin.publishModal.close();
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await until(modal, 'The original saved profile did not reopen');
@@ -265,10 +396,10 @@ async function scenario(app, c) {
     check(approval && !approval.classList.contains('is-enabled'), 'Referenced media must appear unapproved in preview');
     approval.click();
     await click('publish.selectAllAttachments');
-    check([...modal().querySelectorAll('.kplex-publish-list .checkbox-container')].every(toggle => toggle.classList.contains('is-enabled')),
+    check([...attachment.closest('details').querySelectorAll('.checkbox-container')].every(toggle => toggle.classList.contains('is-enabled')),
       'Select all did not enable every reviewed attachment');
     await click('publish.selectNoAttachments');
-    check([...modal().querySelectorAll('.kplex-publish-list .checkbox-container')].every(toggle => !toggle.classList.contains('is-enabled')),
+    check([...attachment.closest('details').querySelectorAll('.checkbox-container')].every(toggle => !toggle.classList.contains('is-enabled')),
       'Select none did not clear every reviewed attachment');
     await click('publish.selectAllAttachments');
     check(button('publish.export') && button('publish.exportOffline') && button('publish.exportOfflineFolder') && !button('publish.cancelWork'),
@@ -281,7 +412,7 @@ async function scenario(app, c) {
     const {manifest, entries} = await saveSite('owned-publication');
     await until(() => openedOutputs.some(output => path.basename(output) === 'Owned publication'), 'Completed output did not auto-open the export folder');
     check(manifest.version === 2 && manifest.entry === reviewedId, 'Unexpected public entry');
-    check(manifest.nodes.length === (drawing ? 3 : 2) && manifest.nodes.some(node => node.id === guideId), 'Selected documents split from private ones incorrectly');
+    check(manifest.nodes.length === (drawing ? 5 : 2) && manifest.nodes.some(node => node.id === guideId), 'Selected documents split from private ones incorrectly');
     check(manifest.relations.some(row => row.source === guideId && row.target === reviewedId && row.role === 'child'
       && row.relationType === 1 && row.definition === childField.toLowerCase().replace(/\s+/g, '-').trim())
       && manifest.relations.some(row => row.source === reviewedId && row.target === guideId && row.role === 'parent' && row.relationType === 1),
@@ -296,6 +427,23 @@ async function scenario(app, c) {
       check(svg?.includes(`../?node=${guideId}`) && html?.includes(`?node=${guideId}`), 'Real drawing did not preserve its published vector link');
       check(svg?.includes('<image') && /href="\.\/[a-f0-9]{64}\.svg"/.test(svg), 'Real drawing did not embed the verified companion SVG asset');
       cases.push('Unopened Excalidraw vector drawing kept the selected UUID link inside HTML and in the standalone SVG');
+      const direct = manifest.nodes.find(node => node.id === twoSidedId);
+      const directDoc = markup(entries.get(`notes/${twoSidedId}.html`));
+      const figures = [...directDoc.querySelectorAll('figure[data-publication-drawing]')];
+      check(direct && !direct.asset && directDoc.documentElement.textContent.includes('Two-sided Markdown marker.') && figures.length === 7,
+        'Open as Markdown did not keep prose with only explicitly embedded image renditions');
+      const [thumbnail, forced, full, clipped, group, area, frame] = figures.map(figureBox);
+      check(thumbnail[2] > 0 && thumbnail[2] < 255 && forced[2] > 0 && forced[2] < 255 && full[2] > 400 && full[2] < 540
+        && clipped[2] > 0 && clipped[2] < 255 && group[2] > 0 && group[2] < 140 && area[2] > 0 && area[2] < group[2]
+        && frame[2] > 0 && frame[2] < 255,
+      `Companion image variants lost crop/thumbnail geometry ${JSON.stringify({export: figures.map(figureBox), nativeThumbnail})}`);
+      check(figures[0].getAttribute('data-publication-width') === '176' && figures[0].getAttribute('data-publication-height') === '100',
+        'Authored drawing embed dimensions were lost');
+      const guideDoc = markup(entries.get(`notes/${guideId}.html`));
+      check(guideDoc.documentElement.textContent.includes('Embedded Markdown side marker.') && guideDoc.querySelector('figure[data-publication-width="125"] svg')
+        && !guideDoc.documentElement.textContent.includes('compressed-json') && !guideDoc.documentElement.textContent.includes('Excalidraw Data'),
+        'Markdown-side, as-image and hidden drawing-data fragment rules diverged');
+      cases.push('Two-sided Markdown, self-images, embedded Markdown, dimensions, thumbnails, and explicit group, area and frame variants were verified');
     }
     cases.push('The fulfilled folder export contained every digest-verified resource without the private sentinel');
     c.progress = {phase: 'offline-export', cases};
@@ -354,6 +502,11 @@ async function scenario(app, c) {
       check(format, 'The drawing format choice is missing');
       format.value = 'png';
       format.dispatchEvent(new Event('change', {bubbles: true}));
+      const density = setting('publish.drawingPngScale')?.querySelector('input[type=range]');
+      check(density && density.getBoundingClientRect().width > 0, 'The PNG resolution slider is missing');
+      density.value = '2';
+      density.dispatchEvent(new Event('input', {bubbles: true}));
+      await until(() => plugin.publishModal.draft.drawingPngScale === 2, 'PNG slider did not retain the selected resolution');
       await click('publish.preview');
       await awaitReviewedSite();
       await click('publish.selectAllAttachments');
@@ -361,6 +514,10 @@ async function scenario(app, c) {
       const asset = png.manifest.nodes.find(node => node.id === drawingId)?.asset;
       check(asset?.endsWith('.png') && png.entries.get(asset)?.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
         'The actual companion did not generate a usable PNG drawing');
+      const pngGuide = markup(png.entries.get(`notes/${guideId}.html`));
+      const authored = pngGuide.querySelector('figure[data-publication-width="180"] img')?.getAttribute('src')?.slice(2);
+      const imageBytes = authored && png.entries.get(authored);
+      check(imageBytes?.readUInt32BE(16) >= 360, 'The PNG resolution did not increase actual thumbnail pixels');
       cases.push('The actual Excalidraw companion generated a verified PNG when selected');
     }
     if (c.republish) {
@@ -393,7 +550,7 @@ async function scenario(app, c) {
         'Republish retained the deleted drawing or its generated resource');
       cases.push('Renamed note kept its public UUID and the new site folder omitted the deleted drawing and SVG');
     }
-    return {cases, widths, bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0), graph: {
+    return {cases, widths, nativeThumbnail, bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0), graph: {
       before: beforeGraph, after: {mode: plugin.index.isOnDemandMode() ? 'on-demand' : 'eager', diagnostics: plugin.index.getSemanticPreparationDiagnostics()},
     }};
   } catch (error) {failure = error;throw error;}

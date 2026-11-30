@@ -169,6 +169,15 @@
 .kplex-publication-note-content { min-width: 0; overflow-wrap: anywhere; }
 .kplex-publication-note-content :is(img, svg, audio, video) { max-width: 100%; }
 .kplex-publication-note-content :is(img, svg, video) { height: auto; }
+.kplex-publication-note-content figure[data-publication-drawing] { margin-inline: 0; }
+.kplex-publication-note-content figure[data-publication-width] > img { width: var(--kplex-published-drawing-width); }
+.kplex-publication-note-content figure[data-publication-width] > svg { max-width: min(100%, var(--kplex-published-drawing-width)); }
+.kplex-publication-note-content figure[data-publication-width][data-publication-height] > :is(img, svg) {
+  min-height: var(--kplex-published-drawing-height);
+}
+.kplex-publication-note-content figure[data-publication-height]:not([data-publication-width]) > :is(img, svg) {
+  max-height: var(--kplex-published-drawing-height);
+}
 .kplex-publication-note-content img:not([src]) { display: none; }
 .kplex-publication-note-content a { color: var(--interactive-accent); }
 .kplex-publication-note-content svg a { cursor: pointer; }

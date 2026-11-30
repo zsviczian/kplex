@@ -56,7 +56,7 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, split = 
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${checksum}'; style-src 'unsafe-inline'${localStyles}; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${checksum}'; style-src 'unsafe-inline'${localStyles}; img-src blob:; media-src blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>K-Plex</title>
 <style>${css}</style></head><body class="kplex-publication-demo">
 <div data-kplex-demo${split ? " data-kplex-local-folder" : ""}></div>\n`;

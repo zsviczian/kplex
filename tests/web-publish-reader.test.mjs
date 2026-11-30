@@ -325,17 +325,41 @@ test("the exact site exported by Obsidian works at a nested static URL",
     browser = await chromiumHarness("window.sourceModules = {};");
     await browser.command("Page.navigate", {url: `${site.url}${prefix}`});
     await waitFor(browser, center(manifest.entry));
+    const helpDrawing = manifest.nodes.find(node => node.title === "Excalidraw integration");
+    if (helpDrawing) {
+      await browser.command("Page.navigate", {url: `${site.url}${prefix}?node=${helpDrawing.id}`});
+      const scopedText = `${selectors.content} svg text[font-family*="-font-"]`;
+      await waitFor(browser, `${center(helpDrawing.id)} && !!${find(scopedText)}`);
+      const fonts = await browser.evaluate(`(async () => {
+        const text = ${find(scopedText)};
+        const family = text.getAttribute("font-family").split(",")[0];
+        const loaded = await document.fonts.load("16px " + family, text.textContent);
+        return {family, loaded: loaded.map(font => font.status), applied: getComputedStyle(text).fontFamily.includes(family)};
+      })()`);
+      assert(fonts.applied && fonts.loaded.includes("loaded"), JSON.stringify(fonts));
+      return;
+    }
     const guide = manifest.nodes.find(node => node.title === "Guide");
     await waitFor(browser, `!!${find(`${selectors.content} a[href*="${guide.id}"]`)}`);
     await click(browser, `${selectors.content} a[href*="${guide.id}"]`);
     await waitFor(browser, `${center(guide.id)} && ${bodyContains("Published guide text")}`);
-    const drawing = manifest.nodes.find(node => node.kind === "drawing");
+    const drawing = manifest.nodes.find(node => node.kind === "drawing" && node.title.startsWith("Publication diagram"));
     if (drawing) {
+      assert(drawing.asset);
       await browser.command("Page.navigate", {url: `${site.url}${prefix}?node=${drawing.id}`});
       await waitFor(browser, `${center(drawing.id)} && !!${find(`${selectors.content} svg a`)}`);
       await browser.evaluate(`${find(`${selectors.content} svg a`)}.focus()`);
       await press(browser, "Enter", "Enter", 13);
       await waitFor(browser, `${center(guide.id)} && location.hash === '#h-guide'`);
+    }
+    const twoSided = manifest.nodes.find(node => node.title === "Two-sided drawing");
+    if (twoSided) {
+      await browser.command("Page.navigate", {url: `${site.url}${prefix}?node=${twoSided.id}`});
+      await waitFor(browser, `${center(twoSided.id)} && ${bodyContains("Two-sided Markdown marker.")}`);
+      const view = `${selectors.content} figure[data-publication-width="176"] svg`;
+      await waitFor(browser, `!!${find(view)}`);
+      assert.equal(await browser.evaluate(`getComputedStyle(${find(view)}.parentElement).getPropertyValue('--kplex-published-drawing-width').trim()`), "176px");
+      assert.equal(await browser.evaluate(`Array.from(${find(selectors.content)}.querySelectorAll('figure svg')).length`), 7);
     }
   } finally {
     await browser?.cleanup();

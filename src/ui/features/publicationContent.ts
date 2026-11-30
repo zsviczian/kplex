@@ -29,6 +29,8 @@ export type PublicationContentPolicy = Readonly<{
   deferMedia?: boolean;
   /** Standalone authored SVG attachments display geometry without actionable external navigation. */
   allowExternalLinks?: boolean;
+  /** Read only generated drawing font declarations containing inline font bytes. */
+  allowDrawingFonts?: boolean;
 }>;
 
 /** Generate case-independent reader fragments from public headings or authored block IDs. */
@@ -113,6 +115,19 @@ function mediaSource(element: Element, attribute: "href" | "src", raw: string, p
   else element.setAttribute(attribute, safe);
 }
 
+/** Apply packaged drawing dimensions from numeric values, without importing authored CSS. */
+function drawingDimensions(input: Element, output: HTMLElement): void {
+  if (input.getAttribute("data-publication-drawing") !== "true") return;
+  output.setAttribute("data-publication-drawing", "true");
+  for (const dimension of ["width", "height"] as const) {
+    const name = `data-publication-${dimension}`;
+    const value = input.getAttribute(name) ?? "";
+    if (!/^(?:0|[1-9]\d{0,4}%?)$/.test(value)) continue;
+    output.setAttribute(name, value);
+    output.style.setProperty(`--kplex-published-drawing-${dimension}`, value.endsWith("%") ? value : `${value}px`);
+  }
+}
+
 /** Rebuild accepted HTML elements using exact attributes, never raw style, event or namespace attributes. */
 function htmlAttributes(input: Element, output: HTMLElement, policy: PublicationContentPolicy): void {
   const tag = input.localName, id = input.getAttribute("id") ?? input.getAttribute("data-publication-fragment");
@@ -121,6 +136,7 @@ function htmlAttributes(input: Element, output: HTMLElement, policy: Publication
     output.setAttribute("data-publication-fragment", id);
   }
   if (tag === "a") linkTo(output, destination(input.getAttribute("href") ?? "", policy));
+  if (tag === "figure") drawingDimensions(input, output);
   if (tag === "img" || tag === "audio" || tag === "video") {
     const src = input.getAttribute("src") ?? "";
     const family = tag === "img" ? assetImage : tag === "audio" ? /\.(?:mp3|ogg|wav)$/ : /\.(?:mp4|webm)$/;
@@ -144,8 +160,42 @@ function htmlAttributes(input: Element, output: HTMLElement, policy: Publication
   }
 }
 
+const drawingFontFace = /@font-face\s*\{\s*font-family:\s*(["']?)([a-z0-9][a-z0-9 _-]{0,95})\1\s*;\s*src:\s*url\(\s*(["']?)data:font\/(woff2|woff|ttf|otf);base64,([A-Za-z0-9+/]+={0,2})\3\s*\)\s*;\s*\}/gi;
+const fontSignatures = {woff2: "wOF2", woff: "wOFF", ttf: "\x00\x01\x00\x00", otf: "OTTO"};
+const maxDrawingFontChars = 512 * 1024;
+type DrawingFonts = Readonly<{families: ReadonlyMap<string, string>; rules: readonly string[]}>;
+
+/** Extract only font rules with bounded inline font bytes and scope the family names to this drawing. */
+function drawingFonts(svg: Element, scope: string): DrawingFonts {
+  const families = new Map<string, string>(), rules: string[] = [];
+  let characters = 0;
+  for (const defs of Array.from(svg.children)) {
+    if (defs.namespaceURI !== SVG || defs.localName !== "defs") continue;
+    for (const style of Array.from(defs.children)) {
+      if (style.namespaceURI !== SVG || style.localName !== "style" || style.childElementCount) continue;
+      const css = style.textContent ?? "";
+      characters += css.length;
+      if (characters > maxDrawingFontChars) return {families: new Map(), rules: []};
+      for (const match of css.matchAll(drawingFontFace)) {
+        const family = match[2].trim().toLowerCase(), format = match[4], payload = match[5];
+        if (!(format === "woff2" || format === "woff" || format === "ttf" || format === "otf") || payload.length < 8
+          || payload.length % 4 || !atob(payload.slice(0, 8)).startsWith(fontSignatures[format])) continue;
+        const name = families.get(family) ?? `${scope}-font-${families.size + 1}`;
+        families.set(family, name);
+        rules.push(`@font-face{font-family:${name};src:url(data:font/${format};base64,${payload});}`);
+      }
+    }
+  }
+  return {families, rules};
+}
+
+/** Rewrite references to embedded font families and retain the SVG's ordinary fallback list. */
+function scopedDrawingFont(value: string, families?: ReadonlyMap<string, string>): string {
+  return value.split(",").map(family => families?.get(family.trim().replace(/^["']|["']$/g, "").toLowerCase()) ?? family).join(",");
+}
+
 /** Keep local SVG paint/geometry while refusing active content, data URLs and unowned resources. */
-function svgAttributes(input: Element, output: Element, scope: ReadonlyMap<string, string>, policy: PublicationContentPolicy): void {
+function svgAttributes(input: Element, output: Element, scope: ReadonlyMap<string, string>, policy: PublicationContentPolicy, fonts?: DrawingFonts): void {
   for (const attr of Array.from(input.attributes)) {
     const {localName: key, value} = attr;
     if (value.length > 65_536) continue;
@@ -168,7 +218,7 @@ function svgAttributes(input: Element, output: Element, scope: ReadonlyMap<strin
       if (id) output.setAttribute(key, `url(#${id})`);
       else if (svgColor.test(value)) output.setAttribute(key, value);
     } else if (geometric.has(key) && geometryValue.test(value)) output.setAttribute(key, value);
-    else if (svgOptions.has(key) && plainSvgValue.test(value)) output.setAttribute(key, value);
+    else if (svgOptions.has(key) && plainSvgValue.test(value)) output.setAttribute(key, key === "font-family" ? scopedDrawingFont(value, fonts?.families) : value);
   }
 }
 
@@ -184,7 +234,7 @@ function reconstruct(nodes: readonly Node[], document: Document, policy: Publica
   let count = 0, diagram = 0, textChars = 0;
   const allowedSvgIds = new Set<string>();
   /** Bound nested tags and total copied nodes independently of the input byte limit. */
-  const append = (node: Node, parent: DocumentFragment | Element, depth: number, scope: ReadonlyMap<string, string> | null): void => {
+  const append = (node: Node, parent: DocumentFragment | Element, depth: number, scope: ReadonlyMap<string, string> | null, fonts?: DrawingFonts): void => {
     if (++count > 100_000 || depth > 64) throw new Error("Publication content too complex");
     if (node.nodeType === 3 || node.nodeType === 4) {
       const text = node.nodeValue ?? "";
@@ -196,15 +246,25 @@ function reconstruct(nodes: readonly Node[], document: Document, policy: Publica
     if (node.nodeType !== 1) return;
     const element = node as Element;
     if (element.namespaceURI === SVG && svgTags.has(element.localName)) {
-      if (element.localName === "svg") scope = svgScope(element, `${policy.idPrefix ?? "svg"}-s${++diagram}`);
+      if (element.localName === "svg") {
+        const name = `${policy.idPrefix ?? "svg"}-s${++diagram}`;
+        scope = svgScope(element, name);
+        fonts = policy.allowDrawingFonts ? drawingFonts(element, name) : undefined;
+      }
       if (!scope) return;
       const output = outputDocument.createElementNS(SVG, element.localName);
-      svgAttributes(element, output, scope, policy);
+      svgAttributes(element, output, scope, policy, fonts);
       const id = output.getAttribute("id");
       if (id && allowedSvgIds.has(id)) output.removeAttribute("id");
       else if (id) allowedSvgIds.add(id);
       parent.appendChild(output);
-      for (const child of Array.from(element.childNodes)) append(child, output, depth + 1, scope);
+      if (element.localName === "svg" && fonts?.rules.length) {
+        const defs = outputDocument.createElementNS(SVG, "defs"), style = outputDocument.createElementNS(SVG, "style");
+        style.textContent = fonts.rules.join("\n");
+        defs.appendChild(style);
+        output.appendChild(defs);
+      }
+      for (const child of Array.from(element.childNodes)) append(child, output, depth + 1, scope, fonts);
     } else if (!scope && element.namespaceURI === HTML && htmlTags.has(element.localName)) {
       const output = outputDocument.createElementNS(HTML, element.localName);
       htmlAttributes(element, output, policy);
@@ -223,7 +283,7 @@ export function sanitizePublicationContent(raw: string, document: Document, poli
   if (!owner) throw new Error("Publication document unavailable");
   const parsed = new owner.DOMParser().parseFromString(`<article xmlns="${HTML}">${raw}</article>`, "application/xhtml+xml");
   if (parsed.documentElement.namespaceURI !== HTML || parsed.querySelector("parsererror")) throw new Error("Invalid publication markup");
-  return reconstruct(Array.from(parsed.documentElement.childNodes), document, policy);
+  return reconstruct(Array.from(parsed.documentElement.childNodes), document, {...policy, allowDrawingFonts: true});
 }
 
 /** Copy a native vector DOM before serialization, stripping companion metadata and namespace attrs. */

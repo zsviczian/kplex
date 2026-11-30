@@ -44,12 +44,33 @@ individually or use **Select all attachments** or **Clear attachment selection**
 These files can contain their own metadata, so check the originals before sharing. An attachment in an
 excluded folder stays excluded. Embedded notes must belong to the selection.
 
-Choose SVG or PNG for Excalidraw drawings during setup. K-Plex generates the
-images during export with the installed Excalidraw plugin. SVG keeps links to
-selected notes interactive. PNG exports a flat image. If a drawing needs an
-attachment, the preview shows the file to approve. If a drawing can't be
-exported, the review shows its filename and the reason with the option to
-continue with the remaining content.
+Choose SVG or PNG under **Excalidraw image format**. The **PNG resolution**
+slider sets the export density from 1× to 3×. Large drawings can be scaled
+down to fit the export limit. SVG embeds supported drawing fonts and keeps links
+to selected notes interactive.
+
+K-Plex exports the Markdown side of a two-sided drawing that has
+`excalidraw-open-md: true`. Drawings that open on the canvas publish as drawings.
+In Preview, use **Include Markdown backs of drawings** to share the back of
+specific drawings as well. A drawing goes above its Markdown back unless the
+Markdown already embeds that drawing. An authored self-embed appears where it was written.
+`excalidraw-embed-md: true` controls the default
+presentation when another note embeds the file. `![[Drawing#^as-image]]`
+selects the image explicitly and `![[#^as-image]]` selects the drawing side
+of the containing note. A two-sided note that opens in Markdown can also use
+its own filename as an image embed when its embed setting uses the image.
+Thumbnail, group, area, frame and clipped-frame references render through
+Excalidraw. An explicit `#^frame=` selects the whole drawing. Authored
+padding and display dimensions such as `|320x200` apply to the occurrence.
+Unsized embeds use the standard 400 px display width. If Excalidraw returns
+the full scene for a configured thumbnail, K-Plex verifies a clipped-frame
+render instead. For regular frames, that fallback uses the frame's assigned
+elements.
+
+If a drawing needs an attachment, the preview shows the file to approve.
+If a drawing cannot be exported, the review shows its filename and the
+reason with the option to continue with the remaining content. Raw drawing
+scene data stays in the vault.
 
 If the preview proposes note IDs, check the listed changes and select
 **Apply these note IDs** to approve those edits. K-Plex writes the reviewed
@@ -101,8 +122,10 @@ the public graph and search. Preview the actual authored content before sharing.
 
 The converter supports static Markdown and approved local assets, including
 sanitized static SVG images. Script-driven Markdown, arbitrary postprocessors,
-remote embedded media, unapproved dependencies, and editable drawing scenes
-stay in the vault.
+unapproved dependencies, and editable drawing scenes stay in the vault.
+YouTube embeds become links to the video. Other remote media is omitted.
+Preview lists the source and target for both outcomes. Use an approved local
+attachment to include media directly.
 
 ## Open and navigate
 

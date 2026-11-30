@@ -3,7 +3,8 @@ import {getAllTags, type App, type ToggleComponent} from "obsidian";
 import {useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {readPublicationProfiles, type PublicationProfiles} from "../../application/publish/profiles";
-import {DEFAULT_PUBLISH_UUID_PROPERTY, isPublishPropertyName, MAX_PUBLISH_PROFILE_PROPERTIES, MAX_PUBLISH_PROFILE_RULES,
+import {DEFAULT_PUBLISH_DRAWING_PNG_SCALE, DEFAULT_PUBLISH_UUID_PROPERTY, isPublishPropertyName, MAX_PUBLISH_DRAWING_PNG_SCALE,
+  MAX_PUBLISH_PROFILE_PROPERTIES, MAX_PUBLISH_PROFILE_RULES, MIN_PUBLISH_DRAWING_PNG_SCALE,
   parsePublishProfile, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
 import {offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES, type PublicationDigest, type RuntimePack} from "../../application/publish/runtimePack";
 import {assemblePublicationSite} from "../../application/publish/sitePackage";
@@ -11,17 +12,19 @@ import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimi
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {publicationNotePath} from "../../core/plex/publication";
 import type {GraphIndex} from "../../index/GraphIndex";
-import type {Translator} from "../../lang";
+import type {PlainTranslationKey, Translator} from "../../lang";
 import {compassControls} from "../../lang/webPublication";
 import type {KplexSettings} from "../../settings";
 import {ActionTargetPicker, type ActionPickerItem} from "../../ui/ActionTargetPicker";
-import {FuzzySearchInput, fuzzyFilterStrings} from "../../ui/FuzzySearchInput";
+import {FuzzySuggester} from "../../ui/components/FuzzySuggester";
+import {fuzzyFilterStrings} from "../../ui/components/fuzzyFilterStrings";
+import {numberSlider} from "../../ui/numberSlider";
 import {PredicateRuleEditor} from "../../ui/predicates/PredicateRuleEditor";
 import {formActions, formField, formSelect, FormSetting, KplexModal} from "./KplexModal";
 import {readCachedPropertyNames} from "./hiddenPropertyName";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
-import {capturePublicationContent, inspectPublicationContent, PublicationContentError} from "./publishContent";
+import {capturePublicationContent, inspectPublicationContent, PublicationContentError, type PublicationWarningCode} from "./publishContent";
 import {PublicationFolderError, writePublicationFolder, type PublicationDestination, type PublicationExportFormat,
   type PublicationOutputFile} from "./publishDestination";
 import type {PublicationDrawingDiagnostic} from "./publishDrawing";
@@ -44,19 +47,33 @@ type PreviewContent = Awaited<ReturnType<typeof inspectPublicationContent>>;
 type PreviewGraph = Awaited<ReturnType<typeof capturePublishGraph>>;
 type Work = Readonly<{signal: AbortSignal; current: () => boolean}>;
 type DrawingWarning = Readonly<{source: string; target?: string; drawing?: PublicationDrawingDiagnostic}>;
+const referenceWarningHeadings: Partial<Record<PublicationWarningCode, PlainTranslationKey>> = {
+  "external-embed-link": "publish.referencesExternal",
+  "remote-media": "publish.referencesRemote",
+  excluded: "publish.referencesExcluded",
+  unresolved: "publish.referencesMissing",
+  unsupported: "publish.referencesUnsupported",
+  cycle: "publish.referencesRecursive",
+  fragment: "publish.referencesFragment",
+};
+type SetupFocus = "profile" | "save" | "duplicate";
 
 /** An inline picker keeps typed drafts separate from confirmed profile selections. */
-function PublicationChoiceInput({label, placeholder, resultsOwnerId, getValues, onChange, exactPaths = false}: {
-  label: string; placeholder: string; resultsOwnerId: string; getValues: () => readonly string[];
+function PublicationChoiceInput({label, placeholder, browse, resultsOwnerId, getValues, onChange, exactPaths = false}: {
+  label: string; placeholder: string; browse: string; resultsOwnerId: string; getValues: () => readonly string[];
   onChange: (value: string) => void; exactPaths?: boolean;
 }) {
   const [value, setValue] = useState("");
+  const [browsing, setBrowsing] = useState(false);
   /** Keep the outer native row aware of the last value without rebuilding the control. */
-  const update = (next: string): void => {setValue(next);onChange(next);};
-  return <FuzzySearchInput<string> value={value} onChange={update} onChoose={update} getKey={key => key} getLabel={choice => choice}
-    getResults={query => fuzzyFilterStrings(getValues(), query, 24, {caseSensitiveIdentity: exactPaths})}
+  const update = (next: string): void => {setBrowsing(false);setValue(next);onChange(next);};
+  return <FuzzySuggester<string> value={value} onChange={update} onChoose={update} getKey={key => key} getLabel={choice => choice}
+    getResults={query => fuzzyFilterStrings(getValues(), browsing ? "" : query, 24, {caseSensitiveIdentity: exactPaths})}
     placeholder={placeholder} ariaLabel={label} resultsOwnerId={resultsOwnerId} openResultsOnFocus
-    floating floatingMode="viewport" combobox />;
+    className="kplex-publish-choice dropdown kplex-native-combobox" disclosure={{label: browse, icon: null,
+      /** Opening the native caret reveals the full collection without committing a selection. */
+      onOpen: () => setBrowsing(true)}} onDismiss={() => setBrowsing(false)}
+    floating floatingMode="viewport" closeOnBlur combobox />;
 }
 
 /** A native modal keeps the editable profile separate from read-only review and consent. */
@@ -78,10 +95,12 @@ export class PublishModal extends KplexModal {
   private pack: RuntimePack | null = null;
   private packFilename = "";
   private approvedMedia = new Set<string>();
+  private approvedDrawingBacks = new Set<string>();
   private omitDrawings = false;
   private drawingFailure: DrawingWarning | null = null;
   private prepareAvailable = false;
   private confirmDelete = false;
+  private sectionsEl: HTMLElement | null = null;
   private setupEl: HTMLElement | null = null;
   private previewEl: HTMLElement | null = null;
   private outputActions: ReturnType<typeof formActions> | null = null;
@@ -91,6 +110,7 @@ export class PublishModal extends KplexModal {
   private statusText = "";
   private picker: ActionTargetPicker<string> | null = null;
   private ruleRoots: Root[] = [];
+  private pngScale: ReturnType<typeof numberSlider> | null = null;
   private propertyNames: readonly string[] | null = null;
   private revealOnExport = true;
   private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat} | null = null;
@@ -118,7 +138,8 @@ export class PublishModal extends KplexModal {
   /** Local draft identity never derives from a path, title or existing publishable UUID. */
   private newProfile(): PublishProfile {
     return {version: 1, id: this.owner().crypto.randomUUID(), title: "", entryPath: "", uuidProperty: DEFAULT_PUBLISH_UUID_PROPERTY,
-      include: [], exclude: [], includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: true, drawingFormat: "svg"};
+      include: [], exclude: [], includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: true,
+      drawingFormat: "svg", drawingPngScale: DEFAULT_PUBLISH_DRAWING_PNG_SCALE};
   }
 
   /** Render fields with the complete shared native layout and preserve edited controls during review. */
@@ -141,8 +162,9 @@ export class PublishModal extends KplexModal {
     this.ports.indexActivity();
     this.#selection.dispose();
     this.picker?.close();
-    this.releaseRules();
+    this.releaseSetup();
     this.contentEl.replaceChildren();
+    this.sectionsEl = this.setupEl = this.previewEl = null;
     this.ports.closed();
   }
 
@@ -170,28 +192,33 @@ export class PublishModal extends KplexModal {
     this.review = this.graph = this.media = null;
     this.ids = null;
     this.approvedMedia.clear();
+    this.approvedDrawingBacks.clear();
     this.omitDrawings = false;
     this.drawingFailure = null;
     this.lastDestination = null;
     this.prepareAvailable = false;
   }
 
-  /** Unmount shared predicate fields before replacing their host rows. */
-  private releaseRules(): void {
+  /** Release native slider delivery and React fields before replacing their owning rows. */
+  private releaseSetup(): void {
+    this.pngScale?.dispose();
+    this.pngScale = null;
     for (const root of this.ruleRoots.splice(0)) root.unmount();
   }
 
-  /** Reuse native dropdown labels and host-owned picker behavior for profile and selection. */
-  private renderForm(): void {
+  /** Rebuild on profile-level changes while restoring the native setup scroll and action focus. */
+  private renderForm(focus?: SetupFocus): void {
     const t = this.ports.translate;
-    this.releaseRules();
+    const scrollTop = this.sectionsEl?.scrollTop ?? 0;
+    this.releaseSetup();
     this.contentEl.replaceChildren();
-    const sections = this.contentEl.createDiv({cls: "kplex-publish-sections"});
+    const sections = this.sectionsEl = this.contentEl.createDiv({cls: "kplex-publish-sections"});
     const fields = this.setupEl = sections.createDiv({cls: "kplex-publish-fields"});
     this.previewEl = sections.createDiv({cls: "kplex-publish-review"});
     fields.createEl("h3", {text: t("publish.setupHeading")});
     fields.createEl("p", {text: t("publish.setupHelp")});
     formSelect(new FormSetting(fields).setName(t("publish.profile"))).addDropdown(control => {
+      control.selectEl.dataset.publishFocus = "profile";
       control.addOption("", t("publish.newProfile"));
       for (const profile of this.profiles?.profiles ?? []) control.addOption(profile.id, profile.title);
       control.setValue(this.profiles?.profiles.some(item => item.id === this.draft.id) ? this.draft.id : "").onChange(id => {
@@ -199,38 +226,48 @@ export class PublishModal extends KplexModal {
         this.confirmDelete = false;
         this.draft = this.profiles?.profiles.find(item => item.id === id) ?? this.newProfile();
         this.status("");
-        this.renderForm();
+        this.renderForm("profile");
       });
     });
     new FormSetting(fields).setName(t("publish.name")).addText(input => input.setValue(this.draft.title).onChange(title => this.update({title})));
-    new FormSetting(fields).setName(t("publish.entry")).setDesc(this.draft.entryPath).addButton(button => button.setButtonText(t("publish.choose"))
-      .onClick(() => this.openEntryPicker(entryPath => {this.update({entryPath});this.renderForm();})));
+    const entryNote = new FormSetting(fields).setName(t("publish.entry")).setDesc(this.draft.entryPath);
+    entryNote.addButton(button => button.setButtonText(t("publish.choose"))
+      .onClick(() => this.openEntryPicker(entryPath => {
+        this.update({entryPath});
+        entryNote.setDesc(entryPath);
+        button.buttonEl.focus({preventScroll: true});
+      })));
     new FormSetting(fields).setName(t("publish.idProperty")).setDesc(t("publish.idPropertyHelp"))
       .addText(input => input.setValue(this.draft.uuidProperty).onChange(uuidProperty => this.update({uuidProperty})));
     this.renderRuleGroup(fields, "include");
     this.renderRuleGroup(fields, "exclude");
     this.renderProperties(fields);
+    const options = fields.createDiv({cls: "kplex-publish-options"});
     for (const [key, label] of [["aliases", "publish.aliases"], ["fullText", "publish.fullText"], ["theme", "publish.theme"]] as const) {
-      new FormSetting(fields).setName(t(label)).addToggle(input => input.setValue(this.draft[key]).onChange(value => this.update({[key]: value})));
+      new FormSetting(options).setName(t(label)).addToggle(input => input.setValue(this.draft[key]).onChange(value => this.update({[key]: value})));
     }
-    new FormSetting(fields).setName(t("publish.media")).setDesc(t("publish.mediaHelp"))
+    new FormSetting(options).setName(t("publish.media")).setDesc(t("publish.mediaHelp"))
       .addToggle(input => input.setValue(this.draft.includeMedia).onChange(value => this.update({includeMedia: value})));
-    formSelect(new FormSetting(fields).setName(t("publish.drawingFormat")).setDesc(t("publish.drawingFormatHelp")))
-      .addDropdown(control => control.addOption("svg", t("publish.drawingSvg")).addOption("png", t("publish.drawingPng"))
-        .setValue(this.draft.drawingFormat ?? "svg").onChange(value => {
-          if (value === "svg" || value === "png") this.update({drawingFormat: value});
-        }));
+    this.renderDrawingOptions(options);
     const localActions = formActions(fields);
-    localActions.addButton(button => button.setButtonText(t("publish.save")).setDisabled(!this.profiles).onClick(() => {void this.saveDraft(false);}));
-    localActions.addButton(button => button.setButtonText(t("publish.duplicate")).setDisabled(!this.profiles).onClick(() => {
-      this.update({id: this.owner().crypto.randomUUID()});this.renderForm();
-    }));
+    localActions.addButton(button => {
+      button.buttonEl.dataset.publishFocus = "save";
+      button.setButtonText(t("publish.save")).setDisabled(!this.profiles).onClick(() => {void this.saveDraft(false);});
+    });
+    localActions.addButton(button => {
+      button.buttonEl.dataset.publishFocus = "duplicate";
+      button.setButtonText(t("publish.duplicate")).setDisabled(!this.profiles).onClick(() => {
+        this.update({id: this.owner().crypto.randomUUID()});this.renderForm("duplicate");
+      });
+    });
     const saved = this.profiles?.profiles.some(item => item.id === this.draft.id);
-    if (saved) localActions.addButton(button => button.setButtonText(t(this.confirmDelete ? "publish.deleteConfirm" : "publish.delete")).onClick(() => {
-      if (this.confirmDelete) {void this.saveDraft(true);return;}
-      this.confirmDelete = true;
-      this.renderForm();
-    }));
+    if (saved) localActions.addButton(button => {
+      button.setButtonText(t(this.confirmDelete ? "publish.deleteConfirm" : "publish.delete")).onClick(() => {
+        if (this.confirmDelete) {void this.saveDraft(true);return;}
+        this.confirmDelete = true;
+        button.setButtonText(t("publish.deleteConfirm"));
+      });
+    });
     this.outputActions = formActions(this.contentEl);
     this.outputActions.settingEl.addClass("kplex-publish-output-actions");
     const actions = this.actions = formActions(this.contentEl);
@@ -239,6 +276,34 @@ export class PublishModal extends KplexModal {
     this.statusEl.setText(this.statusText);
     this.progressEl = actions.infoEl.createEl("progress", {cls: "kplex-publish-progress", attr: {hidden: "", "aria-label": t("publish.exporting")}});
     this.renderReview();
+    sections.scrollTop = scrollTop;
+    if (focus) fields.querySelector<HTMLElement>(`[data-publish-focus="${focus}"]`)?.focus({preventScroll: true});
+  }
+
+  /** PNG density is saved with the profile and stays available when switching back from SVG. */
+  private renderDrawingOptions(container: HTMLElement): void {
+    const t = this.ports.translate;
+    const format = formSelect(new FormSetting(container).setName(t("publish.drawingFormat")).setDesc(t("publish.drawingFormatHelp")));
+    const label = t("publish.drawingPngScale");
+    const resolution = new FormSetting(container).setName(label).setDesc(t("publish.drawingPngScaleHelp"));
+    resolution.settingEl.hidden = this.draft.drawingFormat !== "png";
+    /** Hide and disable the retained control together so SVG cannot receive stale slider events. */
+    const showPng = (value: boolean): void => {
+      resolution.settingEl.hidden = !value;
+      this.pngScale?.setDisabled(!value);
+    };
+    this.pngScale = numberSlider(resolution, {label, value: this.draft.drawingPngScale,
+      min: MIN_PUBLISH_DRAWING_PNG_SCALE, max: MAX_PUBLISH_DRAWING_PNG_SCALE, step: 1, disabled: resolution.settingEl.hidden,
+      format: /** Keep resolution available while preview and export are still idle. */ value => `${value}×`,
+      isCurrent: /** A retired or hidden slider must not edit the next profile. */ () => this.opened && this.phase === "setup" && !resolution.settingEl.hidden,
+      onChange: /** Changing output density invalidates the exact detached preview. */ value => this.update({drawingPngScale: value}),
+    });
+    format.addDropdown(control => control.addOption("svg", t("publish.drawingSvg")).addOption("png", t("publish.drawingPng"))
+      .setValue(this.draft.drawingFormat).onChange(value => {
+        if (value !== "svg" && value !== "png") return;
+        this.update({drawingFormat: value});
+        showPng(value === "png");
+      }));
   }
 
   /** Read property-name suggestions only from Obsidian's existing registry. */
@@ -249,53 +314,86 @@ export class PublishModal extends KplexModal {
   /** Existing profile values stay editable, including values missing from the current metadata cache. */
   private renderProperties(container: HTMLElement): void {
     const t = this.ports.translate;
-    const section = container.createDiv({cls: "kplex-publish-properties"});
-    const row = formField(new FormSetting(section).setName(t("publish.properties")).setDesc(t("publish.propertiesHelp")));
+    const section = container.createDiv({cls: "kplex-publish-properties", attr: {"data-publish-selection": "properties"}});
+    section.createEl("h3", {text: t("publish.properties")});
+    const row = formSelect(new FormSetting(section).setName(t("publish.propertyName")).setDesc(t("publish.propertiesHelp")));
     const root = createRoot(row.controlEl.createDiv());
     this.ruleRoots.push(root);
     let name = "";
+    let inputRevision = 0;
     /** Filter approved names from suggestions without dropping an old stored allowlist. */
     const getValues = (): readonly string[] => {
       const excluded = new Set([this.draft.uuidProperty, ...this.draft.properties].map(normalizeFieldName));
       return this.cachedPropertyNames().filter(value => !excluded.has(normalizeFieldName(value)));
     };
-    root.render(<PublicationChoiceInput label={t("publish.properties")} placeholder={t("publish.propertyNamePlaceholder")}
+    /** Clear the confirmed input while leaving the authoring and focus in this section. */
+    const renderChoice = (): void => root.render(<PublicationChoiceInput key={inputRevision} label={t("publish.propertyName")}
+      placeholder={t("publish.propertyNamePlaceholder")} browse={t("publish.browseChoices")}
       resultsOwnerId={this.suggestionOwnerId} getValues={getValues} onChange={value => {name = value;}} />);
-    row.addButton(button => button.setButtonText(t("publish.addProperty")).onClick(() => {
-      const property = name.trim(), normal = normalizeFieldName(property);
-      if (!isPublishPropertyName(property) || normal === normalizeFieldName(this.draft.uuidProperty)
-        || this.draft.properties.some(value => normalizeFieldName(value) === normal)) {this.status(t("publish.propertyInvalid"));return;}
-      if (this.draft.properties.length >= MAX_PUBLISH_PROFILE_PROPERTIES) {this.status(t("publish.scopeLimit"));return;}
-      this.update({properties: [...this.draft.properties, property]});this.renderForm();
-    }));
-    for (const [index, property] of this.draft.properties.entries()) new FormSetting(section).setName(property)
-      .addButton(button => button.setButtonText(t("publish.remove")).onClick(() => {
-        this.update({properties: this.draft.properties.filter((_, position) => position !== index)});this.renderForm();
+    renderChoice();
+    const actions = new FormSetting(section).setClass("kplex-publish-setup-actions");
+    const selected = section.createDiv({cls: "kplex-publish-selected"});
+    actions.addButton(button => {
+      /** Rebuild only chosen property rows using the current draft allowlist. */
+      const refresh = (): void => {
+        this.renderSelectedRows(selected, this.draft.properties.map(name => ({name})), index => {
+          this.update({properties: this.draft.properties.filter((_, position) => position !== index)});
+        }, button.buttonEl, refresh);
+      };
+      refresh();
+      button.setButtonText(t("publish.addProperty")).onClick(() => {
+        const property = name.trim(), normal = normalizeFieldName(property);
+        if (!isPublishPropertyName(property) || normal === normalizeFieldName(this.draft.uuidProperty)
+          || this.draft.properties.some(value => normalizeFieldName(value) === normal)) {this.status(t("publish.propertyInvalid"));return;}
+        if (this.draft.properties.length >= MAX_PUBLISH_PROFILE_PROPERTIES) {this.status(t("publish.scopeLimit"));return;}
+        const scrollTop = this.sectionsEl?.scrollTop ?? 0;
+        this.update({properties: [...this.draft.properties, property]});
+        name = "";
+        inputRevision++;
+        renderChoice();
+        refresh();
+        this.restoreSetupAction(button.buttonEl, scrollTop);
+      });
+    });
+  }
+
+  /** Confirmed rows are independent of the selector; a removal focuses the following sibling, or its section action. */
+  private renderSelectedRows(container: HTMLElement, rows: readonly {name: string; description?: string}[],
+    remove: (index: number) => void, fallback: HTMLElement, refresh: () => void): void {
+    container.replaceChildren();
+    container.hidden = !rows.length;
+    for (const [index, {name, description}] of rows.entries()) new FormSetting(container).setName(name).setDesc(description ?? "")
+      .addButton(button => button.setButtonText(this.ports.translate("publish.remove")).onClick(() => {
+        const scrollTop = this.sectionsEl?.scrollTop ?? 0;
+        remove(index);
+        refresh();
+        const buttons = container.querySelectorAll("button");
+        const next = buttons[Math.min(index, buttons.length - 1)] ?? fallback;
+        this.restoreSetupAction(next, scrollTop);
       }));
+  }
+
+  /** Preserve the setup offset unless a shrinking selection would put keyboard focus outside the viewport. */
+  private restoreSetupAction(control: HTMLElement, scrollTop: number): void {
+    control.focus({preventScroll: true});
+    const scroll = this.sectionsEl;
+    if (!scroll) return;
+    scroll.scrollTop = scrollTop;
+    const viewport = scroll.getBoundingClientRect();
+    const action = control.getBoundingClientRect();
+    if (action.top < viewport.top) scroll.scrollTop += action.top - viewport.top;
+    else if (action.bottom > viewport.bottom) scroll.scrollTop += action.bottom - viewport.bottom;
   }
 
   /** Use the same rule controls and native item selectors for inclusion and exclusion. */
   private renderRuleGroup(container: HTMLElement, group: RuleGroup): void {
     const t = this.ports.translate;
-    const section = container.createDiv({cls: "kplex-publish-rules"});
+    const section = container.createDiv({cls: "kplex-publish-rules", attr: {"data-publish-selection": group}});
     section.createEl("h3", {text: t(group === "include" ? "publish.include" : "publish.exclude")});
     if (group === "include") {
       section.createEl("p", {text: t("publish.includeHelp")});
-      if (!this.draft.include.some(rule => rule.kind === "folder" && rule.path === "/" && rule.recursive)) {
-        new FormSetting(section).addButton(button => button.setButtonText(t("publish.allVaultNotes")).onClick(() => {
-          if (this.draft.include.length >= MAX_PUBLISH_PROFILE_RULES) {this.status(t("publish.scopeLimit"));return;}
-          this.update({include: [...this.draft.include, allVaultNotes]});this.renderForm();
-        }));
-      }
     }
-    for (const [index, rule] of this.draft[group].entries()) {
-      const wholeVault = group === "include" && rule.kind === "folder" && rule.path === "/" && rule.recursive;
-      const value = wholeVault ? t("publish.allVaultNotes") : rule.kind === "predicate" ? rule.expression : rule.kind === "tag" ? rule.tag : rule.path;
-      const description = rule.kind === "folder" && rule.recursive ? t("publish.recursive") : t(`publish.${rule.kind}`);
-      new FormSetting(section).setName(value).setDesc(description).addButton(button => button.setButtonText(t("publish.remove"))
-        .onClick(() => {this.update({[group]: this.draft[group].filter((_, position) => position !== index)});this.renderForm();}));
-    }
-    let kind: RuleKind = "note", recursive = false, expression = "", conditionValid = false, value = "";
+    let kind: RuleKind = "note", recursive = false, expression = "", conditionValid = false, value = "", inputRevision = 0;
     const selections = new Map<Exclude<RuleKind, "predicate">, readonly string[]>();
     /** Capture suggestion paths only for the type the author is using. */
     const valuesFor = (type: Exclude<RuleKind, "predicate">): readonly string[] => {
@@ -317,25 +415,31 @@ export class PublishModal extends KplexModal {
       return values;
     };
     const selectors = formSelect(new FormSetting(section).setName(t("publish.rule")));
-    const details = formField(new FormSetting(section));
+    const details = formSelect(new FormSetting(section));
+    const predicate = formField(new FormSetting(section).setName(t("publish.conditionLabel")).setDesc(t("publish.conditionHelp")));
+    predicate.descEl.createEl("code", {text: exampleCondition});
     const detailsRoot = createRoot(details.controlEl.createDiv());
-    this.ruleRoots.push(detailsRoot);
+    const predicateRoot = createRoot(predicate.controlEl.createDiv());
+    this.ruleRoots.push(detailsRoot, predicateRoot);
     const folder = new FormSetting(section).setName(t("publish.recursive")).addToggle(input => input.onChange(choice => {recursive = choice;}));
     /** Keep the selected type and its input directly above Add rule. */
     const renderDetails = (): void => {
       folder.settingEl.hidden = kind !== "folder";
+      details.settingEl.hidden = kind === "predicate";
+      predicate.settingEl.hidden = kind !== "predicate";
       if (kind === "predicate") {
-        details.setName(t("publish.conditionLabel")).setDesc(t("publish.conditionHelp"));
-        details.descEl.createEl("code", {text: exampleCondition});
-        detailsRoot.render(<PredicateRuleEditor initial={expression} translate={t} allowedFields={conditionFields}
+        detailsRoot.render(null);
+        predicateRoot.render(<PredicateRuleEditor key={inputRevision} initial={expression} translate={t} allowedFields={conditionFields}
           suggestions={{
             properties: this.cachedPropertyNames(), tags: valuesFor("tag"), folders: valuesFor("folder"), noteTypes: [],
           }} onValidityChange={valid => {conditionValid = valid;}} onChange={source => {expression = source;}} />);
       } else {
+        predicateRoot.render(null);
         const type = kind;
         const label = t(type === "note" ? "publish.ruleNote" : type === "folder" ? "publish.ruleFolder" : "publish.ruleTag");
-        details.setName(label).setDesc("");
-        detailsRoot.render(<PublicationChoiceInput key={type} label={label} placeholder={t("publish.ruleTargetPlaceholder")}
+        details.setName(label);
+        detailsRoot.render(<PublicationChoiceInput key={`${type}-${inputRevision}`} label={label} placeholder={t("publish.ruleTargetPlaceholder")}
+          browse={t("publish.browseChoices")}
           getValues={() => valuesFor(type)} exactPaths={type !== "tag"} resultsOwnerId={this.suggestionOwnerId}
           onChange={next => {value = next;}} />);
       }
@@ -347,30 +451,65 @@ export class PublishModal extends KplexModal {
       });
     });
     renderDetails();
-    new FormSetting(section).addButton(button => button.setButtonText(t("publish.add")).onClick(() => {
+    const actions = new FormSetting(section).setClass("kplex-publish-setup-actions");
+    const selected = section.createDiv({cls: "kplex-publish-selected"});
+    let allNotes: HTMLButtonElement | undefined;
+    if (group === "include") actions.addButton(button => {
+      allNotes = button.buttonEl;
+      button.setButtonText(t("publish.allVaultNotes")).onClick(() => add(allVaultNotes));
+    });
+    /** Appending updates only the selected list, enabling another rule with the same type. */
+    const add = (rule: PublishRule): void => {
       if (this.draft[group].length >= MAX_PUBLISH_PROFILE_RULES) {this.status(t("publish.scopeLimit"));return;}
-      const add = (rule: PublishRule): void => {this.update({[group]: [...this.draft[group], rule]});this.renderForm();};
-      if (kind === "predicate") {
-        const source = expression.trim();
-        if (!source || !conditionValid) {
-          this.status(t("publish.conditionInvalid"));details.controlEl.querySelector<HTMLElement>("input, textarea")?.focus();return;
+      const scrollTop = this.sectionsEl?.scrollTop ?? 0;
+      this.update({[group]: [...this.draft[group], rule]});
+      value = "";expression = "";conditionValid = false;inputRevision++;
+      renderDetails();
+      refresh();
+      this.restoreSetupAction(addRule, scrollTop);
+    };
+    /** Keep the All vault notes shortcut and the indented selected rows in agreement. */
+    const refresh = (): void => {
+      const isAllNotes = (rule: PublishRule): boolean => group === "include" && rule.kind === "folder" && rule.path === "/" && rule.recursive;
+      if (allNotes) allNotes.hidden = this.draft[group].some(isAllNotes);
+      const rows = this.draft[group].map(rule => ({
+        name: isAllNotes(rule) ? t("publish.allVaultNotes")
+          : rule.kind === "predicate" ? rule.expression : rule.kind === "tag" ? rule.tag : rule.path,
+        description: rule.kind === "folder" && rule.recursive ? t("publish.recursive") : t(`publish.${rule.kind}`),
+      }));
+      this.renderSelectedRows(selected, rows, index => {
+        this.update({[group]: this.draft[group].filter((_, position) => position !== index)});
+      }, addRule, refresh);
+    };
+    let addRule: HTMLButtonElement;
+    actions.addButton(button => {
+      addRule = button.buttonEl;
+      button.setButtonText(t("publish.add")).onClick(() => {
+        if (kind === "predicate") {
+          const source = expression.trim();
+          if (!source || !conditionValid) {
+            this.status(t("publish.conditionInvalid"));
+            predicate.controlEl.querySelector<HTMLElement>("input, textarea")?.focus({preventScroll: true});
+            return;
+          }
+          add({kind, expression: source});
+          return;
         }
-        add({kind, expression: source});
-        return;
-      }
-      const target = kind === "tag" ? value.trim() : value;
-      if (!target) {this.status(t("publish.ruleValueMissing"));return;}
-      if (kind === "tag") {
-        if (!/^#?[^\s#,]{1,128}$/.test(target)) {this.status(t("publish.ruleValueMissing"));return;}
-        add({kind, tag: target});
-      } else if (kind === "folder") {
-        if (target !== "/" && !this.app.vault.getFolderByPath(target)) {this.status(t("publish.missingRuleTarget"));return;}
-        add({kind, path: target, recursive});
-      } else {
-        if (!this.app.vault.getFileByPath(target) || !target.toLowerCase().endsWith(".md")) {this.status(t("publish.missingRuleTarget"));return;}
-        add({kind, path: target});
-      }
-    }));
+        const target = kind === "tag" ? value.trim() : value;
+        if (!target) {this.status(t("publish.ruleValueMissing"));return;}
+        if (kind === "tag") {
+          if (!/^#?[^\s#,]{1,128}$/.test(target)) {this.status(t("publish.ruleValueMissing"));return;}
+          add({kind, tag: target});
+        } else if (kind === "folder") {
+          if (target !== "/" && !this.app.vault.getFolderByPath(target)) {this.status(t("publish.missingRuleTarget"));return;}
+          add({kind, path: target, recursive});
+        } else {
+          if (!this.app.vault.getFileByPath(target) || !target.toLowerCase().endsWith(".md")) {this.status(t("publish.missingRuleTarget"));return;}
+          add({kind, path: target});
+        }
+      });
+    });
+    refresh();
   }
 
   /** Capture candidate paths only when the author opens an actual native search picker. */
@@ -402,8 +541,8 @@ export class PublishModal extends KplexModal {
       this.opening = this.ports.settings().publishProfiles;
       this.profiles = readPublicationProfiles(this.opening);
       this.confirmDelete = false;
-      if (remove && generation === this.generation) {this.retireReview();this.draft = this.newProfile();this.renderForm();}
-      else if (generation === this.generation) this.renderForm();
+      if (remove && generation === this.generation) {this.retireReview();this.draft = this.newProfile();this.renderForm("save");}
+      else if (generation === this.generation) this.renderForm("save");
       this.status(t("publish.saved"));
     } catch {this.status(t("publish.failed"));}
   }
@@ -504,11 +643,34 @@ export class PublishModal extends KplexModal {
       if (!work.current()) return;
       if (!graph.isCurrent()) {this.status(t("publish.stale"));return;}
       this.graph = graph;
-      const notes = new Map(review.identities.map(({path, id}) => [path, id]));
-      const media = await inspectPublicationContent({app: this.app, notes, current: graph.isCurrent, signal: work.signal,
-        drawingFormat: profile.drawingFormat, mediaAllowed: file => publicationMediaAllowed(profile, file.path), yieldWork: () => this.yieldWork()});
-      if (work.current()) {this.media = media;this.status("");}
+      await this.reviewContent(review, graph, work, this.approvedDrawingBacks);
     });
+  }
+
+  /** Inspect content for the exact selection and opt-ins. Keep prior approvals if a refresh is cancelled. */
+  private async reviewContent(review: PublishSelectionPreview, graph: PreviewGraph, work: Work, backs: Set<string>): Promise<void> {
+    const {profile} = review, notes = new Map(review.identities.map(({path, id}) => [path, id]));
+    const media = await inspectPublicationContent({app: this.app, notes, current: graph.isCurrent, signal: work.signal,
+      drawingFormat: profile.drawingFormat, drawingPngScale: profile.drawingPngScale, approvedDrawingBacks: backs,
+      mediaAllowed: file => publicationMediaAllowed(profile, file.path), yieldWork: () => this.yieldWork()});
+    if (!work.current()) return;
+    const candidates = new Set(media.assets.map(asset => asset.path));
+    for (const path of this.approvedMedia) if (!candidates.has(path)) this.approvedMedia.delete(path);
+    this.media = media;
+    this.approvedDrawingBacks = backs;
+    this.drawingFailure = null;
+    this.status("");
+  }
+
+  /** Refresh attachment and link review before a newly selected Markdown back can be published. */
+  private async selectDrawingBack(path: string, selected: boolean): Promise<void> {
+    const {review, graph, sectionsEl} = this;
+    if (!review || !graph?.isCurrent() || this.work) return;
+    const scroll = sectionsEl?.scrollTop ?? 0, backs = new Set(this.approvedDrawingBacks);
+    if (selected) backs.add(path);
+    else backs.delete(path);
+    await this.run(work => this.reviewContent(review, graph, work, backs));
+    if (sectionsEl === this.sectionsEl && sectionsEl) sectionsEl.scrollTop = scroll;
   }
 
   /** A graph request always uses the exact selection lease and host configuration revision. */
@@ -544,6 +706,7 @@ export class PublishModal extends KplexModal {
     const scope = this.#selection.capture(review.reviewId);
     if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.renderReview();return;}
     const approved = new Set(review.profile.includeMedia ? this.approvedMedia : []), allowUnsupportedDrawings = this.omitDrawings;
+    const approvedDrawingBacks = new Set(this.approvedDrawingBacks);
     await this.run(async work => {
       const owner = this.owner();
       const folder = await chooseDesktopPublicationFolder(owner);
@@ -557,16 +720,15 @@ export class PublishModal extends KplexModal {
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
       const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, current: live, signal: work.signal,
-        drawingFormat: review.profile.drawingFormat,
+        drawingFormat: review.profile.drawingFormat, drawingPngScale: review.profile.drawingPngScale,
         onProgress: (done, total) => {if (live()) this.showProgress(t("publish.convertingProgress", {done, total}), done, total);},
-        approvedMedia: approved, allowUnsupportedDrawings, mediaAllowed: file => publicationMediaAllowed(review.profile, file.path), yieldWork: () => this.yieldWork()});
+        approvedMedia: approved, approvedDrawingBacks, allowUnsupportedDrawings, mediaAllowed: file => publicationMediaAllowed(review.profile, file.path), yieldWork: () => this.yieldWork()});
       const current = (): boolean => live() && content.isCurrent();
       if (!current() || !scope.files.every(scope.fileIsCurrent)) {this.status(t("publish.stale"));return;}
       const encoder = new TextEncoder();
       const files = [...content.notes].map(([id, note]) => ({path: publicationNotePath(id), bytes: encoder.encode(note.html)})).concat(content.assets);
       const search = review.profile.fullText ? [...content.notes].map(([id, note]) => ({id, text: note.text.slice(0, 100_000)})) : undefined;
-      const assetPaths = new Map(content.assets.map(asset => [notes.get(asset.sourcePath), asset.path]));
-      const nodes = graph.nodes.map(node => ({...node, asset: assetPaths.get(node.id)}));
+      const nodes = graph.nodes.map(node => ({...node, asset: content.drawingAssets.get(node.id)}));
       this.showProgress(t("publish.preparingFiles"));
       const site = await assemblePublicationSite({...graph, nodes}, files, pack, {digest: this.digest(), current, signal: work.signal,
         theme: graph.theme, search, previewHint: compassControls.insecure});
@@ -652,8 +814,24 @@ export class PublishModal extends KplexModal {
       .setCta().setDisabled(Boolean(this.work)).onClick(() => {void this.preview(true);}));
     if (graph) new FormSetting(root).setName(t("publish.relations")).setDesc(String(graph.relations.length));
     if (media && review) {
-      const other = media.warnings.filter(warning => warning.code !== "drawing-unsupported");
-      if (other.length) this.renderList(root, t("publish.contentWarning"), other.map(warning => `${warning.source}${warning.target ? ` · ${warning.target}` : ""}`));
+      if (media.drawingBacks.length) {
+        const backs = root.createEl("details", {cls: "kplex-publish-list"});
+        backs.open = true;
+        backs.createEl("summary", {text: t("publish.drawingBacks")});
+        backs.createEl("p", {text: t("publish.drawingBacksHelp")});
+        for (const path of media.drawingBacks) new FormSetting(backs).setName(path).addToggle(control => {
+          control.setValue(this.approvedDrawingBacks.has(path)).setDisabled(Boolean(this.work)).onChange(selected => {void this.selectDrawingBack(path, selected);});
+        });
+      }
+      const groups = new Map<PlainTranslationKey, string[]>();
+      for (const {code, source, target} of media.warnings) {
+        const heading = referenceWarningHeadings[code];
+        if (!heading) continue;
+        const entries = groups.get(heading) ?? [];
+        entries.push(target ? `${source} · ${target}` : source);
+        groups.set(heading, entries);
+      }
+      for (const [heading, entries] of groups) this.renderList(root, t(heading), entries);
       const drawingReview = root.createDiv();
       this.renderDrawingWarnings(drawingReview);
       if (review.profile.includeMedia && media.assets.length) {

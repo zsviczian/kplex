@@ -12,6 +12,9 @@ export const MAX_PUBLISH_NOTES = 10_000;
 export const MAX_PUBLISH_INVENTORY = 100_000;
 export const MAX_PUBLISH_PROFILE_RULES = 64;
 export const MAX_PUBLISH_PROFILE_PROPERTIES = 64;
+export const DEFAULT_PUBLISH_DRAWING_PNG_SCALE = 1;
+export const MIN_PUBLISH_DRAWING_PNG_SCALE = 1;
+export const MAX_PUBLISH_DRAWING_PNG_SCALE = 3;
 
 export type PublicationDrawingFormat = "svg" | "png";
 
@@ -38,6 +41,7 @@ export type PublishProfile = Readonly<{
   includeMedia: boolean;
   theme: boolean;
   drawingFormat: PublicationDrawingFormat;
+  drawingPngScale: number;
   runtimeVersion?: string;
 }>;
 
@@ -134,10 +138,13 @@ export function parsePublishProfile(value: unknown): PublishProfile {
   const profile = record(value), id = publishUuid(profile.id), title = profile.title;
   const uuidProperty = profile.uuidProperty ?? DEFAULT_PUBLISH_UUID_PROPERTY;
   const drawingFormat = profile.drawingFormat ?? "svg";
+  const drawingPngScale = profile.drawingPngScale === undefined ? DEFAULT_PUBLISH_DRAWING_PNG_SCALE : profile.drawingPngScale;
   const runtimeVersion = profile.runtimeVersion;
   if (profile.version !== 1 || !id || typeof title !== "string" || !title.trim() || title.length > 200
     || !validPath(profile.entryPath) || !profile.entryPath.toLowerCase().endsWith(".md") || !isPublishPropertyName(uuidProperty)
     || drawingFormat !== "svg" && drawingFormat !== "png"
+    || typeof drawingPngScale !== "number" || !Number.isInteger(drawingPngScale)
+    || drawingPngScale < MIN_PUBLISH_DRAWING_PNG_SCALE || drawingPngScale > MAX_PUBLISH_DRAWING_PNG_SCALE
     || runtimeVersion !== undefined && (typeof runtimeVersion !== "string" || !/^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(runtimeVersion))) {
     throw new Error("invalid-publish-profile");
   }
@@ -163,7 +170,7 @@ export function parsePublishProfile(value: unknown): PublishProfile {
       if (!isPublishPropertyName(property)) throw new Error("invalid-publish-profile");
       return property;
     }))],
-    aliases: flag("aliases"), fullText: flag("fullText"), includeMedia: flag("includeMedia"), theme: flag("theme"), drawingFormat,
+    aliases: flag("aliases"), fullText: flag("fullText"), includeMedia: flag("includeMedia"), theme: flag("theme"), drawingFormat, drawingPngScale,
     ...(runtimeVersion === undefined ? {} : {runtimeVersion}),
   };
 }

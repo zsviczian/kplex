@@ -2,11 +2,13 @@
 import type {MarkdownIt, StateInline, Token} from "markdown-it";
 import {getFrontMatterInfo, parseLinktext, type App, type CachedMetadata, type TFile} from "obsidian";
 import type {PublicationDrawingFormat} from "../../application/publish/selection";
+import {youtubeVideo} from "../../core/contracts/videoUrl";
 import {parseBodyMetadataCore} from "../../core/parser/metadata";
 import {isPublicationId, isPublicationPath} from "../../core/plex/publication";
 import {PUBLICATION_CONTENT_MAX_CHARS, publicationExternalLink, publicationFragment, publicationNodeLink, sanitizePublicationContent, sanitizePublicationVector} from "../../ui/features/publicationContent";
 import {markdownBuffersMatchSaved} from "./embeddedMarkdownLeaf";
-import {PublicationDrawingError, renderPublicationDrawing, reviewPublicationDrawing, savedDrawingProse, type PublicationDrawingDiagnostic} from "./publishDrawing";
+import {publicationDrawingEmbedAlias, publicationDrawingReference, PublicationDrawingError, renderPublicationDrawing,
+  reviewPublicationDrawing, savedDrawingProseRanges, savedDrawingTextRanges, type PublicationDrawingDiagnostic} from "./publishDrawing";
 
 const maximumSource = 2 * 1024 * 1024;
 const maximumMedia = 32 * 1024 * 1024;
@@ -18,24 +20,30 @@ const raster = /^(?:png|jpg|jpeg|gif|webp|avif)$/;
 const svgNamespace = "http://www.w3.org/2000/svg";
 const audio = /^(?:mp3|ogg|wav)$/;
 const video = /^(?:mp4|webm)$/;
-type WarningCode = "excluded" | "unresolved" | "remote-media" | "unsupported" | "cycle" | "fragment" | "drawing-unsupported" | "asset-metadata";
-export type PublicationContentWarning = Readonly<{source: string; target?: string; code: WarningCode; blocking?: boolean; drawing?: PublicationDrawingDiagnostic}>;
+export type PublicationWarningCode = "external-embed-link" | "excluded" | "unresolved" | "remote-media" | "unsupported" | "cycle" | "fragment" | "drawing-unsupported" | "asset-metadata";
+export type PublicationContentWarning = Readonly<{source: string; target?: string; code: PublicationWarningCode; blocking?: boolean; drawing?: PublicationDrawingDiagnostic}>;
 export type PublicationAssetCandidate = Readonly<{path: string; bytes: number; retainsMetadata: boolean; requiredBy?: readonly string[]}>;
 export type CapturedPublicationContent = Readonly<{
   notes: ReadonlyMap<string, {html: string; text: string}>;
   assets: readonly {path: string; bytes: Uint8Array<ArrayBuffer>; sourcePath: string}[];
+  drawingAssets: ReadonlyMap<string, string>;
   warnings: readonly PublicationContentWarning[];
   isCurrent: () => boolean;
 }>;
 type Input = Readonly<{app: App; notes: ReadonlyMap<string, string>; current: () => boolean; signal?: AbortSignal;
-  yieldWork?: () => Promise<void>; mediaAllowed?: (file: TFile) => boolean; drawingFormat?: PublicationDrawingFormat}>;
+  yieldWork?: () => Promise<void>; mediaAllowed?: (file: TFile) => boolean; drawingFormat?: PublicationDrawingFormat; drawingPngScale?: number; approvedDrawingBacks?: ReadonlySet<string>}>;
 type CaptureInput = Input & Readonly<{ownerDocument: Document; approvedMedia: ReadonlySet<string>; allowUnsupportedDrawings?: boolean;
   onProgress?: (done: number, total: number) => void}>;
-type Reference = Readonly<{target: string; label: string; embed: boolean; wiki: boolean}>;
+type Reference = Readonly<{target: string; label: string; embed: boolean; wiki: boolean; alias?: string}>;
 type Resolved = Readonly<{file: TFile; fragment: string}>;
-type ReadNote = Readonly<{file: TFile; source: string; body: string; offset: number; cache: CachedMetadata; drawing: boolean}>;
+type SourceRange = Readonly<{start: number; end: number}>;
+type ReadNote = Readonly<{file: TFile; source: string; body: string; bodyStart: number; prose: readonly SourceRange[]; cache: CachedMetadata;
+  drawing: boolean; openMarkdown: boolean; embedMarkdown: boolean}>;
+type DrawingRequest = Readonly<{fragment: string; useThumbnail: boolean}>;
 type DrawingAsset = Readonly<{id: string; file: TFile; extension: string}>;
 type DrawingReview = Readonly<{images: readonly DrawingAsset[]} | {diagnostic: PublicationDrawingDiagnostic; target?: string}>;
+type DrawingMarkup = Readonly<{markup: string; asset: string}>;
+const primaryDrawing: DrawingRequest = {fragment: "", useThumbnail: false};
 
 export class PublicationContentError extends Error {
   /** Keep diagnostics local to the author and leave public copy to the caller. */
@@ -52,13 +60,13 @@ function wikiReference(state: StateInline, silent: boolean): boolean {
   const local = state.src.slice(start, Math.min(start + 2048, state.posMax));
   const end = local.indexOf("]]");
   if (end < 1 || /[\r\n[]/.test(local.slice(0, end))) return false;
-  const value = local.slice(0, end), separator = value.indexOf("|");
-  const target = (separator < 0 ? value : value.slice(0, separator)).trim();
+  const value = local.slice(0, end), separator = /\\?\|/.exec(value);
+  const target = (separator ? value.slice(0, separator.index) : value).trim();
   if (!target) return false;
   if (!silent) {
     const token = state.push("publication_reference", "", 0);
-    const suffix = separator < 0 ? "" : value.slice(separator + 1).trim();
-    token.meta = {target, label: embed && /^\d+(?:x\d+)?$/.test(suffix) ? "" : suffix, embed, wiki: true} satisfies Reference;
+    const suffix = separator ? value.slice(separator.index + separator[0].length).trim() : "";
+    token.meta = {target, label: embed && /^\d+(?:x\d+)?$/.test(suffix) ? "" : suffix, alias: suffix, embed, wiki: true} satisfies Reference;
   }
   state.pos = start + end + 2;
   return true;
@@ -84,6 +92,43 @@ async function markdownConverter(): Promise<MarkdownIt> {
 function escape(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;")
     .replace(/[\p{Cc}\ufffe\uffff]/gu, value => ["\t", "\n", "\r"].includes(value) ? value : "");
+}
+
+/** Preserve note and SVG label text for search without indexing embedded font bytes. */
+function searchableText(node: Node): string {
+  if (node.nodeType === 1 && (node as Element).localName === "style") return "";
+  return node.hasChildNodes() ? Array.from(node.childNodes, searchableText).join("") : node.textContent ?? "";
+}
+
+/** Slice only authored ranges, keeping native heading and block offsets meaningful across drawing data. */
+function authoredSlice(source: string, ranges: readonly SourceRange[], start = 0, end = source.length): string {
+  return ranges.filter(range => range.end > start && range.start < end)
+    .map(range => source.slice(Math.max(start, range.start), Math.min(end, range.end))).join("\n\n");
+}
+
+/** The direct view and an embed choose a side independently, as in the companion. */
+function requestedEmbed(note: ReadNote, fragment: string): DrawingRequest | null {
+  if (!note.drawing || (!fragment && note.embedMarkdown) || publicationDrawingReference(fragment).kind === "text") return null;
+  return {fragment, useThumbnail: true};
+}
+
+/** Direct Markdown-first notes are public by selection. Drawing-first backs require a separate opt-in. */
+function includesDrawingProse(note: ReadNote, input: Input): boolean {
+  return !note.drawing || note.openMarkdown || input.approvedDrawingBacks?.has(note.file.path) === true;
+}
+
+/** Display sizing is excluded from the render key so different occurrences reuse the same image. */
+function drawingKey(note: ReadNote, request: DrawingRequest): string {
+  return JSON.stringify([note.file.path, request.fragment, request.useThumbnail]);
+}
+
+/** Carry only authored image dimensions into the sanitized reader. */
+function drawingFigure(markup: string, alias?: string): string {
+  if (!markup) return "";
+  const {width, height} = publicationDrawingEmbedAlias(alias ?? "");
+  // The companion defaults unsized Markdown embeds to 400px. Raster density must not change the display width.
+  const displayWidth = width ?? (alias !== undefined && !height ? "400" : undefined);
+  return `<figure data-publication-drawing="true"${displayWidth ? ` data-publication-width="${escape(displayWidth)}"` : ""}${height ? ` data-publication-height="${escape(height)}"` : ""}>${markup}</figure>`;
 }
 
 /** Use the canonical metadata grammar and omit private inline fields and Obsidian comments. */
@@ -167,6 +212,8 @@ class ContentCapture {
   readonly files = new Map<string, {file: TFile; mtime: number; size: number}>();
   private readonly warningKeys = new Set<string>();
   private readonly readNotes = new Map<string, ReadNote>();
+  private readonly reviewedDrawings = new Map<string, DrawingReview>();
+  private readonly drawingTextRanges = new WeakMap<ReadNote, ReturnType<typeof savedDrawingTextRanges>>();
   private loadedChars = 0;
   private references = 0;
   private steps = 0;
@@ -197,7 +244,7 @@ class ContentCapture {
   }
 
   /** Deduplicate only local author-facing diagnostics. */
-  warn(source: string, code: WarningCode, target?: string, blocking?: boolean, drawing?: PublicationDrawingDiagnostic): void {
+  warn(source: string, code: PublicationWarningCode, target?: string, blocking?: boolean, drawing?: PublicationDrawingDiagnostic): void {
     const key = JSON.stringify([source, code, target]);
     if (this.warningKeys.has(key)) return;
     this.warningKeys.add(key);
@@ -242,16 +289,32 @@ class ContentCapture {
     if (source.length > maximumSource || this.loadedChars > maximumText) throw new PublicationContentError("limit", path);
     const frontmatter = getFrontMatterInfo(source);
     if (!frontmatter.exists && /^\uFEFF?---\r?\n/.test(source)) throw new PublicationContentError("stale", path);
-    const drawing = file.path.toLowerCase().endsWith(".excalidraw.md") || Boolean(Reflect.getOwnPropertyDescriptor(cache.frontmatter ?? {}, "excalidraw-plugin"));
-    const body = source.slice(frontmatter.contentStart);
-    const note = {file, source, body: drawing ? savedDrawingProse(body) : body, offset: frontmatter.contentStart, cache, drawing};
+    const metadata = cache.frontmatter ?? {};
+    const drawing = file.path.toLowerCase().endsWith(".excalidraw.md") || Boolean(Reflect.getOwnPropertyDescriptor(metadata, "excalidraw-plugin"));
+    const offset = frontmatter.contentStart;
+    const prose = drawing ? savedDrawingProseRanges(source.slice(offset)).map(({start, end}) => ({start: start + offset, end: end + offset}))
+      : [{start: offset, end: source.length}];
+    const note = {file, source, body: authoredSlice(source, prose), bodyStart: offset, prose, cache, drawing,
+      openMarkdown: drawing && Reflect.getOwnPropertyDescriptor(metadata, "excalidraw-open-md")?.value === true,
+      embedMarkdown: drawing && Reflect.getOwnPropertyDescriptor(metadata, "excalidraw-embed-md")?.value === true};
     this.readNotes.set(path, note);
     return note;
   }
 
+  /** Reuse review of the same saved render across separately sized occurrences. */
+  drawing(note: ReadNote, request: DrawingRequest): DrawingReview {
+    this.current(note.file.path);
+    const key = drawingKey(note, request), previous = this.reviewedDrawings.get(key);
+    if (previous) return previous;
+    const reviewed = this.reviewDrawing(note, request);
+    this.reviewedDrawings.set(key, reviewed);
+    return reviewed;
+  }
+
   /** Resolve only reviewed local image files and account for the total dependency read budget. */
-  drawing(note: ReadNote): DrawingReview {
-    const review = reviewPublicationDrawing(this.input.app, note.file, note.source, this.input.drawingFormat ?? "svg");
+  private reviewDrawing(note: ReadNote, request: DrawingRequest): DrawingReview {
+    const review = reviewPublicationDrawing(this.input.app, note.file, note.source, this.input.drawingFormat ?? "svg",
+      {...request, pngScale: this.input.drawingPngScale});
     if ("diagnostic" in review) return review;
     let bytes = 0;
     const images: DrawingAsset[] = [];
@@ -279,7 +342,7 @@ class ContentCapture {
   private reference(token: Token): Reference | null {
     if (token.type === "publication_reference") return token.meta as Reference;
     if (token.type === "link_open") return {target: String(token.attrGet("href") ?? ""), label: "", embed: false, wiki: false};
-    if (token.type === "image") return {target: String(token.attrGet("src") ?? ""), label: token.content, embed: true, wiki: false};
+    if (token.type === "image") return {target: String(token.attrGet("src") ?? ""), label: token.content, alias: token.content, embed: true, wiki: false};
     return null;
   }
 
@@ -287,33 +350,72 @@ class ContentCapture {
   private section(note: ReadNote, subpath: string): string | null {
     if (!subpath) return note.body;
     const canonical = publicationFragment(subpath);
-    const start = Math.max(0, note.offset);
+    /** Body offsets from Obsidian may also address the saved drawing scene. Only authored ranges can enter XHTML. */
+    const proseAt = (start: number): boolean => note.prose.some(range => start >= range.start && start < range.end);
     if (canonical.startsWith("b-")) {
-      const block = Object.entries(note.cache.blocks ?? {}).find(([id]) => publicationFragment(`^${id}`) === canonical)?.[1];
-      return block ? note.source.slice(Math.max(start, block.position.start.offset), block.position.end.offset) : null;
+      const match = Object.entries(note.cache.blocks ?? {}).find(([id]) => publicationFragment(`^${id}`) === canonical);
+      if (!match) return null;
+      const {start, end} = match[1].position;
+      if (proseAt(start.offset)) return authoredSlice(note.source, note.prose, start.offset, end.offset);
+      return this.drawingText(note, subpath);
     }
     const headings = note.cache.headings ?? [], index = headings.findIndex(heading => publicationFragment(heading.heading) === canonical);
     if (index < 0) return null;
-    const heading = headings[index], next = headings.slice(index + 1).find(other => other.level <= heading.level);
-    return note.source.slice(Math.max(start, heading.position.start.offset), next?.position.start.offset);
+    const heading = headings[index], start = heading.position.start.offset;
+    if (!proseAt(start)) return null;
+    const next = headings.slice(index + 1).find(other => other.level <= heading.level);
+    return authoredSlice(note.source, note.prose, start, next?.position.start.offset);
+  }
+
+  /** Admit an explicitly referenced Excalidraw text block where the native cache and saved text agree. */
+  drawingText(note: ReadNote, subpath: string): string | null {
+    const reference = note.drawing && subpath.startsWith("#^") && publicationDrawingReference(subpath);
+    if (!reference || reference.kind !== "text") return null;
+    const id = reference.suffix.slice(2);
+    const block = note.cache.blocks && Object.prototype.hasOwnProperty.call(note.cache.blocks, id) ? note.cache.blocks[id] : undefined;
+    if (!block) return null;
+    const {start, end} = block.position, text = note.source.slice(note.bodyStart);
+    let cached = this.drawingTextRanges.get(note);
+    if (!cached) this.drawingTextRanges.set(note, cached = savedDrawingTextRanges(text));
+    const ranges = cached.filter(range => range.id === id);
+    return ranges.length ? authoredSlice(text, ranges, start.offset - note.bodyStart, end.offset - note.bodyStart) || null : null;
+  }
+
+  /** Preserve public video IDs as click-to-open links while keeping arbitrary remote embed URLs local. */
+  external(note: ReadNote, ref: Reference): {href?: string} | null {
+    const external = publicationExternalLink(ref.target);
+    if (!external) return null;
+    if (!ref.embed) return {href: external};
+    const video = youtubeVideo(new URL(external));
+    if (video) {
+      const href = `https://www.youtube.com/watch?v=${video.id}`;
+      this.warn(note.file.path, "external-embed-link", href);
+      return {href};
+    }
+    this.warn(note.file.path, "remote-media", external);
+    return {};
   }
 
   /** Apply a selected reference, with exact asset or UUID membership preceding all emitted output. */
   private async resolveMarkup(note: ReadNote, ref: Reference, stack: readonly string[], useAsset: AssetFor, drawingFor: DrawingFor): Promise<{inner: string; href?: string}> {
     this.current(note.file.path);
-    const external = publicationExternalLink(ref.target);
-    if (external && !ref.embed) return {inner: escape(ref.label), href: external};
+    const external = this.external(note, ref);
+    if (external) return {inner: escape(ref.label || external.href || ""), href: external.href};
     const hit = this.resolve(note, ref);
     if (!hit) return {inner: escape(ref.label)};
     const path = hit.file.path, id = this.input.notes.get(path);
     if (id) {
       const fragment = publicationFragment(hit.fragment), href = publicationNodeLink(id, fragment);
       if (!ref.embed) return {inner: escape(ref.label || hit.file.basename), href};
+      const nested = await this.note(path), request = requestedEmbed(nested, hit.fragment);
+      // An image rendition is terminal. A two-sided note can embed its own drawing without recursively transcluding its Markdown.
+      if (request) {
+        const drawing = await drawingFor(nested, request);
+        return {inner: drawingFigure(drawing?.markup ?? "", ref.alias)};
+      }
       if (stack.includes(path) || stack.length >= maximumEmbedDepth) {
         this.warn(note.file.path, "cycle", path); return {inner: escape(ref.label)};
       }
-      const nested = await this.note(path);
-      if (nested.drawing) return {inner: `<figure>${await drawingFor(nested)}</figure>`};
       const selected = this.section(nested, hit.fragment);
       if (selected === null) { this.warn(note.file.path, "fragment", path); return {inner: escape(ref.label)}; }
       const content = await this.renderMarkdown(nested, selected, [...stack, path], useAsset, drawingFor);
@@ -368,7 +470,7 @@ class ContentCapture {
           tagStack.push({tag: child.tag, omitLabel: !markup.href && child.markup === "autolink"});
         } else {
           child.type = "publication_reference";
-          child.content = markup.href ? `<a href="${escape(markup.href)}">${markup.inner}</a>` : markup.inner;
+          child.content = markup.href && tagStack.at(-1)?.tag !== "a" ? `<a href="${escape(markup.href)}">${markup.inner}</a>` : markup.inner;
         }
       }
     }
@@ -390,11 +492,12 @@ class ContentCapture {
 }
 
 type AssetFor = (file: TFile, extension: string) => Promise<string | null>;
-type DrawingFor = (note: ReadNote) => Promise<string>;
+type DrawingFor = (note: ReadNote, request: DrawingRequest) => Promise<DrawingMarkup | null>;
 
 /** Review exact asset paths, including safe drawing dependencies, without exporting bytes or modifying notes. */
-export async function inspectPublicationContent(input: Input): Promise<{assets: readonly PublicationAssetCandidate[]; warnings: readonly PublicationContentWarning[]}> {
+export async function inspectPublicationContent(input: Input): Promise<{assets: readonly PublicationAssetCandidate[]; warnings: readonly PublicationContentWarning[]; drawingBacks: readonly string[]}> {
   const work = new ContentCapture(input, await markdownConverter()), assets = new Map<string, PublicationAssetCandidate>();
+  const requested = new Set<string>(), referencedText = new Set<string>(), drawingBacks: string[] = [];
   /** Merge the path's strongest requirement when prose and one or more drawings refer to it. */
   const addCandidate = (file: TFile, extension: string, source: string, required: boolean): void => {
     work.observe(file);
@@ -404,30 +507,57 @@ export async function inspectPublicationContent(input: Input): Promise<{assets: 
       requiredBy: required && !requiredBy?.includes(source) ? [...(requiredBy ?? []), source] : requiredBy});
     if (retainsMetadata(extension)) work.warn(source, "asset-metadata", file.path);
   };
-  for (const path of input.notes.keys()) {
-    const note = await work.note(path);
-    const pause = work.checkpoint(path, 16);
-    if (pause) await pause;
-    if (note.drawing) {
-      const drawing = work.drawing(note);
-      if ("diagnostic" in drawing) work.warn(path, "drawing-unsupported", drawing.target, true, drawing.diagnostic);
-      else for (const {file, extension} of drawing.images) addCandidate(file, extension, path, true);
-    }
-    for (const reference of work.referencesIn(note.body)) {
+  /** Review only image variants actually needed by the direct view or an authored Markdown embed. */
+  const reviewDrawing = (note: ReadNote, request: DrawingRequest): void => {
+    const path = note.file.path, key = drawingKey(note, request);
+    if (requested.has(key)) return;
+    requested.add(key);
+    const drawing = work.drawing(note, request);
+    if ("diagnostic" in drawing) work.warn(path, "drawing-unsupported", drawing.target ?? (request.fragment || undefined), true, drawing.diagnostic);
+    else for (const {file, extension} of drawing.images) addCandidate(file, extension, path, true);
+  };
+  /** An explicit Excalidraw text block can introduce references outside the ordinary prose pass. */
+  const reviewReferences = async (note: ReadNote, body: string, depth: number): Promise<void> => {
+    const path = note.file.path;
+    for (const reference of work.referencesIn(body)) {
       const pause = work.checkpoint(path, 128);
       if (pause) await pause;
-      if (!reference.embed && publicationExternalLink(reference.target)) continue;
+      if (work.external(note, reference)) continue;
       const hit = work.resolve(note, reference);
-      if (!hit || input.notes.has(hit.file.path)) continue;
+      if (!hit) continue;
+      if (input.notes.has(hit.file.path)) {
+        if (reference.embed) {
+          const nested = await work.note(hit.file.path), request = requestedEmbed(nested, hit.fragment);
+          if (request) reviewDrawing(nested, request);
+          else if (depth < maximumEmbedDepth && nested.drawing && hit.fragment.startsWith("#^")) {
+            const key = JSON.stringify([nested.file.path, hit.fragment]);
+            if (referencedText.has(key)) continue;
+            referencedText.add(key);
+            const text = work.drawingText(nested, hit.fragment);
+            if (text) await reviewReferences(nested, text, depth + 1);
+          }
+        }
+        continue;
+      }
       const extension = assetExtension(hit.file);
       if (!extension) { work.warn(path, hit.file.extension === "md" ? "excluded" : "unsupported", hit.file.path); continue; }
       if (input.mediaAllowed && !input.mediaAllowed(hit.file)) { work.warn(path, "excluded", hit.file.path); continue; }
       if (hit.file.stat.size > maximumMedia) { work.warn(path, "unsupported", hit.file.path); continue; }
       addCandidate(hit.file, extension, path, false);
     }
+  };
+  for (const path of input.notes.keys()) {
+    const note = await work.note(path);
+    const pause = work.checkpoint(path, 16);
+    if (pause) await pause;
+    if (note.drawing && !note.openMarkdown) {
+      reviewDrawing(note, primaryDrawing);
+      if (publicBody(note.body).trim()) drawingBacks.push(path);
+    }
+    if (includesDrawingProse(note, input)) await reviewReferences(note, note.body, 1);
   }
   work.finish();
-  return {assets: [...assets.values()].sort((a, b) => a.path.localeCompare(b.path)), warnings: work.warnings};
+  return {assets: [...assets.values()].sort((a, b) => a.path.localeCompare(b.path)), warnings: work.warnings, drawingBacks: drawingBacks.sort((a, b) => a.localeCompare(b))};
 }
 
 /** Convert approved content into detached HTML and content-addressed media, without any host writes. */
@@ -435,7 +565,8 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
   const work = new ContentCapture(input, await markdownConverter()), owner = input.ownerDocument.defaultView;
   if (!owner) throw new PublicationContentError("stale");
   const bySource = new Map<string, string>(), assets = new Map<string, CapturedPublicationContent["assets"][number]>();
-  const notes = new Map<string, {html: string; text: string}>(), drawingCache = new Map<string, string>();
+  const notes = new Map<string, {html: string; text: string}>(), drawingCache = new Map<string, DrawingMarkup | null>();
+  const drawingAssets = new Map<string, string>();
   const nodeIds = new Set(input.notes.values());
   if (nodeIds.size !== input.notes.size || ![...nodeIds].every(isPublicationId)) throw new PublicationContentError("stale");
   let assetSize = 0, totalHtml = 0;
@@ -502,13 +633,13 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
     } finally { owner.URL.revokeObjectURL(url); }
   };
 
-  /** Render selected drawings once, including only the image derivatives authorized in review. */
-  const drawingFor: DrawingFor = async note => {
-    const path = note.file.path, previous = drawingCache.get(path);
+  /** Render one saved image variant once, including only image derivatives authorized in review. */
+  const drawingFor: DrawingFor = async (note, request) => {
+    const path = note.file.path, key = drawingKey(note, request), previous = drawingCache.get(key);
     if (previous !== undefined) return previous;
     const format = input.drawingFormat ?? "svg";
     try {
-      const review = work.drawing(note);
+      const review = work.drawing(note, request);
       if ("diagnostic" in review) throw new PublicationContentError("drawing-unsupported", path, review.diagnostic, review.target);
       for (const {file} of review.images) {
         if (!input.approvedMedia.has(file.path)) throw new PublicationContentError("drawing-unsupported", path,
@@ -534,7 +665,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
         images.push({id, mimeType: ready.mimeType, dataURL: ready.dataURL, size: ready.size, created: 0, hasSVGwithBitmap: false, shouldScale: false});
       }
       const result = await renderPublicationDrawing({app: input.app, owner, file: note.file, source: note.source, notes: input.notes, format,
-        images, current: () => work.current(path)});
+        ...request, pngScale: input.drawingPngScale, images, current: () => work.current(path)});
       work.current(path);
       if (result.format === "png") {
         if (result.png.size > maximumMedia) throw new PublicationDrawingError({phase: "export", stage: "size"});
@@ -543,9 +674,9 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
         if (!supportedBinary(bytes, "png")) throw new PublicationDrawingError({phase: "export", stage: "image"});
         const clean = cleanPng(bytes);
         const publicPath = await stageAsset(path, "png", clean);
-        const markup = `<img src="./${publicPath}" alt="" />`;
-        drawingCache.set(path, markup);
-        return markup;
+        const drawing = {markup: `<img src="./${publicPath}" alt="" />`, asset: publicPath};
+        drawingCache.set(key, drawing);
+        return drawing;
       }
       // The exported SVG may reference only bytes injected through this loader. Rewrite the
       // resulting data URLs to public package resources before either serialization.
@@ -563,7 +694,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
         image.removeAttributeNS(xlink, "href");
         image.setAttribute("href", `./${publicPath}`);
       }
-      const clean = sanitizePublicationVector(result.svg, input.ownerDocument, {nodeIds, assetPaths: occupied});
+      const clean = sanitizePublicationVector(result.svg, input.ownerDocument, {nodeIds, assetPaths: occupied, allowDrawingFonts: true});
       const root = clean.firstElementChild;
       if (!root || root.localName !== "svg") throw new PublicationContentError("drawing-unsupported", path);
       // A standalone asset lives one directory below index.html. The inline copy stays rooted at
@@ -575,20 +706,20 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
       for (const image of Array.from(standalone.querySelectorAll("image[href^='./assets/']"))) {
         image.setAttribute("href", `./${image.getAttribute("href")!.slice("./assets/".length)}`);
       }
-      await stageAsset(path, "svg", new TextEncoder().encode(serializer.serializeToString(standalone)));
-      const inline = serializer.serializeToString(root);
-      drawingCache.set(path, inline);
-      return inline;
+      const asset = await stageAsset(path, "svg", new TextEncoder().encode(serializer.serializeToString(standalone)));
+      const drawing = {markup: serializer.serializeToString(root), asset};
+      drawingCache.set(key, drawing);
+      return drawing;
     } catch (error) {
       work.current(path);
       if (error instanceof PublicationContentError && error.reason !== "drawing-unsupported") throw error;
       const diagnostic: PublicationDrawingDiagnostic = (error instanceof PublicationContentError ? error.drawing
         : error instanceof PublicationDrawingError ? error.diagnostic : undefined) ?? {phase: "export", stage: "sanitization"};
-      const target = error instanceof PublicationContentError ? error.target : undefined;
+      const target = (error instanceof PublicationContentError ? error.target : undefined) ?? (request.fragment || undefined);
       if (!input.allowUnsupportedDrawings) throw new PublicationContentError("drawing-unsupported", path, diagnostic, target);
       work.warn(path, "drawing-unsupported", target, true, diagnostic);
-      drawingCache.set(path, "");
-      return "";
+      drawingCache.set(key, null);
+      return null;
     }
   };
   let done = 0;
@@ -597,13 +728,23 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
     const note = await work.note(path);
     const pause = work.checkpoint(path, 16);
     if (pause) await pause;
-    const prose = await work.renderMarkdown(note, note.body, [path], useAsset, drawingFor);
-    const figure = note.drawing ? await drawingFor(note) : "";
-    const raw = figure ? `${prose}<figure>${figure}</figure>` : prose;
+    let authoredDrawing: DrawingMarkup | null = null;
+    /** Capture an actual self-embed occurrence while preserving its authored Markdown position. */
+    const renderEmbed: DrawingFor = async (target, request) => {
+      const rendering = await drawingFor(target, request);
+      if (target === note && rendering) authoredDrawing ??= rendering;
+      return rendering;
+    };
+    const prose = includesDrawingProse(note, input)
+      ? await work.renderMarkdown(note, note.body, [path], useAsset, renderEmbed) : "";
+    const figure = note.drawing && !note.openMarkdown && !authoredDrawing ? await drawingFor(note, primaryDrawing) : null;
+    const drawing = authoredDrawing ?? figure;
+    if (drawing && !note.openMarkdown) drawingAssets.set(id, drawing.asset);
+    const raw = drawingFigure(figure?.markup ?? "") + prose;
     work.current(path);
     const document = sanitizePublicationContent(raw, input.ownerDocument, {nodeIds, assetPaths: new Set(assets.keys())});
     const html = Array.from(document.childNodes, child => serializer.serializeToString(child)).join("");
-    const text = Array.from(document.childNodes, child => child.textContent ?? "").join(" ").replace(/\s+/g, " ").trim();
+    const text = Array.from(document.childNodes, searchableText).join(" ").replace(/\s+/g, " ").trim();
     totalHtml += html.length;
     if (totalHtml > maximumText) throw new PublicationContentError("limit", path);
     notes.set(id, {html, text});
@@ -612,7 +753,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
   }
   work.finish();
   const stamps = Array.from(work.files), {app, signal, current} = input;
-  return {notes, assets: [...assets.values()], warnings: work.warnings, isCurrent: () => {
+  return {notes, assets: [...assets.values()], drawingAssets, warnings: work.warnings, isCurrent: () => {
     return !signal?.aborted && current() && stamps.every(([path, stamp]) => app.vault.getFileByPath(path) === stamp.file
       && stamp.file.path === path && stamp.file.stat.mtime === stamp.mtime && stamp.file.stat.size === stamp.size);
   }};
