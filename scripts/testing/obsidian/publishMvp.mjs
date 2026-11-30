@@ -96,7 +96,9 @@ async function scenario(app, c) {
     publishing.status = function (message) {observed.push(message);return originalStatus.call(this, message);};
     try {
       await click(trigger);
-      await until(() => status() === success || [translate('publish.drawing'), translate('publish.failed'), translate('publish.stale')].includes(status()), 'Folder export did not finish');
+      // Success is announced before the optional native folder reveal releases work ownership.
+      await until(() => !publishing.work && (status() === success
+        || [translate('publish.drawing'), translate('publish.failed'), translate('publish.stale')].includes(status())), 'Folder export did not finish');
     } finally {publishing.status = originalStatus;observer.disconnect();}
     check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status());
     check(sawCancel, 'The in-progress export did not show Cancel');
