@@ -2,15 +2,19 @@
 import {useEffect, useId, useMemo, useRef, useState, type SyntheticEvent} from "react";
 import type {NodeId} from "../core/graph/model";
 import {publicationSearchPath} from "../core/plex/publication";
+import {SEARCH_FOCUS_SHORTCUT} from "../core/plex/shortcutPresentation";
 import {compassControls} from "../lang/webPublication";
 import {FormField} from "../ui/components/FormField";
 import {SearchBox} from "../ui/features/SearchBox";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
+import {readPublicationAddress, type PublicationLocation} from "./navigation";
 import {publicationSearch, readFullText} from "./search";
 
 /** Find titles and aliases immediately, and load approved note text only when explicitly requested. */
-export function PublicationTools({publication, resources, onChoose}: {publication: Publication; resources: PublicationResources; onChoose: (id: NodeId) => void}) {
+export function PublicationTools({publication, resources, page, searchFocus, onChoose}: {
+  publication: Publication; resources: PublicationResources; page: () => URL; searchFocus: number; onChoose: (location: PublicationLocation) => void;
+}) {
   const controls = useRef<HTMLDivElement>(null);
   const id = useId();
   const [address, setAddress] = useState("");
@@ -36,16 +40,18 @@ export function PublicationTools({publication, resources, onChoose}: {publicatio
   /** Keep identical names actionable as separate choices instead of guessing which note is intended. */
   function jump(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
-    const next = search.address(address);
+    const linked = readPublicationAddress(address.trim(), page(), publication);
+    const next = linked ? [linked.id] : search.address(address);
     if (next.length !== 1) {setCandidates(next); setAddressMissing(!next.length); return;}
     setCandidates([]);
     setAddressMissing(false);
-    onChoose(next[0]);
+    onChoose(linked ?? {id: next[0]});
   }
 
   return <div className="kplex-publication-tools" ref={controls}>
-    <SearchBox graph={search.graph} revision={index && full ? 1 : 0} onActivate={onChoose} portalSelector=".kplex-publication"
-      appTopbarSelector=".kplex-publication-header" placeholder={compassControls.find} ariaLabel={compassControls.find} />
+    <SearchBox graph={search.graph} revision={index && full ? 1 : 0} onActivate={id => onChoose({id})} portalSelector=".kplex-publication"
+      appTopbarSelector=".kplex-publication-header" placeholder={compassControls.find} ariaLabel={compassControls.find}
+      focusRequest={searchFocus} inputTitle={`${compassControls.find} (${SEARCH_FOCUS_SHORTCUT.key})`} inputKeyShortcuts={SEARCH_FOCUS_SHORTCUT.key} />
     {publication.manifest?.fullText && <div className="kplex-publication-search-options">
       <button type="button" aria-pressed={full} onClick={() => setFull(value => !value)}>{compassControls.fullText}</button>
       {searchError && full ? <span role="status">{compassControls.searchUnavailable}</span>
@@ -63,7 +69,7 @@ export function PublicationTools({publication, resources, onChoose}: {publicatio
       {candidates.length > 1 && <div className="kplex-publication-address-matches">
         <p>{compassControls.chooseNote}</p>
         <ul>{candidates.slice(0, 24).map(candidate => <li key={candidate}>
-          <button type="button" onClick={() => {setCandidates([]); onChoose(candidate);}}>{publication.nodes.get(candidate)?.name} · {candidate}</button>
+          <button type="button" onClick={() => {setCandidates([]); onChoose({id: candidate});}}>{publication.nodes.get(candidate)?.name} · {candidate}</button>
         </li>)}</ul>
         {candidates.length > 24 && <p>{compassControls.chooseAddress}</p>}
       </div>}

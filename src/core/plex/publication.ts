@@ -40,6 +40,7 @@ export type PublicationManifest = Readonly<{
   version: 2; runtimeVersion: string; id: string; title: string; entry: string; nodes: readonly PublishedNode[];
   relations: readonly PublishedRelation[]; resources: readonly PublicationResource[]; appearance?: PublicationAppearance; fullText: boolean;
   colorMode?: "light" | "dark" | "both";
+  pins?: readonly string[];
 }>;
 
 /** Public site IDs are canonical lowercase UUIDs, independent of private vault paths. */
@@ -220,6 +221,15 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
   });
   if (!ids.has(input.entry) || [...files].some(path => path.startsWith("notes/") && !ownedNotes.has(path))
     || input.fullText !== files.has(publicationSearchPath)) throw new Error("Invalid publication document catalogue");
+  let pins: readonly string[] | undefined;
+  if (input.pins !== undefined) {
+    if (!Array.isArray(input.pins) || input.pins.length > ids.size) throw new Error("Invalid publication pins");
+    const rawPins: readonly unknown[] = input.pins;
+    if (new Set(rawPins).size !== rawPins.length || !rawPins.every((id): id is string => typeof id === "string" && ids.has(id))) {
+      throw new Error("Invalid publication pins");
+    }
+    pins = rawPins.slice();
+  }
   const edges = new Set<string>();
   const relations = (input.relations as unknown[]).map((rawEdge): PublishedRelation => {
     const {source, target, relationType, direction, definition, role: rawRole, style} = record(rawEdge);
@@ -234,6 +244,6 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
     return {source, target, role, relationType, direction, ...(definition === undefined ? {} : {definition}), ...(style === undefined ? {} : {style: linkStyle(style)})};
   });
   return {version: 2, runtimeVersion: input.runtimeVersion, id: input.id, title: input.title, entry: input.entry, fullText: input.fullText,
-    nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}),
+    nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}), ...(pins === undefined ? {} : {pins}),
     ...(input.appearance === undefined ? {} : {appearance: appearance(input.appearance)})};
 }

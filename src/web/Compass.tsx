@@ -1,13 +1,15 @@
 /** Render one standalone reader's navigation, scrollable graph and camera. */
-import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent} from "react";
-import type {NodeId} from "../core/graph/model";
+import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent} from "react";
+import {nodeId, type NodeId} from "../core/graph/model";
 import {publicationThemePath} from "../core/plex/publication";
+import {SEARCH_FOCUS_SHORTCUT} from "../core/plex/shortcutPresentation";
 import type {ViewPoint} from "../core/plex/views/contracts";
 import {compassControls} from "../lang/webPublication";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
-import {type PublicationLocation, usePublicationNavigation} from "./navigation";
+import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
+import {PublicationAddressMenu} from "./PublicationAddressMenu";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
 import {PublicationWorkspace} from "./PublicationWorkspace";
@@ -18,6 +20,7 @@ import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {id: number};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
+const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
 
 /** Give native scrolling precedence over camera gestures inside the sibling zone. */
 function withinSiblingScroll(event: {target: EventTarget | null}, viewport: HTMLDivElement): boolean {
@@ -49,13 +52,48 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const captionId = useId();
   const sidecarToggle = useRef<HTMLButtonElement>(null);
   const [sidecarOpen, setSidecarOpen] = useState(true);
+  const [searchFocus, focusSearch] = useState(0);
+  const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
+  const [addressCopied, setAddressCopied] = useState(false);
+  const readerKey = useRef<(event: KeyboardEvent) => void>(() => {});
+  const historyList = useRef<HTMLOListElement>(null);
   const [theme, setTheme] = useState<CSSProperties>();
   const [themeFailed, setThemeFailed] = useState(false);
   const [systemMode, setSystemMode] = useState<PublicationThemeMode>("light");
   const [chosenMode, setChosenMode] = useState<PublicationThemeMode>();
   const exportedMode = publication.manifest?.colorMode;
+  const pins = publication.manifest?.pins;
   const authorMode = theme?.colorScheme === "dark" ? "dark" : theme?.colorScheme === "light" ? "light" : undefined;
   const colorMode = exportedMode === "both" ? chosenMode ?? systemMode : exportedMode ?? authorMode ?? systemMode;
+
+  /** Standalone shortcuts also work before the reader has received its first focus. */
+  readerKey.current = event => {
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
+    if (resources && event.key === SEARCH_FOCUS_SHORTCUT.key && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) focusSearch(value => value + 1);
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (!event.altKey || target?.isContentEditable || target?.closest?.("input,textarea,select")) return;
+    if (resources && event.shiftKey && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (!event.repeat) setSidecarOpen(open => !open);
+    } else if (!event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      if (!event.repeat) navigation.move(event.key === "ArrowLeft" ? -1 : 1);
+    }
+  };
+  useEffect(() => {
+    if (!browser) return;
+    const onKey = (event: KeyboardEvent) => readerKey.current(event);
+    browser.addEventListener("keydown", onKey);
+    return () => browser.removeEventListener("keydown", onKey);
+  }, [browser]);
+  useLayoutEffect(() => {
+    const list = historyList.current;
+    if (list) list.scrollLeft = list.scrollWidth;
+  }, [navigation.visits]);
 
   useEffect(() => {
     const scheme = viewport.current?.ownerDocument.defaultView?.matchMedia("(prefers-color-scheme: dark)");
@@ -159,14 +197,46 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     navigation.activate(location);
   }
 
+  /** Build a public address for this mount's own entry page. */
+  function page(): URL {
+    const href = browser?.location.href ?? (resources && new URL("index.html", resources.siteURL).href);
+    if (!href) throw new Error("Publication address unavailable");
+    const url = new URL(href);
+    url.search = "";
+    url.hash = "";
+    return url;
+  }
+
+  function showAddressMenu(id: NodeId, anchor: HTMLElement): void {
+    setAddressCopied(false);
+    setAddressMenu({id, anchor});
+  }
+
+  /** Pins and session history navigate through the same address as the canvas. */
+  function trail(locations: readonly PublicationLocation[], label: string, bottom = false) {
+    return <nav className={`kplex-publication-trail ${bottom ? "kplex-publication-history" : "kplex-publication-pins"}`} aria-label={label}>
+      <span>{label}</span>
+      <ol ref={bottom ? historyList : undefined}>
+        {locations.map(location => <li key={location.id}>
+          <a href={publicationAddress(page(), location).href} aria-current={location.id === attention ? "location" : undefined}
+            onClick={event => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              event.preventDefault();
+              activateDocument(location);
+            }}>{publication.nodes.get(location.id)?.name}</a>
+        </li>)}
+      </ol>
+    </nav>;
+  }
+
   /** Keep the graph shortcuts while a focused sibling strip supports native scrolling keys. */
-  function onKey(event: KeyboardEvent<HTMLDivElement>) {
+  function onKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.altKey) return;
     if (event.target === siblingScrollElement.current && !event.altKey &&
       ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
     if (event.key === "Home" || event.key === "0") fit();
     else if (event.key === "+" || event.key === "=") zoom(1.25);
     else if (event.key === "-") zoom(.8);
-    else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) navigation.move(event.key === "ArrowLeft" ? -1 : 1);
     else if (Object.prototype.hasOwnProperty.call(directionalKeys, event.key)) {
       const [x, y] = directionalKeys[event.key as keyof typeof directionalKeys];
       const cards = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-publication-node]"));
@@ -235,8 +305,16 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       style={{fontSize: card.fontSize, backgroundColor: card.style?.fill, borderColor: card.style?.stroke, color: card.style?.color,
         "--kplex-gate-size": `${card.gateSize}px`, "--kplex-gate-fill": card.style?.gate} as CSSProperties}
       onClick={/** Activate the painted thought in this reader. */ event => activate(card.node.id, event.detail === 0)}
+      onContextMenu={event => {
+        if (!resources) return;
+        event.preventDefault();
+        showAddressMenu(card.node.id, event.currentTarget);
+      }}
       onKeyDown={/** Keep keyboard activation equivalent to a primary click. */ event => {
-        if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(card.node.id, true);}
+        if (resources && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          showAddressMenu(card.node.id, event.currentTarget);
+        } else if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(card.node.id, true);}
       }}>
       <PlexNodeLabel wrap={scene.wrap}><PlexNodeText label={card.node.name} maximum={card.node.maxLabelLength} center={card.center} /></PlexNodeLabel>
       {card.gates.map(/** Gates describe this card's published incidence. */ ({side, count}) =>
@@ -287,18 +365,23 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     </div>;
   const colorStyle = exportedMode === "both" ? selectPublicationTheme(theme, colorMode)
     : exportedMode ? {...theme, colorScheme: colorMode} : theme;
-  return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}>
+  return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
+    onKeyDown={browser ? undefined : event => readerKey.current(event.nativeEvent)}>
     <header className="kplex-publication-header">
       <div><h1>{publication.title}</h1><span>{compassControls.view}</span></div>
       <div className="kplex-publication-controls">
-        <button type="button" onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack} aria-label={compassControls.back}>←</button>
-        <button type="button" onClick={() => navigation.move(1)} disabled={!navigation.canGoForward} aria-label={compassControls.forward}>→</button>
+        <button type="button" onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack} aria-label={compassControls.back}
+          aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip}>←</button>
+        <button type="button" onClick={() => navigation.move(1)} disabled={!navigation.canGoForward} aria-label={compassControls.forward}
+          aria-keyshortcuts={shortcuts.forward} title={compassControls.forwardTooltip}>→</button>
         {resources ? <button type="button" ref={sidecarToggle} aria-expanded={sidecarOpen} aria-controls={`sidecar-${captionId}`}
+          aria-keyshortcuts={shortcuts.sidecar} title={sidecarOpen ? compassControls.hideSidecarTooltip : compassControls.showSidecarTooltip}
           onClick={() => setSidecarOpen(open => !open)}>{sidecarOpen ? compassControls.hideSidecar : compassControls.showSidecar}</button> : graphControls}
         {exportedMode === "both" && <button type="button" aria-pressed={colorMode === "dark"}
           onClick={() => setChosenMode(colorMode === "dark" ? "light" : "dark")}>{compassControls.darkMode}</button>}
       </div>
-      {resources && <PublicationTools publication={publication} resources={resources} onChoose={id => activate(id, false)} />}
+      {resources && <PublicationTools publication={publication} resources={resources} page={page} searchFocus={searchFocus} onChoose={activateDocument} />}
+      {resources && pins?.length ? trail(pins.map(id => ({id: nodeId(id)})), compassControls.pins) : null}
     </header>
     {resources ? <PublicationWorkspace sidecarId={`sidecar-${captionId}`} sidecarOpen={sidecarOpen}
       canvas={<div className="kplex-publication-canvas">
@@ -308,6 +391,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           {navigation.missing && <p>{compassControls.nodeUnavailable}</p>}
           {scene.truncated && <p>{compassControls.sceneLimited}</p>}
           {themeFailed && <p>{compassControls.themeUnavailable}</p>}
+          {addressCopied && <p>{compassControls.addressCopied}</p>}
         </div>
       </div>}
       renderSidecar={/** Keep the same document instance when layout alone changes. */ (dock, switchDock) =>
@@ -320,5 +404,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         {body && <p>{body}</p>}
       </section>
     </>}
+    {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
+    {resources && addressMenu && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
+      address={publicationAddress(page(), {id: addressMenu.id}).href}
+      onDismiss={restoreFocus => {
+        setAddressMenu(null);
+        if (restoreFocus && addressMenu.anchor.isConnected) addressMenu.anchor.focus({preventScroll: true});
+      }} onCopied={() => setAddressCopied(true)} />}
   </main>;
 }

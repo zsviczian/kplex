@@ -44,6 +44,7 @@ const colorChoices = ["current", "light", "dark", "both"] as const;
 type PublishPorts = Readonly<{
   translate: Translator; version: string; hoverSource: string; index: GraphIndex; revision: () => number;
   settings: () => KplexSettings; saveProfiles: (opening: unknown, next: PublicationProfiles, current: () => boolean) => Promise<boolean>;
+  pinPaths: () => readonly string[];
   indexActivity: () => void;
   closed: () => void;
 }>;
@@ -123,6 +124,8 @@ export class PublishModal extends KplexModal {
   private siteMode: PublicationThemeChoice = "current";
   private drawingMode: PublicationThemeChoice = "current";
   private colorPackHint: HTMLElement | null = null;
+  private pinsPackHint: HTMLElement | null = null;
+  private includePins = false;
   private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat} | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
@@ -176,7 +179,7 @@ export class PublishModal extends KplexModal {
     this.releaseSetup();
     this.contentEl.replaceChildren();
     this.sectionsEl = this.setupEl = this.previewEl = null;
-    this.colorPackHint = null;
+    this.colorPackHint = this.pinsPackHint = null;
     this.ports.closed();
   }
 
@@ -280,13 +283,13 @@ export class PublishModal extends KplexModal {
         button.setButtonText(t("publish.deleteConfirm"));
       });
     });
-    this.outputActions = formActions(this.contentEl);
-    this.outputActions.settingEl.addClass("kplex-publish-output-actions");
     const actions = this.actions = formActions(this.contentEl);
     this.statusEl = actions.descEl;
     this.statusEl.setAttribute("role", "status");
     this.statusEl.setText(this.statusText);
     this.progressEl = actions.infoEl.createEl("progress", {cls: "kplex-publish-progress", attr: {hidden: "", "aria-label": t("publish.exporting")}});
+    this.outputActions = formActions(this.contentEl);
+    this.outputActions.settingEl.addClass("kplex-publish-output-actions");
     this.renderReview();
     sections.scrollTop = scrollTop;
     if (focus) fields.querySelector<HTMLElement>(`[data-publish-focus="${focus}"]`)?.focus({preventScroll: true});
@@ -724,12 +727,13 @@ export class PublishModal extends KplexModal {
   private async exportSite(format: PublicationExportFormat): Promise<void> {
     const {graph, review, pack} = this;
     const t = this.ports.translate;
-    if (!graph || !review?.reviewId || !pack || !this.media || this.colorModesNeedRuntime()) return;
+    if (!graph || !review?.reviewId || !pack || !this.media || this.colorModesNeedRuntime() || this.pinsNeedRuntime()) return;
     const scope = this.#selection.capture(review.reviewId);
     if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.renderReview();return;}
     const approved = new Set(review.profile.includeMedia ? this.approvedMedia : []), allowUnsupportedDrawings = this.omitDrawings;
     const approvedDrawingBacks = new Set(this.approvedDrawingBacks);
     const {siteMode, drawingMode} = this;
+    const pinned = this.includePins ? this.ports.pinPaths() : [];
     await this.run(async work => {
       const owner = this.owner();
       const folder = await chooseDesktopPublicationFolder(owner);
@@ -742,6 +746,7 @@ export class PublishModal extends KplexModal {
       if (!live()) {this.status(t("publish.stale"));return;}
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
+      const pins = [...new Set(pinned.flatMap(path => notes.get(path) ?? []))];
       const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, current: live, signal: work.signal,
         drawingFormat: review.profile.drawingFormat, drawingPngScale: review.profile.drawingPngScale, drawingTheme: drawingMode,
         onProgress: (done, total) => {if (live()) this.showProgress(t("publish.convertingProgress", {done, total}), done, total);},
@@ -756,7 +761,7 @@ export class PublishModal extends KplexModal {
       const theme = siteMode === "current" ? graph.theme
         : review.profile.theme ? publicationColorStyles(document, this.ports.settings(), siteMode) : undefined;
       const colorMode = siteMode === "current" ? undefined : siteMode;
-      const site = await assemblePublicationSite({...graph, nodes, colorMode}, files, pack, {digest: this.digest(), current, signal: work.signal,
+      const site = await assemblePublicationSite({...graph, nodes, colorMode, pins: pins.length ? pins : undefined}, files, pack, {digest: this.digest(), current, signal: work.signal,
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
       let outputs: readonly PublicationOutputFile[];
@@ -822,7 +827,7 @@ export class PublishModal extends KplexModal {
     if (this.setupEl) this.setupEl.hidden = this.phase === "review";
     this.dismissFindingInteractions();
     root.replaceChildren();
-    this.colorPackHint = null;
+    this.colorPackHint = this.pinsPackHint = null;
     if (root.hidden) {this.updateActions();return;}
     root.createEl("h3", {text: t("publish.previewHeading"), attr: {tabindex: "-1"}});
     root.createEl("p", {text: t("publish.publicWarning")});
@@ -974,6 +979,9 @@ export class PublishModal extends KplexModal {
     root.createEl("p", {text: t("publish.exportHelp")});
     new FormSetting(root).setName(t("publish.revealOnExport")).addToggle(control => control.setValue(this.revealOnExport)
       .onChange(value => {this.revealOnExport = value;}));
+    new FormSetting(root).setName(t("publish.includePins")).setDesc(t("publish.includePinsHelp")).addToggle(control =>
+      control.setValue(this.includePins).setDisabled(Boolean(this.work))
+        .onChange(value => {this.includePins = value;this.updateActions();}));
     for (const [mode, label, help] of [
       ["siteMode", "publish.siteColorMode", "publish.siteColorModeHelp"],
       ["drawingMode", "publish.drawingColorMode", "publish.drawingColorModeHelp"],
@@ -998,6 +1006,7 @@ export class PublishModal extends KplexModal {
     fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
     pack.addButton(button => button.setButtonText(t("publish.choose")).onClick(() => fileInput.click()));
     this.colorPackHint = root.createEl("p", {text: t("publish.colorModePackRequired")});
+    this.pinsPackHint = root.createEl("p", {text: t("publish.pinsPackRequired")});
     if (this.pack && !this.pack.files.some(file => file.path === offlineRuntimePath)) {
       root.createEl("p", {text: t("publish.packHostedOnly")});
     } else if (this.pack && !this.pack.offlineFolder) {
@@ -1006,7 +1015,7 @@ export class PublishModal extends KplexModal {
     if (!this.pack || !this.pack.offlineFolder) root.createEl("p", {text: t("publish.packBuildHint", {filename})});
   }
 
-  /** Put the completed destination's local actions beside the fixed export footer. */
+  /** Show the completed destination's actions below the export footer. */
   private renderCompletion(): void {
     const destination = this.lastDestination, controls = this.outputActions;
     if (!controls) return;
@@ -1123,6 +1132,7 @@ export class PublishModal extends KplexModal {
     if (!actions) return;
     this.renderCompletion();
     if (this.colorPackHint) this.colorPackHint.hidden = !this.colorModesNeedRuntime();
+    if (this.pinsPackHint) this.pinsPackHint.hidden = !this.pinsNeedRuntime();
     actions.controlEl.replaceChildren();
     if (this.work) {
       if (this.exporting && !this.work.signal.aborted) actions.addButton(button => button.setButtonText(t("publish.cancelWork")).onClick(() => {
@@ -1135,7 +1145,7 @@ export class PublishModal extends KplexModal {
       this.setupEl?.querySelector<HTMLElement>("select")?.focus();
     }));
     if (this.phase === "review" && this.hasReadyPreview()) {
-      if (!this.pack || !this.canExport() || this.colorModesNeedRuntime()) return;
+      if (!this.pack || !this.canExport() || this.colorModesNeedRuntime() || this.pinsNeedRuntime()) return;
       actions.addButton(button => button.setButtonText(t("publish.export")).setCta().onClick(() => {void this.exportSite("site");}));
       if (this.pack.offlineFolder) actions.addButton(button => button.setButtonText(t("publish.exportOfflineFolder")).onClick(() => {void this.exportSite("offline-folder");}));
       if (this.pack.files.some(file => file.path === offlineRuntimePath)) {
@@ -1154,6 +1164,9 @@ export class PublishModal extends KplexModal {
   private colorModesNeedRuntime(): boolean {
     return Boolean(this.pack && !this.pack.colorModes && (this.siteMode !== "current" || this.drawingMode === "both"));
   }
+
+  /** Keep the pin opt-in actionable with a reader pack that can display it. */
+  private pinsNeedRuntime(): boolean {return Boolean(this.includePins && this.pack && !this.pack.pins);}
 
   /** Unresolved drawing problems require an explicit authorized omission before export. */
   private canExport(): boolean {return this.hasReadyPreview() && (this.omitDrawings || this.drawingWarnings().length === 0);}

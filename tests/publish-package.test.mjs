@@ -22,9 +22,11 @@ const options = {digest, current: () => true, signal};
 const json = value => JSON.parse(JSON.stringify(value));
 
 test("static export binds exact role-specific edges and every output by SHA-256", async () => {
-  const site = await assemblePublicationSite(publication, notes, pack, {...options, search: [{id: a, text: "Visible"}]});
+  const withPins = {...publication, pins: [b, a]};
+  const site = await assemblePublicationSite(withPins, notes, pack, {...options, search: [{id: a, text: "Visible"}]});
   assert.deepEqual(json(site.manifest.relations), publication.relations);
   assert.equal(site.manifest.fullText, true);
+  assert.deepEqual(json(site.manifest.pins), [b, a]);
   const files = new Map(site.files.map(file => [file.path, file.bytes]));
   assert.deepEqual(json(site.manifest), JSON.parse(dec.decode(files.get("publication.json"))));
   for (const file of site.manifest.resources) {
@@ -32,7 +34,7 @@ test("static export binds exact role-specific edges and every output by SHA-256"
     assert.equal(file.sha256, await digest(files.get(file.path)));
   }
   assert.equal(files.size, site.manifest.resources.length + 1);
-  const repeat = await assemblePublicationSite(publication, notes, pack, {...options, search: [{id: a, text: "Visible"}]});
+  const repeat = await assemblePublicationSite(withPins, notes, pack, {...options, search: [{id: a, text: "Visible"}]});
   assert.deepEqual(repeat.files.map(({path, bytes}) => [path, dec.decode(bytes)]), site.files.map(({path, bytes}) => [path, dec.decode(bytes)]));
 });
 
@@ -41,6 +43,8 @@ test("the shared manifest rejects private and malformed identities, paths, bound
   for (const bad of [
     {...manifest, version: 30},
     {...manifest, entry: "Private/Secret.md"},
+    {...manifest, pins: [a, a]},
+    {...manifest, pins: [publication.id]},
     {...manifest, relations: [...manifest.relations, manifest.relations[0]]},
     {...manifest, relations: [{...manifest.relations[0], role: "sibling"}]},
     {...manifest, relations: [{...manifest.relations[0], target: manifest.id}]},

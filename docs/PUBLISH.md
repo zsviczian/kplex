@@ -117,6 +117,15 @@ an updated web runtime pack.
 Choose a format and select the parent folder. K-Plex saves the export in a
 fresh subfolder.
 
+Enable **Include pins** to show the already selected pinned notes at the top
+of the reader in their saved order. After you visit another note, the reader
+shows session history at the bottom.
+
+Press **F4** to focus search, **Alt+Shift+S** to show or hide the Sidecar, and
+**Alt+←** or **Alt+→** to navigate back or forward. Right-click a graph node
+and choose **Copy note address** for a link to that note. Hosted links accept
+`index.html?node=<public-ID>` or `index.html?node-id=<public-ID>`.
+
 - **Export site** creates files for a static web host.
 - **Export offline folder** keeps notes and assets in separate files. Open
   `index.html` directly and keep the whole folder together. The `local/` folder

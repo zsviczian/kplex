@@ -30,7 +30,7 @@ async function builtPack() {
   return JSON.parse(await readFile(new URL(`../dist-web/kplex-web-runtime-${version}.json`, import.meta.url), "utf8"));
 }
 
-async function publicationSite(format = "hosted", colorMode) {
+async function publicationSite(format = "hosted", colorMode, pins) {
   const pack = await builtPack();
   const notes = new Map();
   // Introduce adversarial content after the authoring boundary to prove the reader sanitizes again.
@@ -44,7 +44,7 @@ async function publicationSite(format = "hosted", colorMode) {
   notes.set(notePath(other), Buffer.from(`<h2 id="h-elsewhere">Elsewhere</h2><p>A separate public thought.</p>`));
   notes.set(asset, media);
   const theme = "@media (prefers-color-scheme: light) { .kplex-publication { --background-primary: #faf1f3; } }\n@media (prefers-color-scheme: dark) { .kplex-publication { --background-primary: #21131e; } }\n";
-  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode,
+  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins,
     appearance: {maximum: 1, flip: true, typography: {wrapNodeLabels: true}},
     nodes: [{id: home, title: "Start", kind: "document", style: {fill: "#abd9eb", color: "#37243e", fontSize: 22, gateRadius: 8},
       roleStyles: {center: {fill: "#dec9ed", gateRadius: 12}}},
@@ -125,8 +125,8 @@ async function cardAppearance(host, id) {
   })()`);
 }
 
-async function press(host, key, code, windowsVirtualKeyCode) {
-  for (const type of ["keyDown", "keyUp"]) await host.command("Input.dispatchKeyEvent", {type, key, code, windowsVirtualKeyCode,
+async function press(host, key, code, windowsVirtualKeyCode, modifiers = 0) {
+  for (const type of ["keyDown", "keyUp"]) await host.command("Input.dispatchKeyEvent", {type, key, code, windowsVirtualKeyCode, modifiers,
     ...(type === "keyDown" && key === "Enter" ? {text: "\r"} : {})});
 }
 
@@ -139,6 +139,62 @@ async function type(host, css, value) {
 async function click(host, css) {
   await host.evaluate(`${find(css)}.click()`);
 }
+
+test("reader shortcuts, copied addresses, history and optional pins use the same public navigation", async () => {
+  const site = await publicationSite("hosted", undefined, [other, home]);
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setDeviceMetricsOverride", {width:1600,height:850,deviceScaleFactor:1,mobile:false});
+    await host.command("Page.navigate", {url: `${site.url}${prefix}index.html?node-id=${map}&tracking=private`});
+    await waitFor(host, center(map));
+    const search = find('input[aria-label="Find a thought"]');
+    await press(host, "F4", "F4", 115);
+    await waitFor(host, `document.activeElement===${search}`);
+    assert.match(await host.evaluate(`${search}.title`), /F4/);
+    await host.evaluate("document.activeElement.blur()");
+    await press(host, "S", "KeyS", 83, 9);
+    await waitFor(host, `!${find(selectors.sidecar)}`);
+    await press(host, "S", "KeyS", 83, 9);
+    await waitFor(host, `!!${find(selectors.sidecar)}`);
+
+    await host.evaluate(`Object.defineProperty(navigator, "clipboard", {value:{writeText:async text=>{
+      if(window.rejectClipboard)throw Error("Clipboard denied");window.copiedAddress=text;
+    }}});
+      ${find(`[data-publication-center][data-publication-node="${map}"]`)}.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+    const menuItem = '.kplex-publication-address-menu [role="menuitem"]';
+    await waitFor(host, `!!${find(menuItem)}`);
+    await click(host, menuItem);
+    const expected = `${site.url}${prefix}index.html?node=${map}`;
+    await waitFor(host, `window.copiedAddress===${JSON.stringify(expected)}`);
+    assert.equal(await host.evaluate("window.copiedAddress"), expected);
+    await waitFor(host, `!${find(menuItem)}`);
+    await host.evaluate("window.rejectClipboard=true");
+    await press(host, "F10", "F10", 121, 8);
+    await waitFor(host, `!!${find(menuItem)}`);
+    await click(host, menuItem);
+    const manual = find('.kplex-publication-address-menu input[readonly]');
+    await waitFor(host, `${manual}?.value===${JSON.stringify(expected)} && ${manual}.selectionEnd===${expected.length}`);
+    await press(host, "Escape", "Escape", 27);
+    await waitFor(host, `!${manual}`);
+
+    assert.deepEqual(await host.evaluate(`[...document.querySelectorAll(".kplex-publication-pins a")].map(link=>new URL(link.href).searchParams.get("node"))`), [other, home]);
+    await click(host, ".kplex-publication-pins li:last-child a");
+    await waitFor(host, center(home));
+    await press(host, "ArrowLeft", "ArrowLeft", 37, 1);
+    await waitFor(host, center(map));
+    await press(host, "ArrowRight", "ArrowRight", 39, 1);
+    await waitFor(host, center(home));
+    const address = ".kplex-publication-address input";
+    assert.ok(await host.evaluate(`${find(address)}.getBoundingClientRect().width>=185`));
+    await type(host, address, expected + "#h-projection");
+    await press(host, "Enter", "Enter", 13);
+    await waitFor(host, `${center(map)} && location.hash==="#h-projection"`);
+    assert.deepEqual(await host.evaluate(`[...document.querySelectorAll(".kplex-publication-history a")].map(link=>new URL(link.href).searchParams.get("node"))`), [home, map]);
+    await host.command("Page.reload");
+    await waitFor(host, `${center(map)} && !document.querySelector(".kplex-publication-history")`);
+  } finally {await host?.cleanup();await site.close();}
+});
 
 test("reader search fills its available width and its color switch shows the matching drawing", async () => {
   const hosted = await publicationSite("hosted", "both");
@@ -209,6 +265,10 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await type(host, search, "rareword");
     await waitFor(host, `${find(".kplex-search-result")}?.textContent.includes('rareword')`);
     assert.equal(await host.evaluate(`performance.getEntriesByType('resource').some(entry => /^https?:/.test(entry.name))`), false);
+    await host.command("Page.navigate", {url: `${pathToFileURL(path).href}?node-id=${map}`});
+    await waitFor(host, center(map));
+    await click(host, ".kplex-publication-viewport [data-publication-node=\"" + home + "\"]");
+    await waitFor(host, `${center(home)} && location.hash==="#node=${home}"`);
   } finally {
     await host?.cleanup();
     run.complete();

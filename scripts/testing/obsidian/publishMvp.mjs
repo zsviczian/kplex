@@ -7,6 +7,7 @@ import {runControlledProbe} from './controlledProbe.mjs';
 async function scenario(app, c) {
   const plugin = app.plugins.plugins['k-plex'], translate = plugin.translator;
   const previousProfiles = plugin.settings.publishProfiles, previousPolicy = plugin.savedSettingsPolicy;
+  const previousPins = plugin.settings.pinnedNodes;
   const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
   const remote = require('@electron/remote'), win = remote.getCurrentWindow(), bounds = win.getBounds(), wasMaximized = win.isMaximized();
   const theme = {light: document.body.classList.contains('theme-light'), dark: document.body.classList.contains('theme-dark')};
@@ -109,6 +110,9 @@ async function scenario(app, c) {
     check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status());
     check(sawCancel, 'The in-progress export did not show Cancel');
     check(!button('publish.cancelWork'), 'Cancel remained visible after export completed');
+    const reveal = button('publish.showExportFolder'), exportButton = button(trigger);
+    check(reveal && exportButton && (exportButton.compareDocumentPosition(reveal) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'Completion actions must follow the export controls');
     const entries = new Map();
     const collect = (directory, prefix = '') => {
       for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
@@ -274,6 +278,7 @@ async function scenario(app, c) {
     check(entries.get(`notes/${getStarted.id}.html`).toString('utf8').includes('https://www.youtube.com/watch?v=pQbv5jSaW9Q'),
       'The published video title does not open the public video');
     const integration = manifest.nodes.find(node => node.title === 'Excalidraw integration');
+    check(manifest.pins === undefined, 'Pins were exposed without approval');
     const exportedDrawing = entries.get(integration.asset).toString('utf8');
     const defaultDrawing = markup(entries.get(`notes/${integration.id}.html`).toString('utf8'));
     check(defaultDrawing.documentElement.firstElementChild?.localName === 'figure' && !defaultDrawing.querySelector('h1,h2'),
@@ -290,6 +295,16 @@ async function scenario(app, c) {
       && !back.documentElement.textContent.includes('Switch to EXCALIDRAW VIEW'), 'Approved back lost its authored prose or the drawing was appended');
     check(eaFormats.has('svg'), 'The Help export did not exercise the Excalidraw Automate embed renderer');
     cases.push('Help publication uses Excalidraw Automate for SVGs with embedded fonts and preserves separate drawing-back approval');
+    if (c.pins) {
+      plugin.settings.pinnedNodes = [selected[1], 'Start Here.md', selected[0], selected[1]];
+      const toggle = setting('publish.includePins')?.querySelector('.checkbox-container');
+      check(toggle && !toggle.classList.contains('is-enabled'), 'Include pins did not default off');
+      toggle.click();
+      const pinned = await saveSite('help-with-pins');
+      const order = [selected[1], selected[0]].map(path => manifest.nodes.find(node => node.title === app.vault.getFileByPath(path).basename)?.id);
+      check(JSON.stringify(pinned.manifest.pins) === JSON.stringify(order), 'Pins lost saved order or exposed an excluded note');
+      cases.push('Pin opt-in exported only selected note IDs in saved order');
+    }
     if (c.colorModes) {
       chooseMode('publish.siteColorMode', 'both');
       chooseMode('publish.drawingColorMode', 'both');
@@ -703,6 +718,7 @@ async function scenario(app, c) {
     await clean('settings', async () => {
       if (previousProfiles === undefined) delete plugin.settings.publishProfiles;
       else plugin.settings.publishProfiles = previousProfiles;
+      plugin.settings.pinnedNodes = previousPins;
       plugin.savedSettingsPolicy = previousPolicy;
       await app.vault.adapter.write(plugin.manifest.dir + '/data.json', c.originalData);
     });
@@ -725,6 +741,7 @@ const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, '
     stopwatch: resolve('..', 'kplex-help', 'Assets', 'Icon - Stopwatch.svg'),
     download: ['true', 'live'].includes(process.env.KPLEX_PUBLISH_DOWNLOAD) ? process.env.KPLEX_PUBLISH_DOWNLOAD : false,
     colorModes: process.env.KPLEX_PUBLISH_COLOR_MODES === 'true',
+    pins: process.env.KPLEX_PUBLISH_PINS === 'true',
     help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,

@@ -8,9 +8,16 @@ type NavigationState = Readonly<{
   entries: readonly PublicationLocation[];
   index: number;
   missing: boolean;
+  visits: readonly PublicationLocation[];
   browser?: BrowserPosition;
 }>;
 type BrowserPosition = Readonly<{position: number; last: number}>;
+const maximumVisits = 80;
+
+/** Revisit moves a thought to the latest slot while keeping a bounded session trail. */
+function visit(previous: readonly PublicationLocation[], location: PublicationLocation): readonly PublicationLocation[] {
+  return [...previous.filter(entry => entry.id !== location.id), location].slice(-maximumVisits);
+}
 
 /** Decode bounded printable fragments without throwing for malformed addresses. */
 function decodeFragment(value: string): string | undefined {
@@ -25,7 +32,7 @@ function decodeFragment(value: string): string | undefined {
 /** Read the public URL with a non-disclosing fallback for a missing ID. */
 function locationFrom(publication: Publication, url: URL): {location: PublicationLocation; missing: boolean} {
   const local = url.protocol === "file:" && url.hash.startsWith("#node=") ? new URLSearchParams(url.hash.slice(1)) : null;
-  const raw = local ? local.get("node") : url.searchParams.get("node");
+  const raw = local ? local.get("node") : url.searchParams.get("node") ?? url.searchParams.get("node-id");
   const node = raw && publication.nodes.get(raw.toLowerCase());
   const fragment = local ? decodeFragment(encodeURIComponent(local.get("fragment") ?? "")) : decodeFragment(url.hash);
   return {location: {id: node ? node.id : publication.entry, fragment: node || !raw ? fragment : undefined},
@@ -49,7 +56,7 @@ export function documentDestination(raw: string, site: URL, publication: Publica
       return missing ? undefined : location;
     }
     if (raw.startsWith("#")) return {id: currentId, fragment: decodeFragment(url.hash)};
-    const value = url.searchParams.get("node");
+    const value = url.searchParams.get("node") ?? url.searchParams.get("node-id");
     if (!value) return undefined;
     const {location, missing} = locationFrom(publication, url);
     return missing ? undefined : location;
@@ -58,16 +65,32 @@ export function documentDestination(raw: string, site: URL, publication: Publica
   }
 }
 
-/** Use the current standalone page path even when it is hosted under a non-root directory. */
-function navigateURL(owner: Window, location: PublicationLocation): URL {
-  const url = new URL(owner.location.href);
+/** Use the reader's actual path for both nested websites and offline HTML files. */
+export function publicationAddress(base: URL, location: PublicationLocation): URL {
+  const url = new URL(base);
   if (url.protocol === "file:") {
     url.hash = offlineNodeAddress(location.id, location.fragment ?? "");
     return url;
   }
+  url.searchParams.delete("node-id");
   url.searchParams.set("node", location.id);
   url.hash = location.fragment ? encodeURIComponent(location.fragment) : "";
   return url;
+}
+
+/** Accept a copied address only when it points back to this exact published site and a public note. */
+export function readPublicationAddress(raw: string, base: URL, publication: Publication): PublicationLocation | undefined {
+  try {
+    const url = new URL(raw, base);
+    if (url.protocol !== base.protocol || url.origin !== base.origin || url.username || url.password) return undefined;
+    const page = (path: string) => path.endsWith("/") ? path + "index.html" : path;
+    if (page(url.pathname) !== page(base.pathname)
+      || !(url.searchParams.has("node") || url.searchParams.has("node-id") || url.protocol === "file:" && url.hash.startsWith("#node="))) return undefined;
+    const {location, missing} = locationFrom(publication, url);
+    return missing ? undefined : location;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Distinguish this publication's cloned history markers from host or previous document state. */
@@ -84,7 +107,7 @@ export function usePublicationNavigation(publication: Publication, owner?: Windo
   const [state, setState] = useState<NavigationState>(() => {
     const initial = owner ? locationFrom(publication, new URL(owner.location.href)) : {location: {id: publication.entry}, missing: false};
     const browser = owner && publicationId ? readBrowserPosition(owner.history.state, publicationId) ?? {position: 0, last: 0} : undefined;
-    return {entries: [initial.location], index: 0, missing: initial.missing, browser};
+    return {entries: [initial.location], index: 0, missing: initial.missing, browser, visits: [initial.location]};
   });
   const attention = state.entries[state.index];
   const browserEnd = useRef(state.browser?.last ?? 0);
@@ -98,7 +121,7 @@ export function usePublicationNavigation(publication: Publication, owner?: Windo
       const browser = marker ? {...marker, last: Math.max(marker.position, browserEnd.current)} : {position: 0, last: 0};
       browserEnd.current = browser.last;
       history.replaceState({kplexPublication: publicationId, ...browser}, "");
-      setState({entries: [location], index: 0, missing, browser});
+      setState(previous => ({entries: [location], index: 0, missing, browser, visits: visit(previous.visits, location)}));
     };
     const initial = readBrowserPosition(history.state, publicationId) ?? {position: 0, last: 0};
     history.replaceState({kplexPublication: publicationId, ...initial}, "");
@@ -111,13 +134,13 @@ export function usePublicationNavigation(publication: Publication, owner?: Windo
     if (!publication.nodes.has(location.id) || !state.missing && attention.id === location.id && attention.fragment === location.fragment) return false;
     if (owner && publicationId && state.browser) {
       const position = state.browser.position + 1, browser = {position, last: position};
-      owner.history.pushState({kplexPublication: publicationId, ...browser}, "", navigateURL(owner, location));
+      owner.history.pushState({kplexPublication: publicationId, ...browser}, "", publicationAddress(new URL(owner.location.href), location));
       browserEnd.current = position;
-      setState({entries: [location], index: 0, missing: false, browser});
+      setState({entries: [location], index: 0, missing: false, browser, visits: visit(state.visits, location)});
       return true;
     }
     const index = state.index + 1;
-    setState({entries: [...state.entries.slice(0, index), location], index, missing: false});
+    setState({entries: [...state.entries.slice(0, index), location], index, missing: false, visits: visit(state.visits, location)});
     return true;
   }
 
@@ -128,8 +151,11 @@ export function usePublicationNavigation(publication: Publication, owner?: Windo
   function move(delta: -1 | 1) {
     if (!(delta === -1 ? canGoBack : canGoForward)) return;
     if (owner && state.browser) owner.history.go(delta);
-    else setState({...state, index: state.index + delta, missing: false});
+    else {
+      const index = state.index + delta;
+      setState({...state, index, missing: false, visits: visit(state.visits, state.entries[index])});
+    }
   }
 
-  return {attention, activate, move, missing: state.missing, canGoBack, canGoForward};
+  return {attention, activate, move, visits: state.visits, missing: state.missing, canGoBack, canGoForward};
 }
