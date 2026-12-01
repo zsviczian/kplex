@@ -275,8 +275,9 @@ async function scenario(app, c) {
     win.setBounds(bounds);
     document.body.classList.toggle('theme-light', theme.light);
     document.body.classList.toggle('theme-dark', theme.dark);
-    const compassAsset = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
+    const compassToggle = () => [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
       row.querySelector('.setting-item-name')?.textContent === 'Assets/Icon - Compass.svg')?.querySelector('.checkbox-container');
+    const compassAsset = compassToggle();
     check(compassAsset, 'The Idea Compass dependency is missing from the attachment review');
     const pendingCompass = () => [...modal().querySelectorAll('.kplex-publish-review li')].some(li =>
       li.textContent.includes('Assets/Icon - Compass.svg') && li.textContent.includes(translate('publish.drawingApprovalNeeded')));
@@ -387,8 +388,12 @@ async function scenario(app, c) {
       && setting('publish.siteRuntime')?.querySelector('select')?.value === 'bundle'
       && setting('publish.includePins')?.querySelector('.is-enabled')
       && setting('publish.revealOnExport')?.querySelector('.is-enabled')
-      && !setting('publish.openBrowserOnExport')?.querySelector('.is-enabled')
-      && button('publish.exportOffline') && !button('publish.exportOffline').disabled, 'The next export did not show the saved preferences and pack');
+      && !setting('publish.openBrowserOnExport')?.querySelector('.is-enabled'), 'The next export did not show the saved preferences');
+    check(compassToggle() && !compassToggle().classList.contains('is-enabled')
+      && button('publish.exportOffline')?.disabled, 'The new review must still ask for attachment consent');
+    compassToggle().click();
+    check(button('publish.exportOffline') && !button('publish.exportOffline').disabled,
+      'The next export did not retain the verified runtime pack');
     cases.push('Completion actions, pins, reader colors, drawing colors and runtime choice reached disk and reopened');
     return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
