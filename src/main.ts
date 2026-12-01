@@ -3340,7 +3340,7 @@ export default class KplexPlugin extends Plugin {
     try {
       const {PublishModal} = await import("./adapters/obsidian/PublishModal");
       if (this.unloading) return;
-      const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, index: this.index,
+      const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, hoverSource: KPLEX_VIEW_TYPE, index: this.index,
         revision: () => this.getIndexSourceRevision(), settings: () => this.settings,
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
         indexActivity: () => {if (!this.unloading) this.refreshIndexActivity(true);},

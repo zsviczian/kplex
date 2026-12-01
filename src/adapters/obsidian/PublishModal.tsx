@@ -1,5 +1,5 @@
 /** Native publication setup, review and folder export. */
-import {getAllTags, type App, type ToggleComponent} from "obsidian";
+import {getAllTags, Keymap, Menu, Notice, parseLinktext, type App, type HoverParent, type ToggleComponent} from "obsidian";
 import {useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {readPublicationProfiles, type PublicationProfiles} from "../../application/publish/profiles";
@@ -20,6 +20,7 @@ import {FuzzySuggester} from "../../ui/components/FuzzySuggester";
 import {fuzzyFilterStrings} from "../../ui/components/fuzzyFilterStrings";
 import {numberSlider} from "../../ui/numberSlider";
 import {PredicateRuleEditor} from "../../ui/predicates/PredicateRuleEditor";
+import {publicationExternalLink} from "../../ui/features/publicationContent";
 import {formActions, formField, formSelect, FormSetting, iconButton, KplexModal} from "./KplexModal";
 import {readCachedPropertyNames} from "./hiddenPropertyName";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
@@ -38,7 +39,7 @@ const allVaultNotes = {kind: "folder", path: "/", recursive: true} as const;
 const exampleCondition = 'note["Status"] == "Public"';
 const conditionFields = ["note.property", "file.path", "file.folder", "file.tags", "file.extension"] as const;
 type PublishPorts = Readonly<{
-  translate: Translator; version: string; index: GraphIndex; revision: () => number;
+  translate: Translator; version: string; hoverSource: string; index: GraphIndex; revision: () => number;
   settings: () => KplexSettings; saveProfiles: (opening: unknown, next: PublicationProfiles, current: () => boolean) => Promise<boolean>;
   indexActivity: () => void;
   closed: () => void;
@@ -47,6 +48,7 @@ type PreviewContent = Awaited<ReturnType<typeof inspectPublicationContent>>;
 type PreviewGraph = Awaited<ReturnType<typeof capturePublishGraph>>;
 type Work = Readonly<{signal: AbortSignal; current: () => boolean}>;
 type DrawingWarning = Readonly<{source: string; target?: string; drawing?: PublicationDrawingDiagnostic}>;
+type FindingPart = string | Readonly<{link: string; source?: string}>;
 const referenceWarningHeadings: Partial<Record<PublicationWarningCode, PlainTranslationKey>> = {
   "external-embed-link": "publish.referencesExternal",
   "remote-media": "publish.referencesRemote",
@@ -80,6 +82,8 @@ function PublicationChoiceInput({label, placeholder, browse, resultsOwnerId, get
 export class PublishModal extends KplexModal {
   readonly #selection;
   private opened = false;
+  private readonly findingHover = this.createFindingHoverParent();
+  private findingMenu: Menu | null = null;
   private generation = 0;
   private work: AbortController | null = null;
   private exporting = false;
@@ -161,6 +165,7 @@ export class PublishModal extends KplexModal {
     this.graphAudit = null;
     this.ports.indexActivity();
     this.#selection.dispose();
+    this.dismissFindingInteractions();
     this.picker?.close();
     this.releaseSetup();
     this.contentEl.replaceChildren();
@@ -804,18 +809,22 @@ export class PublishModal extends KplexModal {
     if (!root) return;
     root.hidden = this.phase === "setup";
     if (this.setupEl) this.setupEl.hidden = this.phase === "review";
+    this.dismissFindingInteractions();
     root.replaceChildren();
     if (root.hidden) {this.updateActions();return;}
     root.createEl("h3", {text: t("publish.previewHeading"), attr: {tabindex: "-1"}});
     root.createEl("p", {text: t("publish.publicWarning")});
-    if (this.ids) this.renderList(root, t("publish.ids"), this.ids.receipts.map(({path, state}) => `${path} · ${state}`));
+    if (this.ids) this.renderList(root, t("publish.ids"), this.ids.receipts.map(({path, state}) => [{link: path}, ` · ${state}`]));
     const {review, graph, media} = this;
     if (review) {
-      this.renderList(root, `${t("publish.notes")} · ${review.selectedPaths.length}`, review.selectedPaths);
-      if (review.issues.length) this.renderList(root, t("publish.contentWarning"), review.issues.map(issue => [this.issueText(issue), issue.path].filter(Boolean).join(" ")));
+      this.renderList(root, `${t("publish.notes")} · ${review.selectedPaths.length}`, review.selectedPaths.map(link => [{link}]));
+      if (review.issues.length) this.renderList(root, t("publish.contentWarning"),
+        review.issues.map(issue => issue.path ? [this.issueText(issue), " ", {link: issue.path}] : [this.issueText(issue)]));
       if (review.changes.length) {
         this.renderList(root, `${t("publish.ids")} · ${review.changes.length}`,
-          review.changes.map(({path, property, before, after}) => `${path} · ${property} · ${before === undefined ? "∅" : JSON.stringify(before)} → ${after}`));
+          review.changes.map(({path, property, before, after}) => [
+            {link: path}, ` · ${property} · ${before === undefined ? "∅" : JSON.stringify(before)} → ${after}`,
+          ]));
         if (review.reviewId) new FormSetting(root).setDesc(t("publish.idsPending")).addButton(button => button
           .setButtonText(t("publish.applyIds")).setCta().setDisabled(Boolean(this.work)).onClick(() => {void this.applyIds();}));
       }
@@ -837,17 +846,17 @@ export class PublishModal extends KplexModal {
             iconButton(button, t("publish.selectNoDrawingBacks"), "list-x").setDisabled(Boolean(this.work))
               .onClick(() => {void this.setDrawingBacks(media.drawingBacks, false, button.buttonEl);});
           });
-        for (const path of media.drawingBacks) new FormSetting(backs).setName(path).addToggle(control => {
+        for (const path of media.drawingBacks) new FormSetting(backs).setName(this.findingLabel(path)).addToggle(control => {
           control.setValue(this.approvedDrawingBacks.has(path)).setDisabled(Boolean(this.work))
             .onChange(selected => {void this.setDrawingBacks([path], selected);});
         });
       }
-      const groups = new Map<PlainTranslationKey, string[]>();
+      const groups = new Map<PlainTranslationKey, FindingPart[][]>();
       for (const {code, source, target} of media.warnings) {
         const heading = referenceWarningHeadings[code];
         if (!heading) continue;
         const entries = groups.get(heading) ?? [];
-        entries.push(target ? `${source} · ${target}` : source);
+        entries.push(target ? [{link: source}, " · ", {link: target, source}] : [{link: source}]);
         groups.set(heading, entries);
       }
       for (const [heading, entries] of groups) this.renderList(root, t(heading), entries);
@@ -873,7 +882,7 @@ export class PublishModal extends KplexModal {
             .setDisabled(Boolean(this.work)).onClick(() => selectAll(true)))
           .addButton(/** Revoke every attachment approval in this preview. */ button => iconButton(button, t("publish.selectNoAttachments"), "list-x")
             .setDisabled(Boolean(this.work)).onClick(() => selectAll(false)));
-        for (const {path, bytes} of media.assets) new FormSetting(assets).setName(path).setDesc(new Intl.NumberFormat().format(bytes) + " B")
+        for (const {path, bytes} of media.assets) new FormSetting(assets).setName(this.findingLabel(path)).setDesc(new Intl.NumberFormat().format(bytes) + " B")
           .addToggle(input => {
             selections.set(path, input);
             input.setValue(this.approvedMedia.has(path)).onChange(value => {
@@ -910,14 +919,18 @@ export class PublishModal extends KplexModal {
   }
 
   /** Explain the actionable issue without exposing companion errors or scene contents. */
-  private drawingWarningText({source, target, drawing}: DrawingWarning): string {
+  private drawingWarningParts({source, target, drawing}: DrawingWarning): FindingPart[] {
     const t = this.ports.translate, stage = drawing?.stage;
     const reason = t(stage === "dependency-approval" ? "publish.drawingApprovalNeeded"
       : stage === "dependency-unavailable" || stage === "image" && target ? "publish.drawingAttachmentUnavailable"
       : stage === "bridge" ? "publish.drawingCompanionUnavailable"
       : stage === "template" ? "publish.drawingSavedFileNeeded"
       : drawing?.phase === "review" ? "publish.drawingContentUnsupported" : "publish.drawingConversionFailed");
-    return [source, target, reason].filter(Boolean).join(" · ");
+    const parts: FindingPart[] = [];
+    if (source) parts.push({link: source}, " · ");
+    if (target) parts.push({link: target, source}, " · ");
+    parts.push(reason);
+    return parts;
   }
 
   /** Explain each drawing problem with its associated omission decision in the same visible block. */
@@ -929,7 +942,12 @@ export class PublishModal extends KplexModal {
       container.createEl("h3", {text: t("publish.drawingWarningHeading")});
       container.createEl("p", {text: t("publish.drawingWarningHelp")});
       const list = container.createEl("ul");
-      for (const text of new Set(warnings.map(warning => this.drawingWarningText(warning)))) list.createEl("li", {text});
+      const rows = new Map<string, FindingPart[]>();
+      for (const warning of warnings) {
+        const parts = this.drawingWarningParts(warning);
+        rows.set(JSON.stringify(parts), parts);
+      }
+      for (const parts of rows.values()) this.appendFinding(list.createEl("li"), parts);
       new FormSetting(container).setName(t("publish.drawingsOmit")).addToggle(control => control.setValue(this.omitDrawings).onChange(value => {
         this.omitDrawings = value;this.updateActions();
       }));
@@ -988,14 +1006,91 @@ export class PublishModal extends KplexModal {
     }
   }
 
+  /** Apply modal layering when Page preview creates its asynchronous native popover. */
+  private createFindingHoverParent(): HoverParent {
+    let active: HoverParent["hoverPopover"] = null;
+    return {
+      get hoverPopover() {return active;},
+      set hoverPopover(popover) {
+        active = popover;
+        if (popover) queueMicrotask(() => {if (active === popover) popover.hoverEl?.addClass("kplex-publish-hover");});
+      },
+    };
+  }
+
+  /** Release native review overlays before their anchors are removed. */
+  private dismissFindingInteractions(): void {
+    this.findingMenu?.hide();
+    this.findingMenu = null;
+    this.findingHover.hoverPopover?.unload();
+    this.findingHover.hoverPopover = null;
+  }
+
+  /** Keep selection rows' file names navigable without coupling the link to their toggle. */
+  private findingLabel(link: string): DocumentFragment {
+    const label = this.contentEl.ownerDocument.createDocumentFragment();
+    this.appendFinding(label, [{link}]);
+    return label;
+  }
+
+  /** Render only existing vault destinations and safe web URLs as actions. */
+  private appendFinding(parent: HTMLElement | DocumentFragment, parts: readonly FindingPart[]): void {
+    for (const part of parts) {
+      if (typeof part === "string") {parent.append(part);continue;}
+      const {link, source} = part;
+      const exact = this.app.vault.getFileByPath(link);
+      const parsed = exact ? {path: link, subpath: ""} : parseLinktext(link);
+      const path = parsed.path || (parsed.subpath && source) || "";
+      const file = exact ?? this.app.vault.getFileByPath(path);
+      const url = file ? null : publicationExternalLink(link);
+      if (!file && !url) {parent.append(link);continue;}
+      const anchor = parent.ownerDocument.createElement("a");
+      parent.append(anchor);
+      anchor.textContent = link;
+      if (url) {
+        anchor.className = "external-link";
+        anchor.href = url;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+      } else if (file) {
+        const linktext = file.path + parsed.subpath, sourcePath = source ?? file.path;
+        anchor.className = "internal-link";
+        anchor.href = `#${encodeURIComponent(linktext)}`;
+        anchor.dataset.href = linktext;
+        /** Navigation remains read-only if the path no longer resolves to the reviewed file. */
+        const isCurrent = (): boolean => this.opened && anchor.isConnected && this.app.vault.getFileByPath(path) === file
+          && this.app.metadataCache.getFirstLinkpathDest(path, sourcePath) === file;
+        anchor.addEventListener("click", event => {
+          event.preventDefault();event.stopPropagation();
+          if (isCurrent()) void this.app.workspace.openLinkText(linktext, sourcePath, Keymap.isModEvent(event) || "tab")
+            .catch(() => {if (this.opened) new Notice(this.ports.translate("ontology.usage.openFailed"));});
+        });
+        anchor.addEventListener("mouseover", event => {
+          if (!Keymap.isModifier(event, "Mod") || !isCurrent()) return;
+          this.app.workspace.trigger("hover-link", {event, source: this.ports.hoverSource, hoverParent: this.findingHover, targetEl: anchor, linktext, sourcePath});
+        });
+        anchor.addEventListener("contextmenu", event => {
+          event.preventDefault();event.stopPropagation();
+          if (!isCurrent()) return;
+          this.findingMenu?.hide();
+          const menu = Menu.forEvent(event).setParentElement(this.modalEl);
+          if (!this.app.workspace.handleLinkContextMenu(menu, linktext, sourcePath)) return;
+          this.findingMenu = menu;
+          menu.onHide(() => {if (this.findingMenu === menu) this.findingMenu = null;});
+          menu.showAtMouseEvent(event);
+        });
+      }
+    }
+  }
+
   /** Large reviews render their exact list only when the author opens the disclosure. */
-  private renderList(parent: HTMLElement, title: string, items: readonly string[]): void {
+  private renderList(parent: HTMLElement, title: string, items: readonly (readonly FindingPart[])[]): void {
     const details = parent.createEl("details", {cls: "kplex-publish-list"});
     details.createEl("summary", {text: title});
     details.addEventListener("toggle", () => {
       if (!details.open || details.querySelector("ul")) return;
       const list = details.createEl("ul");
-      for (const item of items) list.createEl("li", {text: item});
+      for (const item of items) this.appendFinding(list.createEl("li"), item);
     });
   }
 

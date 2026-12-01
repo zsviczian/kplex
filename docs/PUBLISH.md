@@ -84,6 +84,10 @@ and refresh the preview before exporting.
 
 ## 3. Get the browser runtime
 
+In Publication review, click a linked finding to inspect it. Use Ctrl/Cmd
+hover for Obsidian's Page preview, or right-click a vault file for the native
+open options. Web links open only when selected.
+
 The browser runtime renders the Compass and Sidecar. In the review, select
 **Download web runtime** to fetch the matching runtime from the
 `@zsviczian/kplex-web` npm package through jsDelivr. The npm release number

@@ -4362,6 +4362,10 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   overflow-wrap: anywhere;
 }
 
+.hover-popover.kplex-publish-hover {
+  z-index: max(var(--layer-popover, 30), calc(var(--layer-modal, 50) + 1));
+}
+
 .modal.kplex-publish-modal .modal-content [hidden] {
   display: none;
 }

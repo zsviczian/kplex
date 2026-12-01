@@ -196,6 +196,41 @@ async function scenario(app, c) {
     external.parentElement.open = true;
     await until(() => external.parentElement.textContent.includes('https://www.youtube.com/watch?v=pQbv5jSaW9Q'),
       'Review did not identify the source video and disposition');
+    const firstVideo = external.parentElement.querySelector('li');
+    const noteLink = firstVideo?.querySelector('a.internal-link'), webLink = firstVideo?.querySelector('a.external-link');
+    check(noteLink?.dataset.href?.endsWith('.md') && webLink?.href.startsWith('https://www.youtube.com/'),
+      'A review row did not make its source and remote target independently navigable');
+    noteLink.scrollIntoView({block:'center'});
+    const hit = noteLink.getClientRects()[0], point = {x:Math.round(hit.left + Math.min(hit.width / 2, 20)),y:Math.round(hit.top + hit.height / 2)};
+    check(document.elementFromPoint(point.x, point.y) === noteLink, 'The review link is obscured');
+    const mouse = (type, options = {}) => win.webContents.sendInputEvent({type,...point,...options});
+    mouse('mouseMove');
+    await wait(400);
+    check(!document.querySelector('.kplex-publish-hover'), 'Hover without Mod opened a review preview');
+    mouse('mouseMove', {x:point.x-25});
+    const mac = process.platform === 'darwin', key = mac ? 'Meta' : 'Control', modifiers = [mac ? 'meta' : 'control'];
+    const hoverData = {mouse:[], events:[]};
+    noteLink.addEventListener('mouseover', event => hoverData.mouse.push([event.ctrlKey,event.metaKey]), {once:true});
+    const hoverCapture = app.workspace.on('hover-link', event => {if(event.targetEl===noteLink) hoverData.events.push(event.linktext);});
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:key,modifiers});
+    try {
+      mouse('mouseMove', {modifiers});
+      try {await until(() => document.querySelector('.kplex-publish-hover')?.textContent.trim(), 'The review link did not open Obsidian Page preview', 6000);}
+      catch(error) {
+        const popover = plugin.publishModal.findingHover.hoverPopover;
+        throw Error(String(error)+' · '+JSON.stringify({...hoverData,preview:popover?.hoverEl?.className,
+          popups:[...document.querySelectorAll('.hover-popover')].map(element=>({class:element.className,text:!!element.textContent.trim()}))}));
+      }
+    } finally {app.workspace.offref(hoverCapture);win.webContents.sendInputEvent({type:'keyUp',keyCode:key});}
+    mouse('mouseMove', {x:0,y:0});
+    await until(() => !document.querySelector('.kplex-publish-hover'), 'The review Page preview did not retire', 6000);
+    mouse('mouseMove');mouse('mouseDown', {button:'right',clickCount:1});mouse('mouseUp', {button:'right',clickCount:1});
+    await until(() => plugin.publishModal.findingMenu, 'Right-click did not open a native file menu', 6000);
+    const menu = plugin.publishModal.findingMenu;
+    check(menu.items.some(item => /new tab/i.test(item.titleEl?.textContent ?? ''))
+      && menu.items.some(item => /new window/i.test(item.titleEl?.textContent ?? '')), 'The review file menu lost tab or window actions');
+    menu.hide();
+    cases.push('Publication findings open native modifier hover previews and file menus, with explicit safe web links');
     check(integrationBack(), 'Review did not offer the saved drawing back');
     check(!integrationBack().classList.contains('is-enabled'), 'Drawing back was enabled without approval');
     const scroll = modal().querySelector('.kplex-publish-sections');
