@@ -127,8 +127,6 @@ export class PublishModal extends KplexModal {
   private propertyNames: readonly string[] | null = null;
   private preferences: PublicationExportPreferences;
   private readonly cdn: CdnRuntime | undefined;
-  private colorPackHint: HTMLElement | null = null;
-  private pinsPackHint: HTMLElement | null = null;
   private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat; site?: readonly PublicationResource[]} | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
@@ -186,7 +184,6 @@ export class PublishModal extends KplexModal {
     this.releaseSetup();
     this.contentEl.replaceChildren();
     this.sectionsEl = this.setupEl = this.previewEl = null;
-    this.colorPackHint = this.pinsPackHint = null;
     this.ports.closed();
   }
 
@@ -623,7 +620,7 @@ export class PublishModal extends KplexModal {
     this.pack = pack;
     this.packFilename = filename;
     this.ports.rememberRuntimePack(pack, filename);
-    this.status(pack.files.some(file => file.path === offlineRuntimePath) ? t("publish.packReady") : t("publish.packHostedOnly"));
+    this.status(t("publish.packReady"));
   }
 
   /** Download a version-pinned runtime only in response to the author's explicit action. */
@@ -846,7 +843,6 @@ export class PublishModal extends KplexModal {
     if (this.setupEl) this.setupEl.hidden = this.phase === "review";
     this.dismissFindingInteractions();
     root.replaceChildren();
-    this.colorPackHint = this.pinsPackHint = null;
     if (root.hidden) {this.updateActions();return;}
     root.createEl("h3", {text: t("publish.previewHeading"), attr: {tabindex: "-1"}});
     root.createEl("p", {text: t("publish.publicWarning")});
@@ -990,10 +986,9 @@ export class PublishModal extends KplexModal {
     }
   }
 
-  /** Show source, expected filename and verification state next to the pack chooser. */
+  /** Show export preferences, runtime source and the pack chooser. */
   private renderRuntimePack(root: HTMLElement): void {
     const t = this.ports.translate;
-    const filename = `kplex-web-runtime-${this.ports.version}.json`;
     root.createEl("h3", {text: t("publish.exportHeading")});
     root.createEl("p", {text: t("publish.exportHelp")});
     for (const [key, label] of [
@@ -1034,14 +1029,6 @@ export class PublishModal extends KplexModal {
     const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
     fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
     pack.addButton(button => button.setButtonText(t("publish.choose")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
-    this.colorPackHint = root.createEl("p", {text: t("publish.colorModePackRequired")});
-    this.pinsPackHint = root.createEl("p", {text: t("publish.pinsPackRequired")});
-    if (this.pack && !this.pack.files.some(file => file.path === offlineRuntimePath)) {
-      root.createEl("p", {text: t("publish.packHostedOnly")});
-    } else if (this.pack && !this.pack.offlineFolder) {
-      root.createEl("p", {text: t("publish.packOfflineFolderUnavailable")});
-    }
-    if (!this.pack || !this.pack.offlineFolder) root.createEl("p", {text: t("publish.packBuildHint", {filename})});
   }
 
   /** Persist explicit controls through the plugin's serialized settings writer, independently of review consent. */
@@ -1168,8 +1155,6 @@ export class PublishModal extends KplexModal {
     const actions = this.actions, t = this.ports.translate;
     if (!actions) return;
     this.renderCompletion();
-    if (this.colorPackHint) this.colorPackHint.hidden = !this.colorModesNeedRuntime();
-    if (this.pinsPackHint) this.pinsPackHint.hidden = !this.pinsNeedRuntime();
     actions.controlEl.replaceChildren();
     if (this.work) {
       if (this.exporting && !this.work.signal.aborted) actions.addButton(button => button.setButtonText(t("publish.cancelWork")).onClick(() => {
@@ -1202,17 +1187,6 @@ export class PublishModal extends KplexModal {
     if (format === "site") return this.preferences.siteRuntime === "cdn" && this.cdn ? this.cdn : this.pack;
     if (format === "offline-folder") return this.pack?.offlineFolder ? this.pack : null;
     return this.pack?.files.some(file => file.path === offlineRuntimePath) ? this.pack : null;
-  }
-
-  /** Show which saved preferences an available reader will fall back from, without discarding the choices. */
-  private colorModesNeedRuntime(): boolean {
-    return (this.preferences.siteMode !== "current" || this.preferences.drawingMode === "both")
-      && [this.runtimeFor("site"), this.pack].some(runtime => runtime && !runtime.colorModes);
-  }
-
-  /** Keep the pin option available for any format that uses an updated reader. */
-  private pinsNeedRuntime(): boolean {
-    return this.preferences.includePins && [this.runtimeFor("site"), this.pack].some(runtime => runtime && !runtime.pins);
   }
 
   /** Unresolved drawing problems require an explicit authorized omission before export. */
