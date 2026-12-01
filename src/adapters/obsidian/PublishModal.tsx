@@ -1053,7 +1053,7 @@ export class PublishModal extends KplexModal {
 
   /** Keep selection rows' file names navigable without coupling the link to their toggle. */
   private findingLabel(link: string): DocumentFragment {
-    const label = this.contentEl.ownerDocument.createDocumentFragment();
+    const label = this.contentEl.ownerDocument.adoptNode(createFragment());
     this.appendFinding(label, [{link}]);
     return label;
   }
@@ -1069,9 +1069,7 @@ export class PublishModal extends KplexModal {
       const file = exact ?? this.app.vault.getFileByPath(path);
       const url = file ? null : publicationExternalLink(link);
       if (!file && !url) {parent.append(link);continue;}
-      const anchor = parent.ownerDocument.createElement("a");
-      parent.append(anchor);
-      anchor.textContent = link;
+      const anchor = parent.createEl("a", {text: link});
       if (url) {
         anchor.className = "external-link";
         anchor.href = url;

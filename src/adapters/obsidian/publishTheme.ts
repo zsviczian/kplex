@@ -5,6 +5,7 @@ import {publicationThemeTokens, writePublicationTheme, type PublicationThemeChoi
 import {paletteColorProperty, themeColorProperty} from "./colorPresentation";
 
 const colorSpelling = /^[a-z0-9#(),.% /+-]+$/i;
+const htmlNamespace = "http://www.w3.org/1999/xhtml";
 const themeSources: Readonly<Record<string, string>> = {
   "kplex-publication-panel": "background-secondary",
   "kplex-publication-link": "graph-line",
@@ -17,7 +18,7 @@ export function publicationColors(document: Document, settings?: Readonly<{color
   const tokens = owner?.getComputedStyle(element);
   const mode: PublicationThemeMode = document.body.classList.contains("theme-dark") ? "dark" : "light";
   const palette = new Map(settings?.colorPreferences.palette.map(pair => [pair.id, pair]));
-  const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas") as HTMLCanvasElement;
+  const canvas = document.createElementNS(htmlNamespace, "canvas") as HTMLCanvasElement;
   canvas.width = canvas.height = 1;
   const context = canvas.getContext("2d", {willReadFrequently: true});
   const colors = new Map<string, string | undefined>();
@@ -63,14 +64,14 @@ export function publicationColors(document: Document, settings?: Readonly<{color
     let pane = document.querySelector(".markdown-reading-view .markdown-rendered, .markdown-preview-view.markdown-rendered");
     let surface = element;
     // Sample the other mode in a hidden subtree. The vault's active theme is never switched.
-    const sample = theme === mode ? null : document.createElement("div");
+    const sample = theme === mode ? null : document.createElementNS(htmlNamespace, "div");
     if (sample) {
       sample.className = `theme-${theme}`;
       sample.hidden = true;
       sample.setAttribute("aria-hidden", "true");
-      surface = document.createElement("div");
+      surface = document.createElementNS(htmlNamespace, "div");
       surface.className = "kplex-app";
-      pane = document.createElement("div");
+      pane = document.createElementNS(htmlNamespace, "div");
       pane.className = "markdown-preview-view markdown-rendered";
       surface.append(pane);
       sample.append(surface);
