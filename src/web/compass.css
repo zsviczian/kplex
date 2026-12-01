@@ -124,7 +124,7 @@
 }
 .kplex-publication-tools button[aria-pressed="true"] { background: var(--background-primary); border-color: var(--interactive-accent); }
 .kplex-publication-search-options { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-.kplex-publication-address { position: relative; margin: 0; flex: 0 1 24rem; min-width: min(100%, 16rem); }
+.kplex-publication-address { position: relative; margin: 0; flex: 0 1 clamp(16rem, 56%, 24rem); min-width: min(100%, 16rem); }
 .kplex-publication-address .kplex-form-inline { display: grid; grid-template-columns: auto minmax(6rem, 1fr) auto; gap: .45rem; align-items: center; }
 .kplex-publication-address .kplex-form-inline label { font-size: .9rem; }
 .kplex-publication-address input { width: 100%; }
