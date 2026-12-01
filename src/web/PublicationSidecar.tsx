@@ -21,8 +21,9 @@ function fragmentTarget(slot: HTMLElement, fragment: string | undefined) {
 }
 
 /** Load this note and attach only approved media, with checksum validation before the browser decodes them. */
-export function PublicationSidecar({publication, resources, location, id, contentScope, onClose, onNavigate, dock, onSwitchDock}: {
+export function PublicationSidecar({publication, resources, location, id, contentScope, colorMode, onClose, onNavigate, dock, onSwitchDock}: {
   publication: Publication; resources: PublicationResources; location: PublicationLocation; id: string; contentScope: string;
+  colorMode: "light" | "dark";
   onClose: () => void; onNavigate: (location: PublicationLocation) => void; dock: SidecarDock; onSwitchDock?: () => void;
 }) {
   const content = useRef<HTMLDivElement>(null);
@@ -69,7 +70,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
       }
       const raw = await resources.text(publicationNotePath(node.id), signal);
       const clean = sanitizePublicationContent(raw, slot.ownerDocument, {siteURL: resources.siteURL, nodeAddress: resources.nodeAddress,
-        nodeIds: new Set(publication.nodes.keys()), assetPaths: resources.assetPaths, idPrefix: contentScope, deferMedia: true});
+        nodeIds: new Set(publication.nodes.keys()), assetPaths: resources.assetPaths, idPrefix: contentScope, deferMedia: true, drawingMode: colorMode});
       const media = Array.from(clean.querySelectorAll("[data-publication-asset]"), element => ({element,
         path: element.getAttribute("data-publication-asset")!, download: false}));
       const assetsBase = new URL("./assets/", resources.siteURL);
@@ -106,7 +107,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
       slot.replaceChildren();
       for (const url of urls.values()) owner.URL.revokeObjectURL(url);
     };
-  }, [attempt, node, publication, resources, contentScope]);
+  }, [attempt, node, publication, resources, contentScope, colorMode]);
 
   useEffect(() => {if (content.current) fragmentTarget(content.current, location.fragment)?.scrollIntoView({block: "start"});}, [location.fragment]);
   useEffect(() => {

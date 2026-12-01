@@ -1,13 +1,15 @@
 /** Render a saved, preflighted drawing through the companion; the caller owns every approved image byte. */
 import {FileView, parseLinktext, type App, type TFile} from "obsidian";
 import type {PublicationDrawingFormat} from "../../application/publish/selection";
+import type {PublicationThemeMode} from "../../core/plex/publicationTheme";
 import {publicationFragment, publicationNodeLink} from "../../ui/features/publicationContent";
 
 type DrawingImage = Readonly<{id: string; file: TFile; mimeType: string; dataURL: string; size: {width: number; height: number}}>;
-type DrawingEmbedDisplay = Readonly<{width?: string; height?: string}>;
+type DrawingEmbedDisplay = Readonly<{width?: string; height?: string; theme?: PublicationThemeMode}>;
 /** The subset of the public Excalidraw Automate contract Publish consumes. */
 type DrawingEmbedOptions = Readonly<{
   sourcePath: string; format: PublicationDrawingFormat; document: Document; signal?: AbortSignal; scale?: number; inlineFonts: boolean;
+  theme?: PublicationThemeMode;
   resolveAsset: (asset: Readonly<{drawing: TFile; id: string; file: TFile | null}>) => DrawingImage;
   mapLink: (link: string, drawing: TFile) => string | null;
 }>;
@@ -21,7 +23,8 @@ type DrawingBridge = {
 type DrawingWindow = Window & typeof window & {ExcalidrawAutomate?: DrawingBridge};
 type DrawingOptions = Readonly<{fragment?: string; useThumbnail?: boolean; pngScale?: number}>;
 type SourceInput = DrawingOptions & Readonly<{app: App; owner: Window & typeof window; file: TFile; source: string;
-  notes: ReadonlyMap<string, string>; format: PublicationDrawingFormat; images: readonly DrawingImage[]; current: () => void; signal?: AbortSignal}>;
+  notes: ReadonlyMap<string, string>; format: PublicationDrawingFormat; images: readonly DrawingImage[]; current: () => void;
+  theme?: PublicationThemeMode; signal?: AbortSignal}>;
 type DrawingExport = Readonly<{format: "svg"; svg: SVGSVGElement} | {format: "png"; png: Blob}> & DrawingEmbedDisplay;
 type DrawingReference = Readonly<{id: string; target: string}>;
 type DrawingCrop = "group" | "area" | "frame" | "clippedframe";
@@ -393,6 +396,7 @@ export async function renderPublicationDrawing(input: SourceInput): Promise<Draw
     input.current();
     result = await bridge.renderMarkdownDrawingEmbed(reference, {
       sourcePath: input.file.path, format: input.format, document: input.owner.document, signal: input.signal, scale, inlineFonts: true,
+      theme: input.theme,
       resolveAsset: ({drawing, id, file}) => {
         input.current();
         const asset = images.get(id);
@@ -407,6 +411,7 @@ export async function renderPublicationDrawing(input: SourceInput): Promise<Draw
   }
   input.current();
   if (!result || result.file !== input.file || result.kind !== input.format) throw failure("reference");
+  if (input.theme && result.theme !== input.theme) throw failure("bridge");
   const {width, height} = result;
   if (result.kind === "png") {
     if (!result.png || result.png.type !== "image/png" || !result.png.size) throw failure("image");

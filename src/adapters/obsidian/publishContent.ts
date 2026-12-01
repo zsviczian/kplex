@@ -6,6 +6,7 @@ import {youtubeVideo} from "../../core/contracts/videoUrl";
 import {parseBodyMetadataCore} from "../../core/parser/metadata";
 import {isPublicationId, isPublicationPath} from "../../core/plex/publication";
 import {PUBLICATION_CONTENT_MAX_CHARS, publicationExternalLink, publicationFragment, publicationNodeLink, sanitizePublicationContent, sanitizePublicationVector} from "../../ui/features/publicationContent";
+import type {PublicationThemeChoice, PublicationThemeMode} from "../../core/plex/publicationTheme";
 import {markdownBuffersMatchSaved} from "./embeddedMarkdownLeaf";
 import {publicationDrawingEmbedAlias, publicationDrawingReference, PublicationDrawingError, renderPublicationDrawing,
   reviewPublicationDrawing, savedDrawingProseRanges, savedDrawingTextRanges, type PublicationDrawingDiagnostic} from "./publishDrawing";
@@ -33,7 +34,7 @@ export type CapturedPublicationContent = Readonly<{
 type Input = Readonly<{app: App; notes: ReadonlyMap<string, string>; current: () => boolean; signal?: AbortSignal;
   yieldWork?: () => Promise<void>; mediaAllowed?: (file: TFile) => boolean; drawingFormat?: PublicationDrawingFormat; drawingPngScale?: number; approvedDrawingBacks?: ReadonlySet<string>}>;
 type CaptureInput = Input & Readonly<{ownerDocument: Document; approvedMedia: ReadonlySet<string>; allowUnsupportedDrawings?: boolean;
-  onProgress?: (done: number, total: number) => void}>;
+  drawingTheme?: PublicationThemeChoice; onProgress?: (done: number, total: number) => void}>;
 type Reference = Readonly<{target: string; label: string; embed: boolean; wiki: boolean; alias?: string}>;
 type Resolved = Readonly<{file: TFile; fragment: string}>;
 type SourceRange = Readonly<{start: number; end: number}>;
@@ -42,7 +43,8 @@ type ReadNote = Readonly<{file: TFile; source: string; body: string; bodyStart: 
 type DrawingRequest = Readonly<{fragment: string; useThumbnail: boolean}>;
 type DrawingAsset = Readonly<{id: string; file: TFile; extension: string}>;
 type DrawingReview = Readonly<{images: readonly DrawingAsset[]} | {diagnostic: PublicationDrawingDiagnostic; target?: string}>;
-type DrawingMarkup = Readonly<{markup: string; asset: string; width?: string; height?: string}>;
+type DrawingRendition = Readonly<{markup: string; asset: string; width?: string; height?: string; mode?: PublicationThemeMode}>;
+type DrawingMarkup = readonly DrawingRendition[];
 const primaryDrawing: DrawingRequest = {fragment: "", useThumbnail: false};
 
 export class PublicationContentError extends Error {
@@ -96,7 +98,10 @@ function escape(text: string): string {
 
 /** Preserve note and SVG label text for search without indexing embedded font bytes. */
 function searchableText(node: Node): string {
-  if (node.nodeType === 1 && (node as Element).localName === "style") return "";
+  if (node.nodeType === 1) {
+    const element = node as Element;
+    if (element.localName === "style" || element.getAttribute("data-publication-drawing-mode") === "dark") return "";
+  }
   return node.hasChildNodes() ? Array.from(node.childNodes, searchableText).join("") : node.textContent ?? "";
 }
 
@@ -126,9 +131,12 @@ function drawingKey(note: ReadNote, request: DrawingRequest): string {
 function drawingFigure(drawing: DrawingMarkup | null, alias?: string): string {
   if (!drawing) return "";
   const authored = publicationDrawingEmbedAlias(alias ?? "");
-  const width = authored.width ?? (alias === undefined ? undefined : drawing.width);
-  const height = authored.height ?? (alias === undefined ? undefined : drawing.height);
-  return `<figure data-publication-drawing="true"${width && /^\d{1,5}%?$/.test(width) ? ` data-publication-width="${width}"` : ""}${height && /^\d{1,5}%?$/.test(height) ? ` data-publication-height="${height}"` : ""}>${drawing.markup}</figure>`;
+  return drawing.map(rendition => {
+    const width = authored.width ?? (alias === undefined ? undefined : rendition.width);
+    const height = authored.height ?? (alias === undefined ? undefined : rendition.height);
+    const mode = rendition.mode ? ` data-publication-drawing-mode="${rendition.mode}"` : "";
+    return `<figure data-publication-drawing="true"${mode}${width && /^\d{1,5}%?$/.test(width) ? ` data-publication-width="${width}"` : ""}${height && /^\d{1,5}%?$/.test(height) ? ` data-publication-height="${height}"` : ""}>${rendition.markup}</figure>`;
+  }).join("");
 }
 
 /** Use the canonical metadata grammar and omit private inline fields and Obsidian comments. */
@@ -672,51 +680,60 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
         }
         images.push({id, file, mimeType: ready.mimeType, dataURL: ready.dataURL, size: ready.size});
       }
-      const result = await renderPublicationDrawing({app: input.app, owner, file: note.file, source: note.source, notes: input.notes, format,
-        ...request, pngScale: input.drawingPngScale, images, signal: input.signal, current: () => work.current(path)});
-      const {width, height} = result;
-      work.current(path);
-      if (result.format === "png") {
-        if (result.png.size > maximumMedia) throw new PublicationDrawingError({phase: "export", stage: "size"});
-        const bytes = new Uint8Array(await result.png.arrayBuffer());
+      const choice = input.drawingTheme ?? "current";
+      const themes: readonly (PublicationThemeMode | undefined)[] = choice === "both" ? ["light", "dark"] : [choice === "current" ? undefined : choice];
+      const results: {result: Awaited<ReturnType<typeof renderPublicationDrawing>>; mode?: PublicationThemeMode}[] = [];
+      for (const theme of themes) {
+        const result = await renderPublicationDrawing({app: input.app, owner, file: note.file, source: note.source, notes: input.notes, format,
+          ...request, theme, pngScale: input.drawingPngScale, images, signal: input.signal, current: () => work.current(path)});
+        results.push({result, mode: choice === "both" ? theme : undefined});
+      }
+      /** Stage resources only after every requested rendition has rendered. */
+      const stageRendition = async ({result, mode}: typeof results[number]): Promise<DrawingRendition> => {
+        const {width, height} = result;
         work.current(path);
-        if (!supportedBinary(bytes, "png")) throw new PublicationDrawingError({phase: "export", stage: "image"});
-        const clean = cleanPng(bytes);
-        const publicPath = await stageAsset(path, "png", clean);
-        const drawing = {markup: `<img src="./${publicPath}" alt="" />`, asset: publicPath, width, height};
-        drawingCache.set(key, drawing);
-        return drawing;
-      }
-      // The exported SVG may reference only bytes injected through this loader. Rewrite the
-      // resulting data URLs to public package resources before either serialization.
-      const publicImages = new Map(Array.from(prepared.values(), asset => [asset.dataURL, asset])), occupied = new Set<string>();
-      const xlink = "http://www.w3.org/1999/xlink";
-      const imageSources = [];
-      for (const image of Array.from(result.svg.querySelectorAll("image"))) {
-        const approved = publicImages.get(image.getAttribute("href") ?? image.getAttributeNS(xlink, "href") ?? "");
-        if (!approved) throw new PublicationDrawingError({phase: "export", stage: "image"});
-        imageSources.push({image, approved});
-      }
-      for (const {image, approved} of imageSources) {
-        const publicPath = bySource.get(approved.file.path) ?? await stageAsset(approved.file.path, approved.extension, approved.bytes);
-        occupied.add(publicPath);
-        image.removeAttributeNS(xlink, "href");
-        image.setAttribute("href", `./${publicPath}`);
-      }
-      const clean = sanitizePublicationVector(result.svg, input.ownerDocument, {nodeIds, assetPaths: occupied, allowDrawingFonts: true});
-      const root = clean.firstElementChild;
-      if (!root || root.localName !== "svg") throw new PublicationContentError("drawing-unsupported", path);
-      // A standalone asset lives one directory below index.html. The inline copy stays rooted at
-      // the publication URL and is scoped independently when a browser mounts the same diagram.
-      const standalone = root.cloneNode(true) as Element;
-      for (const anchor of Array.from(standalone.querySelectorAll("a[href^='?node=']"))) {
-        anchor.setAttribute("href", `../${anchor.getAttribute("href") ?? ""}`);
-      }
-      for (const image of Array.from(standalone.querySelectorAll("image[href^='./assets/']"))) {
-        image.setAttribute("href", `./${image.getAttribute("href")!.slice("./assets/".length)}`);
-      }
-      const asset = await stageAsset(path, "svg", new TextEncoder().encode(serializer.serializeToString(standalone)));
-      const drawing = {markup: serializer.serializeToString(root), asset, width, height};
+        if (result.format === "png") {
+          if (result.png.size > maximumMedia) throw new PublicationDrawingError({phase: "export", stage: "size"});
+          const bytes = new Uint8Array(await result.png.arrayBuffer());
+          work.current(path);
+          if (!supportedBinary(bytes, "png")) throw new PublicationDrawingError({phase: "export", stage: "image"});
+          const clean = cleanPng(bytes);
+          const publicPath = await stageAsset(path, "png", clean);
+          return {markup: `<img src="./${publicPath}" alt="" />`, asset: publicPath, width, height, mode};
+        }
+        // The exported SVG may reference only bytes injected through this loader. Rewrite the
+        // resulting data URLs to public package resources before either serialization.
+        const publicImages = new Map(Array.from(prepared.values(), asset => [asset.dataURL, asset])), occupied = new Set<string>();
+        const xlink = "http://www.w3.org/1999/xlink";
+        const imageSources = [];
+        for (const image of Array.from(result.svg.querySelectorAll("image"))) {
+          const approved = publicImages.get(image.getAttribute("href") ?? image.getAttributeNS(xlink, "href") ?? "");
+          if (!approved) throw new PublicationDrawingError({phase: "export", stage: "image"});
+          imageSources.push({image, approved});
+        }
+        for (const {image, approved} of imageSources) {
+          const publicPath = bySource.get(approved.file.path) ?? await stageAsset(approved.file.path, approved.extension, approved.bytes);
+          occupied.add(publicPath);
+          image.removeAttributeNS(xlink, "href");
+          image.setAttribute("href", `./${publicPath}`);
+        }
+        const clean = sanitizePublicationVector(result.svg, input.ownerDocument, {nodeIds, assetPaths: occupied, allowDrawingFonts: true});
+        const root = clean.firstElementChild;
+        if (!root || root.localName !== "svg") throw new PublicationContentError("drawing-unsupported", path);
+        // A standalone asset lives one directory below index.html. The inline copy stays rooted at
+        // the publication URL and is scoped independently when a browser mounts the same diagram.
+        const standalone = root.cloneNode(true) as Element;
+        for (const anchor of Array.from(standalone.querySelectorAll("a[href^='?node=']"))) {
+          anchor.setAttribute("href", `../${anchor.getAttribute("href") ?? ""}`);
+        }
+        for (const image of Array.from(standalone.querySelectorAll("image[href^='./assets/']"))) {
+          image.setAttribute("href", `./${image.getAttribute("href")!.slice("./assets/".length)}`);
+        }
+        const asset = await stageAsset(path, "svg", new TextEncoder().encode(serializer.serializeToString(standalone)));
+        return {markup: serializer.serializeToString(root), asset, width, height, mode};
+      };
+      const drawing: DrawingRendition[] = [];
+      for (const rendition of results) drawing.push(await stageRendition(rendition));
       drawingCache.set(key, drawing);
       return drawing;
     } catch (error) {
@@ -748,7 +765,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
       ? await work.renderMarkdown(note, note.body, [path], useAsset, renderEmbed) : "";
     const figure = note.drawing && !note.openMarkdown && !authoredDrawing ? await drawingFor(note, primaryDrawing) : null;
     const drawing = authoredDrawing ?? figure;
-    if (drawing && !note.openMarkdown) drawingAssets.set(id, drawing.asset);
+    if (drawing?.[0] && !note.openMarkdown) drawingAssets.set(id, drawing[0].asset);
     const raw = drawingFigure(figure) + prose;
     work.current(path);
     const document = sanitizePublicationContent(raw, input.ownerDocument, {nodeIds, assetPaths: new Set(assets.keys())});

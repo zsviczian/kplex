@@ -30,7 +30,7 @@ async function builtPack() {
   return JSON.parse(await readFile(new URL(`../dist-web/kplex-web-runtime-${version}.json`, import.meta.url), "utf8"));
 }
 
-async function publicationSite(format = "hosted") {
+async function publicationSite(format = "hosted", colorMode) {
   const pack = await builtPack();
   const notes = new Map();
   // Introduce adversarial content after the authoring boundary to prove the reader sanitizes again.
@@ -38,12 +38,13 @@ async function publicationSite(format = "hosted") {
   notes.set(notePath(home), Buffer.from(`${multiBlock}<h2 id="h-introduction">Introduction</h2><p>Read the <a href="?node=${map}#h-projection">map</a>.</p>
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 60"><a href="?node=${map}#h-projection"><rect x="0" y="0" width="160" height="60" fill="#7543ab"/><text x="15" y="28" fill="white">Linked diagram</text></a></svg>
     <img src="./${asset}" alt="Verified media"/><a href="./${asset}">Download diagram pixels</a><img src="https://example.invalid/remote.png" alt="Outside"/>
+    ${colorMode === "both" ? ["light", "dark"].map(mode => `<figure data-publication-drawing="true" data-publication-drawing-mode="${mode}"><svg xmlns="http://www.w3.org/2000/svg"><text>${mode} drawing</text></svg></figure>`).join("") : ""}
     <script>window.publicNoteScriptRan = true</script><a href="javascript:alert(1)" onclick="alert(1)">Unsafe target</a>`));
   notes.set(notePath(map), Buffer.from(`<h2 id="h-projection">Projection</h2><p>The diagram describes a shared topology.</p><a href="?node=${home}#h-introduction">Start over</a>`));
   notes.set(notePath(other), Buffer.from(`<h2 id="h-elsewhere">Elsewhere</h2><p>A separate public thought.</p>`));
   notes.set(asset, media);
   const theme = "@media (prefers-color-scheme: light) { .kplex-publication { --background-primary: #faf1f3; } }\n@media (prefers-color-scheme: dark) { .kplex-publication { --background-primary: #21131e; } }\n";
-  const graph = {id: publicationId, title: "Published reference guide", entry: home,
+  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode,
     appearance: {maximum: 1, flip: true, typography: {wrapNodeLabels: true}},
     nodes: [{id: home, title: "Start", kind: "document", style: {fill: "#abd9eb", color: "#37243e", fontSize: 22, gateRadius: 8},
       roleStyles: {center: {fill: "#dec9ed", gateRadius: 12}}},
@@ -139,6 +140,31 @@ async function click(host, css) {
   await host.evaluate(`${find(css)}.click()`);
 }
 
+test("reader search fills its available width and its color switch shows the matching drawing", async () => {
+  const hosted = await publicationSite("hosted", "both");
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setDeviceMetricsOverride", {width:1600,height:850,deviceScaleFactor:1,mobile:false});
+    await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:"light"}]});
+    await host.command("Page.navigate", {url:hosted.url + prefix});
+    await waitFor(host, bodyContains("light drawing"));
+    await waitFor(host, 'getComputedStyle(document.querySelector(".kplex-publication-production")).backgroundColor === "rgb(250, 241, 243)"');
+    assert.equal(await host.evaluate(bodyContains("dark drawing")), false);
+    const before = await host.evaluate(`(() => {
+      const root=document.querySelector(".kplex-publication-production");
+      const shell=root.querySelector(".kplex-search-shell"), search=shell.querySelector("input");
+      return {color:getComputedStyle(root).backgroundColor,width:search.getBoundingClientRect().width,shell:shell.getBoundingClientRect().width};
+    })()`);
+    assert.equal(before.color, "rgb(250, 241, 243)");
+    assert(before.shell > 440 && before.width >= before.shell * .96, JSON.stringify(before));
+    await host.evaluate(`[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode").click()`);
+    await waitFor(host, bodyContains("dark drawing"));
+    assert.equal(await host.evaluate(bodyContains("light drawing")), false);
+    assert.equal(await host.evaluate(`getComputedStyle(document.querySelector(".kplex-publication-production")).backgroundColor`), "rgb(33, 19, 30)");
+  } finally {await host?.cleanup();await hosted.close();}
+});
+
 test("exported full-text postings are deterministic, deduplicated and restricted to published document IDs", () => {
   const left = {id: home, text: "  Atlas ATLAS\nréférence "}, right = {id: map, text: "atlas figure"};
   const search = buildPublicationSearch([right, left]);
@@ -155,13 +181,18 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
   const path = join(run.directory, "publication.html");
   let host;
   try {
-    const file = await publicationSite("offline");
+    const file = await publicationSite("offline", "both");
     await writeFile(path, file);
     host = await chromiumHarness("window.sourceModules = {};");
     await host.command("Network.enable");
     await host.command("Network.setBlockedURLs", {urls: ["http://*", "https://*"]});
     await host.command("Page.navigate", {url: pathToFileURL(path).href});
     await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
+    const modeButton = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode")';
+    await waitFor(host, `!!${modeButton}`);
+    const nextMode = await host.evaluate(`${modeButton}.getAttribute("aria-pressed")==="true"?"light":"dark"`);
+    await host.evaluate(`${modeButton}.click()`);
+    await waitFor(host, bodyContains(`${nextMode} drawing`));
     const picture = find(`${selectors.content} img[alt="Verified media"]`);
     await waitFor(host, `${picture}?.naturalWidth === 1 && ${picture}.src.startsWith('blob:')`);
     assert.equal(await host.evaluate(`document.location.protocol === 'file:' && window.publicNoteScriptRan === undefined && !${find(`${selectors.content} a[href^="javascript:"]`)}`), true);
@@ -337,6 +368,13 @@ test("the exact site exported by Obsidian works at a nested static URL",
         return {family, loaded: loaded.map(font => font.status), applied: getComputedStyle(text).fontFamily.includes(family)};
       })()`);
       assert(fonts.applied && fonts.loaded.includes("loaded"), JSON.stringify(fonts));
+      if (manifest.colorMode === "both") {
+        const toggle = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode")';
+        const next = await browser.evaluate(`${toggle}.getAttribute("aria-pressed")==="true"?"light":"dark"`);
+        await browser.evaluate(`${toggle}.click()`);
+        await waitFor(browser, `!!${find(`${selectors.content} figure[data-publication-drawing-mode="${next}"] svg`)}`);
+        assert.equal(await browser.evaluate(`document.querySelectorAll("${selectors.content} figure[data-publication-drawing-mode]").length`), 1);
+      }
       return;
     }
     const guide = manifest.nodes.find(node => node.title === "Guide");

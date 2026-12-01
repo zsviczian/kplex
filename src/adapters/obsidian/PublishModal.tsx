@@ -11,6 +11,7 @@ import {assemblePublicationSite} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {publicationNotePath} from "../../core/plex/publication";
+import type {PublicationThemeChoice} from "../../core/plex/publicationTheme";
 import type {GraphIndex} from "../../index/GraphIndex";
 import type {PlainTranslationKey, Translator} from "../../lang";
 import {compassControls} from "../../lang/webPublication";
@@ -31,6 +32,7 @@ import {PublicationFolderError, writePublicationFolder, type PublicationDestinat
 import type {PublicationDrawingDiagnostic} from "./publishDrawing";
 import {chooseDesktopPublicationFolder, openPublicationOutput, publicationOutputCanOpen} from "./publishNativeDestination";
 import {loadOfficialRuntimePack, officialRuntimePackageVersion} from "./publishRuntimeDownload";
+import {publicationColorStyles} from "./publishTheme";
 
 type RuleGroup = "include" | "exclude";
 type RuleKind = PublishRule["kind"];
@@ -38,6 +40,7 @@ const ruleKinds: readonly RuleKind[] = ["note", "folder", "tag", "predicate"];
 const allVaultNotes = {kind: "folder", path: "/", recursive: true} as const;
 const exampleCondition = 'note["Status"] == "Public"';
 const conditionFields = ["note.property", "file.path", "file.folder", "file.tags", "file.extension"] as const;
+const colorChoices = ["current", "light", "dark", "both"] as const;
 type PublishPorts = Readonly<{
   translate: Translator; version: string; hoverSource: string; index: GraphIndex; revision: () => number;
   settings: () => KplexSettings; saveProfiles: (opening: unknown, next: PublicationProfiles, current: () => boolean) => Promise<boolean>;
@@ -117,6 +120,9 @@ export class PublishModal extends KplexModal {
   private pngScale: ReturnType<typeof numberSlider> | null = null;
   private propertyNames: readonly string[] | null = null;
   private revealOnExport = true;
+  private siteMode: PublicationThemeChoice = "current";
+  private drawingMode: PublicationThemeChoice = "current";
+  private colorPackHint: HTMLElement | null = null;
   private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat} | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
@@ -170,6 +176,7 @@ export class PublishModal extends KplexModal {
     this.releaseSetup();
     this.contentEl.replaceChildren();
     this.sectionsEl = this.setupEl = this.previewEl = null;
+    this.colorPackHint = null;
     this.ports.closed();
   }
 
@@ -717,11 +724,12 @@ export class PublishModal extends KplexModal {
   private async exportSite(format: PublicationExportFormat): Promise<void> {
     const {graph, review, pack} = this;
     const t = this.ports.translate;
-    if (!graph || !review?.reviewId || !pack || !this.media) return;
+    if (!graph || !review?.reviewId || !pack || !this.media || this.colorModesNeedRuntime()) return;
     const scope = this.#selection.capture(review.reviewId);
     if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.renderReview();return;}
     const approved = new Set(review.profile.includeMedia ? this.approvedMedia : []), allowUnsupportedDrawings = this.omitDrawings;
     const approvedDrawingBacks = new Set(this.approvedDrawingBacks);
+    const {siteMode, drawingMode} = this;
     await this.run(async work => {
       const owner = this.owner();
       const folder = await chooseDesktopPublicationFolder(owner);
@@ -735,7 +743,7 @@ export class PublishModal extends KplexModal {
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
       const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, current: live, signal: work.signal,
-        drawingFormat: review.profile.drawingFormat, drawingPngScale: review.profile.drawingPngScale,
+        drawingFormat: review.profile.drawingFormat, drawingPngScale: review.profile.drawingPngScale, drawingTheme: drawingMode,
         onProgress: (done, total) => {if (live()) this.showProgress(t("publish.convertingProgress", {done, total}), done, total);},
         approvedMedia: approved, approvedDrawingBacks, allowUnsupportedDrawings, mediaAllowed: file => publicationMediaAllowed(review.profile, file.path), yieldWork: () => this.yieldWork()});
       const current = (): boolean => live() && content.isCurrent();
@@ -745,8 +753,11 @@ export class PublishModal extends KplexModal {
       const search = review.profile.fullText ? [...content.notes].map(([id, note]) => ({id, text: note.text.slice(0, 100_000)})) : undefined;
       const nodes = graph.nodes.map(node => ({...node, asset: content.drawingAssets.get(node.id)}));
       this.showProgress(t("publish.preparingFiles"));
-      const site = await assemblePublicationSite({...graph, nodes}, files, pack, {digest: this.digest(), current, signal: work.signal,
-        theme: graph.theme, search, previewHint: compassControls.insecure});
+      const theme = siteMode === "current" ? graph.theme
+        : review.profile.theme ? publicationColorStyles(document, this.ports.settings(), siteMode) : undefined;
+      const colorMode = siteMode === "current" ? undefined : siteMode;
+      const site = await assemblePublicationSite({...graph, nodes, colorMode}, files, pack, {digest: this.digest(), current, signal: work.signal,
+        theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
       let outputs: readonly PublicationOutputFile[];
       try {
@@ -811,6 +822,7 @@ export class PublishModal extends KplexModal {
     if (this.setupEl) this.setupEl.hidden = this.phase === "review";
     this.dismissFindingInteractions();
     root.replaceChildren();
+    this.colorPackHint = null;
     if (root.hidden) {this.updateActions();return;}
     root.createEl("h3", {text: t("publish.previewHeading"), attr: {tabindex: "-1"}});
     root.createEl("p", {text: t("publish.publicWarning")});
@@ -962,6 +974,18 @@ export class PublishModal extends KplexModal {
     root.createEl("p", {text: t("publish.exportHelp")});
     new FormSetting(root).setName(t("publish.revealOnExport")).addToggle(control => control.setValue(this.revealOnExport)
       .onChange(value => {this.revealOnExport = value;}));
+    for (const [mode, label, help] of [
+      ["siteMode", "publish.siteColorMode", "publish.siteColorModeHelp"],
+      ["drawingMode", "publish.drawingColorMode", "publish.drawingColorModeHelp"],
+    ] as const) {
+      formSelect(new FormSetting(root).setName(t(label)).setDesc(t(help))).addDropdown(input => {
+        for (const choice of colorChoices) input.addOption(choice, t(`publish.colorMode.${choice}`));
+        input.setValue(this[mode]).setDisabled(Boolean(this.work)).onChange(value => {
+          const choice = colorChoices.find(option => option === value);
+          if (choice) {this[mode] = choice;this.updateActions();}
+        });
+      });
+    }
     if (!this.pack || !this.pack.offlineFolder) {
       new FormSetting(root).setDesc(t("publish.packDownloadHelp", {version: officialRuntimePackageVersion(this.ports.version)})).addButton(button => {
         button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
@@ -973,6 +997,7 @@ export class PublishModal extends KplexModal {
     const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
     fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
     pack.addButton(button => button.setButtonText(t("publish.choose")).onClick(() => fileInput.click()));
+    this.colorPackHint = root.createEl("p", {text: t("publish.colorModePackRequired")});
     if (this.pack && !this.pack.files.some(file => file.path === offlineRuntimePath)) {
       root.createEl("p", {text: t("publish.packHostedOnly")});
     } else if (this.pack && !this.pack.offlineFolder) {
@@ -1099,6 +1124,7 @@ export class PublishModal extends KplexModal {
     const actions = this.actions, t = this.ports.translate;
     if (!actions) return;
     this.renderCompletion();
+    if (this.colorPackHint) this.colorPackHint.hidden = !this.colorModesNeedRuntime();
     actions.controlEl.replaceChildren();
     if (this.work) {
       if (this.exporting && !this.work.signal.aborted) actions.addButton(button => button.setButtonText(t("publish.cancelWork")).onClick(() => {
@@ -1111,7 +1137,7 @@ export class PublishModal extends KplexModal {
       this.setupEl?.querySelector<HTMLElement>("select")?.focus();
     }));
     if (this.phase === "review" && this.hasReadyPreview()) {
-      if (!this.pack || !this.canExport()) return;
+      if (!this.pack || !this.canExport() || this.colorModesNeedRuntime()) return;
       actions.addButton(button => button.setButtonText(t("publish.export")).setCta().onClick(() => {void this.exportSite("site");}));
       if (this.pack.offlineFolder) actions.addButton(button => button.setButtonText(t("publish.exportOfflineFolder")).onClick(() => {void this.exportSite("offline-folder");}));
       if (this.pack.files.some(file => file.path === offlineRuntimePath)) {
@@ -1125,6 +1151,11 @@ export class PublishModal extends KplexModal {
 
   /** Reviewed resources become exportable only while their exact source scope is current. */
   private hasReadyPreview(): boolean {return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent());}
+
+  /** Older runtime packs can still open publications without a reader color setting or paired figures. */
+  private colorModesNeedRuntime(): boolean {
+    return Boolean(this.pack && !this.pack.colorModes && (this.siteMode !== "current" || this.drawingMode === "both"));
+  }
 
   /** Unresolved drawing problems require an explicit authorized omission before export. */
   private canExport(): boolean {return this.hasReadyPreview() && (this.omitDrawings || this.drawingWarnings().length === 0);}

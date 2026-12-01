@@ -31,6 +31,8 @@ export type PublicationContentPolicy = Readonly<{
   allowExternalLinks?: boolean;
   /** Read only generated drawing font declarations containing inline font bytes. */
   allowDrawingFonts?: boolean;
+  /** Show the matching rendition of paired drawing figures in the reader. */
+  drawingMode?: "light" | "dark";
 }>;
 
 /** Generate case-independent reader fragments from public headings or authored block IDs. */
@@ -119,6 +121,8 @@ function mediaSource(element: Element, attribute: "href" | "src", raw: string, p
 function drawingDimensions(input: Element, output: HTMLElement): void {
   if (input.getAttribute("data-publication-drawing") !== "true") return;
   output.setAttribute("data-publication-drawing", "true");
+  const mode = input.getAttribute("data-publication-drawing-mode");
+  if (mode === "light" || mode === "dark") output.setAttribute("data-publication-drawing-mode", mode);
   for (const dimension of ["width", "height"] as const) {
     const name = `data-publication-${dimension}`;
     const value = input.getAttribute(name) ?? "";
@@ -266,6 +270,10 @@ function reconstruct(nodes: readonly Node[], document: Document, policy: Publica
       }
       for (const child of Array.from(element.childNodes)) append(child, output, depth + 1, scope, fonts);
     } else if (!scope && element.namespaceURI === HTML && htmlTags.has(element.localName)) {
+      if (policy.drawingMode && element.localName === "figure" && element.getAttribute("data-publication-drawing") === "true") {
+        const mode = element.getAttribute("data-publication-drawing-mode");
+        if ((mode === "light" || mode === "dark") && mode !== policy.drawingMode) return;
+      }
       const output = outputDocument.createElementNS(HTML, element.localName);
       htmlAttributes(element, output, policy);
       parent.appendChild(output);

@@ -15,7 +15,7 @@ const releaseVersion = /^\d+\.\d+\.\d+$/;
 const sha256 = /^[0-9a-f]{64}$/;
 
 export type RuntimeFile = Readonly<{path: string; bytes: number; sha256: string; text: string}>;
-export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; files: readonly RuntimeFile[]}>;
+export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; colorModes?: true; files: readonly RuntimeFile[]}>;
 export type PublicationDigest = (bytes: Uint8Array<ArrayBuffer>) => Promise<string>;
 type PackFailure = "format" | "version" | "limit" | "integrity";
 
@@ -57,9 +57,11 @@ export async function readRuntimePack(raw: unknown, expectedVersion: string, dig
   }
   if (!requiredFiles.every(path => paths.has(path))) throw new RuntimePackError("format");
   const offlineFolder = "offlineFolder" in raw ? raw.offlineFolder : undefined;
+  const colorModes = "colorModes" in raw ? raw.colorModes : undefined;
   if (offlineFolder !== undefined && (offlineFolder !== true || !paths.has(offlineRuntimePath))) throw new RuntimePackError("format");
+  if (colorModes !== undefined && colorModes !== true) throw new RuntimePackError("format");
   signal?.throwIfAborted();
-  return {schema: 1, version: raw.version, ...(offlineFolder && {offlineFolder}),
+  return {schema: 1, version: raw.version, ...(offlineFolder && {offlineFolder}), ...(colorModes && {colorModes}),
     files: files.sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))};
 }
 

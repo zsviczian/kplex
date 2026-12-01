@@ -1,6 +1,7 @@
 /** The finite literal appearance contract shared by the publishing host and browser reader. */
 type ThemeToken = "color" | "font" | "length" | "line-height" | "weight" | "font-style";
 export type PublicationThemeMode = "light" | "dark";
+export type PublicationThemeChoice = PublicationThemeMode | "current" | "both";
 
 export const publicationThemeTokens: ReadonlyMap<string, ThemeToken> = new Map([
   ...[
@@ -67,11 +68,12 @@ export function readPublicationThemeToken(name: string, raw: string): string | u
 }
 
 /** Serialize the recorded mode and only individually admitted literal declarations. */
-export function writePublicationTheme(mode: PublicationThemeMode, values: ReadonlyMap<string, string>): string {
-  const declarations = ["  color-scheme: " + mode + ";"];
+export function writePublicationTheme(mode: PublicationThemeMode, values: ReadonlyMap<string, string>, conditional = false): string {
+  const declarations = conditional ? [] : ["  color-scheme: " + mode + ";"];
   for (const [name, raw] of values) {
     const value = readPublicationThemeToken(name, raw);
     if (value !== undefined) declarations.push("  --" + name + ": " + value + ";");
   }
-  return ".kplex-publication {\n" + declarations.join("\n") + "\n}\n";
+  const css = ".kplex-publication {\n" + declarations.join("\n") + "\n}\n";
+  return conditional ? `@media (prefers-color-scheme: ${mode}) {\n${css}}\n` : css;
 }

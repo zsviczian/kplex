@@ -39,6 +39,7 @@ export type PublicationResource = Readonly<{path: string; bytes: number; sha256:
 export type PublicationManifest = Readonly<{
   version: 2; runtimeVersion: string; id: string; title: string; entry: string; nodes: readonly PublishedNode[];
   relations: readonly PublishedRelation[]; resources: readonly PublicationResource[]; appearance?: PublicationAppearance; fullText: boolean;
+  colorMode?: "light" | "dark" | "both";
 }>;
 
 /** Public site IDs are canonical lowercase UUIDs, independent of private vault paths. */
@@ -180,6 +181,8 @@ function properties(raw: unknown): Readonly<Record<string, PublishedValue>> {
 export function readPublicationManifest(raw: unknown): PublicationManifest {
   const input = record(raw);
   if (input.version !== 2 || typeof input.runtimeVersion !== "string" || !release.test(input.runtimeVersion)) throw new Error("Unsupported publication version");
+  const {colorMode} = input;
+  if (colorMode !== undefined && colorMode !== "light" && colorMode !== "dark" && colorMode !== "both") throw new Error("Invalid publication color mode");
   if (!isPublicationId(input.id) || !isPublicationId(input.entry) || !text(input.title, 240) || typeof input.fullText !== "boolean"
     || !Array.isArray(input.nodes) || !input.nodes.length || input.nodes.length > PUBLICATION_MAX_NODES
     || !Array.isArray(input.relations) || input.relations.length > PUBLICATION_MAX_RELATIONS
@@ -231,5 +234,6 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
     return {source, target, role, relationType, direction, ...(definition === undefined ? {} : {definition}), ...(style === undefined ? {} : {style: linkStyle(style)})};
   });
   return {version: 2, runtimeVersion: input.runtimeVersion, id: input.id, title: input.title, entry: input.entry, fullText: input.fullText,
-    nodes, relations, resources, ...(input.appearance === undefined ? {} : {appearance: appearance(input.appearance)})};
+    nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}),
+    ...(input.appearance === undefined ? {} : {appearance: appearance(input.appearance)})};
 }

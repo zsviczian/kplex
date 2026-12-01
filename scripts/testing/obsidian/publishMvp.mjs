@@ -25,6 +25,12 @@ async function scenario(app, c) {
   const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
   const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
     row.querySelector('.setting-item-name')?.textContent === translate(key));
+  const chooseMode = (key, value) => {
+    const select = setting(key)?.querySelector('select');
+    check(select, 'Missing export color mode '+key);
+    select.value = value;
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+  };
   const markup = bytes => new DOMParser().parseFromString(`<article xmlns="http://www.w3.org/1999/xhtml">${bytes}</article>`, 'application/xhtml+xml');
   const figureBox = figure => (figure?.querySelector('svg')?.getAttribute('viewBox') ?? '').split(/\s+/).map(Number);
   const until = async (read, message, maximum = 40_000) => {
@@ -284,6 +290,26 @@ async function scenario(app, c) {
       && !back.documentElement.textContent.includes('Switch to EXCALIDRAW VIEW'), 'Approved back lost its authored prose or the drawing was appended');
     check(eaFormats.has('svg'), 'The Help export did not exercise the Excalidraw Automate embed renderer');
     cases.push('Help publication uses Excalidraw Automate for SVGs with embedded fonts and preserves separate drawing-back approval');
+    if (c.colorModes) {
+      chooseMode('publish.siteColorMode', 'both');
+      chooseMode('publish.drawingColorMode', 'both');
+      const both = await saveSite('help-both-color-modes');
+      const styles = both.entries.get('theme/publication.css').toString('utf8');
+      const note = markup(both.entries.get(`notes/${integration.id}.html`).toString('utf8'));
+      const light = note.querySelector('figure[data-publication-drawing-mode="light"] svg');
+      const dark = note.querySelector('figure[data-publication-drawing-mode="dark"] svg');
+      check(both.manifest.colorMode === 'both' && styles.includes('prefers-color-scheme: light') && styles.includes('prefers-color-scheme: dark'),
+        'The export lost one of its reader palettes');
+      check(light && dark && light.outerHTML !== dark.outerHTML, 'The export did not contain both Excalidraw renditions');
+      chooseMode('publish.siteColorMode', 'light');
+      chooseMode('publish.drawingColorMode', 'dark');
+      const fixed = await saveSite('help-light-site-dark-drawings');
+      const fixedNode = fixed.manifest.nodes.find(node => node.id === integration.id);
+      check(fixed.manifest.colorMode === 'light' && fixedNode.asset !== both.manifest.nodes.find(node => node.id === integration.id)?.asset
+        && !fixed.entries.get(`notes/${integration.id}.html`).toString('utf8').includes('data-publication-drawing-mode'),
+      'A fixed site mode changed or filtered the independently chosen drawing mode');
+      cases.push('The Help export verified paired and independent reader and Excalidraw color modes');
+    }
     return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
   };
@@ -595,6 +621,7 @@ async function scenario(app, c) {
       await click('publish.preview');
       await awaitReviewedSite();
       await click('publish.selectAllAttachments');
+      if (c.colorModes) chooseMode('publish.drawingColorMode', 'both');
       const png = await saveSite('png-drawing-site');
       const asset = png.manifest.nodes.find(node => node.id === drawingId)?.asset;
       check(asset?.endsWith('.png') && png.entries.get(asset)?.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
@@ -603,6 +630,12 @@ async function scenario(app, c) {
       const authored = pngGuide.querySelector('figure[data-publication-width="180"] img')?.getAttribute('src')?.slice(2);
       const imageBytes = authored && png.entries.get(authored);
       check(imageBytes?.readUInt32BE(16) >= 360, 'The PNG resolution did not increase actual thumbnail pixels');
+      if (c.colorModes) {
+        const dark = pngGuide.querySelector('figure[data-publication-width="180"][data-publication-drawing-mode="dark"] img')
+          ?.getAttribute('src')?.slice(2);
+        check(png.manifest.colorMode === undefined && dark && dark !== authored && png.entries.get(dark)?.readUInt32BE(16) >= 360,
+          'Paired PNGs lost their color independence or configured raster density');
+      }
       check(eaFormats.has('svg') && eaFormats.has('png'), 'The SVG and PNG publications did not both use the EA embed renderer');
       cases.push('The actual Excalidraw Automate embed renderer generated verified SVG and PNG assets');
     }
@@ -691,6 +724,7 @@ const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, '
   +'Object.assign(c,'+JSON.stringify({pack, directory: process.env.KPLEX_HOST_REPORT_DIR,
     stopwatch: resolve('..', 'kplex-help', 'Assets', 'Icon - Stopwatch.svg'),
     download: ['true', 'live'].includes(process.env.KPLEX_PUBLISH_DOWNLOAD) ? process.env.KPLEX_PUBLISH_DOWNLOAD : false,
+    colorModes: process.env.KPLEX_PUBLISH_COLOR_MODES === 'true',
     help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,

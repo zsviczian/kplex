@@ -107,6 +107,13 @@ If the notes or selection change after review, run **Preview publication** again
 
 ## 4. Export to a folder
 
+Set **Site color mode** to Light, Dark, or Light and dark. With both modes,
+readers can switch modes in the header. **Excalidraw image color mode** is
+independent. Select Light and dark to export two renditions and show the one
+that matches the reader. A single drawing mode uses the same rendition in
+either reader mode. The site mode selection and paired drawing exports require
+an updated web runtime pack.
+
 Choose a format and select the parent folder. K-Plex saves the export in a
 fresh subfolder.
 

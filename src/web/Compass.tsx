@@ -12,7 +12,8 @@ import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
 import {PublicationWorkspace} from "./PublicationWorkspace";
 import {publicationEdgeRoute, publicationScene} from "./scene";
-import {readPublicationTheme} from "./theme";
+import {readPublicationTheme, selectPublicationTheme} from "./theme";
+import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {id: number};
@@ -50,6 +51,20 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const [sidecarOpen, setSidecarOpen] = useState(true);
   const [theme, setTheme] = useState<CSSProperties>();
   const [themeFailed, setThemeFailed] = useState(false);
+  const [systemMode, setSystemMode] = useState<PublicationThemeMode>("light");
+  const [chosenMode, setChosenMode] = useState<PublicationThemeMode>();
+  const exportedMode = publication.manifest?.colorMode;
+  const authorMode = theme?.colorScheme === "dark" ? "dark" : theme?.colorScheme === "light" ? "light" : undefined;
+  const colorMode = exportedMode === "both" ? chosenMode ?? systemMode : exportedMode ?? authorMode ?? systemMode;
+
+  useEffect(() => {
+    const scheme = viewport.current?.ownerDocument.defaultView?.matchMedia("(prefers-color-scheme: dark)");
+    if (!scheme) return;
+    const sync = () => setSystemMode(scheme.matches ? "dark" : "light");
+    sync();
+    scheme.addEventListener("change", sync);
+    return () => scheme.removeEventListener("change", sync);
+  }, []);
 
   useLayoutEffect(/** Reset only this clipped zone when the displayed graph changes. */ () => {
     const element = siblingScrollElement.current;
@@ -270,7 +285,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         </div>}
       </div>
     </div>;
-  return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={theme}>
+  const colorStyle = exportedMode === "both" ? selectPublicationTheme(theme, colorMode)
+    : exportedMode ? {...theme, colorScheme: colorMode} : theme;
+  return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}>
     <header className="kplex-publication-header">
       <div><h1>{publication.title}</h1><span>{compassControls.view}</span></div>
       <div className="kplex-publication-controls">
@@ -278,6 +295,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         <button type="button" onClick={() => navigation.move(1)} disabled={!navigation.canGoForward} aria-label={compassControls.forward}>→</button>
         {resources ? <button type="button" ref={sidecarToggle} aria-expanded={sidecarOpen} aria-controls={`sidecar-${captionId}`}
           onClick={() => setSidecarOpen(open => !open)}>{sidecarOpen ? compassControls.hideSidecar : compassControls.showSidecar}</button> : graphControls}
+        {exportedMode === "both" && <button type="button" aria-pressed={colorMode === "dark"}
+          onClick={() => setChosenMode(colorMode === "dark" ? "light" : "dark")}>{compassControls.darkMode}</button>}
       </div>
       {resources && <PublicationTools publication={publication} resources={resources} onChoose={id => activate(id, false)} />}
     </header>
@@ -293,7 +312,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </div>}
       renderSidecar={/** Keep the same document instance when layout alone changes. */ (dock, switchDock) =>
         <PublicationSidecar publication={publication} resources={resources} id={`sidecar-${captionId}`} contentScope={`${markerPrefix}-document`}
-          location={navigation.attention} onClose={closeSidecar} onNavigate={activateDocument} dock={dock} onSwitchDock={switchDock} />}
+          location={navigation.attention} colorMode={colorMode} onClose={closeSidecar} onNavigate={activateDocument} dock={dock} onSwitchDock={switchDock} />}
     /> : <>
       {canvas}
       <section className="kplex-publication-note" aria-labelledby={captionId} aria-live="polite">

@@ -1,12 +1,12 @@
 /** Admit only portable theme values. Never attach untrusted CSS to the page. */
 import type {CSSProperties} from "react";
-import {readPublicationThemeToken} from "../core/plex/publicationTheme";
+import {readPublicationThemeToken, type PublicationThemeMode} from "../core/plex/publicationTheme";
 
 const rule = /\s*(?:\.kplex-publication\s*\{([^{}]*)\}|@media\s*\(\s*prefers-color-scheme:\s*(light|dark)\s*\)\s*\{\s*\.kplex-publication\s*\{([^{}]*)\}\s*\})\s*/yu;
 
 /** Convert the exported literal stylesheet to author or legacy system-mode theme properties. */
 export function readPublicationTheme(value: string): CSSProperties {
-  if (!value.length || value.length > 8192) throw new Error("Unsupported publication theme");
+  if (!value.length || value.length > 16 * 1024) throw new Error("Unsupported publication theme");
   const values: Record<string, string> = {};
   const applied = new Set<string>();
   let offset = 0;
@@ -34,4 +34,14 @@ export function readPublicationTheme(value: string): CSSProperties {
     }
   }
   return values;
+}
+
+/** Project only the selected palette onto the reader's author variables. */
+export function selectPublicationTheme(values: CSSProperties | undefined, mode: PublicationThemeMode): CSSProperties {
+  const prefix = `--kplex-published-${mode}-`;
+  const selected: Record<string, string> = {colorScheme: mode};
+  for (const [name, value] of Object.entries(values ?? {})) {
+    if (name.startsWith(prefix) && typeof value === "string") selected["--kplex-published-author-" + name.slice(prefix.length)] = value;
+  }
+  return selected;
 }
