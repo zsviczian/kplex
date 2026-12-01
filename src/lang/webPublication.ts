@@ -6,6 +6,8 @@ export const compassControls = {
   find: "Find a thought", fullText: "Include note text", searchLoading: "Loading note search…", searchUnavailable: "Note search is unavailable",
   address: "Note address", open: "Open", nodeUnavailable: "That thought is unavailable in this publication",
   copyAddress: "Copy note address", addressCopied: "Note address copied",
+  copyShortAddress: "Copy link (short ID)", copyFullAddress: "Copy link (full ID)",
+  ambiguousAddress: "This short ID matches several notes. Use the full ID.",
   pins: "Pins", history: "Session history",
   backTooltip: "History back (Alt + ←)", forwardTooltip: "History forward (Alt + →)",
   showSidecarTooltip: "Show Sidecar (Alt + Shift + S)", hideSidecarTooltip: "Hide Sidecar (Alt + Shift + S)",

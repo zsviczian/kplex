@@ -107,8 +107,8 @@ If the notes or selection change after review, run **Preview publication** again
 
 ## 4. Export to a folder
 
-Set **Site color mode** to Light, Dark, or Light and dark. With both modes,
-readers can switch modes in the header. **Excalidraw image color mode** is
+**Site color mode** defaults to **Light and dark**, so readers can switch
+modes in the header. You can also choose a single palette. **Excalidraw image color mode** is
 independent. Select Light and dark to export two renditions and show the one
 that matches the reader. A single drawing mode uses the same rendition in
 either reader mode. The site mode selection and paired drawing exports require
@@ -123,8 +123,10 @@ shows session history at the bottom.
 
 Press **F4** to focus search, **Alt+Shift+S** to show or hide the Sidecar, and
 **Alt+←** or **Alt+→** to navigate back or forward. Right-click a graph node
-and choose **Copy note address** for a link to that note. Hosted links accept
-`index.html?node=<public-ID>` or `index.html?node-id=<public-ID>`.
+to copy a link with its short or full public ID. The short ID is the first
+eight characters of the full ID. If several notes share the same prefix,
+use the full ID. The **Note address** field and hosted links accept either
+form, for example `index.html?node-id=8b38a1a3`.
 
 - **Export site** creates files for a static web host.
 - **Export offline folder** keeps notes and assets in separate files. Open

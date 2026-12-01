@@ -41,11 +41,11 @@ export function PublicationTools({publication, resources, page, searchFocus, onC
   function jump(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     const linked = readPublicationAddress(address.trim(), page(), publication);
-    const next = linked ? [linked.id] : search.address(address);
+    const next = linked ? linked.matches : search.address(address);
     if (next.length !== 1) {setCandidates(next); setAddressMissing(!next.length); return;}
     setCandidates([]);
     setAddressMissing(false);
-    onChoose(linked ?? {id: next[0]});
+    onChoose(linked?.location ?? {id: next[0]});
   }
 
   return <div className="kplex-publication-tools" ref={controls}>

@@ -121,7 +121,7 @@ export class PublishModal extends KplexModal {
   private pngScale: ReturnType<typeof numberSlider> | null = null;
   private propertyNames: readonly string[] | null = null;
   private revealOnExport = true;
-  private siteMode: PublicationThemeChoice = "current";
+  private siteMode: PublicationThemeChoice = "both";
   private drawingMode: PublicationThemeChoice = "current";
   private colorPackHint: HTMLElement | null = null;
   private pinsPackHint: HTMLElement | null = null;

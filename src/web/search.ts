@@ -2,7 +2,7 @@
 import type {NodeId} from "../core/graph/model";
 import type {GraphSearchRead} from "../core/graph/read";
 import {publicationSearchTerms, readPublicationSearch, type PublicationSearchIndex} from "../core/plex/publicationSearch";
-import type {Publication} from "./publication";
+import {publicationIdMatches, type Publication} from "./publication";
 
 type FullTextIndex = Readonly<{rows: PublicationSearchIndex["rows"]; positions: ReadonlyMap<string, number>; postings: ReadonlyMap<string, readonly number[]>}>;
 
@@ -60,10 +60,10 @@ export function publicationSearch(publication: Publication, bodyIndex: FullTextI
     },
   };
   return {graph,
-    /** Match the exact public ID or name, preserving distinct identities of same-named notes. */
+    /** Match full or short public IDs before names, leaving collisions for the reader to resolve. */
     address(value: string): readonly NodeId[] {
-      const query = normalize(value), known = publication.nodes.get(query);
-      return known ? [known.id] : [...names.get(query) ?? []];
+      const query = normalize(value), matches = publicationIdMatches(publication, query);
+      return matches.length ? matches : [...names.get(query) ?? []];
     },
   };
 }

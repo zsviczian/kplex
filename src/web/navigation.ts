@@ -1,13 +1,14 @@
 /** Keep location/history ownership inside one reader. Only the standalone reader receives a window. */
 import {useEffect, useRef, useState} from "react";
 import type {NodeId} from "../core/graph/model";
-import type {Publication} from "./publication";
+import {publicationIdMatches, type Publication} from "./publication";
 
 export type PublicationLocation = Readonly<{id: NodeId; fragment?: string}>;
+type AddressProblem = "missing" | "ambiguous";
 type NavigationState = Readonly<{
   entries: readonly PublicationLocation[];
   index: number;
-  missing: boolean;
+  addressProblem?: AddressProblem;
   visits: readonly PublicationLocation[];
   browser?: BrowserPosition;
 }>;
@@ -30,13 +31,16 @@ function decodeFragment(value: string): string | undefined {
 }
 
 /** Read the public URL with a non-disclosing fallback for a missing ID. */
-function locationFrom(publication: Publication, url: URL): {location: PublicationLocation; missing: boolean} {
+function locationFrom(publication: Publication, url: URL): {
+  location: PublicationLocation; addressProblem?: AddressProblem; matches: readonly NodeId[];
+} {
   const local = url.protocol === "file:" && url.hash.startsWith("#node=") ? new URLSearchParams(url.hash.slice(1)) : null;
   const raw = local ? local.get("node") : url.searchParams.get("node") ?? url.searchParams.get("node-id");
-  const node = raw && publication.nodes.get(raw.toLowerCase());
+  const matches = raw === null ? [] : publicationIdMatches(publication, raw);
+  const id = matches.length === 1 ? matches[0] : undefined;
   const fragment = local ? decodeFragment(encodeURIComponent(local.get("fragment") ?? "")) : decodeFragment(url.hash);
-  return {location: {id: node ? node.id : publication.entry, fragment: node || !raw ? fragment : undefined},
-    missing: Boolean(raw && !node)};
+  return {location: {id: id ?? publication.entry, fragment: id || raw === null ? fragment : undefined},
+    addressProblem: raw === null || id ? undefined : matches.length ? "ambiguous" : "missing", matches};
 }
 
 /** File navigation can update its fragment without changing the opened file URL. */
@@ -52,42 +56,41 @@ export function documentDestination(raw: string, site: URL, publication: Publica
     const url = new URL(raw, site);
     if (url.origin !== site.origin || url.pathname !== site.pathname && url.pathname !== `${site.pathname}index.html`) return undefined;
     if (raw.startsWith("#node=") && site.protocol === "file:") {
-      const {location, missing} = locationFrom(publication, url);
-      return missing ? undefined : location;
+      const {location, addressProblem} = locationFrom(publication, url);
+      return addressProblem ? undefined : location;
     }
     if (raw.startsWith("#")) return {id: currentId, fragment: decodeFragment(url.hash)};
     const value = url.searchParams.get("node") ?? url.searchParams.get("node-id");
     if (!value) return undefined;
-    const {location, missing} = locationFrom(publication, url);
-    return missing ? undefined : location;
+    const {location, addressProblem} = locationFrom(publication, url);
+    return addressProblem ? undefined : location;
   } catch {
     return undefined;
   }
 }
 
 /** Use the reader's actual path for both nested websites and offline HTML files. */
-export function publicationAddress(base: URL, location: PublicationLocation): URL {
+export function publicationAddress(base: URL, location: PublicationLocation, id: string = location.id): URL {
   const url = new URL(base);
   if (url.protocol === "file:") {
-    url.hash = offlineNodeAddress(location.id, location.fragment ?? "");
+    url.hash = offlineNodeAddress(id, location.fragment ?? "");
     return url;
   }
   url.searchParams.delete("node-id");
-  url.searchParams.set("node", location.id);
+  url.searchParams.set("node", id);
   url.hash = location.fragment ? encodeURIComponent(location.fragment) : "";
   return url;
 }
 
-/** Accept a copied address only when it points back to this exact published site and a public note. */
-export function readPublicationAddress(raw: string, base: URL, publication: Publication): PublicationLocation | undefined {
+/** Inspect same-publication links, including collisions the address field can disambiguate. */
+export function readPublicationAddress(raw: string, base: URL, publication: Publication): ReturnType<typeof locationFrom> | undefined {
   try {
     const url = new URL(raw, base);
     if (url.protocol !== base.protocol || url.origin !== base.origin || url.username || url.password) return undefined;
     const page = (path: string) => path.endsWith("/") ? path + "index.html" : path;
     if (page(url.pathname) !== page(base.pathname)
       || !(url.searchParams.has("node") || url.searchParams.has("node-id") || url.protocol === "file:" && url.hash.startsWith("#node="))) return undefined;
-    const {location, missing} = locationFrom(publication, url);
-    return missing ? undefined : location;
+    return locationFrom(publication, url);
   } catch {
     return undefined;
   }
@@ -102,12 +105,14 @@ function readBrowserPosition(entry: unknown, publicationId: string): BrowserPosi
 }
 
 /** Treat reload/native history as browser navigation and embedded mounts as purely local navigation. */
-export function usePublicationNavigation(publication: Publication, owner?: Window) {
+export function usePublicationNavigation(publication: Publication, owner: Window | undefined, beforeNavigate: (id: NodeId) => void) {
+  const prepare = useRef(beforeNavigate);
+  prepare.current = beforeNavigate;
   const publicationId = publication.manifest?.id;
   const [state, setState] = useState<NavigationState>(() => {
-    const initial = owner ? locationFrom(publication, new URL(owner.location.href)) : {location: {id: publication.entry}, missing: false};
+    const initial = owner ? locationFrom(publication, new URL(owner.location.href)) : {location: {id: publication.entry}, addressProblem: undefined};
     const browser = owner && publicationId ? readBrowserPosition(owner.history.state, publicationId) ?? {position: 0, last: 0} : undefined;
-    return {entries: [initial.location], index: 0, missing: initial.missing, browser, visits: [initial.location]};
+    return {entries: [initial.location], index: 0, addressProblem: initial.addressProblem, browser, visits: [initial.location]};
   });
   const attention = state.entries[state.index];
   const browserEnd = useRef(state.browser?.last ?? 0);
@@ -115,13 +120,14 @@ export function usePublicationNavigation(publication: Publication, owner?: Windo
     if (!owner || !publicationId) return;
     const history = owner.history;
     const onPopState = (event: PopStateEvent) => {
-      const {location, missing} = locationFrom(publication, new URL(owner.location.href));
+      const {location, addressProblem} = locationFrom(publication, new URL(owner.location.href));
       const marker = readBrowserPosition(event.state, publicationId);
       // A push after going back replaces newer entries, including stale bounds on older markers.
       const browser = marker ? {...marker, last: Math.max(marker.position, browserEnd.current)} : {position: 0, last: 0};
       browserEnd.current = browser.last;
       history.replaceState({kplexPublication: publicationId, ...browser}, "");
-      setState(previous => ({entries: [location], index: 0, missing, browser, visits: visit(previous.visits, location)}));
+      prepare.current(location.id);
+      setState(previous => ({entries: [location], index: 0, addressProblem, browser, visits: visit(previous.visits, location)}));
     };
     const initial = readBrowserPosition(history.state, publicationId) ?? {position: 0, last: 0};
     history.replaceState({kplexPublication: publicationId, ...initial}, "");
@@ -131,16 +137,17 @@ export function usePublicationNavigation(publication: Publication, owner?: Windo
 
   /** Route canvas, addresses, search and safe document links through one history operation. */
   function activate(location: PublicationLocation): boolean {
-    if (!publication.nodes.has(location.id) || !state.missing && attention.id === location.id && attention.fragment === location.fragment) return false;
+    if (!publication.nodes.has(location.id) || !state.addressProblem && attention.id === location.id && attention.fragment === location.fragment) return false;
+    prepare.current(location.id);
     if (owner && publicationId && state.browser) {
       const position = state.browser.position + 1, browser = {position, last: position};
       owner.history.pushState({kplexPublication: publicationId, ...browser}, "", publicationAddress(new URL(owner.location.href), location));
       browserEnd.current = position;
-      setState({entries: [location], index: 0, missing: false, browser, visits: visit(state.visits, location)});
+      setState({entries: [location], index: 0, browser, visits: visit(state.visits, location)});
       return true;
     }
     const index = state.index + 1;
-    setState({entries: [...state.entries.slice(0, index), location], index, missing: false, visits: visit(state.visits, location)});
+    setState({entries: [...state.entries.slice(0, index), location], index, visits: visit(state.visits, location)});
     return true;
   }
 
@@ -153,9 +160,11 @@ export function usePublicationNavigation(publication: Publication, owner?: Windo
     if (owner && state.browser) owner.history.go(delta);
     else {
       const index = state.index + delta;
-      setState({...state, index, missing: false, visits: visit(state.visits, state.entries[index])});
+      const location = state.entries[index];
+      prepare.current(location.id);
+      setState({...state, index, addressProblem: undefined, visits: visit(state.visits, location)});
     }
   }
 
-  return {attention, activate, move, visits: state.visits, missing: state.missing, canGoBack, canGoForward};
+  return {attention, activate, move, visits: state.visits, addressProblem: state.addressProblem, canGoBack, canGoForward};
 }

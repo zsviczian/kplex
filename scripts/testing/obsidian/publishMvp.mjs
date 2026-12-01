@@ -306,7 +306,9 @@ async function scenario(app, c) {
       cases.push('Pin opt-in exported only selected note IDs in saved order');
     }
     if (c.colorModes) {
-      chooseMode('publish.siteColorMode', 'both');
+      check(setting('publish.siteColorMode')?.querySelector('select')?.value === 'both'
+        && setting('publish.drawingColorMode')?.querySelector('select')?.value === 'current',
+      'The default reader and drawing color modes are not independent');
       chooseMode('publish.drawingColorMode', 'both');
       const both = await saveSite('help-both-color-modes');
       const styles = both.entries.get('theme/publication.css').toString('utf8');
@@ -648,7 +650,7 @@ async function scenario(app, c) {
       if (c.colorModes) {
         const dark = pngGuide.querySelector('figure[data-publication-width="180"][data-publication-drawing-mode="dark"] img')
           ?.getAttribute('src')?.slice(2);
-        check(png.manifest.colorMode === undefined && dark && dark !== authored && png.entries.get(dark)?.readUInt32BE(16) >= 360,
+        check(png.manifest.colorMode === 'both' && dark && dark !== authored && png.entries.get(dark)?.readUInt32BE(16) >= 360,
           'Paired PNGs lost their color independence or configured raster density');
       }
       check(eaFormats.has('svg') && eaFormats.has('png'), 'The SVG and PNG publications did not both use the EA embed renderer');

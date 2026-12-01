@@ -6,10 +6,11 @@ import {SEARCH_FOCUS_SHORTCUT} from "../core/plex/shortcutPresentation";
 import type {ViewPoint} from "../core/plex/views/contracts";
 import {compassControls} from "../lang/webPublication";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
-import type {Publication} from "./publication";
+import {shortPublicationId, type Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
+import {usePublicationMotion} from "./publicationMotion";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
 import {PublicationWorkspace} from "./PublicationWorkspace";
@@ -35,7 +36,10 @@ function gesture(first: Pointer, second?: Pointer) {
 
 /** Mount-local navigation and camera. Pointer moves only touch the camera transform. */
 export function Compass({publication, markerPrefix, resources, browser}: {publication: Publication; markerPrefix: string; resources?: PublicationResources; browser?: Window}) {
-  const navigation = usePublicationNavigation(publication, browser);
+  const viewport = useRef<HTMLDivElement>(null);
+  const exitLayer = useRef<HTMLDivElement>(null);
+  const motion = usePublicationMotion(viewport, exitLayer);
+  const navigation = usePublicationNavigation(publication, browser, motion.capture);
   const attention = navigation.attention.id;
   const [showSiblings, setShowSiblings] = useState(true);
   const scene = useMemo(() => publicationScene(publication, attention, showSiblings), [publication, attention, showSiblings]);
@@ -43,7 +47,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const siblingZone = scene.siblingViewport;
   const siblingScrollElement = useRef<HTMLDivElement>(null);
   const [siblingScrollTop, setSiblingScrollTop] = useState(0);
-  const viewport = useRef<HTMLDivElement>(null);
   const group = useRef<HTMLDivElement>(null);
   const camera = useRef<Camera>({x: 0, y: 0, scale: 1});
   const manuallyMoved = useRef(false);
@@ -145,6 +148,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   function adjust(anchor: ViewPoint, destination: ViewPoint, factor: number) {
+    motion.cancel();
     const {x, y, scale} = camera.current;
     const nextScale = Math.max(.25, Math.min(3, scale * factor));
     manuallyMoved.current = true;
@@ -164,6 +168,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const element = viewport.current;
     if (!element) return;
     fit();
+    motion.play(attention, camera.current.scale);
     if (focusCenter.current) {
       element.querySelector<HTMLElement>("[data-publication-center]")?.focus({preventScroll: true});
       focusCenter.current = false;
@@ -234,7 +239,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     if (event.altKey) return;
     if (event.target === siblingScrollElement.current && !event.altKey &&
       ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
-    if (event.key === "Home" || event.key === "0") fit();
+    if (event.key === "Home" || event.key === "0") {motion.cancel(); fit();}
     else if (event.key === "+" || event.key === "=") zoom(1.25);
     else if (event.key === "-") zoom(.8);
     else if (Object.prototype.hasOwnProperty.call(directionalKeys, event.key)) {
@@ -294,12 +299,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         /** Toggle the current reader's own preference. */ value => !value)}>{compassControls.showSiblings}</button>
     <button type="button" onClick={() => zoom(.8)} aria-label={compassControls.zoomOut}>−</button>
     <button type="button" onClick={() => zoom(1.25)} aria-label={compassControls.zoomIn}>+</button>
-    <button type="button" onClick={fit}>{compassControls.fit}</button>
+    <button type="button" onClick={() => {motion.cancel(); fit();}}>{compassControls.fit}</button>
   </>;
   /** Paint the same card in world coordinates or relative to its sibling scroll content. */
   function renderCard(card: typeof scene.cards[number], clipped = false) {
     const bounds = clipped && siblingZone ? {...card.bounds, x: card.bounds.x - siblingZone.x, y: card.bounds.y - siblingZone.contentTop} : card.bounds;
-    return <PlexNodeCard key={card.id} bounds={bounds} semanticRole={card.role}
+    return <PlexNodeCard key={`${card.id}:${card.node.id}`} bounds={bounds} semanticRole={card.role}
       data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
       role="button" tabIndex={0} aria-label={card.node.name} aria-current={card.center || undefined}
       style={{fontSize: card.fontSize, backgroundColor: card.style?.fill, borderColor: card.style?.stroke, color: card.style?.color,
@@ -362,7 +367,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           </div>
         </div>}
       </div>
+      <div className="kplex-publication-exits" ref={exitLayer} aria-hidden="true" />
     </div>;
+  const menuShortId = addressMenu ? shortPublicationId(publication, addressMenu.id) : undefined;
   const colorStyle = exportedMode === "both" ? selectPublicationTheme(theme, colorMode)
     : exportedMode ? {...theme, colorScheme: colorMode} : theme;
   return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
@@ -388,7 +395,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         {canvas}
         <div className="kplex-publication-controls kplex-publication-camera-actions">{graphControls}</div>
         <div className="kplex-publication-status" aria-live="polite">
-          {navigation.missing && <p>{compassControls.nodeUnavailable}</p>}
+          {navigation.addressProblem && <p>{navigation.addressProblem === "ambiguous"
+            ? compassControls.ambiguousAddress : compassControls.nodeUnavailable}</p>}
           {scene.truncated && <p>{compassControls.sceneLimited}</p>}
           {themeFailed && <p>{compassControls.themeUnavailable}</p>}
           {addressCopied && <p>{compassControls.addressCopied}</p>}
@@ -407,6 +415,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
     {resources && addressMenu && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
       address={publicationAddress(page(), {id: addressMenu.id}).href}
+      shortAddress={menuShortId && publicationAddress(page(), {id: addressMenu.id}, menuShortId).href}
       onDismiss={restoreFocus => {
         setAddressMenu(null);
         if (restoreFocus && addressMenu.anchor.isConnected) addressMenu.anchor.focus({preventScroll: true});

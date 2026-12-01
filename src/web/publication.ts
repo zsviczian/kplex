@@ -1,3 +1,4 @@
+/** Build the detached reader graph and public address index from validated publication data. */
 import {nodeId, type GraphNodeView, type NodeId} from "../core/graph/model";
 import {LinkDirection, RelationType, type Role} from "../core/graph/relations";
 import {readPublicationManifest, type PublicationManifest, type PublishedLinkStyle, type PublishedNode} from "../core/plex/publication";
@@ -19,11 +20,25 @@ export type Publication = Readonly<{
   entry: NodeId;
   read: PlexViewRead;
   nodes: ReadonlyMap<string, GraphNodeView>;
+  shortIds: ReadonlyMap<string, readonly NodeId[]>;
   manifest: PublicationManifest | null;
   published: ReadonlyMap<string, PublishedNode>;
   body(id: NodeId): string | undefined;
   linkStyle(source: NodeId, target: NodeId, role: Role): PublishedLinkStyle | undefined;
 }>;
+
+/** Match an exact note ID first, then all published UUIDs with the same eight-character prefix. */
+export function publicationIdMatches(publication: Publication, value: string): readonly NodeId[] {
+  const key = value.toLowerCase(), exact = publication.nodes.get(key);
+  return exact ? [exact.id] : publication.shortIds.get(key) ?? [];
+}
+
+/** Offer a short link only when that address resolves back to the requested note. */
+export function shortPublicationId(publication: Publication, id: NodeId): string | undefined {
+  if (!publication.manifest) return undefined;
+  const prefix = id.slice(0, 8), matches = publicationIdMatches(publication, prefix);
+  return matches.length === 1 && matches[0] === id ? prefix : undefined;
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -78,7 +93,7 @@ export function readPublication(value: unknown): Publication {
     addRelation(adjacency, source, target, row.role, RelationType.DEFINED, LinkDirection.TO, row.label);
     addRelation(adjacency, target, source, inverse, RelationType.DEFINED, LinkDirection.FROM, row.label);
   }
-  return {title: fixture.title, entry, read: graphRead(nodes, adjacency), nodes, manifest: null, published: new Map(),
+  return {title: fixture.title, entry, read: graphRead(nodes, adjacency), nodes, shortIds: new Map(), manifest: null, published: new Map(),
     body: id => bodies.get(id), linkStyle: () => undefined};
 }
 
@@ -96,9 +111,13 @@ function addRelation(adjacency: Adjacency, source: GraphNodeView, target: GraphN
 /** Production edges already include every admitted directed role. The browser adds no inverses. */
 function readPublishedGraph(manifest: PublicationManifest): Publication {
   const nodes = new Map<string, GraphNodeView>(), published = new Map<string, PublishedNode>(), adjacency: Adjacency = new Map();
+  const shortIds = new Map<string, NodeId[]>();
   const linkStyles = new Map<string, PublishedLinkStyle>();
   for (const row of manifest.nodes) {
     const id = nodeId(row.id);
+    const prefix = row.id.slice(0, 8), matches = shortIds.get(prefix);
+    if (matches) matches.push(id);
+    else shortIds.set(prefix, [id]);
     const kind = row.kind === "folder" ? "container" : row.kind === "drawing" ? "document" : row.kind;
     nodes.set(id, Object.freeze({id, name: row.title, kind, resolution: "resolved", url: null,
       aliases: row.aliases ?? [], tags: [], styleTags: [], noteType: null, primaryStyleTag: null, maxLabelLength: 30}));
@@ -108,7 +127,7 @@ function readPublishedGraph(manifest: PublicationManifest): Publication {
     addRelation(adjacency, nodes.get(row.source)!, nodes.get(row.target)!, row.role, row.relationType, row.direction, row.definition);
     if (row.style) linkStyles.set(`${row.source}/${row.target}/${row.role}`, row.style);
   }
-  return {title: manifest.title, entry: nodeId(manifest.entry), read: graphRead(nodes, adjacency), nodes, manifest, published, body: () => undefined,
+  return {title: manifest.title, entry: nodeId(manifest.entry), read: graphRead(nodes, adjacency), nodes, shortIds, manifest, published, body: () => undefined,
     linkStyle: (source, target, role) => linkStyles.get(`${source}/${target}/${role}`)};
 }
 

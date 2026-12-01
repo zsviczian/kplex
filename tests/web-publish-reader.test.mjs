@@ -13,6 +13,7 @@ import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
 const home = "11111111-1111-4111-8111-111111111111";
 const map = "22222222-2222-4222-8222-222222222222";
 const other = "33333333-3333-4333-8333-333333333333";
+const collision = "22222222-1111-4111-8111-111111111111";
 const publicationId = "44444444-4444-4444-8444-444444444444";
 const prefix = "/notes/testing/";
 const notePath = id => `notes/${id}.html`;
@@ -67,6 +68,10 @@ async function publicationSite(format = "hosted", colorMode, pins) {
       graph.relations.push({source: map, target: id, role: "child", relationType: 1, direction: 1});
       notes.set(notePath(id), Buffer.from(`<p>Sibling document ${index + 1}.</p>`));
     }
+  }
+  if (format === "collision") {
+    graph.nodes.push({id: collision, title: "Another Atlas", kind: "document"});
+    notes.set(notePath(collision), Buffer.from("<p>A different thought with the same short ID.</p>"));
   }
   const exported = await assemblePublicationSite(graph, [...notes].map(([path, bytes]) => ({path, bytes})), pack, {
     digest: async bytes => sha256(bytes), current: () => true, signal: new AbortController().signal, theme,
@@ -146,7 +151,7 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
   try {
     host = await chromiumHarness("window.sourceModules = {};");
     await host.command("Emulation.setDeviceMetricsOverride", {width:1600,height:850,deviceScaleFactor:1,mobile:false});
-    await host.command("Page.navigate", {url: `${site.url}${prefix}index.html?node-id=${map}&tracking=private`});
+    await host.command("Page.navigate", {url: `${site.url}${prefix}index.html?node-id=${map.slice(0, 8)}&tracking=private`});
     await waitFor(host, center(map));
     const search = find('input[aria-label="Find a thought"]');
     await press(host, "F4", "F4", 115);
@@ -166,15 +171,20 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     await waitFor(host, `!!${find(menuItem)}`);
     await click(host, menuItem);
     const expected = `${site.url}${prefix}index.html?node=${map}`;
-    await waitFor(host, `window.copiedAddress===${JSON.stringify(expected)}`);
-    assert.equal(await host.evaluate("window.copiedAddress"), expected);
+    const short = `${site.url}${prefix}index.html?node=${map.slice(0, 8)}`;
+    await waitFor(host, `window.copiedAddress===${JSON.stringify(short)}`);
     await waitFor(host, `!${find(menuItem)}`);
+    await press(host, "F10", "F10", 121, 8);
+    await waitFor(host, `document.activeElement===${find(menuItem)}`);
+    await press(host, "ArrowDown", "ArrowDown", 40);
+    await press(host, "Enter", "Enter", 13);
+    await waitFor(host, `window.copiedAddress===${JSON.stringify(expected)} && !${find(menuItem)}`);
     await host.evaluate("window.rejectClipboard=true");
     await press(host, "F10", "F10", 121, 8);
     await waitFor(host, `!!${find(menuItem)}`);
     await click(host, menuItem);
     const manual = find('.kplex-publication-address-menu input[readonly]');
-    await waitFor(host, `${manual}?.value===${JSON.stringify(expected)} && ${manual}.selectionEnd===${expected.length}`);
+    await waitFor(host, `${manual}?.value===${JSON.stringify(short)} && ${manual}.selectionEnd===${short.length}`);
     await press(host, "Escape", "Escape", 27);
     await waitFor(host, `!${manual}`);
 
@@ -187,12 +197,72 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     await waitFor(host, center(home));
     const address = ".kplex-publication-address input";
     assert.ok(await host.evaluate(`${find(address)}.getBoundingClientRect().width>=185`));
-    await type(host, address, expected + "#h-projection");
+    await type(host, address, short + "#h-projection");
     await press(host, "Enter", "Enter", 13);
     await waitFor(host, `${center(map)} && location.hash==="#h-projection"`);
     assert.deepEqual(await host.evaluate(`[...document.querySelectorAll(".kplex-publication-history a")].map(link=>new URL(link.href).searchParams.get("node"))`), [home, map]);
     await host.command("Page.reload");
     await waitFor(host, `${center(map)} && !document.querySelector(".kplex-publication-history")`);
+  } finally {await host?.cleanup();await site.close();}
+});
+
+test("a short-ID collision is actionable in the address field and never opens or copies the wrong note", async () => {
+  const site = await publicationSite("collision");
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    const index = `${site.url}${prefix}index.html`;
+    await host.command("Page.navigate", {url: `${index}?node=${map.slice(0, 8)}`});
+    const status = find(".kplex-publication-status");
+    await waitFor(host, `${center(home)} && ${status}?.textContent.includes("Use the full ID")`);
+    const address = ".kplex-publication-address input";
+    await type(host, address, map.slice(0, 8));
+    await press(host, "Enter", "Enter", 13);
+    const matches = ".kplex-publication-address-matches";
+    await waitFor(host, `document.querySelectorAll("${matches} li").length===2`);
+    await type(host, address, `${index}?node-id=${collision}`);
+    await press(host, "Enter", "Enter", 13);
+    await waitFor(host, `${center(collision)} && ${bodyContains("same short ID")}`);
+    await host.evaluate(`${find("[data-publication-center]")}.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+    const menu = ".kplex-publication-address-menu";
+    await waitFor(host, `${find(menu)}?.textContent.includes("Use the full ID")`);
+    assert.equal(await host.evaluate(`${find(`${menu} button:first-child`)}.disabled`), true);
+    assert.equal(await host.evaluate(`document.activeElement.textContent`), "Copy link (full ID)");
+  } finally {await host?.cleanup();await site.close();}
+});
+
+test("canvas navigation moves shared cards, fades changed cards and honors reduced motion", async () => {
+  const site = await publicationSite();
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
+    await host.command("Page.navigate", {url: site.url + prefix + "?node=" + map});
+    await waitFor(host, center(map));
+    await click(host, "[data-publication-siblings-toggle]");
+    const card = id => `.kplex-publication-viewport [data-publication-node="${id}"]`;
+    const centerCard = find("[data-publication-center]");
+    await waitFor(host, `!${find(card(other))}`);
+    const start = await host.evaluate(`${find(card(home))}.getBoundingClientRect().left`);
+    await click(host, card(home));
+    await waitFor(host, `${center(home)} && ${centerCard}.getAnimations().some(animation=>animation.effect.getKeyframes().length>2)`);
+    const motionStart = await host.evaluate(`(() => {
+      const card = ${centerCard};
+      const animation = card.getAnimations().find(animation => animation.effect.getKeyframes().length>2);
+      animation.currentTime = 0;
+      return card.getBoundingClientRect().left;
+    })()`);
+    assert.ok(Math.abs(motionStart - start) < 1, `Center starts at ${motionStart}, clicked card was at ${start}`);
+    await waitFor(host, `${find(card(other))}?.getAnimations().some(animation=>Number(animation.effect.getKeyframes()[0].opacity)===0)`);
+    await click(host, card(map));
+    const exits = ".kplex-publication-exits";
+    await waitFor(host, `${center(map)} && ${find(exits)}.childElementCount>0`);
+    await waitFor(host, `${find(exits)}.childElementCount===0 && ${centerCard}.getAnimations().length===0`);
+    await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"reduce"}]});
+    await waitFor(host, 'matchMedia("(prefers-reduced-motion: reduce)").matches');
+    await click(host, card(home));
+    await waitFor(host, center(home));
+    assert.equal(await host.evaluate(`${find(".kplex-publication-viewport")}.getAnimations({subtree:true}).length`), 0);
   } finally {await host?.cleanup();await site.close();}
 });
 
@@ -265,10 +335,12 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await type(host, search, "rareword");
     await waitFor(host, `${find(".kplex-search-result")}?.textContent.includes('rareword')`);
     assert.equal(await host.evaluate(`performance.getEntriesByType('resource').some(entry => /^https?:/.test(entry.name))`), false);
-    await host.command("Page.navigate", {url: `${pathToFileURL(path).href}?node-id=${map}`});
+    await host.command("Page.navigate", {url: `${pathToFileURL(path).href}?node-id=${map.slice(0, 8)}`});
     await waitFor(host, center(map));
     await click(host, ".kplex-publication-viewport [data-publication-node=\"" + home + "\"]");
     await waitFor(host, `${center(home)} && location.hash==="#node=${home}"`);
+    await host.command("Page.navigate", {url: `${pathToFileURL(path).href}#node=${map.slice(0, 8)}&fragment=h-projection`});
+    await waitFor(host, `${center(map)} && ${bodyContains("shared topology")}`);
   } finally {
     await host?.cleanup();
     run.complete();
