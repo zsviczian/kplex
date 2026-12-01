@@ -153,7 +153,7 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     await waitFor(host, `document.activeElement===${search}`);
     assert.match(await host.evaluate(`${search}.title`), /F4/);
     await host.evaluate("document.activeElement.blur()");
-    await press(host, "S", "KeyS", 83, 9);
+    await press(host, "Í", "KeyS", 83, 9);
     await waitFor(host, `!${find(selectors.sidecar)}`);
     await press(host, "S", "KeyS", 83, 9);
     await waitFor(host, `!!${find(selectors.sidecar)}`);

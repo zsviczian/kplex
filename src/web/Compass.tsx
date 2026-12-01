@@ -76,7 +76,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     }
     const target = event.target as HTMLElement | null;
     if (!event.altKey || target?.isContentEditable || target?.closest?.("input,textarea,select")) return;
-    if (resources && event.shiftKey && event.key.toLowerCase() === "s") {
+    if (resources && event.shiftKey && (event.code === "KeyS" || event.key.toLowerCase() === "s")) {
       event.preventDefault();
       if (!event.repeat) setSidecarOpen(open => !open);
     } else if (!event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
