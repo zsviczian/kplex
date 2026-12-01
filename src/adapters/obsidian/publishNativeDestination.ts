@@ -1,7 +1,9 @@
 /** Bind a desktop export to a user-chosen native folder and open only its completed output. */
 import {Platform} from "obsidian";
+import type {PublicationResource} from "../../core/plex/publication";
 import {choosePublicationFolder, PublicationFolderError, type PublicationDestination, type PublicationOpenTarget,
   type PublicationOutputDirectory} from "./publishDestination";
+import type {PublicationSitePreview} from "./publishSitePreview";
 
 type DesktopWindow = Window & {electron?: {
   remote?: {
@@ -10,7 +12,7 @@ type DesktopWindow = Window & {electron?: {
       canceled: boolean; filePaths: string[];
     }>};
   };
-  shell?: {openPath?: (path: string) => Promise<string>};
+  shell?: {openPath?: (path: string) => Promise<string>; openExternal?: (url: string) => Promise<void>};
 }};
 type NativeFiles = typeof import("node:fs/promises");
 type NativeJoin = typeof import("node:path").join;
@@ -71,7 +73,7 @@ function desktopDirectory(files: NativeFiles, join: NativeJoin, path: string, id
 }
 
 /** Use the supported desktop shell to reveal output, with scoped browser handles as a fallback. */
-export async function chooseDesktopPublicationFolder(owner: Window): Promise<PublicationDestination | null> {
+export async function chooseDesktopPublicationFolder(owner: Window, preview: PublicationSitePreview): Promise<PublicationDestination | null> {
   const desktop = (owner as DesktopWindow).electron;
   const remote = desktop?.remote, dialog = remote?.dialog, shell = desktop?.shell;
   if (Platform.isDesktop && remote?.getCurrentWindow && dialog?.showOpenDialog && shell?.openPath) {
@@ -87,11 +89,33 @@ export async function chooseDesktopPublicationFolder(owner: Window): Promise<Pub
       const {lstat, realpath} = files;
       const root = await realpath(path), identity = await lstat(root, {bigint: true});
       if (!identity.isDirectory()) throw new Error("Invalid export destination");
-      return {directory: desktopDirectory(files, join, root, identity), async openOutput(folder, target) {
+      return {directory: desktopDirectory(files, join, root, identity), async openOutput(folder, target, site) {
         const directory = childPath(join, root, folder), output = target === "folder" ? directory : childPath(join, directory, "index.html");
         if (!sameEntry(identity, await lstat(root, {bigint: true})) || await realpath(output) !== output) return false;
         const stat = await lstat(output);
         if (!(target === "folder" ? stat.isDirectory() : stat.isFile())) return false;
+        if (target === "index" && site) {
+          if (!shell.openExternal) return false;
+          const {createHash} = await import("crypto");
+          const directoryIdentity = await lstat(directory, {bigint: true});
+          return await preview.open(site, async (relative, file) => {
+            const path = relative.split("/").reduce((parent, segment) => childPath(join, parent, segment), directory);
+            if (!sameEntry(directoryIdentity, await lstat(directory, {bigint: true})) || await realpath(path) !== path) return;
+            const handle = await files.open(path, "r");
+            try {
+              const stat = await handle.stat();
+              if (!stat.isFile() || stat.size !== file.bytes) return;
+              const bytes = new Uint8Array(file.bytes);
+              for (let offset = 0; offset < bytes.length;) {
+                const {bytesRead} = await handle.read(bytes, offset, bytes.length - offset, offset);
+                if (!bytesRead) return;
+                offset += bytesRead;
+              }
+              if (createHash("sha256").update(bytes).digest("hex") === file.sha256) return bytes;
+              return undefined;
+            } finally {await handle.close();}
+          }, async url => {await shell.openExternal!(url);});
+        }
         return await shell.openPath?.(output) === "";
       }};
     } catch {throw new PublicationFolderError("unavailable");}
@@ -105,7 +129,8 @@ export function publicationOutputCanOpen(destination: PublicationDestination): b
 }
 
 /** Treat OS-open failures as a follow-up action failure without invalidating a completed export. */
-export async function openPublicationOutput(destination: PublicationDestination, folder: string, target: PublicationOpenTarget): Promise<boolean> {
-  try {return "openOutput" in destination && await destination.openOutput(folder, target);}
+export async function openPublicationOutput(destination: PublicationDestination, folder: string, target: PublicationOpenTarget,
+  site?: readonly PublicationResource[]): Promise<boolean> {
+  try {return "openOutput" in destination && await destination.openOutput(folder, target, site);}
   catch {return false;}
 }

@@ -88,13 +88,16 @@ In Publication review, click a linked finding to inspect it. Use Ctrl/Cmd
 hover for Obsidian's Page preview, or right-click a vault file for the native
 open options. Web links open only when selected.
 
-The browser runtime renders the Compass and Sidecar. In the review, select
-**Download web runtime** to fetch the matching runtime from the
-`@zsviczian/kplex-web` npm package through jsDelivr. The npm release number
-appears beside the button. For K-Plex 0.4.6, the compatible npm release is
-0.0.1. The request sends the package version and downloads runtime files.
-Your publication content stays local. Exports include the runtime and work
-independently of the CDN.
+**Export site** can use **Load from jsDelivr** without downloading a runtime
+in Obsidian. Readers fetch the pinned JavaScript and CSS from jsDelivr and
+the notes and assets from your site. Choose **Include runtime files** to
+serve everything from your site. Both offline formats require a runtime
+pack.
+
+Select **Download web runtime** to fetch the official pack, or choose a
+local pack. For K-Plex 0.4.6 the npm release is `@zsviczian/kplex-web@0.0.1`.
+That reader uses the default colors and omits pins. Choose an updated
+local pack and **Include runtime files** to publish those options on a site.
 
 The npm package distributes JavaScript modules, CSS, and notices. It also
 contains `runtime-pack.json`, an export bundle holding those same files with
@@ -138,9 +141,15 @@ form, for example `index.html?node-id=8b38a1a3`.
 
 The progress bar counts notes during conversion and files during writing.
 **Cancel export** appears during generation and writing. On supported desktop
-hosts, K-Plex can open the finished folder automatically. You can turn this
-off in the review or open the folder from the completion message. Offline
-exports also offer a button to open `index.html`.
+hosts, **Open publication in browser when finished** opens the offline
+`index.html` or starts a local HTTP preview for a site export. The preview
+opens on your computer and stays available while K-Plex is running or until
+you open another site preview. **Open export folder when finished** is a
+separate control. Both actions are also available below the export buttons.
+K-Plex remembers these options, the site runtime choice, pins, and the two
+color settings across exports. A loaded runtime pack is reused until K-Plex
+unloads. Review approvals for attachments and drawing backs belong to each
+publication.
 
 Note, folder and tag rules select Markdown documents. Folder and tag rules do
 not publish the vault's structural index. Unselected targets are absent from

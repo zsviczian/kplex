@@ -4,6 +4,7 @@ export const RUNTIME_PACK_MAX_BYTES = 16 * 1024 * 1024;
 export const WEB_RUNTIME_PACKAGE_NAME = "@zsviczian/kplex-web";
 export const WEB_RUNTIME_PACK_ENTRY = "runtime-pack.json";
 export const offlineRuntimePath = "runtime/offline.js";
+export const jsDelivrPackages = "https://cdn.jsdelivr.net/npm/";
 
 const requiredFiles = [
   "runtime/demo.js", "runtime/compass.js", "runtime/compass.css",
@@ -16,8 +17,23 @@ const sha256 = /^[0-9a-f]{64}$/;
 
 export type RuntimeFile = Readonly<{path: string; bytes: number; sha256: string; text: string}>;
 export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; colorModes?: true; pins?: true; files: readonly RuntimeFile[]}>;
+export type CdnRuntime = Readonly<{version: string; packageVersion: string; colorModes?: true; pins?: true; cssIntegrity: string; scriptIntegrity: string}>;
+export type SiteRuntime = RuntimePack | CdnRuntime;
 export type PublicationDigest = (bytes: Uint8Array<ArrayBuffer>) => Promise<string>;
 type PackFailure = "format" | "version" | "limit" | "integrity";
+
+/** Use only published, verified immutable packages for the no-download hosted export. */
+export function officialCdnRuntime(version: string): CdnRuntime | undefined {
+  if (version !== "0.4.6") return undefined;
+  return {version, packageVersion: "0.0.1",
+    cssIntegrity: "sha256-rldbgzN0Z3JKiv+jNoQlJtki4pgrul0I/3SPzu9Ntm8=",
+    scriptIntegrity: "sha256-WT/gpuMrEWkfyhdxUn1DUCt1Il20kPYskltCgM2RNCM="};
+}
+
+/** Map the manifest compatibility version to the npm package release used for pack downloads. */
+export function officialRuntimePackageVersion(version: string): string {
+  return officialCdnRuntime(version)?.packageVersion ?? version;
+}
 
 export class RuntimePackError extends Error {
   readonly reason: PackFailure;
@@ -71,20 +87,29 @@ export function publicationHtmlText(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** Bootstrap a publication from the same page at any static hosting base path. */
-export const publicationShell = (previewHint = ""): string => `<!doctype html>
+/** Bootstrap relative data with either bundled files or a single pinned, credential-free CDN package. */
+export function publicationShell(previewHint = "", runtime?: CdnRuntime): string {
+  const cdn = runtime && officialCdnRuntime(runtime.version);
+  if (runtime && !cdn) throw new RuntimePackError("version");
+  const base = cdn ? `${jsDelivrPackages}${WEB_RUNTIME_PACKAGE_NAME}@${cdn.packageVersion}/` : "./runtime/";
+  const originPolicy = cdn ? ` ${base}` : "";
+  const cssIntegrity = cdn ? ` crossorigin="anonymous" integrity="${cdn.cssIntegrity}"` : "";
+  const scriptIntegrity = cdn ? ` crossorigin="anonymous" integrity="${cdn.scriptIntegrity}"` : "";
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'${originPolicy}; style-src 'self' 'unsafe-inline'${originPolicy}; img-src 'self' blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>K-Plex</title>
-  <link rel="stylesheet" href="./runtime/compass.css">
+  <link rel="stylesheet" href="${base}compass.css"${cssIntegrity}>
 </head>
 <body class="kplex-publication-demo">
   <div data-kplex-demo><p class="kplex-publication-opening" role="status">${publicationHtmlText(previewHint)}</p></div>
-  <script type="module" src="./runtime/demo.js"></script>
+  <script type="module" src="${base}demo.js"${scriptIntegrity}></script>
 </body>
 </html>
 `;
+}

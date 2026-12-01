@@ -3,15 +3,16 @@ import {getAllTags, Keymap, Menu, Notice, parseLinktext, type App, type HoverPar
 import {useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {readPublicationProfiles, type PublicationProfiles} from "../../application/publish/profiles";
+import {publicationColorChoices, readPublicationExportPreferences, type PublicationExportPreferences} from "../../application/publish/exportPreferences";
 import {DEFAULT_PUBLISH_DRAWING_PNG_SCALE, DEFAULT_PUBLISH_UUID_PROPERTY, isPublishPropertyName, MAX_PUBLISH_DRAWING_PNG_SCALE,
   MAX_PUBLISH_PROFILE_PROPERTIES, MAX_PUBLISH_PROFILE_RULES, MIN_PUBLISH_DRAWING_PNG_SCALE,
   parsePublishProfile, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
-import {offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES, type PublicationDigest, type RuntimePack} from "../../application/publish/runtimePack";
+import {officialCdnRuntime, officialRuntimePackageVersion, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES,
+  type CdnRuntime, type PublicationDigest, type RuntimePack, type SiteRuntime} from "../../application/publish/runtimePack";
 import {assemblePublicationSite} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
-import {publicationNotePath} from "../../core/plex/publication";
-import type {PublicationThemeChoice} from "../../core/plex/publicationTheme";
+import {publicationNotePath, type PublicationResource} from "../../core/plex/publication";
 import type {GraphIndex} from "../../index/GraphIndex";
 import type {PlainTranslationKey, Translator} from "../../lang";
 import {compassControls} from "../../lang/webPublication";
@@ -31,7 +32,8 @@ import {PublicationFolderError, writePublicationFolder, type PublicationDestinat
   type PublicationOutputFile} from "./publishDestination";
 import type {PublicationDrawingDiagnostic} from "./publishDrawing";
 import {chooseDesktopPublicationFolder, openPublicationOutput, publicationOutputCanOpen} from "./publishNativeDestination";
-import {loadOfficialRuntimePack, officialRuntimePackageVersion} from "./publishRuntimeDownload";
+import {loadOfficialRuntimePack} from "./publishRuntimeDownload";
+import type {PublicationSitePreview} from "./publishSitePreview";
 import {publicationColorStyles} from "./publishTheme";
 
 type RuleGroup = "include" | "exclude";
@@ -40,10 +42,13 @@ const ruleKinds: readonly RuleKind[] = ["note", "folder", "tag", "predicate"];
 const allVaultNotes = {kind: "folder", path: "/", recursive: true} as const;
 const exampleCondition = 'note["Status"] == "Public"';
 const conditionFields = ["note.property", "file.path", "file.folder", "file.tags", "file.extension"] as const;
-const colorChoices = ["current", "light", "dark", "both"] as const;
 type PublishPorts = Readonly<{
   translate: Translator; version: string; hoverSource: string; index: GraphIndex; revision: () => number;
   settings: () => KplexSettings; saveProfiles: (opening: unknown, next: PublicationProfiles, current: () => boolean) => Promise<boolean>;
+  saveExportPreferences: (patch: Partial<PublicationExportPreferences>) => Promise<void>;
+  sitePreview: PublicationSitePreview;
+  getRuntimePack: () => Readonly<{pack: RuntimePack; filename: string}> | undefined;
+  rememberRuntimePack: (pack: RuntimePack, filename: string) => void;
   pinPaths: () => readonly string[];
   indexActivity: () => void;
   closed: () => void;
@@ -120,18 +125,20 @@ export class PublishModal extends KplexModal {
   private ruleRoots: Root[] = [];
   private pngScale: ReturnType<typeof numberSlider> | null = null;
   private propertyNames: readonly string[] | null = null;
-  private revealOnExport = true;
-  private siteMode: PublicationThemeChoice = "both";
-  private drawingMode: PublicationThemeChoice = "current";
+  private preferences: PublicationExportPreferences;
+  private readonly cdn: CdnRuntime | undefined;
   private colorPackHint: HTMLElement | null = null;
   private pinsPackHint: HTMLElement | null = null;
-  private includePins = false;
-  private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat} | null = null;
+  private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat; site?: readonly PublicationResource[]} | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
   constructor(app: App, private readonly ports: PublishPorts) {
     super(app);
     this.opening = ports.settings().publishProfiles;
+    this.preferences = readPublicationExportPreferences(ports.settings().publishExportPreferences);
+    this.cdn = officialCdnRuntime(ports.version);
+    const savedPack = ports.getRuntimePack();
+    if (savedPack) {this.pack = savedPack.pack;this.packFilename = savedPack.filename;}
     this.profiles = readPublicationProfiles(this.opening);
     this.draft = this.profiles?.profiles[0] ?? this.newProfile();
     this.#selection = createPublishSelection(app, {
@@ -615,6 +622,7 @@ export class PublishModal extends KplexModal {
     if (!work.current()) return;
     this.pack = pack;
     this.packFilename = filename;
+    this.ports.rememberRuntimePack(pack, filename);
     this.status(pack.files.some(file => file.path === offlineRuntimePath) ? t("publish.packReady") : t("publish.packHostedOnly"));
   }
 
@@ -725,18 +733,20 @@ export class PublishModal extends KplexModal {
 
   /** Ask for a destination from the click, then write only fully reviewed files. */
   private async exportSite(format: PublicationExportFormat): Promise<void> {
-    const {graph, review, pack} = this;
+    const {graph, review, preferences} = this;
+    const runtime = this.runtimeFor(format);
     const t = this.ports.translate;
-    if (!graph || !review?.reviewId || !pack || !this.media || this.colorModesNeedRuntime() || this.pinsNeedRuntime()) return;
+    if (!graph || !review?.reviewId || !runtime || !this.canExport()) return;
     const scope = this.#selection.capture(review.reviewId);
     if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.renderReview();return;}
     const approved = new Set(review.profile.includeMedia ? this.approvedMedia : []), allowUnsupportedDrawings = this.omitDrawings;
     const approvedDrawingBacks = new Set(this.approvedDrawingBacks);
-    const {siteMode, drawingMode} = this;
-    const pinned = this.includePins ? this.ports.pinPaths() : [];
+    const siteMode = runtime.colorModes ? preferences.siteMode : "current";
+    const drawingMode = !runtime.colorModes && preferences.drawingMode === "both" ? "current" : preferences.drawingMode;
+    const pinned = preferences.includePins && runtime.pins ? this.ports.pinPaths() : [];
     await this.run(async work => {
       const owner = this.owner();
-      const folder = await chooseDesktopPublicationFolder(owner);
+      const folder = await chooseDesktopPublicationFolder(owner, this.ports.sitePreview);
       if (!work.current()) return;
       if (!folder) {this.status(t("publish.exportCancelled"));return;}
       this.exporting = true;
@@ -761,7 +771,8 @@ export class PublishModal extends KplexModal {
       const theme = siteMode === "current" ? graph.theme
         : review.profile.theme ? publicationColorStyles(document, this.ports.settings(), siteMode) : undefined;
       const colorMode = siteMode === "current" ? undefined : siteMode;
-      const site = await assemblePublicationSite({...graph, nodes, colorMode, pins: pins.length ? pins : undefined}, files, pack, {digest: this.digest(), current, signal: work.signal,
+      const digest = this.digest();
+      const site = await assemblePublicationSite({...graph, nodes, colorMode, pins: pins.length ? pins : undefined}, files, runtime, {digest, current, signal: work.signal,
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
       let outputs: readonly PublicationOutputFile[];
@@ -769,27 +780,35 @@ export class PublishModal extends KplexModal {
         const offline = {digest: this.digest(), current, signal: work.signal, yieldWork, licensesLabel: compassControls.licenses,
           /** Encode local bytes in the modal's owning native window. */
           base64: (bytes: Uint8Array<ArrayBuffer>) => owner.btoa(String.fromCharCode(...bytes))};
-        if (format === "offline") outputs = [{path: "index.html", parts: await offlinePublicationHtml(site, pack, offline)}];
+        if (format === "site") outputs = site.files.map(({path, bytes}) => ({path, parts: [bytes]}));
         else {
-          const files = format === "offline-folder" ? await offlinePublicationFolder(site, pack, offline) : site.files;
-          outputs = files.map(({path, bytes}) => ({path, parts: [bytes]}));
+          if (!("files" in runtime)) return;
+          outputs = format === "offline" ? [{path: "index.html", parts: await offlinePublicationHtml(site, runtime, offline)}]
+            : (await offlinePublicationFolder(site, runtime, offline)).map(({path, bytes}) => ({path, parts: [bytes]}));
         }
       } catch (error) {
         if (!(error instanceof OfflinePublicationLimit)) throw error;
         this.status(t("publish.scopeLimit"));
         return;
       }
+      const manifestFile = format === "site" && publicationOutputCanOpen(folder)
+        ? site.files.find(file => file.path === "publication.json") : undefined;
+      const previewFiles = manifestFile ? [...site.manifest.resources,
+        {path: manifestFile.path, bytes: manifestFile.bytes.byteLength, sha256: await digest(manifestFile.bytes)}] : undefined;
       if (!current()) {this.status(t("publish.stale"));return;}
       this.showProgress(t("publish.writingProgress", {done: 0, total: outputs.length}), 0, outputs.length);
       const destination = await writePublicationFolder(folder, graph.title, format, outputs, work.signal, current, (done, total) => {
         if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);
       });
       if (work.current()) {
-        this.lastDestination = {parent: folder, folder: destination, format};
+        this.lastDestination = {parent: folder, folder: destination, format, site: previewFiles};
         this.exporting = false;
         this.clearProgress();this.updateActions();
         this.status(t(format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: destination}));
-        if (this.revealOnExport && publicationOutputCanOpen(folder)) await this.openOutput("folder");
+        if (publicationOutputCanOpen(folder)) {
+          if (preferences.revealFolder) await this.openOutput("folder");
+          if (preferences.openBrowser && work.current()) await this.openOutput("index");
+        }
       }
     }, t("publish.choosingFolder"));
   }
@@ -977,34 +996,44 @@ export class PublishModal extends KplexModal {
     const filename = `kplex-web-runtime-${this.ports.version}.json`;
     root.createEl("h3", {text: t("publish.exportHeading")});
     root.createEl("p", {text: t("publish.exportHelp")});
-    new FormSetting(root).setName(t("publish.revealOnExport")).addToggle(control => control.setValue(this.revealOnExport)
-      .onChange(value => {this.revealOnExport = value;}));
-    new FormSetting(root).setName(t("publish.includePins")).setDesc(t("publish.includePinsHelp")).addToggle(control =>
-      control.setValue(this.includePins).setDisabled(Boolean(this.work))
-        .onChange(value => {this.includePins = value;this.updateActions();}));
+    for (const [key, label] of [
+      ["openBrowser", "publish.openBrowserOnExport"], ["revealFolder", "publish.revealOnExport"], ["includePins", "publish.includePins"],
+    ] as const) {
+      const setting = new FormSetting(root).setName(t(label));
+      if (key === "includePins") setting.setDesc(t("publish.includePinsHelp"));
+      setting.addToggle(control => control.setValue(this.preferences[key]).setDisabled(Boolean(this.work))
+        .onChange(value => this.setExportPreferences({[key]: value})));
+    }
     for (const [mode, label, help] of [
       ["siteMode", "publish.siteColorMode", "publish.siteColorModeHelp"],
       ["drawingMode", "publish.drawingColorMode", "publish.drawingColorModeHelp"],
     ] as const) {
       formSelect(new FormSetting(root).setName(t(label)).setDesc(t(help))).addDropdown(input => {
-        for (const choice of colorChoices) input.addOption(choice, t(`publish.colorMode.${choice}`));
-        input.setValue(this[mode]).setDisabled(Boolean(this.work)).onChange(value => {
-          const choice = colorChoices.find(option => option === value);
-          if (choice) {this[mode] = choice;this.updateActions();}
+        for (const choice of publicationColorChoices) input.addOption(choice, t(`publish.colorMode.${choice}`));
+        input.setValue(this.preferences[mode]).setDisabled(Boolean(this.work)).onChange(value => {
+          const choice = publicationColorChoices.find(option => option === value);
+          if (choice) this.setExportPreferences({[mode]: choice});
         });
       });
     }
-    if (!this.pack || !this.pack.offlineFolder) {
+    if (this.cdn) {
+      formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t("publish.siteRuntimeHelp"))).addDropdown(input => input
+        .addOption("cdn", t("publish.siteRuntimeCdn")).addOption("bundle", t("publish.siteRuntimeBundle"))
+        .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
+          if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
+        }));
+    }
+    if (!this.pack) {
+      root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
       new FormSetting(root).setDesc(t("publish.packDownloadHelp", {version: officialRuntimePackageVersion(this.ports.version)})).addButton(button => {
         button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
-        if (!this.pack) button.setCta();
       });
     }
     const pack = formSelect(new FormSetting(root).setName(t("publish.pack")).setDesc(
       this.pack ? t("publish.packFile", {filename: this.packFilename}) : t("publish.packHelp")));
     const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
     fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
-    pack.addButton(button => button.setButtonText(t("publish.choose")).onClick(() => fileInput.click()));
+    pack.addButton(button => button.setButtonText(t("publish.choose")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
     this.colorPackHint = root.createEl("p", {text: t("publish.colorModePackRequired")});
     this.pinsPackHint = root.createEl("p", {text: t("publish.pinsPackRequired")});
     if (this.pack && !this.pack.files.some(file => file.path === offlineRuntimePath)) {
@@ -1013,6 +1042,13 @@ export class PublishModal extends KplexModal {
       root.createEl("p", {text: t("publish.packOfflineFolderUnavailable")});
     }
     if (!this.pack || !this.pack.offlineFolder) root.createEl("p", {text: t("publish.packBuildHint", {filename})});
+  }
+
+  /** Persist explicit controls through the plugin's serialized settings writer, independently of review consent. */
+  private setExportPreferences(patch: Partial<PublicationExportPreferences>): void {
+    this.preferences = {...this.preferences, ...patch};
+    this.updateActions();
+    void this.ports.saveExportPreferences(patch).catch(() => this.status(this.ports.translate("publish.exportPreferencesFailed")));
   }
 
   /** Show the completed destination's actions below the export footer. */
@@ -1025,14 +1061,15 @@ export class PublishModal extends KplexModal {
     if (!canOpen) return;
     const t = this.ports.translate;
     controls.addButton(button => button.setButtonText(t("publish.showExportFolder")).onClick(() => {void this.openOutput("folder");}));
-    if (destination.format !== "site") controls.addButton(button => button.setButtonText(t("publish.openOffline")).onClick(() => {void this.openOutput("index");}));
+    controls.addButton(button => button.setButtonText(t(destination.format === "site" ? "publish.openSite" : "publish.openOffline"))
+      .onClick(() => {void this.openOutput("index");}));
   }
 
   /** Send only the last successfully written destination to the local desktop reveal capability. */
   private async openOutput(target: "folder" | "index"): Promise<void> {
     const state = this.lastDestination;
     if (!state) return;
-    const opened = await openPublicationOutput(state.parent, state.folder, target).catch(() => false);
+    const opened = await openPublicationOutput(state.parent, state.folder, target, state.site);
     if (!opened && this.lastDestination === state) {
       const t = this.ports.translate;
       const complete = t(state.format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: state.folder});
@@ -1145,12 +1182,12 @@ export class PublishModal extends KplexModal {
       this.setupEl?.querySelector<HTMLElement>("select")?.focus();
     }));
     if (this.phase === "review" && this.hasReadyPreview()) {
-      if (!this.pack || !this.canExport() || this.colorModesNeedRuntime() || this.pinsNeedRuntime()) return;
-      actions.addButton(button => button.setButtonText(t("publish.export")).setCta().onClick(() => {void this.exportSite("site");}));
-      if (this.pack.offlineFolder) actions.addButton(button => button.setButtonText(t("publish.exportOfflineFolder")).onClick(() => {void this.exportSite("offline-folder");}));
-      if (this.pack.files.some(file => file.path === offlineRuntimePath)) {
-        actions.addButton(button => button.setButtonText(t("publish.exportOffline")).onClick(() => {void this.exportSite("offline");}));
-      }
+      const exportable = this.canExport();
+      for (const [format, label] of [["site", "publish.export"], ["offline-folder", "publish.exportOfflineFolder"],
+        ["offline", "publish.exportOffline"]] as const) actions.addButton(button => {
+        button.setButtonText(t(label)).setDisabled(!exportable || !this.runtimeFor(format)).onClick(() => {void this.exportSite(format);});
+        if (format === "site") button.setCta();
+      });
       return;
     }
     if ((this.review?.reviewId && this.review.changes.length) || this.prepareAvailable) return;
@@ -1160,13 +1197,23 @@ export class PublishModal extends KplexModal {
   /** Reviewed resources become exportable only while their exact source scope is current. */
   private hasReadyPreview(): boolean {return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent());}
 
-  /** Older runtime packs can still open publications without a reader color setting or paired figures. */
-  private colorModesNeedRuntime(): boolean {
-    return Boolean(this.pack && !this.pack.colorModes && (this.siteMode !== "current" || this.drawingMode === "both"));
+  /** Hosted export can use the pinned CDN without a download. Offline formats always embed a validated pack. */
+  private runtimeFor(format: PublicationExportFormat): SiteRuntime | null {
+    if (format === "site") return this.preferences.siteRuntime === "cdn" && this.cdn ? this.cdn : this.pack;
+    if (format === "offline-folder") return this.pack?.offlineFolder ? this.pack : null;
+    return this.pack?.files.some(file => file.path === offlineRuntimePath) ? this.pack : null;
   }
 
-  /** Keep the pin opt-in actionable with a reader pack that can display it. */
-  private pinsNeedRuntime(): boolean {return Boolean(this.includePins && this.pack && !this.pack.pins);}
+  /** Show which saved preferences an available reader will fall back from, without discarding the choices. */
+  private colorModesNeedRuntime(): boolean {
+    return (this.preferences.siteMode !== "current" || this.preferences.drawingMode === "both")
+      && [this.runtimeFor("site"), this.pack].some(runtime => runtime && !runtime.colorModes);
+  }
+
+  /** Keep the pin option available for any format that uses an updated reader. */
+  private pinsNeedRuntime(): boolean {
+    return this.preferences.includePins && [this.runtimeFor("site"), this.pack].some(runtime => runtime && !runtime.pins);
+  }
 
   /** Unresolved drawing problems require an explicit authorized omission before export. */
   private canExport(): boolean {return this.hasReadyPreview() && (this.omitDrawings || this.drawingWarnings().length === 0);}

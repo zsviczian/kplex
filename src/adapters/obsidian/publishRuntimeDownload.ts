@@ -1,13 +1,6 @@
 /** Acquire the official browser build as inert export data after the author's request. */
-import {RUNTIME_PACK_MAX_BYTES, RuntimePackError, WEB_RUNTIME_PACKAGE_NAME, WEB_RUNTIME_PACK_ENTRY} from "../../application/publish/runtimePack";
-
-const jsDelivrPackages = "https://cdn.jsdelivr.net/npm/";
-
-/** Map a K-Plex compatibility version to its published npm release. */
-export function officialRuntimePackageVersion(pluginVersion: string): string {
-  // The first browser package used its own release number. Its pack targets K-Plex 0.4.6.
-  return pluginVersion === "0.4.6" ? "0.0.1" : pluginVersion;
-}
+import {jsDelivrPackages, officialRuntimePackageVersion, RUNTIME_PACK_MAX_BYTES, RuntimePackError,
+  WEB_RUNTIME_PACKAGE_NAME, WEB_RUNTIME_PACK_ENTRY} from "../../application/publish/runtimePack";
 
 /** Request the pinned npm package, omitting credentials, referrer and vault data. */
 export async function loadOfficialRuntimePack(owner: Window, version: string, signal: AbortSignal): Promise<unknown> {

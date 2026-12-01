@@ -5,9 +5,10 @@ import {runInNewContext} from "node:vm";
 import {browserBundle} from "./support/browserTypeScript.mjs";
 
 const window = {};
-runInNewContext(await browserBundle(["src/application/publish/sitePackage.ts", "src/core/plex/publication.ts"]),
+runInNewContext(await browserBundle(["src/application/publish/sitePackage.ts", "src/core/plex/publication.ts",
+  "src/application/publish/runtimePack.ts", "src/application/publish/exportPreferences.ts"]),
   {window, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView});
-const {assemblePublicationSite, readPublicationManifest, publicationNotePath} = window.sourceModules;
+const {assemblePublicationSite, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences} = window.sourceModules;
 const a = "cc8d4052-1363-4ac8-834a-50bc688da1d8", b = "32bfa9f4-7162-4bbf-94e2-bfc810aed96b";
 const publication = {id: "39dd0b40-6990-41e1-b2e4-a4911cfe3d00", title: "Public notes", entry: a,
   nodes: [{id: a, title: "Overview", kind: "document"}, {id: b, title: "Example", kind: "drawing"}],
@@ -36,6 +37,30 @@ test("static export binds exact role-specific edges and every output by SHA-256"
   assert.equal(files.size, site.manifest.resources.length + 1);
   const repeat = await assemblePublicationSite(withPins, notes, pack, {...options, search: [{id: a, text: "Visible"}]});
   assert.deepEqual(repeat.files.map(({path, bytes}) => [path, dec.decode(bytes)]), site.files.map(({path, bytes}) => [path, dec.decode(bytes)]));
+});
+
+test("CDN site export pins the exact runtime while leaving data on the publication origin", async () => {
+  const runtime = officialCdnRuntime("0.4.6");
+  assert.equal(officialCdnRuntime("0.0.0"), undefined);
+  const site = await assemblePublicationSite(publication, notes, runtime, options);
+  assert.equal(site.manifest.runtimeVersion, "0.4.6");
+  assert(site.files.every(({path}) => !path.startsWith("runtime/")));
+  const html = dec.decode(site.files.find(file => file.path === "index.html").bytes);
+  const base = "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@0.0.1/";
+  assert(html.includes(`script-src 'self' ${base};`) && html.includes("connect-src 'self';"));
+  assert(html.includes(`src="${base}demo.js" crossorigin="anonymous" integrity="${runtime.scriptIntegrity}"`));
+  assert(html.includes(`href="${base}compass.css" crossorigin="anonymous" integrity="${runtime.cssIntegrity}"`));
+  assert(html.includes('<meta name="referrer" content="no-referrer">'));
+});
+
+test("export preferences recover legacy defaults while keeping independently saved choices", () => {
+  assert.deepEqual(json(readPublicationExportPreferences(undefined)), {
+    openBrowser: true, revealFolder: false, includePins: false, siteMode: "both", drawingMode: "current", siteRuntime: "cdn",
+  });
+  assert.deepEqual(json(readPublicationExportPreferences({openBrowser: false, revealFolder: true, includePins: true,
+    siteMode: "dark", drawingMode: "unknown", siteRuntime: "bundle"})), {
+    openBrowser: false, revealFolder: true, includePins: true, siteMode: "dark", drawingMode: "current", siteRuntime: "bundle",
+  });
 });
 
 test("the shared manifest rejects private and malformed identities, paths, bounds and relationships", async () => {

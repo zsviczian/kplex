@@ -7,6 +7,10 @@ import {runControlledProbe} from './controlledProbe.mjs';
 async function scenario(app, c) {
   const plugin = app.plugins.plugins['k-plex'], translate = plugin.translator;
   const previousProfiles = plugin.settings.publishProfiles, previousPolicy = plugin.savedSettingsPolicy;
+  const previousExportPreferences = plugin.settings.publishExportPreferences;
+  const previousRuntime = plugin.publicationRuntime;
+  delete plugin.settings.publishExportPreferences;
+  plugin.publicationRuntime = undefined;
   const previousPins = plugin.settings.pinnedNodes;
   const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
   const remote = require('@electron/remote'), win = remote.getCurrentWindow(), bounds = win.getBounds(), wasMaximized = win.isMaximized();
@@ -18,6 +22,7 @@ async function scenario(app, c) {
   const renderEmbed = automate?.[eaMethod], eaDescriptor = automate && Object.getOwnPropertyDescriptor(automate, eaMethod);
   const eaFormats = new Set();
   const openedOutputs = [];
+  const openedSites = [];
   let parent, failure, drawing, twoSided, embedMarkdown, picture, pictureSvg, nativeThumbnail;
   const wait = ms => new Promise(done => window.setTimeout(done, ms));
   const check = (value, message) => {if (!value) throw Error(message);};
@@ -67,6 +72,7 @@ async function scenario(app, c) {
         check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
         check(requests === 1, 'The pinned package URL was not requested once');
       } finally {window.fetch = fetch;}
+      chooseMode('publish.siteRuntime', 'bundle');
       return;
     }
     const input = modal().querySelector('input[type=file]');
@@ -75,13 +81,15 @@ async function scenario(app, c) {
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', {bubbles: true}));
     await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
+    chooseMode('publish.siteRuntime', 'bundle');
   };
   /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
   const selectDestination = choose => {
     check(originalElectron?.value?.remote && originalElectron?.value?.shell, 'Native destination APIs unavailable');
     Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
       remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose}},
-      shell: {...originalElectron.value.shell, openPath: async output => {openedOutputs.push(output);return '';}}}});
+      shell: {...originalElectron.value.shell, openPath: async output => {openedOutputs.push(output);return '';},
+        openExternal: async url => {openedSites.push(url);}}}});
   };
   /** Verify completed files and the progress observed through the installed native modal. */
   const saveFolder = async (name, format) => {
@@ -132,6 +140,16 @@ async function scenario(app, c) {
     check(manifest.resources.every(row => crypto.createHash('sha256').update(entries.get(row.path)).digest('hex') === row.sha256), 'Manifest hash mismatch');
     return {manifest, entries};
   };
+  const requestPreview = url => new Promise((resolve, reject) => {
+    const request = require('node:http').get(url, response => {
+      const parts = [];
+      response.on('data', chunk => parts.push(chunk));
+      response.on('end', () => resolve({status: response.statusCode, bytes: Buffer.concat(parts)}));
+      response.on('error', reject);
+    });
+    request.setTimeout(5000, () => request.destroy(Error('Preview request timed out')));
+    request.on('error', reject);
+  });
   /** Wait for content review, approving only the explicit graph preparation when offered. */
   const awaitReviewedSite = async () => {
     const ready = () => modal()?.querySelector('input[type=file]');
@@ -257,7 +275,6 @@ async function scenario(app, c) {
     win.setBounds(bounds);
     document.body.classList.toggle('theme-light', theme.light);
     document.body.classList.toggle('theme-dark', theme.dark);
-    await loadPack();
     const compassAsset = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
       row.querySelector('.setting-item-name')?.textContent === 'Assets/Icon - Compass.svg')?.querySelector('.checkbox-container');
     check(compassAsset, 'The Idea Compass dependency is missing from the attachment review');
@@ -266,6 +283,28 @@ async function scenario(app, c) {
     check(pendingCompass(), 'The SVG must be described as awaiting attachment approval');
     compassAsset.click();
     check(!pendingCompass(), 'Approving the SVG did not clear the drawing dependency warning');
+    check(setting('publish.siteRuntime')?.querySelector('select')?.value === 'cdn'
+      && !button('publish.export')?.disabled && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled,
+    'Only the CDN site should be available without a pack');
+    const defaultFolder = setting('publish.revealOnExport')?.querySelector('.checkbox-container');
+    const defaultBrowser = setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container');
+    check(defaultBrowser?.classList.contains('is-enabled') && !defaultFolder?.classList.contains('is-enabled'),
+      'Browser and file manager did not have independent completion settings');
+    const cdn = await saveSite('help-cdn-publication');
+    const localUrl = openedSites.at(-1), entry = cdn.entries.get('index.html');
+    check(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f-]+\/$/.test(localUrl) && openedOutputs.length === 0,
+      'The automatic browser action did not launch a loopback preview');
+    check(![...cdn.entries.keys()].some(path => path.startsWith('runtime/'))
+      && entry.toString('utf8').includes('https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@0.0.1/demo.js'),
+    'CDN-backed export wrote or requested a local runtime');
+    const page = await requestPreview(localUrl);
+    check(page.status === 200 && page.bytes.equals(entry)
+      && (await requestPreview(new URL('publication.json', localUrl))).bytes.equals(cdn.entries.get('publication.json'))
+      && (await requestPreview(new URL('missing.md', localUrl))).status === 404,
+    'The preview did not serve exactly the completed export');
+    check(button('publish.openSite'), 'The completed site did not offer to reopen in the browser');
+    cases.push('Export site worked without a runtime pack and opened a loopback preview of the saved files');
+    await loadPack();
     c.progress = {phase: 'help-site', selected: exact.length};
     const {manifest, entries} = await saveSite('help-publication');
     check(manifest.nodes.length === selected.length && manifest.nodes.every(node => exact.some(file => file.basename === node.title)), 'Publication exposed unselected Help nodes');
@@ -327,6 +366,30 @@ async function scenario(app, c) {
       'A fixed site mode changed or filtered the independently chosen drawing mode');
       cases.push('The Help export verified paired and independent reader and Excalidraw color modes');
     }
+    chooseMode('publish.siteColorMode', 'dark');
+    chooseMode('publish.drawingColorMode', 'light');
+    for (const [key, value] of [['publish.includePins', true], ['publish.revealOnExport', true], ['publish.openBrowserOnExport', false]]) {
+      const toggle = setting(key)?.querySelector('.checkbox-container');
+      check(toggle, 'Missing preference ' + key);
+      if (toggle.classList.contains('is-enabled') !== value) toggle.click();
+    }
+    await plugin.settingsWriteQueue;
+    const saved = JSON.parse(await app.vault.adapter.read(plugin.manifest.dir + '/data.json')).publishExportPreferences;
+    check(saved.includePins && saved.revealFolder && saved.openBrowser === false && saved.siteMode === 'dark'
+      && saved.drawingMode === 'light' && saved.siteRuntime === 'bundle', 'The explicit export preferences did not reach disk');
+    plugin.publishModal.close();
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await until(() => button('publish.preview'), 'The Publish modal did not reopen');
+    await click('publish.preview');
+    await awaitReviewedSite();
+    check(setting('publish.siteColorMode')?.querySelector('select')?.value === 'dark'
+      && setting('publish.drawingColorMode')?.querySelector('select')?.value === 'light'
+      && setting('publish.siteRuntime')?.querySelector('select')?.value === 'bundle'
+      && setting('publish.includePins')?.querySelector('.is-enabled')
+      && setting('publish.revealOnExport')?.querySelector('.is-enabled')
+      && !setting('publish.openBrowserOnExport')?.querySelector('.is-enabled')
+      && button('publish.exportOffline') && !button('publish.exportOffline').disabled, 'The next export did not show the saved preferences and pack');
+    cases.push('Completion actions, pins, reader colors, drawing colors and runtime choice reached disk and reopened');
     return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
   };
@@ -513,10 +576,10 @@ async function scenario(app, c) {
     };
     await click('publish.preview');
     await awaitReviewedSite();
-    check(!button('publish.export') && !button('publish.exportOffline') && !button('publish.cancelWork'),
-      'Export actions appeared before the runtime pack was verified');
+    check(button('publish.export') && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled
+      && !button('publish.cancelWork'), 'Offline export became available before pack verification');
     await loadPack();
-    if (drawing) check(!button('publish.export') && modal().textContent.includes(svgPath),
+    if (drawing) check(button('publish.export')?.disabled && modal().textContent.includes(svgPath),
       'The review offered to publish a drawing before its exact embedded SVG was approved');
     const attachment = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
       row.querySelector('.setting-item-name')?.textContent === picturePath);
@@ -535,8 +598,9 @@ async function scenario(app, c) {
     selectDestination(async () => ({canceled: true, filePaths: []}));
     await click('publish.export');
     await until(() => status() === translate('publish.exportCancelled') && button('publish.export'), 'Dismissing the picker did not return to the completed preview');
-    cases.push('Setup, note IDs, and runtime pack reveal their next action without disabled exports');
+    cases.push('Setup and note IDs gate the review, and the runtime enables both offline formats');
     c.progress = {phase: 'native-export', cases};
+    setting('publish.revealOnExport')?.querySelector('.checkbox-container')?.click();
     const {manifest, entries} = await saveSite('owned-publication');
     await until(() => openedOutputs.some(output => path.basename(output) === 'Owned publication'), 'Completed output did not auto-open the export folder');
     check(manifest.version === 2 && manifest.entry === reviewedId, 'Unexpected public entry');
@@ -580,7 +644,8 @@ async function scenario(app, c) {
     autoReveal.click();
     const alreadyOpened = openedOutputs.length;
     const offline = (await saveFolder('owned-publication-offline', 'offline')).get('index.html');
-    check(openedOutputs.length === alreadyOpened, 'The author disabled automatic folder reveal');
+    check(openedOutputs.length === alreadyOpened + 1 && path.basename(openedOutputs.at(-1)) === 'index.html',
+      'The author disabled automatic folder reveal while leaving the browser open action enabled');
     const embedded = new Map([...offline.toString('utf8').matchAll(/data-kplex-resource="([^"]+)">([A-Za-z0-9+/=]*)<\/script>/g)]
       .map(([, name, content]) => [name, Buffer.from(content, 'base64')]));
     const offlineManifest = JSON.parse(embedded.get('publication.json').toString('utf8'));
@@ -591,6 +656,7 @@ async function scenario(app, c) {
     for (const bytes of embedded.values()) check(!bytes.includes(Buffer.from(sentinel)), 'Private content leaked through offline encoding');
     cases.push('Native HTML handoff carried the same reviewed nodes and verified embedded resources');
     c.progress = {phase: 'offline-folder-export', cases};
+    setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container')?.click();
     const offlineFolder = await saveFolder('owned-publication-offline-folder', 'offline-folder');
     const offlineFolderManifest = JSON.parse(offlineFolder.get('publication.json').toString('utf8'));
     check(offlineFolderManifest.entry === manifest.entry && offlineFolder.has(`notes/${reviewedId}.html`)
@@ -693,6 +759,7 @@ async function scenario(app, c) {
   finally {
     const problems = [], clean = async (name, fn) => {try{await fn();}catch(error){problems.push(name + ' · ' + error);}};
     await clean('modal', () => plugin.publishModal?.close());
+    await clean('site preview', () => plugin.publicationPreview.close());
     await clean('EA call tracking', () => {
       if (!automate || !renderEmbed || (!c.help && !c.drawing)) return;
       if (eaDescriptor) Object.defineProperty(automate, eaMethod, eaDescriptor);
@@ -718,8 +785,11 @@ async function scenario(app, c) {
     });
     await clean('settings queue', () => plugin.settingsWriteQueue);
     await clean('settings', async () => {
+      plugin.publicationRuntime = previousRuntime;
       if (previousProfiles === undefined) delete plugin.settings.publishProfiles;
       else plugin.settings.publishProfiles = previousProfiles;
+      if (previousExportPreferences === undefined) delete plugin.settings.publishExportPreferences;
+      else plugin.settings.publishExportPreferences = previousExportPreferences;
       plugin.settings.pinnedNodes = previousPins;
       plugin.savedSettingsPolicy = previousPolicy;
       await app.vault.adapter.write(plugin.manifest.dir + '/data.json', c.originalData);

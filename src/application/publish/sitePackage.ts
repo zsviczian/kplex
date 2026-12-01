@@ -3,7 +3,7 @@ import {
   isPublicationPath, publicationSearchPath, publicationThemePath, PUBLICATION_MAX_BYTES, PUBLICATION_MANIFEST_MAX_BYTES,
   readPublicationManifest, type PublicationManifest, type PublicationResource,
 } from "../../core/plex/publication";
-import {offlineRuntimePath, publicationShell, type PublicationDigest, type RuntimePack} from "./runtimePack";
+import {offlineRuntimePath, publicationShell, type PublicationDigest, type SiteRuntime} from "./runtimePack";
 import {buildPublicationSearch, type PublicationSearchRow} from "../../core/plex/publicationSearch";
 
 export type StaticFile = Readonly<{path: string; bytes: Uint8Array<ArrayBuffer>}>;
@@ -12,7 +12,7 @@ type SiteContent = Omit<PublicationManifest, "version" | "runtimeVersion" | "res
 
 /** Generate a complete fresh package with a verified manifest covering every output except itself. */
 export async function assemblePublicationSite(
-  content: SiteContent, notesAndAssets: readonly StaticFile[], runtime: RuntimePack,
+  content: SiteContent, notesAndAssets: readonly StaticFile[], runtime: SiteRuntime,
   options: Readonly<{digest: PublicationDigest; current: () => boolean; signal: AbortSignal; theme?: string;
     search?: readonly PublicationSearchRow[]; previewHint?: string}>,
 ): Promise<PublicationSite> {
@@ -32,9 +32,10 @@ export async function assemblePublicationSite(
     if (!options.current()) throw new Error("Publication review changed");
   };
   checked();
-  put("index.html", encoder.encode(publicationShell(options.previewHint)));
+  const pack = "files" in runtime ? runtime : undefined;
+  put("index.html", encoder.encode(publicationShell(options.previewHint, "files" in runtime ? undefined : runtime)));
   put(".nojekyll", new Uint8Array());
-  for (const file of runtime.files) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
+  for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
   for (const file of notesAndAssets) {
     if (!file.path.startsWith("notes/") && !file.path.startsWith("assets/")) throw new Error("Invalid publication content path");
     put(file.path, file.bytes);

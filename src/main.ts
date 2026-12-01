@@ -84,6 +84,9 @@ import {FileCreationAutomation} from "./adapters/obsidian/fileCreationAutomation
 import { drawingAutomation, drawingTemplateOptions } from "./adapters/obsidian/drawingTemplates";
 import type {PublishModal} from "./adapters/obsidian/PublishModal";
 import type {PublicationProfiles} from "./application/publish/profiles";
+import type {PublicationExportPreferences} from "./application/publish/exportPreferences";
+import type {RuntimePack} from "./application/publish/runtimePack";
+import {PublicationSitePreview} from "./adapters/obsidian/publishSitePreview";
 import {markdownTemplateFiles, prepareMarkdownTemplate, type ExplicitCreationTemplate} from "./adapters/obsidian/creationTemplates";
 import {viewLabel} from "./ui/plexViews/labels";
 import {startupIndexPolicy} from './core/plex/startupIndexPreferences';
@@ -341,6 +344,8 @@ export default class KplexPlugin extends Plugin {
   private periodicPinSignature: string | null = null;
   private actionPreferenceQueue: Promise<void> = Promise.resolve();
   private settingsWriteQueue: Promise<void> = Promise.resolve();
+  private readonly publicationPreview = new PublicationSitePreview();
+  private publicationRuntime?: Readonly<{pack: RuntimePack; filename: string}>;
   private savedSettingsRefresh: SavedSettingsRefresh | undefined;
   private settingsReconciliation?: SettingsReconciliation;
   private settingsWriteContext?: {intent: SettingsWriteIntent; before: SettingsSnapshot};
@@ -890,6 +895,7 @@ export default class KplexPlugin extends Plugin {
   onunload(): void {
     this.unloading = true;
     this.publishModal?.close();
+    this.publicationPreview.close();
     this.initializationComplete = false;
     this.finishInitialization(false);
     this.indexingHistory?.close();
@@ -3341,15 +3347,30 @@ export default class KplexPlugin extends Plugin {
       const {PublishModal} = await import("./adapters/obsidian/PublishModal");
       if (this.unloading) return;
       const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, hoverSource: KPLEX_VIEW_TYPE, index: this.index,
-        revision: () => this.getIndexSourceRevision(), settings: () => this.settings,
+        revision: () => this.getIndexSourceRevision(), settings: () => this.settings, sitePreview: this.publicationPreview,
         pinPaths: () => this.readSavedPins().flatMap(pin => pin.state === "ready" && pin.path ? [pin.path] : []),
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
+        saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
+        getRuntimePack: () => this.publicationRuntime,
+        rememberRuntimePack: (pack, filename) => {this.publicationRuntime = {pack, filename};},
         indexActivity: () => {if (!this.unloading) this.refreshIndexActivity(true);},
         closed: () => {if (this.publishModal === modal) this.publishModal = null;}});
       this.publishModal = modal;
       modal.open();
     } catch {this.publishModal = null;if (!this.unloading) new Notice(this.translator("publish.failed"));}
     finally {this.openingPublish = false;}
+  }
+
+  /** Rebase each submitted export preference on the latest settings without modifying a profile. */
+  private async savePublicationExportPreferences(patch: Partial<PublicationExportPreferences>): Promise<void> {
+    await this.enqueueSettingsWrite(async () => {
+      if (this.unloading) return;
+      const source = this.settingsForWrite(), prior = source.publishExportPreferences;
+      const preferences = {...(prior && typeof prior === "object" && !Array.isArray(prior) ? prior : {}), ...patch};
+      const next = {...source, publishExportPreferences: preferences};
+      await this.writeSettingsSnapshot(this.settingsSnapshotForPersistence(source.actionPreferencesFuture ?? source.actionPreferences, next));
+      if (!this.unloading) this.settings.publishExportPreferences = preferences;
+    });
   }
 
   /** Store only the private profile compartment through the existing settings reconciliation queue. */

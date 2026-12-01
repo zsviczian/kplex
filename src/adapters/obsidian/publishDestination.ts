@@ -1,5 +1,5 @@
 /** Write reviewed publication files only through a folder explicitly granted by the operating system. */
-import {isOfflineResourcePath, isPublicationPath} from "../../core/plex/publication";
+import {isOfflineResourcePath, isPublicationPath, type PublicationResource} from "../../core/plex/publication";
 import {suggestedArtifactFilename} from "../../core/plex/export/artifactFilename";
 
 export type PublicationOutputFile = Readonly<{path: string; parts: readonly Uint8Array<ArrayBuffer>[]}>;
@@ -12,7 +12,8 @@ export interface PublicationOutputDirectory {
   /** Reserve a fresh file and expose only the writer and cleanup for that entry. */
   createFile(name: string): Promise<{write: (parts: readonly Uint8Array<ArrayBuffer>[], checked: () => void) => Promise<void>; remove: RemoveEntry}>;
 }
-type DesktopDestination = Readonly<{directory: PublicationOutputDirectory; openOutput: (folder: string, target: PublicationOpenTarget) => Promise<boolean>}>;
+type DesktopDestination = Readonly<{directory: PublicationOutputDirectory;
+  openOutput: (folder: string, target: PublicationOpenTarget, site?: readonly PublicationResource[]) => Promise<boolean>}>;
 export type PublicationDestination = FileSystemDirectoryHandle | DesktopDestination;
 type FolderPicker = Window & {
   showDirectoryPicker?: (options: {id: string; mode: "readwrite"}) => Promise<FileSystemDirectoryHandle>;
