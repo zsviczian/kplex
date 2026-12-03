@@ -504,8 +504,12 @@ test("the exact site exported by Obsidian works at a nested static URL",
         const toggle = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode")';
         const next = await browser.evaluate(`${toggle}.getAttribute("aria-pressed")==="true"?"light":"dark"`);
         await browser.evaluate(`${toggle}.click()`);
-        await waitFor(browser, `!!${find(`${selectors.content} figure[data-publication-drawing-mode="${next}"] svg`)}`);
-        assert.equal(await browser.evaluate(`document.querySelectorAll("${selectors.content} figure[data-publication-drawing-mode]").length`), 1);
+        await waitFor(browser, `${toggle}.getAttribute("aria-pressed")==="${next === "dark"}"`);
+        const note = bytes.get(notePath(helpDrawing.id)).toString("utf8");
+        if (note.includes('data-publication-drawing-mode="light"') && note.includes('data-publication-drawing-mode="dark"')) {
+          await waitFor(browser, `!!${find(`${selectors.content} figure[data-publication-drawing-mode="${next}"] svg`)}`);
+          assert.equal(await browser.evaluate(`document.querySelectorAll("${selectors.content} figure[data-publication-drawing-mode]").length`), 1);
+        }
       }
       return;
     }

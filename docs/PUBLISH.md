@@ -109,6 +109,9 @@ creates `dist-web/kplex-web-runtime-<version>.json` for manual import, and
 `webRuntimeVersion` in `package.json`. Set `KPLEX_WEB_SOURCE_COMMIT` to the
 public source commit SHA when building an npm release. You can also import a matching
 runtime pack from the [release assets](https://github.com/zsviczian/kplex/releases).
+After publishing, check that jsDelivr's `@latest/cdn.js` and
+`@latest/runtime-pack.json` serve the new release. Refresh stale aliases
+with the [jsDelivr cache tool](https://www.jsdelivr.com/tools/purge).
 If the notes or selection change after review, run **Preview publication** again.
 
 ## 4. Export to a folder
