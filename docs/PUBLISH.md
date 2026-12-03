@@ -93,7 +93,8 @@ in Obsidian. Readers fetch `@zsviczian/kplex-web@latest/cdn.js` from jsDelivr
 and the notes and assets from your site. The CDN entry includes its styles
 and supports earlier publication formats. Choose **Include runtime files** to
 serve everything from your site. Both offline formats require a runtime
-pack.
+pack. Re-export a site that uses an older reader URL to switch it to the
+`latest` channel.
 
 Select **Download web runtime** to fetch the latest official pack, or choose
 a local pack. K-Plex checks the pack format and file checksums. A bundled site
@@ -116,8 +117,8 @@ If the notes or selection change after review, run **Preview publication** again
 modes in the header. You can also choose a single palette. **Excalidraw image color mode** is
 independent. Select Light and dark to export two renditions and show the one
 that matches the reader. A single drawing mode uses the same rendition in
-either reader mode. The site mode selection and paired drawing exports require
-an updated web runtime pack.
+either reader mode. The latest CDN reader supports both options. For a
+bundled or offline export, use a pack that supports them.
 
 Choose a format and select the parent folder. K-Plex saves the export in a
 fresh subfolder.
