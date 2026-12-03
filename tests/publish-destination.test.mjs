@@ -57,12 +57,10 @@ test("desktop exports write exclusively to the chosen native path, report progre
 
     const requests = [];
     const remote = {fetch: async (url, options) => {requests.push({url, options});return new Response('{"schema":1}');}};
-    assert.deepEqual(await native.loadOfficialRuntimePack(remote, "3.2.1", signal), {schema: 1});
-    assert.deepEqual(await native.loadOfficialRuntimePack(remote, "0.4.6", signal), {schema: 1});
-    await assert.rejects(native.loadOfficialRuntimePack(remote, "3.2.1/../latest", signal), {reason: "version"});
-    assert.deepEqual(requests, ["3.2.1", "0.0.1"].map(version => ({url: `https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@${version}/runtime-pack.json`,
-      options: {credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal}})));
-    await assert.rejects(native.loadOfficialRuntimePack({fetch: async () => new Response(null, {status: 404})}, "3.2.1", signal), {reason: "format"});
+    assert.deepEqual(await native.loadOfficialRuntimePack(remote, signal), {schema: 1});
+    assert.deepEqual(requests, [{url: "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/runtime-pack.json",
+      options: {credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal}}]);
+    await assert.rejects(native.loadOfficialRuntimePack({fetch: async () => new Response(null, {status: 404})}, signal), {reason: "format"});
   } finally {run.complete();}
 });
 

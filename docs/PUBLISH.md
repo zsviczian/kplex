@@ -89,22 +89,24 @@ hover for Obsidian's Page preview, or right-click a vault file for the native
 open options. Web links open only when selected.
 
 **Export site** can use **Load from jsDelivr** without downloading a runtime
-in Obsidian. Readers fetch the pinned JavaScript and CSS from jsDelivr and
-the notes and assets from your site. Choose **Include runtime files** to
+in Obsidian. Readers fetch `@zsviczian/kplex-web@latest/cdn.js` from jsDelivr
+and the notes and assets from your site. The CDN entry includes its styles
+and supports earlier publication formats. Choose **Include runtime files** to
 serve everything from your site. Both offline formats require a runtime
 pack.
 
-Select **Download web runtime** to fetch the official pack, or choose a
-local pack. For K-Plex 0.4.6 the npm release is `@zsviczian/kplex-web@0.0.1`.
-That reader uses the default colors and omits pins. Choose an updated
-local pack and **Include runtime files** to publish those options on a site.
+Select **Download web runtime** to fetch the latest official pack, or choose
+a local pack. K-Plex checks the pack format and file checksums. A bundled site
+or offline publication keeps the reader included when it was exported.
 
 The npm package distributes JavaScript modules, CSS, and notices. It also
 contains `runtime-pack.json`, an export bundle holding those same files with
 their lengths and SHA-256 digests. K-Plex validates the bundle and writes its
 browser files into each publication. For a local build, `npm run build:web`
 creates `dist-web/kplex-web-runtime-<version>.json` for manual import, and
-`npm run pack:web` creates the npm tarball. You can also import a matching
+`npm run pack:web` creates the npm tarball. The npm release number is
+`webRuntimeVersion` in `package.json`. Set `KPLEX_WEB_SOURCE_COMMIT` to the
+public source commit SHA when building an npm release. You can also import a matching
 runtime pack from the [release assets](https://github.com/zsviczian/kplex/releases).
 If the notes or selection change after review, run **Preview publication** again.
 

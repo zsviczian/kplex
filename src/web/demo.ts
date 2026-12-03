@@ -2,8 +2,19 @@ import {mountStandaloneCompass} from "./mount";
 import {compassControls} from "../lang/webPublication";
 import {fetchManifest} from "./resources";
 
+declare const __KPLEX_CDN_CSS__: string | undefined;
+
 const element = document.querySelector<HTMLElement>("[data-kplex-demo]");
-if (element) openStandalonePublication(element);
+if (element) {
+  // The moving CDN entry carries its own stylesheet so both come from the same release.
+  if (typeof __KPLEX_CDN_CSS__ === "string") {
+    const owner = element.ownerDocument;
+    const style = owner.createElement("style");
+    style.textContent = __KPLEX_CDN_CSS__;
+    owner.head.append(style);
+  }
+  openStandalonePublication(element);
+}
 
 /** Load from the page's path whether the script is next to it or in a pinned runtime directory. */
 function openStandalonePublication(container: HTMLElement) {

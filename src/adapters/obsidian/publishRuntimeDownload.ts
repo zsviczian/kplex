@@ -1,12 +1,9 @@
 /** Acquire the official browser build as inert export data after the author's request. */
-import {jsDelivrPackages, officialRuntimePackageVersion, RUNTIME_PACK_MAX_BYTES, RuntimePackError,
-  WEB_RUNTIME_PACKAGE_NAME, WEB_RUNTIME_PACK_ENTRY} from "../../application/publish/runtimePack";
+import {latestRuntimePackUrl, RUNTIME_PACK_MAX_BYTES, RuntimePackError} from "../../application/publish/runtimePack";
 
-/** Request the pinned npm package, omitting credentials, referrer and vault data. */
-export async function loadOfficialRuntimePack(owner: Window, version: string, signal: AbortSignal): Promise<unknown> {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new RuntimePackError("version");
-  const packageVersion = officialRuntimePackageVersion(version);
-  const response = await owner.fetch(`${jsDelivrPackages}${WEB_RUNTIME_PACKAGE_NAME}@${packageVersion}/${WEB_RUNTIME_PACK_ENTRY}`, {
+/** Request the latest npm pack, omitting credentials, referrer and vault data. */
+export async function loadOfficialRuntimePack(owner: Window, signal: AbortSignal): Promise<unknown> {
+  const response = await owner.fetch(latestRuntimePackUrl, {
     credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal,
   });
   const advertisedLength = Number(response.headers.get("content-length"));

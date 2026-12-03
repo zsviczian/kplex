@@ -7,7 +7,7 @@ import {publicationColorChoices, readPublicationExportPreferences, type Publicat
 import {DEFAULT_PUBLISH_DRAWING_PNG_SCALE, DEFAULT_PUBLISH_UUID_PROPERTY, isPublishPropertyName, MAX_PUBLISH_DRAWING_PNG_SCALE,
   MAX_PUBLISH_PROFILE_PROPERTIES, MAX_PUBLISH_PROFILE_RULES, MIN_PUBLISH_DRAWING_PNG_SCALE,
   parsePublishProfile, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
-import {officialCdnRuntime, officialRuntimePackageVersion, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES,
+import {officialCdnRuntime, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES,
   type CdnRuntime, type PublicationDigest, type RuntimePack, type SiteRuntime} from "../../application/publish/runtimePack";
 import {assemblePublicationSite} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
@@ -126,7 +126,7 @@ export class PublishModal extends KplexModal {
   private pngScale: ReturnType<typeof numberSlider> | null = null;
   private propertyNames: readonly string[] | null = null;
   private preferences: PublicationExportPreferences;
-  private readonly cdn: CdnRuntime | undefined;
+  private readonly cdn: CdnRuntime;
   private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat; site?: readonly PublicationResource[]} | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
@@ -599,7 +599,7 @@ export class PublishModal extends KplexModal {
     return async bytes => Array.from(new Uint8Array(await subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  /** File input grants inert bytes for this modal, subject to strict format and version validation. */
+  /** File input grants inert bytes for this modal, subject to pack schema and integrity validation. */
   private async importPack(file: File | undefined): Promise<void> {
     if (!file || this.work) return;
     const t = this.ports.translate;
@@ -613,23 +613,23 @@ export class PublishModal extends KplexModal {
   }
 
   /** The fetched asset and local file must pass the identical compatibility checks. */
-  private async admitPack(value: unknown, filename: string, work: Work): Promise<void> {
+  private async admitPack(value: unknown, filename: string | undefined, work: Work): Promise<void> {
     const t = this.ports.translate;
-    const pack = await readRuntimePack(value, this.ports.version, this.digest(), work.signal);
+    const pack = await readRuntimePack(value, this.digest(), work.signal);
     if (!work.current()) return;
     this.pack = pack;
-    this.packFilename = filename;
-    this.ports.rememberRuntimePack(pack, filename);
+    this.packFilename = filename ?? `kplex-web-runtime-${pack.version}.json`;
+    this.ports.rememberRuntimePack(pack, this.packFilename);
     this.status(t("publish.packReady"));
   }
 
-  /** Download a version-pinned runtime only in response to the author's explicit action. */
+  /** Download the current official pack only in response to the author's explicit action. */
   private async downloadPack(): Promise<void> {
-    const t = this.ports.translate, version = this.ports.version;
+    const t = this.ports.translate;
     await this.run(async work => {
       try {
-        const pack = await loadOfficialRuntimePack(this.owner(), version, work.signal);
-        if (work.current()) await this.admitPack(pack, `kplex-web-runtime-${version}.json`, work);
+        const pack = await loadOfficialRuntimePack(this.owner(), work.signal);
+        if (work.current()) await this.admitPack(pack, undefined, work);
       } catch {if (work.current()) this.status(t("publish.packDownloadFailed"));}
     }, t("publish.packDownloading"));
   }
@@ -1011,16 +1011,14 @@ export class PublishModal extends KplexModal {
         });
       });
     }
-    if (this.cdn) {
-      formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t("publish.siteRuntimeHelp"))).addDropdown(input => input
-        .addOption("cdn", t("publish.siteRuntimeCdn")).addOption("bundle", t("publish.siteRuntimeBundle"))
-        .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
-          if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
-        }));
-    }
+    formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t("publish.siteRuntimeHelp"))).addDropdown(input => input
+      .addOption("cdn", t("publish.siteRuntimeCdn")).addOption("bundle", t("publish.siteRuntimeBundle"))
+      .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
+        if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
+      }));
     if (!this.pack) {
       root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
-      new FormSetting(root).setDesc(t("publish.packDownloadHelp", {version: officialRuntimePackageVersion(this.ports.version)})).addButton(button => {
+      new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
         button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
       });
     }
@@ -1182,9 +1180,9 @@ export class PublishModal extends KplexModal {
   /** Reviewed resources become exportable only while their exact source scope is current. */
   private hasReadyPreview(): boolean {return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent());}
 
-  /** Hosted export can use the pinned CDN without a download. Offline formats always embed a validated pack. */
+  /** Hosted export can use the latest CDN reader without a download. Offline formats always embed a validated pack. */
   private runtimeFor(format: PublicationExportFormat): SiteRuntime | null {
-    if (format === "site") return this.preferences.siteRuntime === "cdn" && this.cdn ? this.cdn : this.pack;
+    if (format === "site") return this.preferences.siteRuntime === "cdn" ? this.cdn : this.pack;
     if (format === "offline-folder") return this.pack?.offlineFolder ? this.pack : null;
     return this.pack?.files.some(file => file.path === offlineRuntimePath) ? this.pack : null;
   }

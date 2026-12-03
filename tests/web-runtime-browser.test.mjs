@@ -5,7 +5,7 @@ import {createServer} from "node:http";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
 import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
-import {publicationShell, readRuntimePack, offlineRuntimePath, WEB_RUNTIME_PACKAGE_NAME} from "../src/application/publish/runtimePack.ts";
+import {latestRuntimeReaderUrl, publicationShell, readRuntimePack, offlineRuntimePath, WEB_RUNTIME_PACKAGE_NAME} from "../src/application/publish/runtimePack.ts";
 
 const artifacts = new URL("../dist-web/", import.meta.url);
 
@@ -70,22 +70,26 @@ test("the versioned runtime pack yields a working local static site at root and 
   const encoded = await readFile(new URL(`kplex-web-runtime-${version}.json`, artifacts), "utf8");
   const raw = JSON.parse(encoded);
   const hash = async bytes => createHash("sha256").update(bytes).digest("hex");
-  const pack = await readRuntimePack(raw, version, hash);
+  const pack = await readRuntimePack(raw, hash);
   assert.deepEqual(pack, raw);
   assert.equal(pack.offlineFolder, true);
-  await assert.rejects(() => readRuntimePack({...raw, files: raw.files.filter(({path}) => path !== offlineRuntimePath)}, version, hash),
+  await assert.rejects(() => readRuntimePack({...raw, files: raw.files.filter(({path}) => path !== offlineRuntimePath)}, hash),
     {reason: "format"});
-  await assert.rejects(() => readRuntimePack(raw, "0.0.0", hash), {reason: "version"});
+  const later = await readRuntimePack({...raw, version: "999.0.0"}, hash);
+  assert.equal(later.version, "999.0.0");
   for (const bad of [
     {...raw, files: raw.files.slice(1)},
     {...raw, files: [...raw.files, {...raw.files[0], path: "runtime/../outside.js"}]},
     {...raw, files: [...raw.files, {...raw.files[0], path: raw.files[0].path.toUpperCase()}]},
     {...raw, files: [{...raw.files[0], text: `${raw.files[0].text}a`}, ...raw.files.slice(1)]},
-  ]) await assert.rejects(() => readRuntimePack(bad, version, hash));
+    {...raw, schema: 2},
+  ]) await assert.rejects(() => readRuntimePack(bad, hash));
   const npm = new URL("npm/", artifacts);
   const packageManifest = JSON.parse(await readFile(new URL("package.json", npm), "utf8"));
   assert.equal(packageManifest.name, WEB_RUNTIME_PACKAGE_NAME);
-  assert.equal(packageManifest.version, pack.version);
+  const {webRuntimeVersion} = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(packageManifest.version, webRuntimeVersion);
+  assert.equal(pack.version, version);
   assert.equal(packageManifest.exports["."], "./compass.js");
   assert.equal(packageManifest.jsdelivr, packageManifest.unpkg);
   assert.equal(await readFile(new URL("runtime-pack.json", npm), "utf8"), encoded);
@@ -104,6 +108,27 @@ test("the versioned runtime pack yields a working local static site at root and 
       await waitFor(host, `${JSON.stringify(`${site.url}${path}`)} === location.href && document.querySelector('[data-publication-center]')?.dataset.publicationNode === 'n1'`);
       assert.equal(await host.evaluate("document.querySelector('link[rel=stylesheet]').href"), `${site.url}${path}runtime/compass.css`);
     }
+  } finally {
+    await host?.cleanup();
+    await site.close();
+  }
+});
+
+test("the self-contained CDN entry opens an earlier publication and applies its own styles", async () => {
+  const id = "39dd0b40-6990-41e1-b2e4-a4911cfe3d00";
+  const manifest = {version: 2, runtimeVersion: "0.4.5", id, title: "Earlier publication", entry: id,
+    fullText: false, nodes: [{id, title: "Earlier thought", kind: "tag"}], relations: [], resources: []};
+  const shell = publicationShell("", true).replace(` ${latestRuntimeReaderUrl}`, "").replace(latestRuntimeReaderUrl, "./cdn.js");
+  const site = await localPublication(new Map([["index.html", shell], ["publication.json", JSON.stringify(manifest)],
+    ["cdn.js", new URL("npm/cdn.js", artifacts)]]));
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Page.navigate", {url: `${site.url}/notes/fieldwork/`});
+    await waitFor(host, `document.querySelector('[data-publication-center]')?.dataset.publicationNode === '${id}'`);
+    assert.equal(await host.evaluate("getComputedStyle(document.querySelector('[data-publication-center]')).position"), "absolute");
+    assert.deepEqual(await host.evaluate("performance.getEntriesByType('resource').map(e => new URL(e.name).pathname.split('/').pop()).filter(name => name !== 'favicon.ico').sort()"),
+      ["cdn.js", "publication.json"]);
   } finally {
     await host?.cleanup();
     await site.close();

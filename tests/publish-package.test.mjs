@@ -39,18 +39,21 @@ test("static export binds exact role-specific edges and every output by SHA-256"
   assert.deepEqual(repeat.files.map(({path, bytes}) => [path, dec.decode(bytes)]), site.files.map(({path, bytes}) => [path, dec.decode(bytes)]));
 });
 
-test("CDN site export pins the exact runtime while leaving data on the publication origin", async () => {
+test("CDN site export follows only the latest reader entry and leaves data on the publication origin", async () => {
   const runtime = officialCdnRuntime("0.4.6");
-  assert.equal(officialCdnRuntime("0.0.0"), undefined);
-  const site = await assemblePublicationSite(publication, notes, runtime, options);
+  assert.equal(runtime.pins, true);
+  assert.equal(runtime.colorModes, true);
+  const site = await assemblePublicationSite({...publication, pins: [b], colorMode: "both"}, notes, runtime, options);
   assert.equal(site.manifest.runtimeVersion, "0.4.6");
   assert(site.files.every(({path}) => !path.startsWith("runtime/")));
   const html = dec.decode(site.files.find(file => file.path === "index.html").bytes);
-  const base = "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@0.0.1/";
-  assert(html.includes(`script-src 'self' ${base};`) && html.includes("connect-src 'self';"));
-  assert(html.includes(`src="${base}demo.js" crossorigin="anonymous" integrity="${runtime.scriptIntegrity}"`));
-  assert(html.includes(`href="${base}compass.css" crossorigin="anonymous" integrity="${runtime.cssIntegrity}"`));
+  const reader = "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/cdn.js";
+  assert(html.includes(`script-src 'self' ${reader};`) && html.includes("connect-src 'self';"));
+  assert(html.includes(`src="${reader}" crossorigin="anonymous"`));
+  assert.doesNotMatch(html, /integrity=|rel="stylesheet"/);
   assert(html.includes('<meta name="referrer" content="no-referrer">'));
+  assert.equal(site.manifest.colorMode, "both");
+  assert.deepEqual(json(site.manifest.pins), [b]);
 });
 
 test("export preferences recover legacy defaults while keeping independently saved choices", () => {

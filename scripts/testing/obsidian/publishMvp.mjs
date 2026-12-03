@@ -57,8 +57,7 @@ async function scenario(app, c) {
   const loadPack = async () => {
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
     if (c.download) {
-      const version = plugin.manifest.version === '0.4.6' ? '0.0.1' : plugin.manifest.version;
-      const fetch = window.fetch, expected = `https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@${version}/runtime-pack.json`;
+      const fetch = window.fetch, expected = 'https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/runtime-pack.json';
       let requests = 0;
       window.fetch = (url, options) => {
         if (url !== expected) return fetch.call(window, url, options);
@@ -70,7 +69,7 @@ async function scenario(app, c) {
         await click('publish.packDownload');
         await until(() => ['publish.packReady', 'publish.packDownloadFailed'].some(key => status() === translate(key)), 'The runtime request did not finish');
         check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
-        check(requests === 1, 'The pinned package URL was not requested once');
+        check(requests === 1, 'The latest package URL was not requested once');
       } finally {window.fetch = fetch;}
       chooseMode('publish.siteRuntime', 'bundle');
       return;
@@ -296,7 +295,8 @@ async function scenario(app, c) {
     check(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f-]+\/$/.test(localUrl) && openedOutputs.length === 0,
       'The automatic browser action did not launch a loopback preview');
     check(![...cdn.entries.keys()].some(path => path.startsWith('runtime/'))
-      && entry.toString('utf8').includes('https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@0.0.1/demo.js'),
+      && entry.toString('utf8').includes('https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/cdn.js')
+      && cdn.manifest.colorMode === 'both',
     'CDN-backed export wrote or requested a local runtime');
     const page = await requestPreview(localUrl);
     check(page.status === 200 && page.bytes.equals(entry)

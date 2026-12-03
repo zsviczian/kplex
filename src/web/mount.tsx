@@ -4,8 +4,6 @@ import {readPublication} from "./publication";
 import {publicationResources, type PublicationResources} from "./resources";
 import type {PublicationManifest} from "../core/plex/publication";
 
-declare const __KPLEX_WEB_RUNTIME_VERSION__: string;
-
 const mounted = new WeakSet<HTMLElement>();
 let nextInstance = 0;
 
@@ -33,9 +31,6 @@ function mount(element: HTMLElement, fixture: unknown, publicationUrl?: URL, sta
   const prepare = (input: unknown) => {
     const publication = readPublication(input);
     if (publication.manifest && (!owner?.crypto.subtle || !embedded && url.origin !== owner.location.origin)) throw new Error("Secure publication context unavailable");
-    if (publication.manifest && typeof __KPLEX_WEB_RUNTIME_VERSION__ !== "undefined" && publication.manifest.runtimeVersion !== __KPLEX_WEB_RUNTIME_VERSION__) {
-      throw new Error("Incompatible publication runtime");
-    }
     const resources = publication.manifest && owner
       ? embedded?.(publication.manifest) ?? publicationResources(owner, url, publication.manifest)
       : undefined;

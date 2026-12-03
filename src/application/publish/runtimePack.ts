@@ -4,7 +4,9 @@ export const RUNTIME_PACK_MAX_BYTES = 16 * 1024 * 1024;
 export const WEB_RUNTIME_PACKAGE_NAME = "@zsviczian/kplex-web";
 export const WEB_RUNTIME_PACK_ENTRY = "runtime-pack.json";
 export const offlineRuntimePath = "runtime/offline.js";
-export const jsDelivrPackages = "https://cdn.jsdelivr.net/npm/";
+const latestRuntimeBase = "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/";
+export const latestRuntimePackUrl = `${latestRuntimeBase}${WEB_RUNTIME_PACK_ENTRY}`;
+export const latestRuntimeReaderUrl = `${latestRuntimeBase}cdn.js`;
 
 const requiredFiles = [
   "runtime/demo.js", "runtime/compass.js", "runtime/compass.css",
@@ -17,22 +19,14 @@ const sha256 = /^[0-9a-f]{64}$/;
 
 export type RuntimeFile = Readonly<{path: string; bytes: number; sha256: string; text: string}>;
 export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; colorModes?: true; pins?: true; files: readonly RuntimeFile[]}>;
-export type CdnRuntime = Readonly<{version: string; packageVersion: string; colorModes?: true; pins?: true; cssIntegrity: string; scriptIntegrity: string}>;
+export type CdnRuntime = Readonly<{version: string; colorModes: true; pins: true}>;
 export type SiteRuntime = RuntimePack | CdnRuntime;
 export type PublicationDigest = (bytes: Uint8Array<ArrayBuffer>) => Promise<string>;
-type PackFailure = "format" | "version" | "limit" | "integrity";
+type PackFailure = "format" | "limit" | "integrity";
 
-/** Use only published, verified immutable packages for the no-download hosted export. */
-export function officialCdnRuntime(version: string): CdnRuntime | undefined {
-  if (version !== "0.4.6") return undefined;
-  return {version, packageVersion: "0.0.1",
-    cssIntegrity: "sha256-rldbgzN0Z3JKiv+jNoQlJtki4pgrul0I/3SPzu9Ntm8=",
-    scriptIntegrity: "sha256-WT/gpuMrEWkfyhdxUn1DUCt1Il20kPYskltCgM2RNCM="};
-}
-
-/** Map the manifest compatibility version to the npm package release used for pack downloads. */
-export function officialRuntimePackageVersion(version: string): string {
-  return officialCdnRuntime(version)?.packageVersion ?? version;
+/** Record the exporter version and the features every release on the CDN channel supports. */
+export function officialCdnRuntime(version: string): CdnRuntime {
+  return {version, colorModes: true, pins: true};
 }
 
 export class RuntimePackError extends Error {
@@ -45,12 +39,11 @@ export class RuntimePackError extends Error {
   }
 }
 
-/** Reject malformed, oversized, incompatible, duplicate or incomplete local runtime packs. */
-export async function readRuntimePack(raw: unknown, expectedVersion: string, digest: PublicationDigest, signal?: AbortSignal): Promise<RuntimePack> {
+/** Admit compatible pack schemas across releases while verifying the exact bounded file catalogue. */
+export async function readRuntimePack(raw: unknown, digest: PublicationDigest, signal?: AbortSignal): Promise<RuntimePack> {
   if (!raw || typeof raw !== "object" || !("schema" in raw) || raw.schema !== 1
     || !("version" in raw) || typeof raw.version !== "string" || !releaseVersion.test(raw.version)
     || !("files" in raw) || !Array.isArray(raw.files)) throw new RuntimePackError("format");
-  if (raw.version !== expectedVersion) throw new RuntimePackError("version");
   if (raw.files.length > 40) throw new RuntimePackError("limit");
   const encoder = new TextEncoder(), names = new Set<string>(), paths = new Set<string>(), files: RuntimeFile[] = [];
   let total = 0;
@@ -87,14 +80,11 @@ export function publicationHtmlText(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** Bootstrap relative data with either bundled files or a single pinned, credential-free CDN package. */
-export function publicationShell(previewHint = "", runtime?: CdnRuntime): string {
-  const cdn = runtime && officialCdnRuntime(runtime.version);
-  if (runtime && !cdn) throw new RuntimePackError("version");
-  const base = cdn ? `${jsDelivrPackages}${WEB_RUNTIME_PACKAGE_NAME}@${cdn.packageVersion}/` : "./runtime/";
-  const originPolicy = cdn ? ` ${base}` : "";
-  const cssIntegrity = cdn ? ` crossorigin="anonymous" integrity="${cdn.cssIntegrity}"` : "";
-  const scriptIntegrity = cdn ? ` crossorigin="anonymous" integrity="${cdn.scriptIntegrity}"` : "";
+/** Bootstrap relative publication data with bundled files or the single latest CDN reader. */
+export function publicationShell(previewHint = "", cdn = false): string {
+  const scriptPolicy = cdn ? ` ${latestRuntimeReaderUrl}` : "";
+  const stylesheet = cdn ? "" : '\n  <link rel="stylesheet" href="./runtime/compass.css">';
+  const script = cdn ? `src="${latestRuntimeReaderUrl}" crossorigin="anonymous"` : 'src="./runtime/demo.js"';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -102,13 +92,12 @@ export function publicationShell(previewHint = "", runtime?: CdnRuntime): string
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'${originPolicy}; style-src 'self' 'unsafe-inline'${originPolicy}; img-src 'self' blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
-  <title>K-Plex</title>
-  <link rel="stylesheet" href="${base}compass.css"${cssIntegrity}>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>K-Plex</title>${stylesheet}
 </head>
 <body class="kplex-publication-demo">
   <div data-kplex-demo><p class="kplex-publication-opening" role="status">${publicationHtmlText(previewHint)}</p></div>
-  <script type="module" src="${base}demo.js"${scriptIntegrity}></script>
+  <script type="module" ${script}></script>
 </body>
 </html>
 `;
