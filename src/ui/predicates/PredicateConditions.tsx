@@ -5,7 +5,7 @@ import type {Translator} from "../../lang";
 import {ObsidianIcon} from "../ObsidianIcon";
 import {defaultOperator, operatorChoices, type Choice} from "./conditionChoices";
 /** Condition state is controlled; this component owns no filter, preset or settings lifetime. */
-export function PredicateConditions({model,onChange,scope,fields,translate,propertyListId,valueChoices,datalistForField,maximumConditions}: {model:GraphLensSimpleModel;onChange:(model:GraphLensSimpleModel)=>void;scope:GraphLensScope;fields:readonly {value:GraphLensSimpleField;label:string;title?:string}[];translate:Translator;propertyListId?:string;valueChoices:(condition:GraphLensSimpleCondition)=>readonly Choice[]|null;datalistForField:(field:GraphLensSimpleField)=>string|undefined;maximumConditions?:number}) {
+export function PredicateConditions({model,onChange,scope,fields,translate,propertyListId,valueChoices,datalistForField,maximumConditions,defaultField}: {model:GraphLensSimpleModel;onChange:(model:GraphLensSimpleModel)=>void;scope:GraphLensScope;fields:readonly {value:GraphLensSimpleField;label:string;title?:string}[];translate:Translator;propertyListId?:string;valueChoices:(condition:GraphLensSimpleCondition)=>readonly Choice[]|null;datalistForField:(field:GraphLensSimpleField)=>string|undefined;maximumConditions?:number;defaultField?:GraphLensSimpleField}) {
   const updateCondition = (id: string, patch: Partial<GraphLensSimpleCondition>) => {
     const conditions = model.conditions.map((condition) => {
       if (condition.id !== id) return condition;
@@ -76,7 +76,9 @@ export function PredicateConditions({model,onChange,scope,fields,translate,prope
           </div>
           <button className="kplex-lens-add-condition" disabled={maximumConditions !== undefined && model.conditions.length >= maximumConditions} onClick={() => {
             if (maximumConditions !== undefined && model.conditions.length >= maximumConditions) return;
-            onChange({ ...model, conditions: [...model.conditions, { ...defaultGraphLensSimpleModel(scope).conditions[0], id: createGraphLensConditionId() }] });
+            const condition = {...defaultGraphLensSimpleModel(scope).conditions[0], id: createGraphLensConditionId()};
+            if (defaultField) {condition.field = defaultField;condition.operator = defaultOperator(defaultField);}
+            onChange({ ...model, conditions: [...model.conditions, condition] });
           }}>
             <ObsidianIcon name="plus" size={13} /> {translate("filter.addFilter")}
           </button>

@@ -1,0 +1,827 @@
+/** Exercise native publication review and real destination writes using owned fixtures. */
+import {existsSync, readFileSync, realpathSync} from 'node:fs';
+import {join, resolve} from 'node:path';
+import {runControlledProbe} from './controlledProbe.mjs';
+
+/** Drive the installed modal and actual native FileManager in Small. All test notes are owned. */
+async function scenario(app, c) {
+  const plugin = app.plugins.plugins['k-plex'], translate = plugin.translator;
+  const previousProfiles = plugin.settings.publishProfiles, previousPolicy = plugin.savedSettingsPolicy;
+  const previousExportPreferences = plugin.settings.publishExportPreferences;
+  const previousRuntime = plugin.publicationRuntime;
+  delete plugin.settings.publishExportPreferences;
+  plugin.publicationRuntime = undefined;
+  const previousPins = plugin.settings.pinnedNodes;
+  const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
+  const remote = require('@electron/remote'), win = remote.getCurrentWindow(), bounds = win.getBounds(), wasMaximized = win.isMaximized();
+  const theme = {light: document.body.classList.contains('theme-light'), dark: document.body.classList.contains('theme-dark')};
+  const folder = `Kplex-Publish-${Date.now()}`, files = [], releases = [], cases = [];
+  const restoreHelpFiles = [];
+  const originalElectron = Object.getOwnPropertyDescriptor(window, 'electron');
+  const automate = window.ExcalidrawAutomate, eaMethod = 'renderMarkdownDrawingEmbed';
+  const renderEmbed = automate?.[eaMethod], eaDescriptor = automate && Object.getOwnPropertyDescriptor(automate, eaMethod);
+  const eaFormats = new Set();
+  const openedOutputs = [];
+  const openedSites = [];
+  let parent, failure, drawing, twoSided, embedMarkdown, picture, pictureSvg, nativeThumbnail;
+  const wait = ms => new Promise(done => window.setTimeout(done, ms));
+  const check = (value, message) => {if (!value) throw Error(message);};
+  const modal = () => document.querySelector('.kplex-publish-modal');
+  const status = () => modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
+  const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
+  const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
+    row.querySelector('.setting-item-name')?.textContent === translate(key));
+  const chooseMode = (key, value) => {
+    const select = setting(key)?.querySelector('select');
+    check(select, 'Missing export color mode '+key);
+    select.value = value;
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+  };
+  const markup = bytes => new DOMParser().parseFromString(`<article xmlns="http://www.w3.org/1999/xhtml">${bytes}</article>`, 'application/xhtml+xml');
+  const figureBox = figure => (figure?.querySelector('svg')?.getAttribute('viewBox') ?? '').split(/\s+/).map(Number);
+  const until = async (read, message, maximum = 40_000) => {
+    const deadline = Date.now() + maximum;
+    while (!read()) {check(!c.closed && Date.now() < deadline, message + ' · ' + status());await wait(50);}
+  };
+  const click = async key => {
+    await until(() => button(key) && !button(key).disabled, 'Control unavailable ' + key);
+    button(key).click();
+  };
+  const create = async (name, body) => {
+    const file = await app.vault.create(`${folder}/${name}.md`, body);
+    files.push(file);
+    plugin.index.insertCreatedFile(file);
+    releases.push(plugin.index.acquireSemanticDemand(file.path));
+    return file;
+  };
+  const loadPack = async () => {
+    await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
+    if (c.download) {
+      const fetch = window.fetch, expected = 'https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/runtime-pack.json';
+      let requests = 0;
+      window.fetch = (url, options) => {
+        if (url !== expected) return fetch.call(window, url, options);
+        check(options.credentials === 'omit' && options.referrerPolicy === 'no-referrer', 'Runtime download did not preserve local-only data');
+        requests++;
+        return c.download === 'live' ? fetch.call(window, url, options) : Promise.resolve(new Response(fs.readFileSync(c.pack)));
+      };
+      try {
+        await click('publish.packDownload');
+        await until(() => ['publish.packReady', 'publish.packDownloadFailed'].some(key => status() === translate(key)), 'The runtime request did not finish');
+        check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
+        check(requests === 1, 'The latest package URL was not requested once');
+      } finally {window.fetch = fetch;}
+      chooseMode('publish.siteRuntime', 'bundle');
+      return;
+    }
+    const input = modal().querySelector('input[type=file]');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([fs.readFileSync(c.pack)], 'kplex-web-runtime.json', {type: 'application/json'}));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+    await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
+    chooseMode('publish.siteRuntime', 'bundle');
+  };
+  /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
+  const selectDestination = choose => {
+    check(originalElectron?.value?.remote && originalElectron?.value?.shell, 'Native destination APIs unavailable');
+    Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
+      remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose}},
+      shell: {...originalElectron.value.shell, openPath: async output => {openedOutputs.push(output);return '';},
+        openExternal: async url => {openedSites.push(url);}}}});
+  };
+  /** Verify completed files and the progress observed through the installed native modal. */
+  const saveFolder = async (name, format) => {
+    const destination = path.join(c.directory, name);
+    fs.mkdirSync(destination);
+    let pickerCalls = 0;
+    selectDestination(async (owner, options) => {
+      check(owner === win && options.properties.includes('openDirectory'), 'The native chooser lost its window or directory option');
+      pickerCalls++;
+      return {canceled: false, filePaths: [destination]};
+    });
+    const child = format === 'site' ? 'Owned publication' : format === 'offline-folder' ? 'Owned publication (offline folder)' : 'Owned publication (offline)';
+    const success = translate(format === 'site' ? 'publish.exportSiteComplete' : 'publish.exportOfflineComplete', {folder: child});
+    const trigger = format === 'site' ? 'publish.export' : format === 'offline-folder' ? 'publish.exportOfflineFolder' : 'publish.exportOffline';
+    const publishing = plugin.publishModal, originalStatus = publishing.status, observed = [];
+    let sawCancel = false;
+    const observer = new MutationObserver(() => {sawCancel ||= !!button('publish.cancelWork');});
+    observer.observe(modal(), {subtree: true, childList: true});
+    publishing.status = function (message) {observed.push(message);return originalStatus.call(this, message);};
+    try {
+      await click(trigger);
+      // Success is announced before the optional native folder reveal releases work ownership.
+      await until(() => !publishing.work && (status() === success
+        || [translate('publish.drawing'), translate('publish.failed'), translate('publish.stale')].includes(status())), 'Folder export did not finish');
+    } finally {publishing.status = originalStatus;observer.disconnect();}
+    check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status());
+    check(sawCancel, 'The in-progress export did not show Cancel');
+    check(!button('publish.cancelWork'), 'Cancel remained visible after export completed');
+    const reveal = button('publish.showExportFolder'), exportButton = button(trigger);
+    check(reveal && exportButton && (exportButton.compareDocumentPosition(reveal) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'Completion actions must follow the export controls');
+    const entries = new Map();
+    const collect = (directory, prefix = '') => {
+      for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+        const relative = prefix + entry.name, source = path.join(directory, entry.name);
+        if (entry.isDirectory()) collect(source, relative + '/');
+        else if (entry.isFile()) entries.set(relative, fs.readFileSync(source));
+      }
+    };
+    collect(path.join(destination, child));
+    check(observed.includes(translate('publish.writingProgress', {done: 0, total: entries.size}))
+      && observed.includes(translate('publish.writingProgress', {done: entries.size, total: entries.size})), 'File writing did not report start and completion');
+    return entries;
+  };
+  const saveSite = async name => {
+    const entries = await saveFolder(name, 'site');
+    const manifest = JSON.parse(entries.get('publication.json').toString('utf8'));
+    check(manifest.resources.every(row => crypto.createHash('sha256').update(entries.get(row.path)).digest('hex') === row.sha256), 'Manifest hash mismatch');
+    return {manifest, entries};
+  };
+  const requestPreview = url => new Promise((resolve, reject) => {
+    const request = require('node:http').get(url, response => {
+      const parts = [];
+      response.on('data', chunk => parts.push(chunk));
+      response.on('end', () => resolve({status: response.statusCode, bytes: Buffer.concat(parts)}));
+      response.on('error', reject);
+    });
+    request.setTimeout(5000, () => request.destroy(Error('Preview request timed out')));
+    request.on('error', reject);
+  });
+  /** Wait for content review, approving only the explicit graph preparation when offered. */
+  const awaitReviewedSite = async () => {
+    const ready = () => modal()?.querySelector('input[type=file]');
+    const blocked = () => [translate('publish.unavailable'), translate('publish.failed'), translate('publish.stale')].includes(status());
+    await until(() => ready() || button('publish.prepare') || blocked(), 'Graph did not reach review');
+    if (button('publish.prepare')) await click('publish.prepare');
+    await until(() => ready() || blocked(), 'Complete graph did not become reviewable', 130_000);
+    check(ready(), 'Publication graph is blocked · ' + JSON.stringify(c.progress.graph) + ' · ' + status());
+  };
+  const helpPublication = async () => {
+    const integrationPath = '03 Build and edit/Excalidraw integration.md';
+    const selected = ['00 Start Here/K-Plex Help.md', '00 Start Here/Get started.md', '00 Start Here/First 5 minutes.md',
+      '01 Core concepts/Idea Compass.md', '01 Core concepts/Relationship roles.md', '01 Core concepts/Ontology and relationship fields.md', integrationPath];
+    const exact = selected.map(item => app.vault.getFileByPath(item));
+    check(exact.every(Boolean) && app.vault.getMarkdownFiles().length >= 150, 'The approved Help copy is incomplete');
+    for (const file of exact) restoreHelpFiles.push({file, bytes: await app.vault.read(file), reviewed: undefined});
+    await until(() => app.vault.getMarkdownFiles().every(file => app.metadataCache.getFileCache(file)) && app.metadataCache.isCacheClean?.() !== false,
+      'Copied Help metadata did not settle', 120_000);
+    plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: selected[0],
+      uuidProperty: 'kplex-id', include: selected.map(path => ({kind: 'note', path})), exclude: [], includePaths: [], excludePaths: [], properties: [],
+      aliases: true, fullText: true, includeMedia: true, theme: true}]};
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await until(modal, 'The managed Help window did not open Publish');
+    c.progress = {phase: 'help-review'};
+    await click('publish.preview');
+    await until(() => button('publish.applyIds') || button('publish.prepare') || modal()?.querySelector('input[type=file]'), 'Help preview did not admit the exact selection');
+    for (const row of restoreHelpFiles) check(await app.vault.read(row.file) === row.bytes, 'Preview wrote a Help note');
+    if (button('publish.applyIds')) {
+      await click('publish.applyIds');
+      await until(() => status() === translate('publish.idsApplied'), 'Help UUID outcomes unavailable');
+      for (const row of restoreHelpFiles) row.reviewed = await app.vault.read(row.file);
+      await click('publish.preview');
+    }
+    await awaitReviewedSite();
+    const integrationBack = () => {
+      const heading = [...modal().querySelectorAll('summary')].find(row => row.textContent === translate('publish.drawingBacks'));
+      return [...(heading?.parentElement.querySelectorAll('.setting-item') ?? [])].find(row =>
+        row.querySelector('.setting-item-name')?.textContent === integrationPath)?.querySelector('.checkbox-container');
+    };
+    const drawingToggles = () => [...(integrationBack()?.closest('details').querySelectorAll('.checkbox-container') ?? [])];
+    const attachmentToggles = () => [...(button('publish.selectAllAttachments')?.closest('details').querySelectorAll('.checkbox-container') ?? [])];
+    for (const key of ['publish.selectAllDrawingBacks', 'publish.selectNoDrawingBacks', 'publish.selectAllAttachments', 'publish.selectNoAttachments']) {
+      const action = button(key);
+      check(action?.querySelector('svg.kplex-lucide') && action.getAttribute('aria-label') === translate(key) && !action.hasAttribute('title'),
+        'Selection action lacks its accessible native icon: ' + key);
+    }
+    check(drawingToggles().length > 1 && attachmentToggles().length > 1, 'Bulk review needs multiple notes and attachments');
+    const publishing = plugin.publishModal, reviewContent = publishing.reviewContent;
+    let refreshes = 0;
+    publishing.reviewContent = function (...args) {refreshes++; return reviewContent.apply(this, args);};
+    try {
+      for (const [key, selected] of [['publish.selectAllDrawingBacks', true], ['publish.selectNoDrawingBacks', false]]) {
+        const previous = refreshes;
+        const action = button(key);
+        action.focus();
+        await click(key);
+        await until(() => button(key) !== action && drawingToggles().length > 1
+          && drawingToggles().every(toggle => toggle.classList.contains('is-enabled') === selected), 'Bulk drawing consent did not settle');
+        check(refreshes === previous + 1 && document.activeElement === button(key), 'Bulk drawing consent lost focus or repeated review');
+        check(attachmentToggles().every(toggle => !toggle.classList.contains('is-enabled')), 'Bulk drawing consent selected attachments');
+      }
+    } finally {publishing.reviewContent = reviewContent;}
+    for (const [key, selected] of [['publish.selectAllAttachments', true], ['publish.selectNoAttachments', false]]) {
+      await click(key);
+      check(attachmentToggles().length > 1 && attachmentToggles().every(toggle => toggle.classList.contains('is-enabled') === selected),
+        'Bulk attachment consent did not change every attachment');
+      check(drawingToggles().every(toggle => !toggle.classList.contains('is-enabled')), 'Bulk attachment consent selected drawing backs');
+    }
+    cases.push('Accessible bulk icons independently select and clear drawing backs and attachments');
+    const external = [...modal().querySelectorAll('summary')].find(element => element.textContent === translate('publish.referencesExternal'));
+    check(external, 'Preview did not explain how YouTube embeds are published');
+    external.parentElement.open = true;
+    await until(() => external.parentElement.textContent.includes('https://www.youtube.com/watch?v=pQbv5jSaW9Q'),
+      'Review did not identify the source video and disposition');
+    const firstVideo = external.parentElement.querySelector('li');
+    const noteLink = firstVideo?.querySelector('a.internal-link'), webLink = firstVideo?.querySelector('a.external-link');
+    check(noteLink?.dataset.href?.endsWith('.md') && webLink?.href.startsWith('https://www.youtube.com/'),
+      'A review row did not make its source and remote target independently navigable');
+    noteLink.scrollIntoView({block:'center'});
+    const hit = noteLink.getClientRects()[0], point = {x:Math.round(hit.left + Math.min(hit.width / 2, 20)),y:Math.round(hit.top + hit.height / 2)};
+    check(document.elementFromPoint(point.x, point.y) === noteLink, 'The review link is obscured');
+    const mouse = (type, options = {}) => win.webContents.sendInputEvent({type,...point,...options});
+    mouse('mouseMove');
+    await wait(400);
+    check(!document.querySelector('.kplex-publish-hover'), 'Hover without Mod opened a review preview');
+    mouse('mouseMove', {x:point.x-25});
+    const mac = process.platform === 'darwin', key = mac ? 'Meta' : 'Control', modifiers = [mac ? 'meta' : 'control'];
+    const hoverData = {mouse:[], events:[]};
+    noteLink.addEventListener('mouseover', event => hoverData.mouse.push([event.ctrlKey,event.metaKey]), {once:true});
+    const hoverCapture = app.workspace.on('hover-link', event => {if(event.targetEl===noteLink) hoverData.events.push(event.linktext);});
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:key,modifiers});
+    try {
+      mouse('mouseMove', {modifiers});
+      try {await until(() => document.querySelector('.kplex-publish-hover')?.textContent.trim(), 'The review link did not open Obsidian Page preview', 6000);}
+      catch(error) {
+        const popover = plugin.publishModal.findingHover.hoverPopover;
+        throw Error(String(error)+' · '+JSON.stringify({...hoverData,preview:popover?.hoverEl?.className,
+          popups:[...document.querySelectorAll('.hover-popover')].map(element=>({class:element.className,text:!!element.textContent.trim()}))}));
+      }
+    } finally {app.workspace.offref(hoverCapture);win.webContents.sendInputEvent({type:'keyUp',keyCode:key});}
+    mouse('mouseMove', {x:0,y:0});
+    await until(() => !document.querySelector('.kplex-publish-hover'), 'The review Page preview did not retire', 6000);
+    mouse('mouseMove');mouse('mouseDown', {button:'right',clickCount:1});mouse('mouseUp', {button:'right',clickCount:1});
+    await until(() => plugin.publishModal.findingMenu, 'Right-click did not open a native file menu', 6000);
+    const menu = plugin.publishModal.findingMenu;
+    check(menu.items.some(item => /new tab/i.test(item.titleEl?.textContent ?? ''))
+      && menu.items.some(item => /new window/i.test(item.titleEl?.textContent ?? '')), 'The review file menu lost tab or window actions');
+    menu.hide();
+    cases.push('Publication findings open native modifier hover previews and file menus, with explicit safe web links');
+    check(integrationBack(), 'Review did not offer the saved drawing back');
+    check(!integrationBack().classList.contains('is-enabled'), 'Drawing back was enabled without approval');
+    const scroll = modal().querySelector('.kplex-publish-sections');
+    for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+      win.setSize(width, 760);
+      document.body.classList.toggle('theme-light', mode === 'light');
+      document.body.classList.toggle('theme-dark', mode === 'dark');
+      integrationBack().scrollIntoView({block: 'center'});
+      await wait(200);
+      check(scroll.scrollWidth <= scroll.clientWidth + 1 && integrationBack().getBoundingClientRect().width > 0,
+        'Drawing-back and link review overflowed the publication modal');
+      fs.writeFileSync(path.join(c.directory, `help-drawing-review-${mode}.png`), (await win.webContents.capturePage()).toPNG());
+    }
+    win.setBounds(bounds);
+    document.body.classList.toggle('theme-light', theme.light);
+    document.body.classList.toggle('theme-dark', theme.dark);
+    const compassToggle = () => [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
+      row.querySelector('.setting-item-name')?.textContent === 'Assets/Icon - Compass.svg')?.querySelector('.checkbox-container');
+    const compassAsset = compassToggle();
+    check(compassAsset, 'The Idea Compass dependency is missing from the attachment review');
+    const pendingCompass = () => [...modal().querySelectorAll('.kplex-publish-review li')].some(li =>
+      li.textContent.includes('Assets/Icon - Compass.svg') && li.textContent.includes(translate('publish.drawingApprovalNeeded')));
+    check(pendingCompass(), 'The SVG must be described as awaiting attachment approval');
+    compassAsset.click();
+    check(!pendingCompass(), 'Approving the SVG did not clear the drawing dependency warning');
+    check(setting('publish.siteRuntime')?.querySelector('select')?.value === 'cdn'
+      && !button('publish.export')?.disabled && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled,
+    'Only the CDN site should be available without a pack');
+    const defaultFolder = setting('publish.revealOnExport')?.querySelector('.checkbox-container');
+    const defaultBrowser = setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container');
+    check(defaultBrowser?.classList.contains('is-enabled') && !defaultFolder?.classList.contains('is-enabled'),
+      'Browser and file manager did not have independent completion settings');
+    const cdn = await saveSite('help-cdn-publication');
+    const localUrl = openedSites.at(-1), entry = cdn.entries.get('index.html');
+    check(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f-]+\/$/.test(localUrl) && openedOutputs.length === 0,
+      'The automatic browser action did not launch a loopback preview');
+    check(![...cdn.entries.keys()].some(path => path.startsWith('runtime/'))
+      && entry.toString('utf8').includes('https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/cdn.js')
+      && cdn.manifest.colorMode === 'both',
+    'CDN-backed export wrote or requested a local runtime');
+    const page = await requestPreview(localUrl);
+    check(page.status === 200 && page.bytes.equals(entry)
+      && (await requestPreview(new URL('publication.json', localUrl))).bytes.equals(cdn.entries.get('publication.json'))
+      && (await requestPreview(new URL('missing.md', localUrl))).status === 404,
+    'The preview did not serve exactly the completed export');
+    check(button('publish.openSite'), 'The completed site did not offer to reopen in the browser');
+    cases.push('Export site worked without a runtime pack and opened a loopback preview of the saved files');
+    await loadPack();
+    c.progress = {phase: 'help-site', selected: exact.length};
+    const {manifest, entries} = await saveSite('help-publication');
+    check(manifest.nodes.length === selected.length && manifest.nodes.every(node => exact.some(file => file.basename === node.title)), 'Publication exposed unselected Help nodes');
+    check(entries.has('data/search.json') && entries.has('theme/publication.css'), 'Help presentation or search is missing');
+    check(manifest.relations.length > 0 && manifest.relations.every(row => manifest.nodes.some(node => node.id === row.source)
+      && manifest.nodes.some(node => node.id === row.target)), 'Help graph relations did not preserve the induced selection');
+    const noteHtml = entries.get(`notes/${manifest.entry}.html`).toString('utf8');
+    check(noteHtml.includes('?node='), 'Help entry links did not rewrite to published UUIDs');
+    const getStarted = manifest.nodes.find(node => node.title === 'Get started');
+    check(entries.get(`notes/${getStarted.id}.html`).toString('utf8').includes('https://www.youtube.com/watch?v=pQbv5jSaW9Q'),
+      'The published video title does not open the public video');
+    const integration = manifest.nodes.find(node => node.title === 'Excalidraw integration');
+    check(manifest.pins === undefined, 'Pins were exposed without approval');
+    const exportedDrawing = entries.get(integration.asset).toString('utf8');
+    const defaultDrawing = markup(entries.get(`notes/${integration.id}.html`).toString('utf8'));
+    check(defaultDrawing.documentElement.firstElementChild?.localName === 'figure' && !defaultDrawing.querySelector('h1,h2'),
+      'Unapproved Markdown back was exported or the drawing did not lead');
+    check(/@font-face[^}]+data:font\/(woff2|woff|ttf|otf);base64,/.test(exportedDrawing)
+      && /font-family="[^"]+-font-/.test(exportedDrawing) && /@font-face/.test(defaultDrawing.querySelector('svg style')?.textContent ?? ''),
+      'SVG text is missing the actual Excalidraw embedded font in the reader or standalone file');
+    integrationBack().click();
+    await until(() => integrationBack()?.classList.contains('is-enabled') && button('publish.export') && !button('publish.cancelWork'),
+      'Approved drawing back did not refresh publication review');
+    const approved = await saveSite('help-publication-with-back');
+    const back = markup(approved.entries.get(`notes/${integration.id}.html`).toString('utf8'));
+    check(back.documentElement.firstElementChild?.localName === 'figure' && back.querySelector('h1,h2')
+      && !back.documentElement.textContent.includes('Switch to EXCALIDRAW VIEW'), 'Approved back lost its authored prose or the drawing was appended');
+    check(eaFormats.has('svg'), 'The Help export did not exercise the Excalidraw Automate embed renderer');
+    cases.push('Help publication uses Excalidraw Automate for SVGs with embedded fonts and preserves separate drawing-back approval');
+    if (c.pins) {
+      plugin.settings.pinnedNodes = [selected[1], 'Start Here.md', selected[0], selected[1]];
+      const toggle = setting('publish.includePins')?.querySelector('.checkbox-container');
+      check(toggle && !toggle.classList.contains('is-enabled'), 'Include pins did not default off');
+      toggle.click();
+      const pinned = await saveSite('help-with-pins');
+      const order = [selected[1], selected[0]].map(path => manifest.nodes.find(node => node.title === app.vault.getFileByPath(path).basename)?.id);
+      check(JSON.stringify(pinned.manifest.pins) === JSON.stringify(order), 'Pins lost saved order or exposed an excluded note');
+      cases.push('Pin opt-in exported only selected note IDs in saved order');
+    }
+    if (c.colorModes) {
+      check(setting('publish.siteColorMode')?.querySelector('select')?.value === 'both'
+        && setting('publish.drawingColorMode')?.querySelector('select')?.value === 'current',
+      'The default reader and drawing color modes are not independent');
+      chooseMode('publish.drawingColorMode', 'both');
+      const both = await saveSite('help-both-color-modes');
+      const styles = both.entries.get('theme/publication.css').toString('utf8');
+      const note = markup(both.entries.get(`notes/${integration.id}.html`).toString('utf8'));
+      const light = note.querySelector('figure[data-publication-drawing-mode="light"] svg');
+      const dark = note.querySelector('figure[data-publication-drawing-mode="dark"] svg');
+      check(both.manifest.colorMode === 'both' && styles.includes('prefers-color-scheme: light') && styles.includes('prefers-color-scheme: dark'),
+        'The export lost one of its reader palettes');
+      check(light && dark && light.outerHTML !== dark.outerHTML, 'The export did not contain both Excalidraw renditions');
+      chooseMode('publish.siteColorMode', 'light');
+      chooseMode('publish.drawingColorMode', 'dark');
+      const fixed = await saveSite('help-light-site-dark-drawings');
+      const fixedNode = fixed.manifest.nodes.find(node => node.id === integration.id);
+      check(fixed.manifest.colorMode === 'light' && fixedNode.asset !== both.manifest.nodes.find(node => node.id === integration.id)?.asset
+        && !fixed.entries.get(`notes/${integration.id}.html`).toString('utf8').includes('data-publication-drawing-mode'),
+      'A fixed site mode changed or filtered the independently chosen drawing mode');
+      cases.push('The Help export verified paired and independent reader and Excalidraw color modes');
+    }
+    chooseMode('publish.siteColorMode', 'dark');
+    chooseMode('publish.drawingColorMode', 'light');
+    for (const [key, value] of [['publish.includePins', true], ['publish.revealOnExport', true], ['publish.openBrowserOnExport', false]]) {
+      const toggle = setting(key)?.querySelector('.checkbox-container');
+      check(toggle, 'Missing preference ' + key);
+      if (toggle.classList.contains('is-enabled') !== value) toggle.click();
+    }
+    await plugin.settingsWriteQueue;
+    const saved = JSON.parse(await app.vault.adapter.read(plugin.manifest.dir + '/data.json')).publishExportPreferences;
+    check(saved.includePins && saved.revealFolder && saved.openBrowser === false && saved.siteMode === 'dark'
+      && saved.drawingMode === 'light' && saved.siteRuntime === 'bundle', 'The explicit export preferences did not reach disk');
+    plugin.publishModal.close();
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await until(() => button('publish.preview'), 'The Publish modal did not reopen');
+    await click('publish.preview');
+    await awaitReviewedSite();
+    check(setting('publish.siteColorMode')?.querySelector('select')?.value === 'dark'
+      && setting('publish.drawingColorMode')?.querySelector('select')?.value === 'light'
+      && setting('publish.siteRuntime')?.querySelector('select')?.value === 'bundle'
+      && setting('publish.includePins')?.querySelector('.is-enabled')
+      && setting('publish.revealOnExport')?.querySelector('.is-enabled')
+      && !setting('publish.openBrowserOnExport')?.querySelector('.is-enabled'), 'The next export did not show the saved preferences');
+    check(compassToggle() && !compassToggle().classList.contains('is-enabled')
+      && button('publish.exportOffline')?.disabled, 'The new review must still ask for attachment consent');
+    compassToggle().click();
+    check(button('publish.exportOffline') && !button('publish.exportOffline').disabled,
+      'The next export did not retain the verified runtime pack');
+    cases.push('Completion actions, pins, reader colors, drawing colors and runtime choice reached disk and reopened');
+    return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
+      bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
+  };
+  try {
+    check(plugin && app.vault.getFiles().length < 1000, 'An initialized Small vault is required');
+    if (c.help || c.drawing) {
+      check(typeof renderEmbed === 'function', 'Stage an Excalidraw build exposing renderMarkdownDrawingEmbed before running this lane');
+      Object.defineProperty(automate, eaMethod, {configurable:true, value:async function (reference, options) {
+        const result = await renderEmbed.call(this, reference, options);
+        if (result?.kind === options.format) eaFormats.add(result.kind);
+        return result;
+      }});
+    }
+    win.restore();win.show();win.focus();win.webContents.focus();
+    if (c.help) return await helpPublication();
+    parent = await app.vault.createFolder(folder);
+    const guideId = '5a6cc009-ad52-4744-a541-725bd4aac8a6';
+    const sentinel = 'KPLEX_PRIVATE_PUBLISH_8025';
+    const picturePath = `${folder}/Example.png`;
+    const svgPath = `${folder}/Stopwatch.svg`;
+    const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN2sAAAAASUVORK5CYII=';
+    picture = await app.vault.createBinary(picturePath, Uint8Array.from(Buffer.from(pixel, 'base64')).buffer);
+    const stopwatch = fs.existsSync(c.stopwatch) ? fs.readFileSync(c.stopwatch)
+      : Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>');
+    pictureSvg = await app.vault.createBinary(svgPath, Uint8Array.from(stopwatch).buffer);
+    const homeText = `# Welcome\n\nSee [[${folder}/Guide|Reader guide]] and [[${folder}/${sentinel}]].\n\nSafe body marker.\n\n![[${picturePath}]]\n\n![[${svgPath}]]`;
+    const childField = plugin.settings.hierarchy.children[0];
+    check(childField, 'A known native child-field configuration is required');
+    const sideRefs = c.drawing ? `\n\n![[${folder}/Two-sided drawing|180]]\n\n![[${folder}/Embed Markdown drawing]]\n\n![[${folder}/Embed Markdown drawing#^as-image|125]]\n\n![[${folder}/Two-sided drawing#Authored heading]]\n\n![[${folder}/Two-sided drawing#Drawing]]` : '';
+    const home = await create('Home', homeText), guide = await create('Guide', `---\nkplex-id: ${guideId}\n${JSON.stringify(childField)}: ${JSON.stringify(`[[${folder}/Home]]`)}\n---\n# Guide\n\nPublished guide text.${sideRefs}`);
+    const hidden = await create(sentinel, `---\nkplex-id: c777cb08-b740-46cb-8168-28fbad70ea67\n---\n${sentinel} in private body.`);
+    const drawingId = 'a6c3c02f-1d14-43ae-b4da-5257760834cb';
+    const twoSidedId = 'a6c3c02f-1d14-43ae-b4da-5257760834cc', embedMarkdownId = 'a6c3c02f-1d14-43ae-b4da-5257760834cd';
+    if (c.drawing) {
+      const automation = window.ExcalidrawAutomate?.getAPI();
+      check(automation, 'Real Excalidraw companion is required for this lane');
+      try {
+        const element = automation.getElement(automation.addRect(12, 12, 100, 50));
+        element.link = `[[${folder}/Guide#Guide]]`;
+        const pictureId = await automation.addImage(40, 100, pictureSvg, false, false);
+        check(pictureId, 'Companion could not attach the local SVG fixture');
+        const name = await automation.create({filename: 'Publication diagram', foldername: folder, silent: true,
+          frontmatterKeys: {'excalidraw-plugin': 'parsed', 'kplex-id': drawingId}});
+        drawing = app.vault.getFileByPath(name);
+        check(drawing?.path.startsWith(folder + '/'), 'Companion drawing escaped the owned fixture');
+        files.push(drawing);
+        plugin.index.insertCreatedFile(drawing);
+        releases.push(plugin.index.acquireSemanticDemand(drawing.path));
+      } finally {automation.destroy();}
+      const twoSidedAutomation = window.ExcalidrawAutomate.getAPI();
+      try {
+        const frame = twoSidedAutomation.addFrame(0, 0, 180, 100, 'Publish inset');
+        const included = twoSidedAutomation.addRect(22, 20, 32, 28);
+        twoSidedAutomation.getElement(included).frameId = frame;
+        const neighbour = twoSidedAutomation.addRect(64, 28, 20, 20);
+        twoSidedAutomation.getElement(neighbour).frameId = frame;
+        twoSidedAutomation.addToGroup([included, neighbour]);
+        twoSidedAutomation.addRect(410, 180, 45, 50);
+        const source = `${folder}/Two-sided drawing`;
+        const plaintext = `# Authored heading\n\nTwo-sided Markdown marker.\n\n![[${source}|176x100]]\n\n![[#^as-image,padding=4|165]]\n\n![[#^frame=|155]]\n\n![[#^clippedframe=Publish inset|145]]\n\n![[#^group=${included}|135]]\n\n![[#^area=${included},padding=0|115]]\n\n![[#^frame=Publish inset|105]]`;
+        const name = await twoSidedAutomation.create({exactPath: `${source}.md`, silent: true, plaintext,
+          frontmatterKeys: {'excalidraw-plugin': 'parsed', 'excalidraw-open-md': true, 'excalidraw-thumbnail': 'Publish inset', 'kplex-id': twoSidedId}});
+        twoSided = app.vault.getFileByPath(name);
+      } finally {twoSidedAutomation.destroy();}
+      const embedAutomation = window.ExcalidrawAutomate.getAPI();
+      try {
+        embedAutomation.addRect(0, 0, 90, 50);
+        const name = await embedAutomation.create({exactPath: `${folder}/Embed Markdown drawing.md`, silent: true,
+          plaintext: 'Embedded Markdown side marker.', frontmatterKeys: {'excalidraw-plugin': 'parsed', 'excalidraw-embed-md': true, 'kplex-id': embedMarkdownId}});
+        embedMarkdown = app.vault.getFileByPath(name);
+      } finally {embedAutomation.destroy();}
+      for (const file of [twoSided, embedMarkdown]) {
+        check(file?.path.startsWith(folder + '/'), 'Two-sided companion fixture escaped the owned folder');
+        files.push(file);
+        plugin.index.insertCreatedFile(file);
+        releases.push(plugin.index.acquireSemanticDemand(file.path));
+      }
+    }
+    await until(() => files.every(file => app.metadataCache.getFileCache(file)) && app.metadataCache.isCacheClean?.() !== false,
+      'Fixture metadata did not settle');
+    if (twoSided) {
+      const automation = window.ExcalidrawAutomate.getAPI(), saved = await app.vault.read(twoSided);
+      try {
+        const options = {drawingThumbnail: true, withBackground: false, withTheme: true};
+        const source = await automation.getSceneFromFile(twoSided);
+        const native = await automation.createSVG(twoSided.path, false, options, undefined, 'light', 4);
+        const full = await automation.createSVG(twoSided.path, false, {...options, drawingThumbnail: false}, undefined, 'light', 4);
+        nativeThumbnail = {raw: /^excalidraw-thumbnail: *(.*)$/m.exec(saved)?.[1],
+          property: app.metadataCache.getFileCache(twoSided)?.frontmatter?.['excalidraw-thumbnail'],
+          frames: source.elements.filter(element => element.type === 'frame').map(({name, width, height}) => ({name, width, height})),
+          native: native?.getAttribute('viewBox'), full: full?.getAttribute('viewBox')};
+        check(nativeThumbnail.raw && nativeThumbnail.property === 'Publish inset' && nativeThumbnail.frames.some(frame => frame.name === 'Publish inset'),
+          `Invalid native thumbnail fixture ${JSON.stringify(nativeThumbnail)}`);
+      } finally {automation.destroy();}
+    }
+    c.progress = {phase: 'open', cases};
+    plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: home.path,
+      uuidProperty: 'kplex-id', include: [{kind: 'folder', path: folder, recursive: true}], exclude: [{kind: 'note', path: hidden.path}],
+      includePaths: [], excludePaths: [], properties: [childField], aliases: false, fullText: true, includeMedia: true, theme: true}]};
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await until(modal, 'Command did not open the shared modal');
+    check(button('publish.allVaultNotes') && !button('publish.export') && !button('publish.cancelWork') && !modal().querySelector('input[type=file]'),
+      'Setup should offer all vault notes and defer pack/export actions');
+    const idRow = setting('publish.idProperty');
+    check(idRow?.compareDocumentPosition(modal().querySelector('.kplex-publish-rules')) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'The note ID property belongs before the selection rules');
+    await until(() => modal().querySelector(`[aria-label="${translate('publish.propertyName')}"]`), 'Public property suggestions did not render');
+    const selector = modal().querySelector('.kplex-publish-rules select');
+    await until(() => modal().querySelector(`[aria-label="${translate('publish.ruleNote')}"]`), 'The note rule picker did not appear before Add');
+    selector.value = 'predicate';
+    selector.dispatchEvent(new Event('change', {bubbles: true}));
+    await until(() => modal().textContent.includes(translate('publish.conditionHelp')), 'Property condition had no concrete example');
+    await click('publish.allVaultNotes');
+    check(plugin.publishModal.draft.include.some(rule => rule.kind === 'folder' && rule.path === '/' && rule.recursive),
+      'All vault notes did not select the recursive vault root');
+    const sections = modal().querySelector('.kplex-publish-sections');
+    const include = modal().querySelector('[data-publish-selection="include"]');
+    const properties = modal().querySelector('[data-publish-selection="properties"]');
+    const selectionFollowsControls = element => element.querySelector('.kplex-publish-setup-actions').compareDocumentPosition(
+      element.querySelector('.kplex-publish-selected')) & Node.DOCUMENT_POSITION_FOLLOWING;
+    check(selectionFollowsControls(include) && selectionFollowsControls(properties) && properties.firstElementChild.tagName === 'H3',
+      'Selection lists must follow the controls under section headings');
+    const property = properties.querySelector('input[role=combobox]');
+    const propertyField = property.closest('.kplex-publish-choice');
+    check(propertyField && !propertyField.querySelector('.kplex-search-icon'), 'The property suggestion included a search icon');
+    const width = propertyField.getBoundingClientRect().width;
+    check(width > 0 && property.getBoundingClientRect().width >= width - 50, 'The authored property field did not fill the row');
+    property.scrollIntoView({block: 'center'});
+    const beforeProperty = sections.scrollTop;
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(property, 'publish-fixture-field');
+    property.dispatchEvent(new InputEvent('input', {bubbles: true}));
+    await click('publish.addProperty');
+    check(properties.querySelector('.kplex-publish-selected').textContent.includes('publish-fixture-field'), 'The public property was not added');
+    check(Math.abs(sections.scrollTop - beforeProperty) <= 1, 'Adding a public property moved the setup scroll position');
+    const addedProperty = [...properties.querySelectorAll('.kplex-publish-selected .setting-item')].find(row => row.textContent.includes('publish-fixture-field'));
+    addedProperty.querySelector('button').click();
+    check(Math.abs(sections.scrollTop - beforeProperty) <= 1, 'Removing a public property moved the setup scroll position');
+    cases.push('Full-width suggestion controls, selection order and stable add/remove scroll positions were verified in the desktop form');
+    for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+      win.setSize(width, 760);
+      document.body.classList.toggle('theme-light', mode === 'light'); document.body.classList.toggle('theme-dark', mode === 'dark');
+      await wait(200);
+      check(sections.scrollWidth <= sections.clientWidth + 1, 'Publish setup overflows horizontally');
+      const field = properties.querySelector('input[role=combobox]'), position = field?.closest('.setting-item')?.getBoundingClientRect();
+      check(position && field.getBoundingClientRect().width > position.width / 2, 'Property suggestions shrink unexpectedly in the narrower form');
+      fs.writeFileSync(path.join(c.directory, `setup-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
+    }
+    win.setBounds(bounds);
+    document.body.classList.toggle('theme-light', theme.light); document.body.classList.toggle('theme-dark', theme.dark);
+    plugin.publishModal.close();
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await until(modal, 'The original saved profile did not reopen');
+    await click('publish.save');
+    await until(() => status() === translate('publish.saved'), 'Profile queue did not save');
+    c.progress = {phase: 'profile-and-privacy-preview', cases};
+    await click('publish.preview');
+    await until(() => button('publish.applyIds') && !button('publish.applyIds').disabled, 'UUID review is absent');
+    check(await app.vault.read(home) === homeText, 'Opening or previewing wrote a note');
+    check(app.metadataCache.getFileCache(guide)?.frontmatter?.['kplex-id'] === guideId, 'Existing UUID changed before approval');
+    check(!button('publish.export') && !button('publish.exportOffline') && !button('publish.cancelWork') && !modal().querySelector('input[type=file]'),
+      'Preview offered export before note ID approval');
+    cases.push('Saved private profile and preview left all note bytes unchanged');
+    c.progress = {phase: 'uuid-consent', cases};
+    await click('publish.applyIds');
+    await until(() => status() === translate('publish.idsApplied'), 'Native ID writes did not settle');
+    const reviewedId = app.metadataCache.getFileCache(home)?.frontmatter?.['kplex-id'];
+    check(typeof reviewedId === 'string' && reviewedId.length === 36, 'Blank frontmatter did not acquire a saved UUID');
+    check((await app.vault.read(home)).trimEnd().endsWith(homeText), 'Native frontmatter write changed the authored Markdown body');
+    check(app.metadataCache.getFileCache(guide)?.frontmatter?.['kplex-id'] === guideId, 'Existing UUID changed after approval');
+    cases.push('Explicit approval assigned one ID through native FileManager and preserved existing content');
+    c.progress = {phase: 'runtime-and-graph', cases};
+    const publishing = plugin.publishModal;
+    const graph = publishing.captureGraph;
+    const beforeGraph = {mode: plugin.index.isOnDemandMode() ? 'on-demand' : 'eager',
+      diagnostics: plugin.index.getSemanticPreparationDiagnostics()};
+    publishing.captureGraph = async function (...args) {
+      try {const result = await graph.apply(this, args);c.progress.graph = 'captured';return result;}
+      catch(error){
+        c.progress.graph = {error: String(error), authority: plugin.index.sourceAcquisition.hasSemanticDependencies(),
+          coverage: files.map(file => ({name: file.basename, ...plugin.index.viewScopeCoverage(file.path)})),
+          diagnostics: plugin.index.getSemanticPreparationDiagnostics()};
+        throw error;
+      }
+    };
+    await click('publish.preview');
+    await awaitReviewedSite();
+    check(button('publish.export') && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled
+      && !button('publish.cancelWork'), 'Offline export became available before pack verification');
+    await loadPack();
+    if (drawing) check(button('publish.export')?.disabled && modal().textContent.includes(svgPath),
+      'The review offered to publish a drawing before its exact embedded SVG was approved');
+    const attachment = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
+      row.querySelector('.setting-item-name')?.textContent === picturePath);
+    const approval = attachment?.querySelector('.checkbox-container');
+    check(approval && !approval.classList.contains('is-enabled'), 'Referenced media must appear unapproved in preview');
+    approval.click();
+    await click('publish.selectAllAttachments');
+    check([...attachment.closest('details').querySelectorAll('.checkbox-container')].every(toggle => toggle.classList.contains('is-enabled')),
+      'Select all did not enable every reviewed attachment');
+    await click('publish.selectNoAttachments');
+    check([...attachment.closest('details').querySelectorAll('.checkbox-container')].every(toggle => !toggle.classList.contains('is-enabled')),
+      'Select none did not clear every reviewed attachment');
+    await click('publish.selectAllAttachments');
+    check(button('publish.export') && button('publish.exportOffline') && button('publish.exportOfflineFolder') && !button('publish.cancelWork'),
+      'Completed preview did not reveal exactly the export actions');
+    selectDestination(async () => ({canceled: true, filePaths: []}));
+    await click('publish.export');
+    await until(() => status() === translate('publish.exportCancelled') && button('publish.export'), 'Dismissing the picker did not return to the completed preview');
+    cases.push('Setup and note IDs gate the review, and the runtime enables both offline formats');
+    c.progress = {phase: 'native-export', cases};
+    setting('publish.revealOnExport')?.querySelector('.checkbox-container')?.click();
+    const {manifest, entries} = await saveSite('owned-publication');
+    await until(() => openedOutputs.some(output => path.basename(output) === 'Owned publication'), 'Completed output did not auto-open the export folder');
+    check(manifest.version === 2 && manifest.entry === reviewedId, 'Unexpected public entry');
+    check(manifest.nodes.length === (drawing ? 5 : 2) && manifest.nodes.some(node => node.id === guideId), 'Selected documents split from private ones incorrectly');
+    check(manifest.relations.some(row => row.source === guideId && row.target === reviewedId && row.role === 'child'
+      && row.relationType === 1 && row.definition === childField.toLowerCase().replace(/\s+/g, '-').trim())
+      && manifest.relations.some(row => row.source === reviewedId && row.target === guideId && row.role === 'parent' && row.relationType === 1),
+    'Package did not preserve the native defined relation and inverse role');
+    for (const [name, bytes] of entries) check(!name.includes(sentinel) && !bytes.includes(Buffer.from(sentinel)), 'Excluded sentinel leaked');
+    check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.png')), 'Approved referenced image was not carried into the site');
+    check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.svg')), 'Approved Stopwatch SVG was not carried into the site');
+    check(entries.get(`notes/${reviewedId}.html`).includes(Buffer.from(`?node=${guideId}`)), 'Public link did not point to the selected UUID');
+    if (drawing) {
+      const svg = entries.get(manifest.nodes.find(node => node.id === drawingId)?.asset)?.toString('utf8');
+      const html = entries.get(`notes/${drawingId}.html`)?.toString('utf8');
+      check(svg?.includes(`../?node=${guideId}`) && html?.includes(`?node=${guideId}`), 'Real drawing did not preserve its published vector link');
+      check(svg?.includes('<image') && /href="\.\/[a-f0-9]{64}\.svg"/.test(svg), 'Real drawing did not embed the verified companion SVG asset');
+      cases.push('Unopened Excalidraw vector drawing kept the selected UUID link inside HTML and in the standalone SVG');
+      const direct = manifest.nodes.find(node => node.id === twoSidedId);
+      const directDoc = markup(entries.get(`notes/${twoSidedId}.html`));
+      const figures = [...directDoc.querySelectorAll('figure[data-publication-drawing]')];
+      check(direct && !direct.asset && directDoc.documentElement.textContent.includes('Two-sided Markdown marker.') && figures.length === 7,
+        'Open as Markdown did not keep prose with only explicitly embedded image renditions');
+      const [thumbnail, forced, full, clipped, group, area, frame] = figures.map(figureBox);
+      check(thumbnail[2] > 0 && thumbnail[2] < 255 && forced[2] > 0 && forced[2] < 255 && full[2] > 400 && full[2] < 540
+        && clipped[2] > 0 && clipped[2] < 255 && group[2] > 0 && group[2] < 140 && area[2] > 0 && area[2] < group[2]
+        && frame[2] > 0 && frame[2] < 255,
+      `Companion image variants lost crop/thumbnail geometry ${JSON.stringify({export: figures.map(figureBox), nativeThumbnail})}`);
+      check(figures[0].getAttribute('data-publication-width') === '176' && figures[0].getAttribute('data-publication-height') === '100',
+        'Authored drawing embed dimensions were lost');
+      const guideDoc = markup(entries.get(`notes/${guideId}.html`));
+      check(guideDoc.documentElement.textContent.includes('Embedded Markdown side marker.') && guideDoc.querySelector('figure[data-publication-width="125"] svg')
+        && !guideDoc.documentElement.textContent.includes('compressed-json') && !guideDoc.documentElement.textContent.includes('Excalidraw Data'),
+        'Markdown-side, as-image and hidden drawing-data fragment rules diverged');
+      cases.push('Two-sided Markdown, self-images, embedded Markdown, dimensions, thumbnails, and explicit group, area and frame variants were verified');
+    }
+    cases.push('The fulfilled folder export contained every digest-verified resource without the private sentinel');
+    c.progress = {phase: 'offline-export', cases};
+    const autoReveal = setting('publish.revealOnExport')?.querySelector('.checkbox-container');
+    check(autoReveal?.classList.contains('is-enabled'), 'Folder reveal did not default on');
+    autoReveal.click();
+    const alreadyOpened = openedOutputs.length;
+    const offline = (await saveFolder('owned-publication-offline', 'offline')).get('index.html');
+    check(openedOutputs.length === alreadyOpened + 1 && path.basename(openedOutputs.at(-1)) === 'index.html',
+      'The author disabled automatic folder reveal while leaving the browser open action enabled');
+    const embedded = new Map([...offline.toString('utf8').matchAll(/data-kplex-resource="([^"]+)">([A-Za-z0-9+/=]*)<\/script>/g)]
+      .map(([, name, content]) => [name, Buffer.from(content, 'base64')]));
+    const offlineManifest = JSON.parse(embedded.get('publication.json').toString('utf8'));
+    check(offlineManifest.entry === manifest.entry && JSON.stringify(offlineManifest.nodes) === JSON.stringify(manifest.nodes),
+      'The offline HTML changed the selected graph');
+    check(offlineManifest.resources.every(row => crypto.createHash('sha256').update(embedded.get(row.path)).digest('hex') === row.sha256),
+      'An offline resource does not match its reviewed digest');
+    for (const bytes of embedded.values()) check(!bytes.includes(Buffer.from(sentinel)), 'Private content leaked through offline encoding');
+    cases.push('Native HTML handoff carried the same reviewed nodes and verified embedded resources');
+    c.progress = {phase: 'offline-folder-export', cases};
+    setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container')?.click();
+    const offlineFolder = await saveFolder('owned-publication-offline-folder', 'offline-folder');
+    const offlineFolderManifest = JSON.parse(offlineFolder.get('publication.json').toString('utf8'));
+    check(offlineFolderManifest.entry === manifest.entry && offlineFolder.has(`notes/${reviewedId}.html`)
+      && [...offlineFolder.keys()].some(name => name.startsWith('assets/'))
+      && [...offlineFolder.keys()].some(name => name.startsWith('local/')), 'The local folder did not split reviewed notes and assets');
+    await click('publish.openOffline');
+    await until(() => openedOutputs.some(output => path.basename(output) === 'index.html' && path.dirname(output).endsWith('(offline folder)')),
+      'Open offline HTML did not open the newly created file');
+    cases.push('Native offline folder contained distinct assets, progress and desktop open actions');
+    c.progress = {phase: 'native-layout', cases};
+    const widths = [];
+    for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+      win.setSize(width, 760);
+      document.body.classList.toggle('theme-light', mode === 'light');document.body.classList.toggle('theme-dark', mode === 'dark');
+      await wait(250);
+      const sections = modal().querySelector('.kplex-publish-sections');
+      check(sections.scrollWidth <= sections.clientWidth + 1, 'Publish form overflows horizontally');
+      check([...sections.querySelectorAll('.kplex-publish-rules [hidden]')].every(row => getComputedStyle(row).display === 'none'),
+        'A rule displays controls for an unselected rule type');
+      const columns = getComputedStyle(sections).gridTemplateColumns;
+      check(columns.split(' ').length === 1 && modal().querySelector('.kplex-publish-fields').hidden,
+        'Only the active review step should be visible');
+      const modalBounds = modal().getBoundingClientRect();
+      for (const key of ['publish.editSelection', 'publish.export', 'publish.exportOffline', 'publish.exportOfflineFolder',
+        'publish.showExportFolder', 'publish.openOffline']) {
+        const bounds = button(key).getBoundingClientRect();
+        check(bounds.height > 0 && bounds.top >= modalBounds.top && bounds.bottom <= modalBounds.bottom && bounds.bottom <= innerHeight,
+          'An action is hidden below the visible review: ' + key);
+      }
+      fs.writeFileSync(path.join(c.directory, `${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
+      widths.push({width, mode, columns});
+    }
+    if (drawing) {
+      c.progress = {phase: 'png-export', cases};
+      await click('publish.editSelection');
+      const format = setting('publish.drawingFormat')?.querySelector('select');
+      check(format, 'The drawing format choice is missing');
+      format.value = 'png';
+      format.dispatchEvent(new Event('change', {bubbles: true}));
+      const density = setting('publish.drawingPngScale')?.querySelector('input[type=range]');
+      check(density && density.getBoundingClientRect().width > 0, 'The PNG resolution slider is missing');
+      density.value = '2';
+      density.dispatchEvent(new Event('input', {bubbles: true}));
+      await until(() => plugin.publishModal.draft.drawingPngScale === 2, 'PNG slider did not retain the selected resolution');
+      await click('publish.preview');
+      await awaitReviewedSite();
+      await click('publish.selectAllAttachments');
+      if (c.colorModes) chooseMode('publish.drawingColorMode', 'both');
+      const png = await saveSite('png-drawing-site');
+      const asset = png.manifest.nodes.find(node => node.id === drawingId)?.asset;
+      check(asset?.endsWith('.png') && png.entries.get(asset)?.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+        'The actual companion did not generate a usable PNG drawing');
+      const pngGuide = markup(png.entries.get(`notes/${guideId}.html`));
+      const authored = pngGuide.querySelector('figure[data-publication-width="180"] img')?.getAttribute('src')?.slice(2);
+      const imageBytes = authored && png.entries.get(authored);
+      check(imageBytes?.readUInt32BE(16) >= 360, 'The PNG resolution did not increase actual thumbnail pixels');
+      if (c.colorModes) {
+        const dark = pngGuide.querySelector('figure[data-publication-width="180"][data-publication-drawing-mode="dark"] img')
+          ?.getAttribute('src')?.slice(2);
+        check(png.manifest.colorMode === 'both' && dark && dark !== authored && png.entries.get(dark)?.readUInt32BE(16) >= 360,
+          'Paired PNGs lost their color independence or configured raster density');
+      }
+      check(eaFormats.has('svg') && eaFormats.has('png'), 'The SVG and PNG publications did not both use the EA embed renderer');
+      cases.push('The actual Excalidraw Automate embed renderer generated verified SVG and PNG assets');
+    }
+    if (c.republish) {
+      c.progress = {phase: 'rename-and-republish', cases};
+      const oldAsset = manifest.nodes.find(node => node.id === drawingId)?.asset;
+      const oldGuidePath = guide.path;
+      await app.fileManager.renameFile(guide, `${folder}/Guide revised.md`);
+      if (drawing) await app.vault.delete(drawing, true);
+      await until(() => app.metadataCache.getFileCache(guide)?.frontmatter?.['kplex-id'] === guideId
+        && app.metadataCache.isCacheClean?.() !== false && plugin.index.get(guide.path)?.file === guide
+        && plugin.index.get(oldGuidePath)?.file !== guide && !plugin.index.hasActiveSourcePreparation(),
+      'The native rename and deletion did not converge');
+      await click('publish.editSelection');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await click('publish.preview');
+        await until(() => button('publish.prepare') || button('publish.export')
+          || [translate('publish.unavailable'), translate('publish.stale')].includes(status()), 'Republish graph unavailable');
+        if (button('publish.prepare')) await click('publish.prepare');
+        await until(() => button('publish.export')
+          || [translate('publish.unavailable'), translate('publish.stale')].includes(status()), 'Republish did not admit updated scope', 125_000);
+        if (button('publish.export')) break;
+        await until(() => !plugin.index.hasActiveSourcePreparation() && app.metadataCache.isCacheClean?.() !== false,
+          'Source inputs did not settle for a fresh preview');
+      }
+      check(button('publish.export'), 'Updated scope remained unavailable · ' + JSON.stringify(c.progress.graph));
+
+      const next = await saveSite('republished-site');
+      check(next.manifest.nodes.some(node => node.id === guideId && node.title === 'Guide revised') && next.entries.has(`notes/${guideId}.html`), 'Republish changed the renamed note’s public address');
+      if (drawing) check(!next.manifest.nodes.some(node => node.id === drawingId) && !next.entries.has(`notes/${drawingId}.html`) && !next.entries.has(oldAsset),
+        'Republish retained the deleted drawing or its generated resource');
+      cases.push('Renamed note kept its public UUID and the new site folder omitted the deleted drawing and SVG');
+    }
+    return {cases, widths, nativeThumbnail, bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0), graph: {
+      before: beforeGraph, after: {mode: plugin.index.isOnDemandMode() ? 'on-demand' : 'eager', diagnostics: plugin.index.getSemanticPreparationDiagnostics()},
+    }};
+  } catch (error) {failure = error;throw error;}
+  finally {
+    const problems = [], clean = async (name, fn) => {try{await fn();}catch(error){problems.push(name + ' · ' + error);}};
+    await clean('modal', () => plugin.publishModal?.close());
+    await clean('site preview', () => plugin.publicationPreview.close());
+    await clean('EA call tracking', () => {
+      if (!automate || !renderEmbed || (!c.help && !c.drawing)) return;
+      if (eaDescriptor) Object.defineProperty(automate, eaMethod, eaDescriptor);
+      else delete automate[eaMethod];
+    });
+    await clean('desktop output hooks', () => {
+      if (originalElectron) Object.defineProperty(window, 'electron', originalElectron);
+      else delete window.electron;
+    });
+    for (const {file, bytes, reviewed} of restoreHelpFiles) if (reviewed !== undefined && reviewed !== bytes) await clean('restore owned Help file', async () => {
+      check(app.vault.getFileByPath(file.path) === file && await app.vault.read(file) === reviewed, 'The reviewed Help file changed during testing');
+      await app.vault.modify(file, bytes);
+      check(await app.vault.read(file) === bytes, 'The reviewed Help file was not restored');
+    });
+    for (const release of releases.reverse()) await clean('demand', release);
+    for (const file of files.reverse()) if (app.vault.getFileByPath(file.path) === file) await clean('fixture', () => app.vault.delete(file, true));
+    if (picture && app.vault.getFileByPath(picture.path) === picture) await clean('owned image', () => app.vault.delete(picture, true));
+    if (pictureSvg && app.vault.getFileByPath(pictureSvg.path) === pictureSvg) await clean('owned SVG', () => app.vault.delete(pictureSvg, true));
+    if (parent && app.vault.getFolderByPath(folder) === parent && !parent.children.length) await clean('folder', () => app.vault.delete(parent, true));
+    await clean('native window', () => {
+      document.body.classList.toggle('theme-light', theme.light);document.body.classList.toggle('theme-dark', theme.dark);
+      win.setBounds(bounds);if (wasMaximized) win.maximize();
+    });
+    await clean('settings queue', () => plugin.settingsWriteQueue);
+    await clean('settings', async () => {
+      plugin.publicationRuntime = previousRuntime;
+      if (previousProfiles === undefined) delete plugin.settings.publishProfiles;
+      else plugin.settings.publishProfiles = previousProfiles;
+      if (previousExportPreferences === undefined) delete plugin.settings.publishExportPreferences;
+      else plugin.settings.publishExportPreferences = previousExportPreferences;
+      plugin.settings.pinnedNodes = previousPins;
+      plugin.savedSettingsPolicy = previousPolicy;
+      await app.vault.adapter.write(plugin.manifest.dir + '/data.json', c.originalData);
+    });
+    if (problems.length) throw Error((failure ? String(failure) + ' · ' : '') + problems.join(' · '));
+  }
+}
+
+if (!['kplex-test-small', 'kplex-help-publish-test'].includes(process.env.KPLEX_TEST_VAULT_NAME)) throw Error('Explicit Small or approved Help copy required');
+const config = process.env.KPLEX_TEST_CONFIG_DIR, name = JSON.parse(readFileSync('dist/manifest.json', 'utf8')).version;
+if (process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test') {
+  const copy = resolve('.test-work/vaults/kplex-help-publish-test');
+  if (realpathSync(process.env.KPLEX_TEST_VAULT_PATH) !== copy || realpathSync(config) !== join(copy, '.obsidian') || existsSync(join(copy, '.git'))) {
+    throw Error('Use the exact approved Help copy outside its live Git checkout');
+  }
+}
+const pack = resolve(`dist-web/kplex-web-runtime-${name}.json`);
+if (!existsSync(pack)) throw Error('Build the matching web runtime pack first');
+const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, 'plugins/k-plex/data.json'), 'utf8'))+';'
+  +'Object.assign(c,'+JSON.stringify({pack, directory: process.env.KPLEX_HOST_REPORT_DIR,
+    stopwatch: resolve('..', 'kplex-help', 'Assets', 'Icon - Stopwatch.svg'),
+    download: ['true', 'live'].includes(process.env.KPLEX_PUBLISH_DOWNLOAD) ? process.env.KPLEX_PUBLISH_DOWNLOAD : false,
+    colorModes: process.env.KPLEX_PUBLISH_COLOR_MODES === 'true',
+    pins: process.env.KPLEX_PUBLISH_PINS === 'true',
+    help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
+    republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
+await runControlledProbe('publish-mvp', scenario, definitions,
+  ['src/adapters/obsidian/PublishModal.tsx', 'src/adapters/obsidian/publishSelection.ts', 'src/adapters/obsidian/publishGraph.ts', 'src/adapters/obsidian/publishContent.ts',
+    'src/adapters/obsidian/publishDestination.ts', 'src/adapters/obsidian/publishNativeDestination.ts', 'src/adapters/obsidian/publishRuntimeDownload.ts'],
+  {maximumMs: 300_000});

@@ -1,0 +1,183 @@
+/* Obsidian-inspired shell and Markdown styles. A publication may carry a literal author theme. */
+.kplex-publication-production {
+  color-scheme: light dark;
+  --background-primary: var(--kplex-published-author-background-primary, var(--kplex-reader-legacy-background-primary, light-dark(#ffffff, #1e1e1e)));
+  --background-modifier-border: var(--kplex-published-author-background-modifier-border, var(--kplex-reader-legacy-background-modifier-border, light-dark(#e4e4e4, #373737)));
+  --text-normal: var(--kplex-published-author-text-normal, var(--kplex-reader-legacy-text-normal, light-dark(#222222, #dadada)));
+  --text-muted: var(--kplex-published-author-text-muted, var(--kplex-reader-legacy-text-muted, light-dark(#575757, #b3b3b3)));
+  --interactive-accent: var(--kplex-published-author-interactive-accent, var(--kplex-reader-legacy-interactive-accent, light-dark(#7852ee, #a882ff)));
+  --kplex-publication-panel: var(--kplex-published-author-kplex-publication-panel, var(--kplex-reader-legacy-kplex-publication-panel, light-dark(#f6f6f6, #262626)));
+  --kplex-publication-link: var(--kplex-published-author-kplex-publication-link, var(--kplex-reader-legacy-kplex-publication-link, light-dark(#8b8b8b, #888888)));
+  --background-secondary: var(--kplex-published-author-background-secondary, var(--kplex-publication-panel));
+  --background-modifier-hover: var(--kplex-published-author-background-modifier-hover, light-dark(#ebebeb, #353535));
+  --text-faint: var(--kplex-published-author-text-faint, var(--text-muted));
+  --interactive-normal: var(--kplex-published-author-interactive-normal, var(--background-primary));
+  --interactive-hover: var(--kplex-published-author-interactive-hover, var(--background-modifier-hover));
+  --text-on-accent: var(--kplex-published-author-text-on-accent, #ffffff);
+  --kplex-publication-card: var(--background-primary);
+  --kplex-publication-center: var(--interactive-accent);
+  --kplex-publication-center-text: var(--text-on-accent);
+  --kplex-reader-font-interface: var(--kplex-published-author-font-interface, system-ui);
+  --kplex-reader-font-text: var(--kplex-published-author-font-text, system-ui);
+  --kplex-reader-font-monospace: var(--kplex-published-author-font-monospace, ui-monospace);
+  --kplex-reader-paragraph-spacing: var(--kplex-published-author-p-spacing, 1em);
+  --kplex-reader-link: var(--kplex-published-author-link-color, var(--interactive-accent));
+  --kplex-reader-code-bg: var(--kplex-published-author-code-background, var(--background-secondary));
+  --kplex-reader-code-color: var(--kplex-published-author-code-normal, var(--text-normal));
+  font-family: var(--kplex-reader-font-interface), system-ui, sans-serif;
+  font-size: var(--kplex-published-author-font-ui-medium, 14px);
+}
+@media (prefers-color-scheme: light) {
+  .kplex-publication-production {
+    --kplex-reader-legacy-background-primary: var(--kplex-published-light-background-primary);
+    --kplex-reader-legacy-background-modifier-border: var(--kplex-published-light-background-modifier-border);
+    --kplex-reader-legacy-text-normal: var(--kplex-published-light-text-normal);
+    --kplex-reader-legacy-text-muted: var(--kplex-published-light-text-muted);
+    --kplex-reader-legacy-interactive-accent: var(--kplex-published-light-interactive-accent);
+    --kplex-reader-legacy-kplex-publication-panel: var(--kplex-published-light-kplex-publication-panel);
+    --kplex-reader-legacy-kplex-publication-link: var(--kplex-published-light-kplex-publication-link);
+  }
+}
+@media (prefers-color-scheme: dark) {
+  .kplex-publication-production {
+    --kplex-reader-legacy-background-primary: var(--kplex-published-dark-background-primary);
+    --kplex-reader-legacy-background-modifier-border: var(--kplex-published-dark-background-modifier-border);
+    --kplex-reader-legacy-text-normal: var(--kplex-published-dark-text-normal);
+    --kplex-reader-legacy-text-muted: var(--kplex-published-dark-text-muted);
+    --kplex-reader-legacy-interactive-accent: var(--kplex-published-dark-interactive-accent);
+    --kplex-reader-legacy-kplex-publication-panel: var(--kplex-published-dark-kplex-publication-panel);
+    --kplex-reader-legacy-kplex-publication-link: var(--kplex-published-dark-kplex-publication-link);
+  }
+}
+
+.kplex-publication-production .kplex-publication-viewport {
+  background-color: var(--kplex-published-author-kplex-publication-canvas, var(--background-primary));
+  background-image: none;
+}
+.kplex-publication-production .kplex-publication-header {
+  background: var(--background-secondary);
+}
+.kplex-publication-production .kplex-publication-tools input {
+  border-radius: var(--kplex-published-author-input-radius, .35rem);
+  background: var(--background-primary);
+}
+.kplex-publication-production :is(.kplex-publication-tools, .kplex-publication-note, .kplex-publication-controls) button {
+  border-radius: var(--kplex-published-author-button-radius, .35rem);
+  background: var(--interactive-normal);
+}
+.kplex-publication-production :is(.kplex-publication-tools, .kplex-publication-note, .kplex-publication-controls) button:hover:not(:disabled) {
+  background: var(--interactive-hover);
+}
+.kplex-publication-production .kplex-publication-tools button[aria-pressed="true"] {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+.kplex-publication-production .kplex-publication-note {
+  background: var(--background-primary);
+}
+.kplex-publication-production .kplex-publication-sidecar-heading h2 {
+  color: var(--kplex-published-author-inline-title-color, var(--text-normal));
+  font-family: var(--kplex-published-author-inline-title-font, var(--kplex-reader-font-text)), system-ui, sans-serif;
+  font-size: var(--kplex-published-author-inline-title-size, 1.5em);
+  font-weight: var(--kplex-published-author-inline-title-weight, 700);
+  line-height: 1.25;
+}
+.kplex-publication-production .kplex-publication-note-content {
+  color: var(--text-normal);
+  font-family: var(--kplex-reader-font-text), system-ui, sans-serif;
+  font-size: var(--kplex-published-author-font-text-size, 16px);
+  line-height: var(--kplex-published-author-line-height-normal, 1.5);
+}
+.kplex-publication-production .kplex-publication-note-content p {
+  color: inherit;
+  margin: 0 0 var(--kplex-reader-paragraph-spacing);
+  max-width: none;
+}
+.kplex-publication-production .kplex-publication-note-content :is(h1, h2, h3, h4, h5, h6) {
+  margin: var(--kplex-published-author-heading-spacing, 1.3em) 0 .45em;
+}
+.kplex-publication-production .kplex-publication-note-content > :first-child { margin-block-start: 0; }
+.kplex-publication-production .kplex-publication-note-content h1 {
+  font: var(--kplex-published-author-h1-style, normal) var(--kplex-published-author-h1-weight, 700) var(--kplex-published-author-h1-size, 1.802em)/var(--kplex-published-author-h1-line-height, 1.3) var(--kplex-published-author-h1-font, var(--kplex-reader-font-text)), system-ui, sans-serif;
+  color: var(--kplex-published-author-h1-color, var(--text-normal));
+}
+.kplex-publication-production .kplex-publication-note-content h2 {
+  font: var(--kplex-published-author-h2-style, normal) var(--kplex-published-author-h2-weight, 700) var(--kplex-published-author-h2-size, 1.602em)/var(--kplex-published-author-h2-line-height, 1.3) var(--kplex-published-author-h2-font, var(--kplex-reader-font-text)), system-ui, sans-serif;
+  color: var(--kplex-published-author-h2-color, var(--text-normal));
+}
+.kplex-publication-production .kplex-publication-note-content h3 {
+  font: var(--kplex-published-author-h3-style, normal) var(--kplex-published-author-h3-weight, 600) var(--kplex-published-author-h3-size, 1.424em)/var(--kplex-published-author-h3-line-height, 1.3) var(--kplex-published-author-h3-font, var(--kplex-reader-font-text)), system-ui, sans-serif;
+  color: var(--kplex-published-author-h3-color, var(--text-normal));
+}
+.kplex-publication-production .kplex-publication-note-content h4 {
+  font: var(--kplex-published-author-h4-style, normal) var(--kplex-published-author-h4-weight, 600) var(--kplex-published-author-h4-size, 1.266em)/var(--kplex-published-author-h4-line-height, 1.3) var(--kplex-published-author-h4-font, var(--kplex-reader-font-text)), system-ui, sans-serif;
+  color: var(--kplex-published-author-h4-color, var(--text-normal));
+}
+.kplex-publication-production .kplex-publication-note-content h5 {
+  font: var(--kplex-published-author-h5-style, normal) var(--kplex-published-author-h5-weight, 600) var(--kplex-published-author-h5-size, 1.125em)/var(--kplex-published-author-h5-line-height, 1.3) var(--kplex-published-author-h5-font, var(--kplex-reader-font-text)), system-ui, sans-serif;
+  color: var(--kplex-published-author-h5-color, var(--text-normal));
+}
+.kplex-publication-production .kplex-publication-note-content h6 {
+  font: var(--kplex-published-author-h6-style, normal) var(--kplex-published-author-h6-weight, 600) var(--kplex-published-author-h6-size, 1em)/var(--kplex-published-author-h6-line-height, 1.3) var(--kplex-published-author-h6-font, var(--kplex-reader-font-text)), system-ui, sans-serif;
+  color: var(--kplex-published-author-h6-color, var(--text-normal));
+}
+.kplex-publication-production .kplex-publication-note-content a { color: var(--kplex-reader-link); }
+.kplex-publication-production .kplex-publication-note-content a[href^="http"] {
+  color: var(--kplex-published-author-link-external-color, var(--kplex-reader-link));
+}
+.kplex-publication-production .kplex-publication-note-content a:hover {
+  color: var(--kplex-published-author-link-color-hover, var(--kplex-reader-link));
+}
+.kplex-publication-production .kplex-publication-note-content :is(code, pre) {
+  background: var(--kplex-reader-code-bg);
+  color: var(--kplex-reader-code-color);
+  border-radius: .25em;
+  font-family: var(--kplex-reader-font-monospace), ui-monospace, monospace;
+  font-size: .9em;
+}
+.kplex-publication-production .kplex-publication-note-content code { padding: .1em .25em; }
+.kplex-publication-production .kplex-publication-note-content pre { padding: .85em; }
+.kplex-publication-production .kplex-publication-note-content pre code { padding: 0; font-size: 1em; }
+.kplex-publication-production .kplex-publication-note-content mark {
+  background: var(--kplex-published-author-text-highlight-bg, #fff3a3);
+  color: inherit;
+}
+.kplex-publication-production .kplex-publication-note-content hr {
+  border: 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.kplex-publication-production .kplex-publication-note-content :is(td, th) {
+  border-color: var(--kplex-published-author-table-border-color, var(--background-modifier-border));
+  padding: .35em .7em;
+}
+.kplex-publication-production .kplex-publication-note-content th {
+  background: var(--kplex-published-author-table-header-background, var(--background-secondary));
+}
+.kplex-publication-production .kplex-publication-note-content blockquote {
+  border-inline-start-color: var(--kplex-published-author-blockquote-border-color, var(--interactive-accent));
+  color: var(--kplex-published-author-blockquote-color, var(--text-muted));
+}
+.kplex-publication-production .kplex-publication-note-content [data-callout] {
+  --kplex-reader-callout: var(--kplex-published-author-color-blue, var(--interactive-accent));
+  border-inline-start-color: var(--kplex-reader-callout);
+  border-radius: var(--kplex-published-author-callout-radius, .35rem);
+  background: color-mix(in srgb, var(--kplex-reader-callout) 12%, var(--background-primary));
+  color: var(--text-normal);
+  padding: .6em .85em;
+}
+.kplex-publication-production .kplex-publication-note-content [data-callout] > :last-child { margin-block-end: 0; }
+.kplex-publication-production .kplex-publication-note-content [data-callout]:is([data-callout="danger"], [data-callout="error"], [data-callout="failure"], [data-callout="bug"]) {
+  --kplex-reader-callout: var(--kplex-published-author-color-red, #d33649);
+}
+.kplex-publication-production .kplex-publication-note-content [data-callout]:is([data-callout="warning"], [data-callout="caution"], [data-callout="attention"]) {
+  --kplex-reader-callout: var(--kplex-published-author-color-orange, #cf7324);
+}
+.kplex-publication-production .kplex-publication-note-content [data-callout]:is([data-callout="success"], [data-callout="check"], [data-callout="done"]) {
+  --kplex-reader-callout: var(--kplex-published-author-color-green, #1a9b49);
+}
+.kplex-publication-production .kplex-publication-note-content [data-callout]:is([data-callout="tip"], [data-callout="hint"], [data-callout="important"]) {
+  --kplex-reader-callout: var(--kplex-published-author-color-cyan, #169a9c);
+}
+.kplex-publication-production .kplex-publication-note-content [data-callout="example"] {
+  --kplex-reader-callout: var(--kplex-published-author-color-purple, #7852ee);
+}

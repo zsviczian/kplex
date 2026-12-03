@@ -1,14 +1,33 @@
-import {useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent} from "react";
-import type {NodeId} from "../core/graph/model";
+/** Render one standalone reader's navigation, scrollable graph and camera. */
+import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent} from "react";
+import {nodeId, type NodeId} from "../core/graph/model";
+import {publicationThemePath} from "../core/plex/publication";
+import {SEARCH_FOCUS_SHORTCUT} from "../core/plex/shortcutPresentation";
 import type {ViewPoint} from "../core/plex/views/contracts";
 import {compassControls} from "../lang/webPublication";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
-import type {Publication} from "./publication";
-import {publicationScene} from "./scene";
+import {shortPublicationId, type Publication} from "./publication";
+import type {PublicationResources} from "./resources";
+import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
+import {PublicationAddressMenu} from "./PublicationAddressMenu";
+import {usePublicationMotion} from "./publicationMotion";
+import {PublicationTools} from "./PublicationTools";
+import {PublicationSidecar} from "./PublicationSidecar";
+import {PublicationWorkspace} from "./PublicationWorkspace";
+import {publicationEdgeRoute, publicationScene} from "./scene";
+import {readPublicationTheme, selectPublicationTheme} from "./theme";
+import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {id: number};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
+const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
+
+/** Give native scrolling precedence over camera gestures inside the sibling zone. */
+function withinSiblingScroll(event: {target: EventTarget | null}, viewport: HTMLDivElement): boolean {
+  const Element = viewport.ownerDocument.defaultView?.Element;
+  return Boolean(Element && event.target instanceof Element && event.target.closest("[data-publication-sibling-scroll]"));
+}
 
 function gesture(first: Pointer, second?: Pointer) {
   return second ? {x: (first.x + second.x) / 2, y: (first.y + second.y) / 2,
@@ -16,31 +35,112 @@ function gesture(first: Pointer, second?: Pointer) {
 }
 
 /** Mount-local navigation and camera. Pointer moves only touch the camera transform. */
-export function Compass({publication, markerPrefix}: {publication: Publication; markerPrefix: string}) {
-  const [history, setHistory] = useState({entries: [publication.entry], index: 0});
-  const attention = history.entries[history.index];
-  const scene = useMemo(() => publicationScene(publication, attention), [publication, attention]);
-  const entry = scene.cards.find(card => card.center)!;
+export function Compass({publication, markerPrefix, resources, browser}: {publication: Publication; markerPrefix: string; resources?: PublicationResources; browser?: Window}) {
   const viewport = useRef<HTMLDivElement>(null);
+  const exitLayer = useRef<HTMLDivElement>(null);
+  const motion = usePublicationMotion(viewport, exitLayer);
+  const navigation = usePublicationNavigation(publication, browser, motion.capture);
+  const attention = navigation.attention.id;
+  const [showSiblings, setShowSiblings] = useState(true);
+  const scene = useMemo(() => publicationScene(publication, attention, showSiblings), [publication, attention, showSiblings]);
+  const entry = scene.cards.find(card => card.center)!;
+  const siblingZone = scene.siblingViewport;
+  const siblingScrollElement = useRef<HTMLDivElement>(null);
+  const [siblingScrollTop, setSiblingScrollTop] = useState(0);
   const group = useRef<HTMLDivElement>(null);
   const camera = useRef<Camera>({x: 0, y: 0, scale: 1});
   const manuallyMoved = useRef(false);
   const pointerState = useRef<{points: Map<number, Pointer>; origin: ViewPoint | null; moved: boolean}>({points: new Map(), origin: null, moved: false});
   const focusCenter = useRef(false);
   const captionId = useId();
+  const sidecarToggle = useRef<HTMLButtonElement>(null);
+  const [sidecarOpen, setSidecarOpen] = useState(true);
+  const [searchFocus, focusSearch] = useState(0);
+  const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
+  const [addressCopied, setAddressCopied] = useState(false);
+  const readerKey = useRef<(event: KeyboardEvent) => void>(() => {});
+  const historyList = useRef<HTMLOListElement>(null);
+  const [theme, setTheme] = useState<CSSProperties>();
+  const [themeFailed, setThemeFailed] = useState(false);
+  const [systemMode, setSystemMode] = useState<PublicationThemeMode>("light");
+  const [chosenMode, setChosenMode] = useState<PublicationThemeMode>();
+  const exportedMode = publication.manifest?.colorMode;
+  const pins = publication.manifest?.pins;
+  const authorMode = theme?.colorScheme === "dark" ? "dark" : theme?.colorScheme === "light" ? "light" : undefined;
+  const colorMode = exportedMode === "both" ? chosenMode ?? systemMode : exportedMode ?? authorMode ?? systemMode;
+
+  /** Standalone shortcuts also work before the reader has received its first focus. */
+  readerKey.current = event => {
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
+    if (resources && event.key === SEARCH_FOCUS_SHORTCUT.key && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) focusSearch(value => value + 1);
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (!event.altKey || target?.isContentEditable || target?.closest?.("input,textarea,select")) return;
+    if (resources && event.shiftKey && (event.code === "KeyS" || event.key.toLowerCase() === "s")) {
+      event.preventDefault();
+      if (!event.repeat) setSidecarOpen(open => !open);
+    } else if (!event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      if (!event.repeat) navigation.move(event.key === "ArrowLeft" ? -1 : 1);
+    }
+  };
+  useEffect(() => {
+    if (!browser) return;
+    const onKey = (event: KeyboardEvent) => readerKey.current(event);
+    browser.addEventListener("keydown", onKey);
+    return () => browser.removeEventListener("keydown", onKey);
+  }, [browser]);
+  useLayoutEffect(() => {
+    const list = historyList.current;
+    if (list) list.scrollLeft = list.scrollWidth;
+  }, [navigation.visits]);
+
+  useEffect(() => {
+    const scheme = viewport.current?.ownerDocument.defaultView?.matchMedia("(prefers-color-scheme: dark)");
+    if (!scheme) return;
+    const sync = () => setSystemMode(scheme.matches ? "dark" : "light");
+    sync();
+    scheme.addEventListener("change", sync);
+    return () => scheme.removeEventListener("change", sync);
+  }, []);
+
+  useLayoutEffect(/** Reset only this clipped zone when the displayed graph changes. */ () => {
+    const element = siblingScrollElement.current;
+    if (!element || !siblingZone) return;
+    element.scrollTop = siblingZone.initialScrollTop;
+    setSiblingScrollTop(element.scrollTop);
+  }, [siblingZone]);
+
+  useEffect(() => {
+    const owner = viewport.current?.ownerDocument.defaultView;
+    if (!owner || !resources?.has(publicationThemePath)) return;
+    const abort = new owner.AbortController(), signal = abort.signal;
+    resources.text(publicationThemePath, signal).then(css => {if (!signal.aborted) setTheme(readPublicationTheme(css));})
+      .catch(() => {if (!signal.aborted) setThemeFailed(true);});
+    return () => abort.abort();
+  }, [resources]);
 
   function paint(next: Camera) {
     camera.current = next;
     if (group.current) group.current.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.scale})`;
   }
 
+  /** Fit to the clipped sibling band instead of the entire overflowing column. */
   function fit() {
     const element = viewport.current;
     if (!element) return;
     let xExtent = 0, yExtent = 0;
-    for (const {bounds} of scene.cards) {
+    for (const {bounds, role} of scene.cards) {
+      if (role === "sibling" && siblingZone) continue;
       xExtent = Math.max(xExtent, Math.abs(bounds.x - entry.bounds.x) + bounds.width / 2);
       yExtent = Math.max(yExtent, Math.abs(bounds.y - entry.bounds.y) + bounds.height / 2);
+    }
+    if (siblingZone) {
+      xExtent = Math.max(xExtent, Math.abs(siblingZone.x + siblingZone.width / 2 - entry.bounds.x) + siblingZone.width / 2);
+      yExtent = Math.max(yExtent, Math.abs(siblingZone.y + siblingZone.height / 2 - entry.bounds.y) + siblingZone.height / 2);
     }
     const scale = Math.max(.25, Math.min(1, (element.clientWidth / 2 - 22) / xExtent, (element.clientHeight / 2 - 22) / yExtent));
     manuallyMoved.current = false;
@@ -48,6 +148,7 @@ export function Compass({publication, markerPrefix}: {publication: Publication; 
   }
 
   function adjust(anchor: ViewPoint, destination: ViewPoint, factor: number) {
+    motion.cancel();
     const {x, y, scale} = camera.current;
     const nextScale = Math.max(.25, Math.min(3, scale * factor));
     manuallyMoved.current = true;
@@ -67,11 +168,13 @@ export function Compass({publication, markerPrefix}: {publication: Publication; 
     const element = viewport.current;
     if (!element) return;
     fit();
+    motion.play(attention, camera.current.scale);
     if (focusCenter.current) {
       element.querySelector<HTMLElement>("[data-publication-center]")?.focus({preventScroll: true});
       focusCenter.current = false;
     }
     const onWheel = (event: WheelEvent) => {
+      if (withinSiblingScroll(event, element)) return;
       event.preventDefault();
       const anchor = position(element, event.clientX, event.clientY);
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1);
@@ -85,38 +188,82 @@ export function Compass({publication, markerPrefix}: {publication: Publication; 
   }, [scene]);
 
   function activate(id: NodeId, fromKeyboard: boolean) {
-    if (id === attention) return;
-    focusCenter.current = fromKeyboard;
-    setHistory(current => ({entries: [...current.entries.slice(0, current.index + 1), id], index: current.index + 1}));
+    if (navigation.activate({id}) && id !== attention) focusCenter.current = fromKeyboard;
   }
 
-  function moveHistory(delta: number) {
-    setHistory(current => ({...current, index: Math.max(0, Math.min(current.entries.length - 1, current.index + delta))}));
+  /** Return focus to the persistent header action when a Sidecar close button is removed. */
+  function closeSidecar() {
+    setSidecarOpen(false);
+    sidecarToggle.current?.focus();
   }
 
-  function onKey(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === "Home" || event.key === "0") fit();
+  /** Follow document or SVG links without changing the owning reader session. */
+  function activateDocument(location: PublicationLocation) {
+    navigation.activate(location);
+  }
+
+  /** Build a public address for this mount's own entry page. */
+  function page(): URL {
+    const href = browser?.location.href ?? (resources && new URL("index.html", resources.siteURL).href);
+    if (!href) throw new Error("Publication address unavailable");
+    const url = new URL(href);
+    url.search = "";
+    url.hash = "";
+    return url;
+  }
+
+  function showAddressMenu(id: NodeId, anchor: HTMLElement): void {
+    setAddressCopied(false);
+    setAddressMenu({id, anchor});
+  }
+
+  /** Pins and session history navigate through the same address as the canvas. */
+  function trail(locations: readonly PublicationLocation[], label: string, bottom = false) {
+    return <nav className={`kplex-publication-trail ${bottom ? "kplex-publication-history" : "kplex-publication-pins"}`} aria-label={label}>
+      <span>{label}</span>
+      <ol ref={bottom ? historyList : undefined}>
+        {locations.map(location => <li key={location.id}>
+          <a href={publicationAddress(page(), location).href} aria-current={location.id === attention ? "location" : undefined}
+            onClick={event => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              event.preventDefault();
+              activateDocument(location);
+            }}>{publication.nodes.get(location.id)?.name}</a>
+        </li>)}
+      </ol>
+    </nav>;
+  }
+
+  /** Keep the graph shortcuts while a focused sibling strip supports native scrolling keys. */
+  function onKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.altKey) return;
+    if (event.target === siblingScrollElement.current && !event.altKey &&
+      ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
+    if (event.key === "Home" || event.key === "0") {motion.cancel(); fit();}
     else if (event.key === "+" || event.key === "=") zoom(1.25);
     else if (event.key === "-") zoom(.8);
-    else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) moveHistory(event.key === "ArrowLeft" ? -1 : 1);
     else if (Object.prototype.hasOwnProperty.call(directionalKeys, event.key)) {
       const [x, y] = directionalKeys[event.key as keyof typeof directionalKeys];
       const cards = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-publication-node]"));
-      const origin = scene.cards[cards.findIndex(card => card === event.target)] ?? entry;
+      const target = cards.find(card => card === event.target)?.dataset.publicationOccurrence;
+      const origin = target ? scene.cardById.get(target) ?? entry : entry;
       let nearest = -1, distance = Infinity;
-      for (const [index, {bounds}] of scene.cards.entries()) {
+      for (const [index, card] of cards.entries()) {
+        const bounds = scene.cardById.get(card.dataset.publicationOccurrence!)!.bounds;
         const dx = bounds.x - origin.bounds.x, dy = bounds.y - origin.bounds.y;
         const forward = dx * x + dy * y;
         const weight = forward + 2 * Math.abs(dx * y - dy * x);
         if (forward > 0 && weight < distance) {nearest = index; distance = weight;}
       }
-      cards[nearest]?.focus({preventScroll: true});
+      const next = cards[nearest];
+      next?.focus({preventScroll: !siblingScrollElement.current?.contains(next)});
     } else return;
     event.preventDefault();
   }
 
+  /** Start a drag gesture only outside the independently scrollable sibling strip. */
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || withinSiblingScroll(event, event.currentTarget)) return;
     const state = pointerState.current;
     if (state.points.size >= 2) return;
     const point = {...position(event.currentTarget, event.clientX, event.clientY), id: event.pointerId};
@@ -146,47 +293,132 @@ export function Compass({publication, markerPrefix}: {publication: Publication; 
   }
 
   const body = publication.body(attention);
-  const arrow = plexMarker("arrow", markerPrefix);
-  return <main className="kplex-publication">
-    <header className="kplex-publication-header">
-      <div><h1>{publication.title}</h1><span>{compassControls.view}</span></div>
-      <div className="kplex-publication-controls">
-        <button type="button" onClick={() => moveHistory(-1)} disabled={history.index === 0} aria-label={compassControls.back}>←</button>
-        <button type="button" onClick={() => moveHistory(1)} disabled={history.index === history.entries.length - 1} aria-label={compassControls.forward}>→</button>
-        <button type="button" onClick={() => zoom(.8)} aria-label={compassControls.zoomOut}>−</button>
-        <button type="button" onClick={() => zoom(1.25)} aria-label={compassControls.zoomIn}>+</button>
-        <button type="button" onClick={fit}>{compassControls.fit}</button>
-      </div>
-    </header>
-    <div ref={viewport} className="kplex-publication-viewport" role="group" aria-label={compassControls.view} tabIndex={0}
+  const graphControls = <>
+    <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
+      onClick={/** Apply the existing Classic projection preference within this reader. */ () => setShowSiblings(
+        /** Toggle the current reader's own preference. */ value => !value)}>{compassControls.showSiblings}</button>
+    <button type="button" onClick={() => zoom(.8)} aria-label={compassControls.zoomOut}>−</button>
+    <button type="button" onClick={() => zoom(1.25)} aria-label={compassControls.zoomIn}>+</button>
+    <button type="button" onClick={() => {motion.cancel(); fit();}}>{compassControls.fit}</button>
+  </>;
+  /** Paint the same card in world coordinates or relative to its sibling scroll content. */
+  function renderCard(card: typeof scene.cards[number], clipped = false) {
+    const bounds = clipped && siblingZone ? {...card.bounds, x: card.bounds.x - siblingZone.x, y: card.bounds.y - siblingZone.contentTop} : card.bounds;
+    return <PlexNodeCard key={`${card.id}:${card.node.id}`} bounds={bounds} semanticRole={card.role}
+      data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
+      role="button" tabIndex={0} aria-label={card.node.name} aria-current={card.center || undefined}
+      style={{fontSize: card.fontSize, backgroundColor: card.style?.fill, borderColor: card.style?.stroke, color: card.style?.color,
+        "--kplex-gate-size": `${card.gateSize}px`, "--kplex-gate-fill": card.style?.gate} as CSSProperties}
+      onClick={/** Activate the painted thought in this reader. */ event => activate(card.node.id, event.detail === 0)}
+      onContextMenu={event => {
+        if (!resources) return;
+        event.preventDefault();
+        showAddressMenu(card.node.id, event.currentTarget);
+      }}
+      onKeyDown={/** Keep keyboard activation equivalent to a primary click. */ event => {
+        if (resources && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          showAddressMenu(card.node.id, event.currentTarget);
+        } else if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(card.node.id, true);}
+      }}>
+      <PlexNodeLabel wrap={scene.wrap}><PlexNodeText label={card.node.name} maximum={card.node.maxLabelLength} center={card.center} /></PlexNodeLabel>
+      {card.gates.map(/** Gates describe this card's published incidence. */ ({side, count}) =>
+        <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null} aria-hidden="true" />)}
+    </PlexNodeCard>;
+  }
+  const canvas = <div ref={viewport} className="kplex-publication-viewport" role="group" aria-label={compassControls.view} tabIndex={0}
       onKeyDown={onKey} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
       onLostPointerCapture={onPointerEnd}
       onPointerLeave={event => {if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);}}
-      onClickCapture={event => {if (event.detail && pointerState.current.moved) {event.stopPropagation(); pointerState.current.moved = false;}}}>
+      onClickCapture={/** A completed graph gesture does not swallow a later sibling click. */ event => {
+        if (event.detail && pointerState.current.moved && !withinSiblingScroll(event, event.currentTarget)) {
+          event.stopPropagation(); pointerState.current.moved = false;
+        }
+      }}>
       <div className="kplex-camera" ref={group}>
         <svg className="kplex-links" width="3200" height="2400" viewBox="-1600 -1200 3200 2400" aria-hidden="true">
           <PlexArrowMarkers prefix={markerPrefix} />
-          {scene.edges.map(({id, source, target, route, label, arrowStart, arrowEnd}) => <g key={id} className="kplex-edge" data-publication-source={source} data-publication-target={target}>
-            <PlexConnectorStroke d={route.d} stroke="var(--kplex-publication-link)" strokeWidth={1.2} markerStart={arrowStart ? arrow : undefined} markerEnd={arrowEnd ? arrow : undefined} />
-            <PlexConnectorLabel label={label} midpoint={route.midpoint} color="var(--text-muted)" background="var(--background-primary)" />
-          </g>)}
+          {scene.edges.map(/** Draw direct edges and only in-bounds sibling endpoints. */ edge => {
+            const route = publicationEdgeRoute(scene, edge, siblingScrollTop);
+            if (!route) return null;
+            const {id, source, target, label, stroke, strokeWidth, startHead, endHead} = edge;
+            return <g key={id} className="kplex-edge" data-publication-source={source} data-publication-target={target}>
+              <PlexConnectorStroke d={route.d} stroke={stroke ?? "var(--kplex-publication-link)"} strokeWidth={strokeWidth ?? 1.2}
+                markerStart={plexMarker(startHead, markerPrefix)} markerEnd={plexMarker(endHead, markerPrefix)} />
+              <PlexConnectorLabel label={label} midpoint={route.midpoint} color="var(--text-muted)" background="var(--background-primary)" />
+            </g>;
+          })}
         </svg>
         <div className="kplex-nodes">
-          {scene.cards.map(card => <PlexNodeCard key={card.id} bounds={card.bounds} semanticRole={card.role}
-            data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
-            role="button" tabIndex={0} aria-label={card.node.name} aria-current={card.center || undefined}
-            style={{fontSize: card.fontSize, "--kplex-gate-size": `${card.gateSize}px`} as CSSProperties}
-            onClick={event => activate(card.node.id, event.detail === 0)}
-            onKeyDown={event => {if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(card.node.id, true);}}}>
-            <PlexNodeLabel wrap={false}><PlexNodeText label={card.node.name} maximum={card.node.maxLabelLength} center={card.center} /></PlexNodeLabel>
-            {card.gates.map(({side, count}) => <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null} aria-hidden="true" />)}
-          </PlexNodeCard>)}
+          {scene.cards.map(/** An overflowing sibling area owns its cards separately. */ card =>
+            siblingZone && card.role === "sibling" ? null : renderCard(card))}
         </div>
+        {siblingZone && <div className="kplex-zone-panel" style={{left: siblingZone.x, top: siblingZone.y,
+          width: siblingZone.width, height: siblingZone.height}}>
+          <div className="kplex-zone-scroll kplex-publication-sibling-scroll" data-publication-sibling-scroll
+            ref={siblingScrollElement} role="region" aria-label={compassControls.siblings} tabIndex={0}
+            onScroll={/** Retain the browser's clipped scroll position when repainting connectors. */ event => {
+              setSiblingScrollTop(event.currentTarget.scrollTop);
+            }}>
+            <div className="kplex-zone-content" style={{height: siblingZone.contentHeight}}>
+              {scene.cards.map(/** Position sibling cards relative to the existing Classic content bounds. */ card =>
+                card.role === "sibling" ? renderCard(card, true) : null)}
+            </div>
+          </div>
+        </div>}
       </div>
-    </div>
-    <section className="kplex-publication-note" aria-labelledby={captionId} aria-live="polite">
-      <h2 id={captionId}>{entry.node.name}</h2>
-      {body && <p>{body}</p>}
-    </section>
+      <div className="kplex-publication-exits" ref={exitLayer} aria-hidden="true" />
+    </div>;
+  const menuShortId = addressMenu ? shortPublicationId(publication, addressMenu.id) : undefined;
+  const colorStyle = exportedMode === "both" ? selectPublicationTheme(theme, colorMode)
+    : exportedMode ? {...theme, colorScheme: colorMode} : theme;
+  return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
+    onKeyDown={browser ? undefined : event => readerKey.current(event.nativeEvent)}>
+    <header className="kplex-publication-header">
+      <div><h1>{publication.title}</h1><span>{compassControls.view}</span></div>
+      <div className="kplex-publication-controls">
+        <button type="button" onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack} aria-label={compassControls.back}
+          aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip}>←</button>
+        <button type="button" onClick={() => navigation.move(1)} disabled={!navigation.canGoForward} aria-label={compassControls.forward}
+          aria-keyshortcuts={shortcuts.forward} title={compassControls.forwardTooltip}>→</button>
+        {resources ? <button type="button" ref={sidecarToggle} aria-expanded={sidecarOpen} aria-controls={`sidecar-${captionId}`}
+          aria-keyshortcuts={shortcuts.sidecar} title={sidecarOpen ? compassControls.hideSidecarTooltip : compassControls.showSidecarTooltip}
+          onClick={() => setSidecarOpen(open => !open)}>{sidecarOpen ? compassControls.hideSidecar : compassControls.showSidecar}</button> : graphControls}
+        {exportedMode === "both" && <button type="button" aria-pressed={colorMode === "dark"}
+          onClick={() => setChosenMode(colorMode === "dark" ? "light" : "dark")}>{compassControls.darkMode}</button>}
+      </div>
+      {resources && <PublicationTools publication={publication} resources={resources} page={page} searchFocus={searchFocus} onChoose={activateDocument} />}
+      {resources && pins?.length ? trail(pins.map(id => ({id: nodeId(id)})), compassControls.pins) : null}
+    </header>
+    {resources ? <PublicationWorkspace sidecarId={`sidecar-${captionId}`} sidecarOpen={sidecarOpen}
+      canvas={<div className="kplex-publication-canvas">
+        {canvas}
+        <div className="kplex-publication-controls kplex-publication-camera-actions">{graphControls}</div>
+        <div className="kplex-publication-status" aria-live="polite">
+          {navigation.addressProblem && <p>{navigation.addressProblem === "ambiguous"
+            ? compassControls.ambiguousAddress : compassControls.nodeUnavailable}</p>}
+          {scene.truncated && <p>{compassControls.sceneLimited}</p>}
+          {themeFailed && <p>{compassControls.themeUnavailable}</p>}
+          {addressCopied && <p>{compassControls.addressCopied}</p>}
+        </div>
+      </div>}
+      renderSidecar={/** Keep the same document instance when layout alone changes. */ (dock, switchDock) =>
+        <PublicationSidecar publication={publication} resources={resources} id={`sidecar-${captionId}`} contentScope={`${markerPrefix}-document`}
+          location={navigation.attention} colorMode={colorMode} onClose={closeSidecar} onNavigate={activateDocument} dock={dock} onSwitchDock={switchDock} />}
+    /> : <>
+      {canvas}
+      <section className="kplex-publication-note" aria-labelledby={captionId} aria-live="polite">
+        <h2 id={captionId}>{entry.node.name}</h2>
+        {body && <p>{body}</p>}
+      </section>
+    </>}
+    {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
+    {resources && addressMenu && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
+      address={publicationAddress(page(), {id: addressMenu.id}).href}
+      shortAddress={menuShortId && publicationAddress(page(), {id: addressMenu.id}, menuShortId).href}
+      onDismiss={restoreFocus => {
+        setAddressMenu(null);
+        if (restoreFocus && addressMenu.anchor.isConnected) addressMenu.anchor.focus({preventScroll: true});
+      }} onCopied={() => setAddressCopied(true)} />}
   </main>;
 }

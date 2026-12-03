@@ -68,6 +68,8 @@ export type FuzzySuggesterProps<T> = {
   onDismiss?: () => void;
   /** Increment to imperatively focus this input and reopen its result list. */
   focusRequest?: number;
+  inputTitle?: string;
+  inputKeyShortcuts?: string;
   className?: string;
   highlightMatches?: boolean;
   /** Explicitly reveal caller-supplied choices, including when the input is empty. */
@@ -160,6 +162,8 @@ export function FuzzySuggester<T>({
   onFocusChange,
   onDismiss,
   focusRequest,
+  inputTitle,
+  inputKeyShortcuts,
   className = "",
   highlightMatches = true,
   closeOnChoose = true,
@@ -496,6 +500,8 @@ export function FuzzySuggester<T>({
       onKeyDown={onKeyDown}
       placeholder={placeholder}
       aria-label={labelledBy ? undefined : ariaLabel}
+      title={inputTitle}
+      aria-keyshortcuts={inputKeyShortcuts}
       aria-labelledby={labelledBy}
       aria-expanded={combobox ? popupVisible : focused && visibleResults.length > 0}
       aria-haspopup={combobox ? "listbox" : undefined}

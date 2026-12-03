@@ -1,0 +1,67 @@
+/** Assemble a complete, deterministic site before handing reviewed files to the host. */
+import {
+  isPublicationPath, publicationSearchPath, publicationThemePath, PUBLICATION_MAX_BYTES, PUBLICATION_MANIFEST_MAX_BYTES,
+  readPublicationManifest, type PublicationManifest, type PublicationResource,
+} from "../../core/plex/publication";
+import {offlineRuntimePath, publicationShell, type PublicationDigest, type SiteRuntime} from "./runtimePack";
+import {buildPublicationSearch, type PublicationSearchRow} from "../../core/plex/publicationSearch";
+
+export type StaticFile = Readonly<{path: string; bytes: Uint8Array<ArrayBuffer>}>;
+export type PublicationSite = Readonly<{manifest: PublicationManifest; files: readonly StaticFile[]}>;
+type SiteContent = Omit<PublicationManifest, "version" | "runtimeVersion" | "resources" | "fullText">;
+
+/** Generate a complete fresh package with a verified manifest covering every output except itself. */
+export async function assemblePublicationSite(
+  content: SiteContent, notesAndAssets: readonly StaticFile[], runtime: SiteRuntime,
+  options: Readonly<{digest: PublicationDigest; current: () => boolean; signal: AbortSignal; theme?: string;
+    search?: readonly PublicationSearchRow[]; previewHint?: string}>,
+): Promise<PublicationSite> {
+  const encoder = new TextEncoder();
+  const entries = new Map<string, Uint8Array<ArrayBuffer>>();
+  let bytes = 0;
+  /** Reject duplicate names and accumulated byte overflow before keeping another file. */
+  const put = (path: string, data: Uint8Array<ArrayBuffer>): void => {
+    if (!isPublicationPath(path) || entries.has(path)) throw new Error("Invalid or duplicate publication path");
+    bytes += data.byteLength;
+    if (data.byteLength > 32 * 1024 * 1024 || bytes > PUBLICATION_MAX_BYTES) throw new Error("Publication exceeds package limit");
+    entries.set(path, data);
+  };
+  /** Recheck export ownership after any asynchronous hashing or content work. */
+  const checked = (): void => {
+    options.signal.throwIfAborted();
+    if (!options.current()) throw new Error("Publication review changed");
+  };
+  checked();
+  const pack = "files" in runtime ? runtime : undefined;
+  put("index.html", encoder.encode(publicationShell(options.previewHint, !pack)));
+  put(".nojekyll", new Uint8Array());
+  for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
+  for (const file of notesAndAssets) {
+    if (!file.path.startsWith("notes/") && !file.path.startsWith("assets/")) throw new Error("Invalid publication content path");
+    put(file.path, file.bytes);
+  }
+  if (options.theme !== undefined) put(publicationThemePath, encoder.encode(options.theme));
+  if (options.search !== undefined) {
+    const approved = new Set(content.nodes.map(node => node.id)), seen = new Set<string>();
+    const search = options.search.map(({id, text}) => {
+      if (!approved.has(id) || seen.has(id) || text.length > 100_000) throw new Error("Invalid public search row");
+      seen.add(id);
+      return {id, text};
+    });
+    put(publicationSearchPath, encoder.encode(JSON.stringify(buildPublicationSearch(search))));
+  }
+  const resources: PublicationResource[] = [];
+  const files: StaticFile[] = [];
+  for (const path of [...entries.keys()].sort()) {
+    checked();
+    const data = entries.get(path)!;
+    resources.push({path, bytes: data.byteLength, sha256: await options.digest(data)});
+    files.push({path, bytes: data});
+  }
+  checked();
+  const manifest = readPublicationManifest({...content, version: 2, runtimeVersion: runtime.version, fullText: options.search !== undefined, resources});
+  const manifestBytes = encoder.encode(JSON.stringify(manifest) + "\n");
+  if (manifestBytes.byteLength > PUBLICATION_MANIFEST_MAX_BYTES || bytes + manifestBytes.byteLength > PUBLICATION_MAX_BYTES) throw new Error("Publication exceeds package limit");
+  files.push({path: "publication.json", bytes: manifestBytes});
+  return {manifest, files};
+}
