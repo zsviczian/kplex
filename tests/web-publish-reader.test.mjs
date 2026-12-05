@@ -499,7 +499,10 @@ test("a GitHub comparison previews public commits in hosted and offline Sidecars
     for (const address of [site.url + prefix, pathToFileURL(offline).href]) {
       const browser = await chromiumHarness("window.sourceModules = {};");
       try {
-        await browser.command("Page.addScriptToEvaluateOnNewDocument", {source: `(() => {
+        await browser.command("Page.navigate", {url: address});
+        await waitFor(browser, center(home));
+        assert.equal(await browser.evaluate(`performance.getEntriesByType("resource").some(entry => entry.name.startsWith("https://api.github.com/"))`), false);
+        await browser.evaluate(`(() => {
           window.previewRequests = [];
           const fetch = window.fetch.bind(window);
           window.fetch = (input, options) => {
@@ -509,14 +512,11 @@ test("a GitHub comparison previews public commits in hosted and offline Sidecars
               commit:{message:"Preserve site origins\\nDetails"}, html_url:"javascript:alert(1)"}]};
             return Promise.resolve(new Response(JSON.stringify(body), {status:window.previewLimit ? 403 : 200}));
           };
-        })()`});
-        await browser.command("Page.navigate", {url: address});
-        await waitFor(browser, center(home));
-        assert.deepEqual(await browser.evaluate("previewRequests"), []);
+        })()`);
         await click(browser, `[data-publication-node="${reference}"]`);
         const preview = find(".kplex-publication-github-preview");
         await waitFor(browser, `${preview}?.textContent.includes("Preserve site origins")`);
-        assert.deepEqual(await browser.evaluate("previewRequests"), [[api, "omit", "no-referrer"]]);
+        assert.deepEqual(await browser.evaluate("window.previewRequests"), [[api, "omit", "no-referrer"]]);
         assert.equal(await browser.evaluate(`!!${find(".kplex-publication-web-frame")}`), false);
         assert.equal(await browser.evaluate(`${preview}.querySelector("ol a").href`), "https://github.com/zsviczian/kplex/commit/" + "5".repeat(40));
         await click(browser, `.kplex-publication-pins a[href*="${home}"]`);
