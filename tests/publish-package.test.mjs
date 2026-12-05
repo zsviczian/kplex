@@ -8,7 +8,7 @@ const window = {};
 runInNewContext(await browserBundle(["src/application/publish/sitePackage.ts", "src/core/plex/publication.ts",
   "src/application/publish/runtimePack.ts", "src/application/publish/exportPreferences.ts", "src/core/plex/githubPreview.ts"]),
   {window, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView});
-const {assemblePublicationSite, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences,
+const {assemblePublicationSite, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences, publicationCanvasForExport,
   githubPage, readGitHubPreview} = window.sourceModules;
 const a = "cc8d4052-1363-4ac8-834a-50bc688da1d8", b = "32bfa9f4-7162-4bbf-94e2-bfc810aed96b";
 const publication = {id: "39dd0b40-6990-41e1-b2e4-a4911cfe3d00", title: "Public notes", entry: a,
@@ -120,6 +120,23 @@ test("export preferences recover legacy defaults while keeping independently sav
     siteMode: "dark", drawingMode: "unknown", siteRuntime: "bundle"})), {
     openBrowser: false, revealFolder: true, includePins: true, siteMode: "dark", drawingMode: "current", siteRuntime: "bundle",
   });
+});
+
+test("reader defaults persist only finite settings and respect available palettes", async () => {
+  const defaults = {view: "mindmap", dock: "bottom", theme: "dark", sidecar: false, siblings: false, crosslinks: true, ontology: false};
+  const preferences = readPublicationExportPreferences({canvasDefaults: {...defaults, private: "Secret/Notes", ignored: true}});
+  assert.deepEqual(json(preferences.canvasDefaults), defaults);
+  assert.equal(readPublicationExportPreferences({canvasDefaults: {sidecar: "false", view: "unknown"}}).canvasDefaults, undefined);
+  const {theme, ...layout} = defaults;
+  assert.deepEqual(json(publicationCanvasForExport({...preferences, siteMode:"light"}, true)), layout);
+  assert.deepEqual(json(publicationCanvasForExport(preferences, false)), layout);
+  assert.deepEqual(json(publicationCanvasForExport(preferences, true)), defaults);
+  const site = await assemblePublicationSite({...publication, colorMode: "both", canvasDefaults: preferences.canvasDefaults}, notes, pack, options);
+  assert.deepEqual(json(site.manifest.canvasDefaults), defaults);
+  const serialized = JSON.parse(dec.decode(site.files.find(file => file.path === "publication.json").bytes));
+  assert.deepEqual(serialized.canvasDefaults, defaults);
+  assert.deepEqual(json(readPublicationManifest({...serialized, canvasDefaults: {ontology: false, theme: "arbitrary", junk: "file"}}).canvasDefaults),
+    {ontology: false});
 });
 
 test("the shared manifest rejects private and malformed identities, paths, bounds and relationships", async () => {

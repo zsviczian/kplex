@@ -12,7 +12,7 @@ import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, Ple
 import {shortPublicationId, type Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
-import {defaultPublicationCanvas, type PublicationCanvasSettings} from "./canvasSettings";
+import {defaultPublicationCanvas, type PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
 import {PublicationIcon} from "./PublicationIcon";
@@ -56,6 +56,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const attention = navigation.attention.id;
   const settings: PublicationCanvasSettings = {...defaultPublicationCanvas,
     crosslinks: publication.manifest?.appearance?.showCrossLinks ?? defaultPublicationCanvas.crosslinks,
+    ...publication.manifest?.canvasDefaults,
     ...navigation.attention.canvas};
   const {view, siblings: showSiblings, crosslinks: showCrossLinks, ontology: showOntology, sidecar: sidecarOpen} = settings;
   const [mindMapState, setMindMapState] = useState<MindMapState>();

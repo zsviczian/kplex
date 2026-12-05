@@ -1,7 +1,8 @@
 /** Keep location/history ownership inside one reader. Only the standalone reader receives a window. */
 import {useEffect, useRef, useState} from "react";
 import type {NodeId} from "../core/graph/model";
-import {readCanvasSettings, sameCanvasSettings, writeCanvasSettings, type PublicationCanvasSettings} from "./canvasSettings";
+import {readCanvasSettings, sameCanvasSettings, writeCanvasSettings} from "./canvasSettings";
+import type {PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {publicationIdMatches, type Publication} from "./publication";
 
 export type PublicationLocation = Readonly<{id: NodeId; fragment?: string; canvas?: Partial<PublicationCanvasSettings>}>;

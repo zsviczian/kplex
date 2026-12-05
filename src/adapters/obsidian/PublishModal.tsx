@@ -3,7 +3,7 @@ import {getAllTags, Keymap, Menu, Notice, parseLinktext, type App, type HoverPar
 import {useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {readPublicationProfiles, type PublicationProfiles} from "../../application/publish/profiles";
-import {publicationColorChoices, readPublicationExportPreferences, type PublicationExportPreferences} from "../../application/publish/exportPreferences";
+import {publicationCanvasForExport, publicationColorChoices, readPublicationExportPreferences, type PublicationExportPreferences} from "../../application/publish/exportPreferences";
 import {DEFAULT_PUBLISH_DRAWING_PNG_SCALE, DEFAULT_PUBLISH_UUID_PROPERTY, isPublishPropertyName, MAX_PUBLISH_DRAWING_PNG_SCALE,
   MAX_PUBLISH_PROFILE_PROPERTIES, MAX_PUBLISH_PROFILE_RULES, MIN_PUBLISH_DRAWING_PNG_SCALE,
   parsePublishProfile, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
@@ -13,6 +13,7 @@ import {assemblePublicationSite} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {publicationNotePath, type PublicationResource} from "../../core/plex/publication";
+import {defaultPublicationCanvas, readPublicationCanvasDefaults, type PublicationCanvasSettings} from "../../core/plex/publicationCanvas";
 import type {GraphIndex} from "../../index/GraphIndex";
 import type {PlainTranslationKey, Translator} from "../../lang";
 import {compassControls} from "../../lang/webPublication";
@@ -783,7 +784,8 @@ export class PublishModal extends KplexModal {
         : review.profile.theme ? publicationColorStyles(document, this.ports.settings(), siteMode) : undefined;
       const colorMode = siteMode === "current" ? undefined : siteMode;
       const digest = this.digest();
-      const site = await assemblePublicationSite({...graph, nodes, colorMode, pins: pins.length ? pins : undefined}, files, runtime, {digest, current, signal: work.signal,
+      const canvasDefaults = publicationCanvasForExport(preferences, runtime.colorModes === true);
+      const site = await assemblePublicationSite({...graph, nodes, colorMode, canvasDefaults, pins: pins.length ? pins : undefined}, files, runtime, {digest, current, signal: work.signal,
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
       let outputs: readonly PublicationOutputFile[];
@@ -1017,6 +1019,7 @@ export class PublishModal extends KplexModal {
       setting.addToggle(control => control.setValue(this.preferences[key]).setDisabled(Boolean(this.work))
         .onChange(value => this.setExportPreferences({[key]: value})));
     }
+    let updateThemeAvailability = (): void => {};
     for (const [mode, label, help] of [
       ["siteMode", "publish.siteColorMode", "publish.siteColorModeHelp"],
       ["drawingMode", "publish.drawingColorMode", "publish.drawingColorModeHelp"],
@@ -1025,10 +1028,14 @@ export class PublishModal extends KplexModal {
         for (const choice of publicationColorChoices) input.addOption(choice, t(`publish.colorMode.${choice}`));
         input.setValue(this.preferences[mode]).setDisabled(Boolean(this.work)).onChange(value => {
           const choice = publicationColorChoices.find(option => option === value);
-          if (choice) this.setExportPreferences({[mode]: choice});
+          if (choice) {
+            this.setExportPreferences({[mode]: choice});
+            if (mode === "siteMode") updateThemeAvailability();
+          }
         });
       });
     }
+    updateThemeAvailability = this.renderReaderDefaults(root);
     formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t("publish.siteRuntimeHelp"))).addDropdown(input => input
       .addOption("cdn", t("publish.siteRuntimeCdn")).addOption("bundle", t("publish.siteRuntimeBundle"))
       .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
@@ -1036,6 +1043,9 @@ export class PublishModal extends KplexModal {
       }));
     if (!this.pack) {
       root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
+    }
+    if (!this.pack?.canvasDefaults) {
+      if (this.pack) root.createEl("p", {text: t("publish.readerDefaultsPack")});
       new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
         button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
       });
@@ -1045,6 +1055,43 @@ export class PublishModal extends KplexModal {
     const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
     fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
     pack.addButton(button => button.setButtonText(t("publish.choose")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
+  }
+
+  /** Keep the initial presentation separate from the features and palettes available to readers. */
+  private renderReaderDefaults(root: HTMLElement): () => void {
+    const t = this.ports.translate;
+    root.createEl("h3", {text: t("publish.readerDefaults")});
+    root.createEl("p", {text: t("publish.readerDefaultsHelp")});
+    const values = {...defaultPublicationCanvas, crosslinks: this.graph?.appearance?.showCrossLinks ?? defaultPublicationCanvas.crosslinks,
+      ...this.preferences.canvasDefaults};
+    const save = (patch: Partial<PublicationCanvasSettings>): void =>
+      this.setExportPreferences({canvasDefaults: {...this.preferences.canvasDefaults, ...patch}});
+    let updateThemeAvailability = (): void => {};
+    for (const [key, label, options] of [
+      ["view", "publish.readerView", {compass: "view.classic", mindmap: "view.mindmap"}],
+      ["dock", "publish.readerDock", {left: "publish.readerLeft", right: "publish.readerRight", bottom: "publish.readerBottom"}],
+      ["theme", "publish.readerTheme", {system: "publish.readerSystem", light: "publish.colorMode.light", dark: "publish.colorMode.dark"}],
+    ] as const) {
+      const setting = new FormSetting(root).setName(t(label));
+      if (key === "theme") setting.setDesc(t("publish.readerThemeHelp"));
+      formSelect(setting).addDropdown(input => {
+        for (const [choice, caption] of Object.entries(options)) input.addOption(choice, t(caption));
+        input.setValue(values[key]).setDisabled(Boolean(this.work)).onChange(value => {
+          const change = readPublicationCanvasDefaults({[key]: value});
+          if (change) save(change);
+        });
+        if (key === "theme") {
+          updateThemeAvailability = () => {input.setDisabled(Boolean(this.work) || this.preferences.siteMode !== "both");};
+          updateThemeAvailability();
+        }
+      });
+    }
+    for (const [key, label] of [
+      ["sidecar", "publish.readerSidecar"], ["siblings", "publish.readerSiblings"],
+      ["crosslinks", "publish.readerCrosslinks"], ["ontology", "publish.readerOntology"],
+    ] as const) new FormSetting(root).setName(t(label)).addToggle(input =>
+      input.setValue(values[key]).setDisabled(Boolean(this.work)).onChange(value => save({[key]: value})));
+    return updateThemeAvailability;
   }
 
   /** Persist explicit controls through the plugin's serialized settings writer, independently of review consent. */
@@ -1204,9 +1251,12 @@ export class PublishModal extends KplexModal {
 
   /** Hosted export can use the latest CDN reader without a download. Offline formats always embed a validated pack. */
   private runtimeFor(format: PublicationExportFormat): SiteRuntime | null {
-    if (format === "site") return this.preferences.siteRuntime === "cdn" ? this.cdn : this.pack;
-    if (format === "offline-folder") return this.pack?.offlineFolder ? this.pack : null;
-    return this.pack?.files.some(file => file.path === offlineRuntimePath) ? this.pack : null;
+    if (format === "site" && this.preferences.siteRuntime === "cdn") return this.cdn;
+    const pack = this.pack;
+    if (!pack || !pack.canvasDefaults && publicationCanvasForExport(this.preferences, pack.colorModes === true)) return null;
+    if (format === "site") return pack;
+    if (format === "offline-folder") return pack.offlineFolder ? pack : null;
+    return pack.files.some(file => file.path === offlineRuntimePath) ? pack : null;
   }
 
   /** Unresolved drawing problems require an explicit authorized omission before export. */

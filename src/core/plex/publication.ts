@@ -1,6 +1,7 @@
 /** Bounded, host-independent wire contract for an exported static K-Plex site. */
 import {LinkDirection, RelationType, type RelationshipRole} from "../graph/relations";
 import {PUBLICATION_MAX_ICONS, readPublicationIcon, type PublishedIcon} from "./publicationIcon";
+import {readPublicationCanvasDefaults, type PublicationCanvasSettings} from "./publicationCanvas";
 import type {ClassicGeometryPreferences} from "./views/classic/geometry";
 
 export const PUBLICATION_MAX_NODES = 10_000;
@@ -43,6 +44,7 @@ export type PublicationManifest = Readonly<{
   version: 2; runtimeVersion: string; id: string; title: string; entry: string; nodes: readonly PublishedNode[];
   relations: readonly PublishedRelation[]; resources: readonly PublicationResource[]; appearance?: PublicationAppearance; fullText: boolean;
   colorMode?: "light" | "dark" | "both";
+  canvasDefaults?: Readonly<Partial<PublicationCanvasSettings>>;
   pins?: readonly string[];
   icons?: readonly PublishedIcon[];
 }>;
@@ -278,8 +280,10 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
     edges.add(key);
     return {source, target, role, relationType, direction, ...(definition === undefined ? {} : {definition}), ...(style === undefined ? {} : {style: linkStyle(style)})};
   });
+  const canvasDefaults = readPublicationCanvasDefaults(input.canvasDefaults);
   return {version: 2, runtimeVersion: input.runtimeVersion, id: input.id, title: input.title, entry: input.entry, fullText: input.fullText,
     nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}), ...(pins === undefined ? {} : {pins}),
+    ...(canvasDefaults && {canvasDefaults}),
     ...(icons === undefined ? {} : {icons}),
     ...(input.appearance === undefined ? {} : {appearance: appearance(input.appearance)})};
 }

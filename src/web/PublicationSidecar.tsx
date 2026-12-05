@@ -7,7 +7,7 @@ import {sanitizePublicationContent} from "../ui/features/publicationContent";
 import {documentDestination, type PublicationLocation} from "./navigation";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
-import type {SidecarDock} from "./canvasSettings";
+import type {SidecarDock} from "../core/plex/publicationCanvas";
 import {PublicationGitHubPreview} from "./PublicationGitHubPreview";
 
 const svgNamespace = "http://www.w3.org/2000/svg";

@@ -1,7 +1,7 @@
 /** A publication owns its Sidecar layout state and pointer capture for the lifetime of one mount. */
 import {useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode} from "react";
 import {compassControls} from "../lang/webPublication";
-import type {SidecarDock} from "./canvasSettings";
+import type {SidecarDock} from "../core/plex/publicationCanvas";
 
 const lateralDockMinWidth = 736;
 const dividerSpace = 20;

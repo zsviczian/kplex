@@ -32,7 +32,7 @@ async function builtPack() {
   return JSON.parse(await readFile(new URL(`../dist-web/kplex-web-runtime-${version}.json`, import.meta.url), "utf8"));
 }
 
-async function publicationSite(format = "hosted", colorMode, pins, webUrl) {
+async function publicationSite(format = "hosted", colorMode, pins, webUrl, canvasDefaults) {
   const pack = await builtPack();
   const notes = new Map();
   // Introduce adversarial content after the authoring boundary to prove the reader sanitizes again.
@@ -46,7 +46,7 @@ async function publicationSite(format = "hosted", colorMode, pins, webUrl) {
   notes.set(notePath(other), Buffer.from(`<h2 id="h-elsewhere">Elsewhere</h2><p>A separate public thought.</p>`));
   notes.set(asset, media);
   const theme = "@media (prefers-color-scheme: light) { .kplex-publication { --background-primary: #faf1f3; --text-normal: #282828; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n@media (prefers-color-scheme: dark) { .kplex-publication { --background-primary: #21131e; --text-normal: #fbf1c7; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n";
-  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins,
+  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins, canvasDefaults,
     appearance: {maximum: 1, flip: true, typography: {wrapNodeLabels: true}},
     nodes: [{id: home, title: "Start", kind: "document", style: {fill: "#abd9eb", color: "#37243e", fontSize: 22, gateRadius: 8},
       roleStyles: {center: {fill: "#dec9ed", gateRadius: 12}}},
@@ -183,6 +183,49 @@ async function chooseView(host, label) {
   await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")]
     .find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
 }
+
+test("published canvas defaults apply to clean URLs and explicit address settings override them per field", async () => {
+  const defaults = {sidecar:false, dock:"bottom", theme:"dark", view:"mindmap", siblings:false, crosslinks:true, ontology:false};
+  const site = await publicationSite("hosted", "both", undefined, undefined, defaults);
+  const run = createValidationRun("publication-reader-defaults");
+  let host;
+  try {
+    const single = join(run.directory, "offline.html"), folder = join(run.directory, "split");
+    await writeFile(single, await publicationSite("offline", "both", undefined, undefined, defaults));
+    for (const {path, bytes} of await publicationSite("offline-folder", "both", undefined, undefined, defaults)) {
+      const target = join(folder, path);
+      await mkdir(dirname(target), {recursive:true});
+      await writeFile(target, bytes);
+    }
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setDeviceMetricsOverride", {width:1600,height:850,deviceScaleFactor:1,mobile:false});
+    await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:"light"}]});
+    for (const [url, local] of [[site.url + prefix + "index.html", false], [pathToFileURL(single).href, true], [pathToFileURL(join(folder,"index.html")).href,true]]) {
+      await host.command("Page.navigate", {url});
+      const centerElement = find("[data-publication-center]"), root = find(".kplex-publication-production");
+      await waitFor(host, `${center(home)} && ${centerElement}.dataset.publicationOccurrence === "root" && ${root}.style.colorScheme === "dark"`);
+      assert.equal(await host.evaluate("location.search + location.hash"), "");
+      assert.equal(await host.evaluate(`!!${find(selectors.sidecar)}`), false);
+      await click(host, 'button[aria-label="Graph options"]');
+      const checked = label => host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button =>
+        button.textContent.endsWith(${JSON.stringify(label)}))?.getAttribute("aria-checked")`);
+      assert.equal(await checked("Show crosslinks"), "true");
+      assert.equal(await checked("Show link ontology"), "false");
+      await press(host, "Escape", "Escape", 27);
+      await click(host, 'button[aria-expanded="false"][aria-keyshortcuts="Alt+Shift+S"]');
+      await waitFor(host, `!!${find('[data-sidecar-dock="bottom"]')} && ${bodyContains("dark drawing")}`);
+      const query = `node=${home}&view=compass&theme=system&sidecar=1&dock=invalid&ontology=1`;
+      await host.command("Page.navigate", {url: url + (local ? "#" : "?") + query});
+      await waitFor(host, `${center(home)} && ${root}.style.colorScheme === "light" && ${bodyContains("light drawing")}`);
+      assert.equal(await host.evaluate(`!!${find('[data-sidecar-dock="bottom"]')}`), true);
+      assert.equal(await host.evaluate(`${find("[data-publication-siblings-toggle]")}?.getAttribute("aria-pressed")`), "false");
+      await click(host, 'button[aria-label="Graph options"]');
+      assert.equal(await checked("Show crosslinks"), "true");
+      assert.equal(await checked("Show link ontology"), "true");
+      await press(host, "Escape", "Escape", 27);
+    }
+  } finally {await host?.cleanup();await site.close();run.complete();}
+});
 
 test("reader shortcuts, copied addresses, history and optional pins use the same public navigation", async () => {
   const site = await publicationSite("hosted", undefined, [other, home]);

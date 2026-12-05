@@ -1,38 +1,13 @@
 /** Encode finite reader preferences in hosted queries and offline fragments. */
-import type {PublicationThemeMode} from "../core/plex/publicationTheme";
-
-export type PublicationView = "compass" | "mindmap";
-export type SidecarDock = "left" | "right" | "bottom";
-export type ReaderTheme = PublicationThemeMode | "system";
-export type PublicationCanvasSettings = {
-  view: PublicationView; siblings: boolean; ontology: boolean; crosslinks: boolean;
-  sidecar: boolean; dock: SidecarDock; theme: ReaderTheme;
-};
-
-const toggles = ["siblings", "ontology", "crosslinks", "sidecar"] as const;
-const choices = {
-  view: ["compass", "mindmap"], dock: ["left", "right", "bottom"], theme: ["system", "light", "dark"],
-} as const;
-const fields = ["view", ...toggles, "dock", "theme"] as const;
-export const defaultPublicationCanvas = {
-  view: "compass", siblings: true, ontology: true, crosslinks: false, sidecar: true, dock: "right", theme: "system",
-} as const satisfies PublicationCanvasSettings;
+import {publicationCanvasFields as fields, readPublicationCanvasDefaults, type PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 
 /** Ignore unknown choices without resetting view preferences supplied by another address. */
 export function readCanvasSettings(query: URLSearchParams, local?: URLSearchParams | null): Partial<PublicationCanvasSettings> {
-  const value = (name: keyof PublicationCanvasSettings) => local?.get(name) ?? query.get(name);
-  const settings: Partial<PublicationCanvasSettings> = {};
-  const view = choices.view.find(choice => choice === value("view"));
-  const dock = choices.dock.find(choice => choice === value("dock"));
-  const theme = choices.theme.find(choice => choice === value("theme"));
-  if (view) settings.view = view;
-  if (dock) settings.dock = dock;
-  if (theme) settings.theme = theme;
-  for (const field of toggles) {
-    const raw = value(field);
-    if (raw === "1" || raw === "0") settings[field] = raw === "1";
-  }
-  return settings;
+  const values = fields.map(field => {
+    const raw = local?.get(field) ?? query.get(field);
+    return [field, raw === "1" ? true : raw === "0" ? false : raw] as const;
+  });
+  return readPublicationCanvasDefaults(Object.fromEntries(values)) ?? {};
 }
 
 /** Delete stale recognized parameters while preserving unrelated uses of the same host URL. */

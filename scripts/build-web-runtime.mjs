@@ -74,7 +74,7 @@ const files = await Promise.all(packFiles.map(async ([path, text]) => {
   const encoded = new TextEncoder().encode(text);
   return {path, text, bytes: encoded.byteLength, sha256: await hash(encoded)};
 }));
-const pack = await readRuntimePack({schema: 1, version, offlineFolder: true, colorModes: true, pins: true, licenseDialog: true, files}, hash);
+const pack = await readRuntimePack({schema: 1, version, offlineFolder: true, colorModes: true, pins: true, licenseDialog: true, canvasDefaults: true, files}, hash);
 const packText = JSON.stringify(pack) + "\n";
 await Promise.all([
   writeFile(new URL(`kplex-web-runtime-${version}.json`, output), packText),
