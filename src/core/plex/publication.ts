@@ -1,5 +1,6 @@
 /** Bounded, host-independent wire contract for an exported static K-Plex site. */
 import {LinkDirection, RelationType, type RelationshipRole} from "../graph/relations";
+import {PUBLICATION_MAX_ICONS, readPublicationIcon, type PublishedIcon} from "./publicationIcon";
 import type {ClassicGeometryPreferences} from "./views/classic/geometry";
 
 export const PUBLICATION_MAX_NODES = 10_000;
@@ -19,7 +20,7 @@ const arrowHeads = ["none", "arrow", "triangle", "bar", "dot"] as const;
 const release = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-export type PublishedStyle = Readonly<{fill?: string; stroke?: string; color?: string; gate?: string; fontSize?: number; gateRadius?: number}>;
+export type PublishedStyle = Readonly<{fill?: string; stroke?: string; color?: string; gate?: string; fontSize?: number; gateRadius?: number; icon?: number | null}>;
 export type PublishedLinkStyle = Readonly<{stroke?: string; width?: number; arrowStart?: boolean; arrowEnd?: boolean;
   labelColor?: string; labelSize?: number;
   startHead?: typeof arrowHeads[number]; endHead?: typeof arrowHeads[number]}>;
@@ -42,6 +43,8 @@ export type PublicationManifest = Readonly<{
   relations: readonly PublishedRelation[]; resources: readonly PublicationResource[]; appearance?: PublicationAppearance; fullText: boolean;
   colorMode?: "light" | "dark" | "both";
   pins?: readonly string[];
+  icons?: readonly PublishedIcon[];
+  noteIcon?: number;
 }>;
 
 /** Public site IDs are canonical lowercase UUIDs, independent of private vault paths. */
@@ -94,8 +97,13 @@ function numeric(raw: unknown, low: number, high: number): raw is number {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= low && raw <= high;
 }
 
-/** Resolve only hexadecimal colors and bounded typography, with no CSS expressions or resources. */
-function style(raw: unknown): PublishedStyle {
+/** Check an icon index against the validated catalogue. */
+function iconIndex(raw: unknown, count: number): raw is number {
+  return numeric(raw, 0, count - 1) && Number.isInteger(raw);
+}
+
+/** Resolve only hexadecimal colors, bounded typography and validated icon references. */
+function style(raw: unknown, iconCount: number): PublishedStyle {
   const values = record(raw);
   const safe: Partial<Record<"fill" | "stroke" | "color" | "gate", string>> = {};
   for (const key of ["fill", "stroke", "color", "gate"] as const) {
@@ -104,17 +112,18 @@ function style(raw: unknown): PublishedStyle {
     if (typeof value !== "string" || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value)) throw new Error("Invalid publication color");
     safe[key] = value;
   }
-  const {fontSize, gateRadius} = values;
+  const {fontSize, gateRadius, icon} = values;
   if (fontSize !== undefined && !numeric(fontSize, 6, 96)) throw new Error("Invalid publication font size");
   if (gateRadius !== undefined && !numeric(gateRadius, 0, 40)) throw new Error("Invalid publication gate radius");
-  return {...safe, fontSize, gateRadius};
+  if (icon !== undefined && icon !== null && !iconIndex(icon, iconCount)) throw new Error("Invalid publication icon reference");
+  return {...safe, fontSize, gateRadius, ...(icon === undefined ? {} : {icon})};
 }
 
 /** Each supported card context receives the same independently validated paint fields. */
-function roleStyles(raw: unknown): PublishedNode["roleStyles"] {
+function roleStyles(raw: unknown, iconCount: number): PublishedNode["roleStyles"] {
   const {center, sibling, inferred} = record(raw);
-  return {center: center === undefined ? undefined : style(center), sibling: sibling === undefined ? undefined : style(sibling),
-    inferred: inferred === undefined ? undefined : style(inferred)};
+  return {center: center === undefined ? undefined : style(center, iconCount), sibling: sibling === undefined ? undefined : style(sibling, iconCount),
+    inferred: inferred === undefined ? undefined : style(inferred, iconCount)};
 }
 
 /** Admit a connector's bounded paint and explicit arrow overrides. */
@@ -206,6 +215,18 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
     if (totalBytes > PUBLICATION_MAX_BYTES) throw new Error("Publication exceeds package limit");
     return {path, bytes, sha256};
   });
+  let icons: PublishedIcon[] | undefined;
+  if (input.icons !== undefined) {
+    if (!Array.isArray(input.icons) || input.icons.length > PUBLICATION_MAX_ICONS) throw new Error("Invalid publication icons");
+    icons = input.icons.map(rawIcon => {
+      const icon = readPublicationIcon(rawIcon);
+      if (!icon) throw new Error("Invalid publication icon");
+      return icon;
+    });
+  }
+  const iconCount = icons?.length ?? 0;
+  const {noteIcon} = input;
+  if (noteIcon !== undefined && !iconIndex(noteIcon, iconCount)) throw new Error("Invalid publication note icon");
   const ids = new Set<string>();
   const ownedNotes = new Set<string>();
   const nodes = (input.nodes as unknown[]).map((rawNode): PublishedNode => {
@@ -222,8 +243,8 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
     if (asset !== undefined && (typeof asset !== "string" || !asset.startsWith("assets/") || !files.has(asset))) throw new Error("Missing publication asset");
     if (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > 64 || !aliases.every(item => text(item, 512)))) throw new Error("Invalid publication aliases");
     return {id, title, kind, ...(aliases === undefined ? {} : {aliases: [...aliases] as string[]}),
-      ...(asset === undefined ? {} : {asset}), ...(row.style === undefined ? {} : {style: style(row.style)}),
-      ...(row.roleStyles === undefined ? {} : {roleStyles: roleStyles(row.roleStyles)}),
+      ...(asset === undefined ? {} : {asset}), ...(row.style === undefined ? {} : {style: style(row.style, iconCount)}),
+      ...(row.roleStyles === undefined ? {} : {roleStyles: roleStyles(row.roleStyles, iconCount)}),
       ...(row.properties === undefined ? {} : {properties: properties(row.properties)})};
   });
   if (!ids.has(input.entry) || [...files].some(path => path.startsWith("notes/") && !ownedNotes.has(path))
@@ -252,5 +273,6 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
   });
   return {version: 2, runtimeVersion: input.runtimeVersion, id: input.id, title: input.title, entry: input.entry, fullText: input.fullText,
     nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}), ...(pins === undefined ? {} : {pins}),
+    ...(icons === undefined ? {} : {icons}), ...(noteIcon === undefined ? {} : {noteIcon}),
     ...(input.appearance === undefined ? {} : {appearance: appearance(input.appearance)})};
 }

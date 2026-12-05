@@ -197,8 +197,12 @@
 .kplex-publication-address-menu p { margin: .25rem .4rem; color: var(--text-muted); font-size: .9em; }
 .kplex-publication-canvas-menu { position: fixed; }
 .kplex-publication-canvas-menu button { display: flex; align-items: center; gap: .45rem; }
+.kplex-publication-canvas-menu [aria-haspopup="menu"] { margin-block: .25rem; }
+.kplex-publication-canvas-menu [role="menu"] { margin: 0 0 .25rem .75rem; }
+.kplex-publication-submenu-arrow { margin-inline-start: auto; }
 .kplex-publication-menu-check { flex: 0 0 1em; color: var(--interactive-accent); }
 .kplex-publication-canvas-menu button:hover { background: var(--interactive-hover, var(--background-modifier-hover)); }
+.kplex-publication-node-icon { flex: 0 0 auto; margin-inline-end: 4px; opacity: .88; }
 .kplex-publication [data-publication-crosslink]:not(.is-highlighted, .is-dimmed) { opacity: .5; }
 .kplex-publication-workspace {
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0;

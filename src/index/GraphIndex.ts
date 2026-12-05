@@ -10568,7 +10568,7 @@ export class GraphIndex {
   }
 
   /** Select configured MetadataCache/staged display fields; URL search aliases never replace the primary label. */
-  private displayNameFromConfiguredFields(page: GraphPage, settings = this.presentationSettings): string | null {
+  private displayNameFromConfiguredFields(page: GraphPage, settings: Pick<KplexSettings, "renderAlias" | "nameFields"> = this.presentationSettings): string | null {
     // URL aliases are search vocabulary; the canonical primary label owns its display name.
     if (!settings.renderAlias || page.url) return null;
     const fields = settings.nameFields
@@ -10610,8 +10610,9 @@ export class GraphIndex {
     return null;
   }
 
-  /** Read the synchronous prepared display facade; no storage or parsing occurs during render. */
-  titleFor(page: GraphPage): string {
+  /** Read the prepared display name, or resolve an explicit display policy without changing the live cache. */
+  titleFor(page: GraphPage, display?: Pick<KplexSettings, "renderAlias" | "nameFields">): string {
+    if (display) return this.displayNameFromConfiguredFields(page, display) ?? page.name;
     const settings = this.presentationSettings;
     const signature = [
       page.mtime ?? 0,

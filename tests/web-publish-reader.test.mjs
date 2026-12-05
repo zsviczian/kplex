@@ -84,6 +84,12 @@ async function publicationSite(format = "hosted", colorMode, pins) {
     }
   }
   if (format === "canvas-menu") {
+    graph.icons = [
+      {viewBox: "0 0 24 24", attrs: {stroke: "currentColor", fill: "none"}, shapes: [{tag: "path", attrs: {d: "M4 4 H20 V20 H4 Z"}}]},
+      {viewBox: "0 0 24 24", attrs: {stroke: "currentColor"}, shapes: [{tag: "line", attrs: {x1: "2", x2: "20"}}]},
+    ];
+    graph.nodes[0].roleStyles.center.icon = 0;
+    graph.noteIcon = 1;
     delete graph.relations[0].definition;
     delete graph.relations[3].definition;
     graph.relations[2].definition = "Public caption";
@@ -244,17 +250,23 @@ test("short and full copied links restore the complete canvas in hosted and offl
         await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:"dark"}]});
         await host.command("Page.navigate", {url});
         await waitFor(host, `${center(home)} && ${bodyContains("dark drawing")}`);
-        const choose = async label => {
+        const choose = async (label, submenu) => {
           await click(host, 'button[aria-label="Graph options"]');
+          if (submenu) {
+            await click(host, '.kplex-publication-canvas-menu [aria-haspopup="menu"]');
+            await waitFor(host, '!!document.querySelector(\'.kplex-publication-canvas-menu [role="menu"][aria-label="Sidecar"]\')');
+          }
           await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
         };
         await click(host, "[data-publication-siblings-toggle]");
         await choose("Show crosslinks");
         await choose("Show link ontology");
-        await choose(dock === "left" ? "Sidecar on the left" : "Sidecar below the graph");
+        await choose("Hide", true);
+        await waitFor(host, `!${find(selectors.sidecar)}`);
+        await choose(dock === "left" ? "Left" : "Bottom", true);
         await waitFor(host, `!!${find(`[data-sidecar-dock="${dock}"]`)}`);
         await choose(theme === "dark" ? "Dark mode" : "System theme");
-        await click(host, '.kplex-publication-controls button[aria-expanded="true"][aria-controls]');
+        await choose("Hide", true);
         await choose("Mind Map");
         await waitFor(host, `!${find(selectors.sidecar)} && ${find("[data-publication-center]")}.dataset.publicationOccurrence === "root"`);
         await host.evaluate(`Object.defineProperty(navigator, "clipboard", {value:{writeText:async text=>{window.canvasAddress=text;}}})`);
@@ -359,6 +371,17 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
       await host.evaluate(`[...${menu}.querySelectorAll("button")].find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
       await waitFor(host, `!${menu}`);
     };
+    const labelIcon = find("[data-publication-center] .kplex-publication-node-icon");
+    assert.equal(await host.evaluate(`${labelIcon}.querySelector("path").getAttribute("d")`), "M4 4 H20 V20 H4 Z");
+    const submenu = find('.kplex-publication-canvas-menu [aria-haspopup="menu"]');
+    await open();
+    await host.evaluate(`${submenu}.focus()`);
+    await press(host, "ArrowRight", "ArrowRight", 39);
+    await waitFor(host, `document.activeElement.parentElement.getAttribute("aria-label") === "Sidecar"`);
+    await press(host, "Escape", "Escape", 27);
+    assert.equal(await host.evaluate(`document.activeElement === ${submenu} && ${submenu}.getAttribute("aria-expanded")`), "false");
+    await press(host, "Escape", "Escape", 27);
+    await waitFor(host, `!${menu}`);
     assert.deepEqual(await host.evaluate(labels), ["Public caption"]);
     assert.equal(await host.evaluate(`document.querySelector(".kplex-edge-label").getAttribute("font-size")`), "13");
     assert.equal(await host.evaluate(crosslinks), 0);
@@ -389,6 +412,18 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
     assert.equal(await host.evaluate(`${menu}.textContent.includes("Show siblings")`), false);
     await press(host, "Escape", "Escape", 27);
     await waitFor(host, `!${menu} && document.activeElement === ${find(canvas)}`);
+    await click(host, '.kplex-publication-controls button[aria-expanded="true"][aria-controls]');
+    await waitFor(host, `!${find(selectors.sidecar)}`);
+    const openNote = 'button[aria-label="Open in Sidecar · Start"]';
+    assert.equal(await host.evaluate(`${find(openNote)}.querySelector("line").getAttribute("x2")`), "20");
+    const point = await host.evaluate(`(() => {
+      const {x, y, width, height} = ${find(openNote)}.getBoundingClientRect();
+      return {x:x+width/2, y:y+height/2};
+    })()`);
+    await host.command("Input.dispatchMouseEvent", {type:"mousePressed", ...point, button:"left", clickCount:1});
+    await host.command("Input.dispatchMouseEvent", {type:"mouseReleased", ...point, button:"left", clickCount:1});
+    await waitFor(host, `${bodyContains("Introduction")}`);
+    assert.equal(await host.evaluate("history.length"), historyLength);
   } finally {await host?.cleanup(); await site.close();}
 });
 

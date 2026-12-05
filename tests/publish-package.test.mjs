@@ -56,6 +56,20 @@ test("CDN site export follows only the latest reader entry and leaves data on th
   assert.deepEqual(json(site.manifest.pins), [b]);
 });
 
+test("the manifest preserves inert icon geometry and bounds its node and note references", async () => {
+  const icon = {viewBox: "0 0 24 24", attrs: {stroke: "currentColor", onClick: "alert(1)", fill: "url(https://example.invalid/icon)"},
+    shapes: [{tag: "foreignObject", attrs: {}}, {tag: "path", attrs: {d: "M12 3 L4 14", href: "/private.svg"}}]};
+  const nodes = [{...publication.nodes[0], style: {icon: 0}, roleStyles: {inferred: {icon: null}}}, publication.nodes[1]];
+  const {manifest} = await assemblePublicationSite({...publication, nodes, icons: [icon], noteIcon: 0}, notes, pack, options);
+  assert.deepEqual(json(manifest.icons), [{viewBox: icon.viewBox, attrs: {stroke: "currentColor"},
+    shapes: [{tag: "path", attrs: {d: "M12 3 L4 14"}, shapes: []}]}]);
+  assert.equal(manifest.nodes[0].style.icon, 0);
+  assert.equal(manifest.nodes[0].roleStyles.inferred.icon, null);
+  assert.equal(manifest.noteIcon, 0);
+  assert.throws(() => readPublicationManifest({...manifest, icons: []}), /icon/);
+  assert.throws(() => readPublicationManifest({...manifest, noteIcon: 1}), /icon/);
+});
+
 test("export preferences recover legacy defaults while keeping independently saved choices", () => {
   assert.deepEqual(json(readPublicationExportPreferences(undefined)), {
     openBrowser: true, revealFolder: false, includePins: false, siteMode: "both", drawingMode: "current", siteRuntime: "cdn",

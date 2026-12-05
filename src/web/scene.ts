@@ -60,6 +60,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     const gateRadius = role?.gateRadius ?? inferred?.gateRadius ?? published?.style?.gateRadius ?? 5;
     const fontSize = nodeLabelFontSize(styleFont * scale, center, typography.baseFontSize) * (sibling && publication.manifest ? .7 : 1);
     const base = nodeSize(node.name, styleFont, typography, center, node.maxLabelLength);
+    if (style.icon != null) base.width += center ? 22 : 17;
     const size = siblingNodeSize(base, scale, styleFont * scale, typography);
     return {occurrence, node, center, fontSize, style, gateSize: gateDiameter({gateRadius: gateRadius * scale}),
       measurement: {id: occurrence.id, ...size, expandedWidth: size.width, expandedReserve: 0, mini: null, envelope: null,

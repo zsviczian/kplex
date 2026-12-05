@@ -262,7 +262,9 @@ export class PublishModal extends KplexModal {
     this.renderRuleGroup(fields, "exclude");
     this.renderProperties(fields);
     const options = fields.createDiv({cls: "kplex-publish-options"});
-    for (const [key, label] of [["aliases", "publish.aliases"], ["fullText", "publish.fullText"], ["theme", "publish.theme"]] as const) {
+    new FormSetting(options).setName(t("publish.aliases")).setDesc(t("publish.aliasesHelp"))
+      .addToggle(input => input.setValue(this.draft.aliases).onChange(aliases => this.update({aliases})));
+    for (const [key, label] of [["fullText", "publish.fullText"], ["theme", "publish.theme"]] as const) {
       new FormSetting(options).setName(t(label)).addToggle(input => input.setValue(this.draft[key]).onChange(value => this.update({[key]: value})));
     }
     new FormSetting(options).setName(t("publish.media")).setDesc(t("publish.mediaHelp"))

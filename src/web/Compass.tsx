@@ -16,6 +16,7 @@ import {publicationAddress, type PublicationLocation, usePublicationNavigation} 
 import {defaultPublicationCanvas, type PublicationCanvasSettings} from "./canvasSettings";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
+import {PublicationIcon} from "./PublicationIcon";
 import {PublicationLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
@@ -33,7 +34,7 @@ const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
 const stripLabels = {left: compassControls.friends, right: compassControls.challengers, sibling: compassControls.siblings};
 const themeChoices = [["system", compassControls.systemTheme], ["light", compassControls.lightMode], ["dark", compassControls.darkMode]] as const;
-const dockChoices = [["left", compassControls.sidecarLeft], ["right", compassControls.sidecarRight], ["bottom", compassControls.sidecarBottom]] as const;
+const dockChoices = [["right", compassControls.sidecarRight], ["left", compassControls.sidecarLeft], ["bottom", compassControls.sidecarBottom]] as const;
 const emptyScroll: PublicationScrollOffsets = {};
 
 /** Give each clipped column native scrolling before the canvas can pan or zoom. */
@@ -385,6 +386,11 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   /** Paint the same card in world coordinates or relative to its scroll content. */
   function renderCard(card: typeof scene.cards[number], panel?: PublicationStripBounds) {
     const bounds = panel ? {...card.bounds, x: card.bounds.x - panel.x, y: card.bounds.y - panel.contentTop} : card.bounds;
+    const icons = publication.manifest?.icons;
+    const icon = card.style?.icon != null ? icons?.[card.style.icon] : undefined;
+    const kind = publication.published.get(card.node.id)?.kind;
+    const noteIconIndex = publication.manifest?.noteIcon;
+    const noteIcon = resources && (kind === "document" || kind === "drawing") && noteIconIndex !== undefined ? icons?.[noteIconIndex] : undefined;
     return <Fragment key={`${card.id}:${card.node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}
       className={emphasis(highlightedCards.has(card.id)).trim()}
       data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
@@ -403,11 +409,24 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           showAddressMenu(card.node.id, event.currentTarget);
         } else if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(card.node.id, true);}
       }}>
-      <PlexNodeLabel wrap={scene.wrap}><PlexNodeText label={card.node.name} maximum={card.node.maxLabelLength} center={card.center} /></PlexNodeLabel>
+      <PlexNodeLabel wrap={scene.wrap}>
+        {icon && <PublicationIcon icon={icon} size={card.center ? 18 : card.role === "sibling" ? 9 : 13} className="kplex-publication-node-icon" />}
+        <PlexNodeText label={card.node.name} maximum={card.node.maxLabelLength} center={card.center} />
+      </PlexNodeLabel>
       {card.gates.map(/** Gates describe this card's published incidence. */ ({side, count}) =>
         <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null}
           highlighted={highlightedEdges.size > 0 && hovered?.occurrence === card.id && hovered.port === side} aria-hidden="true" />)}
     </PlexNodeCard>
+    {noteIcon && <button type="button" className="kplex-thought-corner-action"
+      aria-label={`${compassControls.openInSidecar} · ${card.node.name}`} title={compassControls.openInSidecar}
+      style={{left: bounds.x + bounds.width / 2 - 10, top: bounds.y - bounds.height / 2 - 6, right: "auto"}}
+      onClick={/** Open the note without adding a history entry when it is already centered. */ event => {
+        if (card.node.id === attention) {
+          navigation.changeCanvas({sidecar: true});
+          return;
+        }
+        if (navigation.activate({id: card.node.id, canvas: {sidecar: true}})) focusCenter.current = event.detail === 0;
+      }}><PublicationIcon icon={noteIcon} size={14} /></button>}
     {card.branch?.canExpand && <button type="button" className="kplex-publication-branch" aria-expanded={card.branch.expanded}
       aria-label={`${card.branch.expanded ? compassControls.collapseBranch : compassControls.expandBranch} · ${card.node.name}`}
       style={{left: bounds.x + 16, top: bounds.y + bounds.height / 2 + 3}}
@@ -512,8 +531,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         {label: compassControls.crossLinks, kind: "menuitemcheckbox", checked: showCrossLinks, select: () => navigation.changeCanvas({crosslinks: !showCrossLinks})},
         ...(view === "compass" ? [{label: compassControls.showSiblings, kind: "menuitemcheckbox" as const, checked: showSiblings, select: toggleSiblings}] : []),
         {label: compassControls.linkOntology, kind: "menuitemcheckbox", checked: showOntology, select: () => navigation.changeCanvas({ontology: !showOntology})},
-        ...(resources ? dockChoices.map(([dock, label]) => ({label, kind: "menuitemradio" as const,
-          checked: settings.dock === dock, select: () => navigation.changeCanvas({dock})})) : []),
+        ...(resources ? [{label: compassControls.sidecar, choices: [
+          {label: compassControls.sidecarHide, kind: "menuitemradio" as const, checked: !sidecarOpen,
+            select: () => navigation.changeCanvas({sidecar: false})},
+          ...dockChoices.map(([dock, label]) => ({label, kind: "menuitemradio" as const,
+            checked: sidecarOpen && settings.dock === dock, select: () => navigation.changeCanvas({dock, sidecar: true})})),
+        ]}] : []),
         ...(exportedMode === "both" ? themeChoices.map(([theme, label]) => ({label, kind: "menuitemradio" as const,
           checked: themeChoice === theme, select: () => navigation.changeCanvas({theme})})) : []),
       ]} />}

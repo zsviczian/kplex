@@ -15,6 +15,7 @@ import type {KplexSettings} from "../../settings";
 import type {NodeStyle} from "../../types";
 import type {NativePublishSelection} from "./publishSelection";
 import {publicationColors} from "./publishTheme";
+import {publicationIcons} from "./publishIcons";
 
 type GraphPorts = Readonly<{
   app: App; index: GraphIndex; settings: () => KplexSettings; revision: () => number;
@@ -64,11 +65,11 @@ function publicationAppearance(settings: KplexSettings): PublicationAppearance {
 }
 
 /** Project an effective native card style to bounded renderer fields and resolved colors. */
-function cardStyle(style: NodeStyle, color: ReturnType<typeof publicationColors>): PublishedStyle {
+function cardStyle(style: NodeStyle, color: ReturnType<typeof publicationColors>, icon: ReturnType<typeof publicationIcons>["capture"]): PublishedStyle {
   const {fontSize, gateRadius} = style;
   return {fill: color.resolve(style.backgroundColor), stroke: color.resolve(style.borderColor), color: color.resolve(style.textColor),
     gate: color.resolve(style.gateBackgroundColor), fontSize: fontSize !== undefined && fontSize >= 6 && fontSize <= 96 ? fontSize : undefined,
-    gateRadius: gateRadius !== undefined && gateRadius >= 0 && gateRadius <= 40 ? gateRadius : undefined};
+    gateRadius: gateRadius !== undefined && gateRadius >= 0 && gateRadius <= 40 ? gateRadius : undefined, icon: icon(style.icon)};
 }
 
 /** Release the modal's wait on cancellation/deadline without interrupting other source consumers. */
@@ -86,7 +87,10 @@ export async function capturePublishGraph(ports: GraphPorts) {
   const {app, index, scope, signal, owner, document} = ports;
   const settings = ports.settings(), sourceRevision = ports.revision(), policy = JSON.stringify(captureSettingsPolicy(settings));
   const color = publicationColors(document, settings);
+  const {icons, capture: icon} = publicationIcons();
+  const noteIcon = icon("file-text") ?? undefined;
   const {profile, identities: approvedIdentities} = scope.selection;
+  const display = {renderAlias: true, nameFields: settings.nameFields};
   const pairs = ontologyConfiguration(settings).pairs;
   const identities = new Map(approvedIdentities.map(row => [row.path, row.id]));
   const targets = new Set(identities.keys());
@@ -125,12 +129,14 @@ export async function capturePublishGraph(ports: GraphPorts) {
         const cache = app.metadataCache.getFileCache(file);
         const aliases = profile.aliases ? page.aliases.filter(value =>
           typeof value === "string" && value.trim() && value.length <= 512 && !/[\\/]|\p{Cc}/u.test(value)).slice(0, 64) : undefined;
-        nodes.push({id: source, title: file.basename, kind: cache?.frontmatter?.["excalidraw-plugin"] ? "drawing" : "document", aliases,
+        const label = profile.aliases ? index.titleFor(page, display) : file.basename;
+        const title = label.trim() && label.length <= 512 && !/\p{Cc}/u.test(label) ? label : file.basename;
+        nodes.push({id: source, title, kind: cache?.frontmatter?.["excalidraw-plugin"] ? "drawing" : "document", aliases,
           properties: approvedProperties(app, file, profile.properties.filter(name => normalizeFieldName(name) !== normalizeFieldName(profile.uuidProperty)), identities),
-          style: cardStyle(resolveNodeStyle(page, null, "child", settings), color), roleStyles: {
-            center: cardStyle(resolveNodeStyle(page, null, "center", settings), color),
-            sibling: cardStyle(resolveNodeStyle(page, null, "sibling", settings), color),
-            inferred: cardStyle(resolveNodeStyle(page, {page, role: "child", relationType: RelationType.INFERRED, linkDirection: null}, "child", settings), color),
+          style: cardStyle(resolveNodeStyle(page, null, "child", settings), color, icon), roleStyles: {
+            center: cardStyle(resolveNodeStyle(page, null, "center", settings), color, icon),
+            sibling: cardStyle(resolveNodeStyle(page, null, "sibling", settings), color, icon),
+            inferred: cardStyle(resolveNodeStyle(page, {page, role: "child", relationType: RelationType.INFERRED, linkDirection: null}, "child", settings), color, icon),
           }});
         for (const row of index.visibleRelationshipsWithin(page, targets)) {
           if (row.role === "sibling") continue;
@@ -160,6 +166,6 @@ export async function capturePublishGraph(ports: GraphPorts) {
   checked();
   const entry = identities.get(profile.entryPath);
   if (!entry) throw new PublishGraphError("incomplete");
-  return {id: profile.id, title: profile.title, entry, nodes, relations, appearance: publicationAppearance(settings), isCurrent,
+  return {id: profile.id, title: profile.title, entry, nodes, relations, icons, noteIcon, appearance: publicationAppearance(settings), isCurrent,
     theme: profile.theme ? color.stylesheet() : undefined};
 }

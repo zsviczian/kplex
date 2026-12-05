@@ -137,7 +137,8 @@ test("Sidecar resizes and moves below the graph without disturbing content or si
     await waitFor(host, `${element(note)}.offsetWidth === Number(${element(divider)}.getAttribute("aria-valuemax"))`);
 
     await host.evaluate(`${element('#first [aria-label="Graph options"]')}.click()`);
-    await clickButton(host, "Sidecar on the left");
+    await host.evaluate(`${element('#first [role="menuitem"][aria-haspopup="menu"]')}.click()`);
+    await clickButton(host, "Left");
     await waitFor(host, `${element("#first [data-sidecar-dock=left]")} !== null`);
     const leftWidth = await host.evaluate(`${element(note)}.offsetWidth`);
     assert(await host.evaluate(`${element(note)}.getBoundingClientRect().right <

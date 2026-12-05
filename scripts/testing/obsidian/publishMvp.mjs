@@ -322,6 +322,10 @@ async function scenario(app, c) {
     c.progress = {phase: 'help-site', selected: exact.length};
     const {manifest, entries} = await saveSite('help-publication');
     check(manifest.nodes.length === selected.length && manifest.nodes.every(node => exact.some(file => file.basename === node.title)), 'Publication exposed unselected Help nodes');
+    const helpDrawing = manifest.nodes.find(node => node.title === 'Excalidraw integration');
+    check(manifest.icons?.[helpDrawing?.roleStyles?.center?.icon]?.shapes.length > 0
+      && manifest.icons?.[manifest.noteIcon]?.shapes.length > 0, 'The Help drawing lost its configured node or document icon');
+    cases.push('Publication captured the native Help node icon and the Sidecar document icon');
     check(entries.has('data/search.json') && entries.has('theme/publication.css'), 'Help presentation or search is missing');
     check(manifest.relations.length > 0 && manifest.relations.every(row => manifest.nodes.some(node => node.id === row.source)
       && manifest.nodes.some(node => node.id === row.target)), 'Help graph relations did not preserve the induced selection');
