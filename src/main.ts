@@ -3339,8 +3339,8 @@ export default class KplexPlugin extends Plugin {
     return changed;
   }
 
-  /** Instantiate publication owners only for the author's explicit desktop command. */
-  private async openPublishModal(): Promise<void> {
+  /** Open the shared desktop publication workflow in response to an explicit command or menu choice. */
+  async openPublishModal(): Promise<void> {
     if (this.unloading || this.openingPublish || this.publishModal) return;
     this.openingPublish = true;
     try {

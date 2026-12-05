@@ -6,8 +6,9 @@ Anyone who receives the export can read every file it contains.
 
 ## 1. Select notes
 
-In desktop Obsidian, run **K-Plex: Publish static site**. Enter the public title
-and choose the entry note, which opens first. Under **Include notes**, use
+In desktop Obsidian, run **K-Plex: Publish static site** from the command palette
+or choose **Export → Publish static site** from the canvas context menu.
+Enter the public title and choose the entry note, which opens first. Under **Include notes**, use
 **All vault notes** to select every Markdown note, including subfolders.
 For a smaller selection, add rules for individual notes, folders, tags, or
 property conditions. Choose the rule type, fill in the fields below it, then

@@ -9,7 +9,7 @@
  * parameters remain unquoted regardless of their names. Locale catalogs inherit this classification.
  */
 export const englishCatalog = {
-  "publish.command": {message: "Publish static site", context: "Command palette action opening the local publication workflow.", params: []},
+  "publish.command": {message: "Publish static site", context: "Command palette and canvas Export menu action opening the local publication workflow.", params: []},
   "publish.setupHeading": {message: "Choose what to publish", context: "Heading for the first publication step, before the preview.", params: []},
   "publish.addProperty": {message: "Add property", context: "Adds a selected property to the publication allowlist.", params: []},
   "publish.convertingProgress": {message: "Preparing notes ({done} of {total})…", context: "Shows the number of converted notes and the number selected.", params: ["done", "total"], referenceParams: []},

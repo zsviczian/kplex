@@ -498,6 +498,40 @@ async function scenario(app, c) {
     return {cases: ['The native export retained the indexed GitHub site parent and its admitted children from Release 0.1.3'],
       nodes: manifest.nodes.length, relations: manifest.relations.length};
   };
+  /** Dispatch the real native canvas menu and invoke Publish from its Export submenu. */
+  const helpPublishMenu = async () => {
+    const leaf = app.workspace.getLeaf('tab');
+    let menu;
+    const descriptor = Object.getOwnPropertyDescriptor(plugin, 'showKplexMenuAtMouseEvent');
+    const show = plugin.showKplexMenuAtMouseEvent;
+    try {
+      await leaf.setViewState({type: 'k-plex-react-view', active: true});
+      await app.workspace.revealLeaf(leaf);
+      await leaf.view.waitUntilReady();
+      const readCanvas = () => leaf.view.containerEl.querySelector('.kplex-plex');
+      await until(() => readCanvas()?.getBoundingClientRect().width > 0, 'The disposable Help canvas did not render');
+      plugin.showKplexMenuAtMouseEvent = function (value, ...args) {
+        menu = value;
+        value.setUseNativeMenu(false);
+        return show.call(this, value, ...args);
+      };
+      const canvas = readCanvas(), owner = canvas.ownerDocument.defaultView, bounds = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new owner.MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: bounds.left + 8, clientY: bounds.top + 8}));
+      const exports = menu?.items.find(item => item.titleEl?.textContent === translate('export.menu'))?.submenu;
+      const publish = exports?.items.find(item => item.titleEl?.textContent === translate('publish.command'));
+      check(publish && !menu.items.includes(publish), 'Publish is missing from the native Export submenu');
+      publish.callback(new owner.MouseEvent('click'));
+      plugin.dismissKplexMenu();
+      await until(() => modal()?.querySelector('.kplex-publish-fields'), 'The submenu did not open the publication setup');
+      return {cases: ['The native canvas Export submenu opened the Publish setup']};
+    } finally {
+      plugin.dismissKplexMenu();
+      plugin.publishModal?.close();
+      if (descriptor) Object.defineProperty(plugin, 'showKplexMenuAtMouseEvent', descriptor);
+      else delete plugin.showKplexMenuAtMouseEvent;
+      leaf.detach();
+    }
+  };
   try {
     check(plugin && app.vault.getFiles().length < 1000, 'An initialized Small vault is required');
     if (c.help || c.drawing) {
@@ -509,6 +543,7 @@ async function scenario(app, c) {
       }});
     }
     win.restore();win.show();win.focus();win.webContents.focus();
+    if (c.help && c.publishMenu) return await helpPublishMenu();
     if (c.help) return await (c.siteParents ? helpSiteParents() : helpPublication());
     parent = await app.vault.createFolder(folder);
     const guideId = '5a6cc009-ad52-4744-a541-725bd4aac8a6';
@@ -922,6 +957,7 @@ const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, '
     colorModes: process.env.KPLEX_PUBLISH_COLOR_MODES === 'true',
     pins: process.env.KPLEX_PUBLISH_PINS === 'true',
     siteParents: process.env.KPLEX_PUBLISH_SITE_PARENTS === 'true',
+    publishMenu: process.env.KPLEX_PUBLISH_MENU === 'true',
     help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,

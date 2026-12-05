@@ -6002,6 +6002,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const menu = createPlexContextMenu({ translate, zen: displayState.zen, fullscreen: displayState.fullscreen, fullscreenAvailable,
         contributions: viewContributions?.menus(), views: viewContributions?.selectionMenus(),
         exportBreadcrumbs: onExportBreadcrumbs, breadcrumbsAvailable: hasBreadcrumbs?.() ?? false,
+        openPublish: tipEnvironment.device === "desktop" ? /** Reuse the native command's publication workflow. */ () => {void plugin.openPublishModal();} : undefined,
         runAction: /** Reuse the exact view-scoped action owner for playback and display modes. */ id => { void plugin.actionManager.dispatch({ id, source: "context-menu", surfaceId: actionSurfaceId }); },
         openSettings: /** Preserve the guarded native settings bridge. */ () => plugin.openSettings(),
         chooseBackground: /** The view owns this picker and closes it on migration/unmount. */ () => {
