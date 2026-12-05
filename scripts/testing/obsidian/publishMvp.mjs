@@ -29,11 +29,15 @@ async function scenario(app, c) {
   const wait = ms => new Promise(done => window.setTimeout(done, ms));
   const check = (value, message) => {if (!value) throw Error(message);};
   const modal = () => document.querySelector('.kplex-publish-modal');
+  const steps = ['selection', 'content', 'review', 'reader', 'export'];
+  const currentStep = () => modal()?.querySelector('[data-publish-step]:not([hidden])')?.dataset.publishStep;
+  const readyReview = () => plugin.publishModal?.hasReadyPreview();
   const status = () => modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
   const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
   const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
     row.querySelector('.setting-item-name')?.textContent === translate(key));
-  const chooseMode = (key, value) => {
+  const chooseMode = async (key, value) => {
+    await stepTo(key === 'publish.siteRuntime' ? 'export' : 'reader');
     const select = setting(key)?.querySelector('select');
     check(select, 'Missing export color mode '+key);
     select.value = value;
@@ -45,9 +49,24 @@ async function scenario(app, c) {
     const deadline = Date.now() + maximum;
     while (!read()) {check(!c.closed && Date.now() < deadline, message + ' · ' + status());await wait(50);}
   };
-  const click = async key => {
-    await until(() => button(key) && !button(key).disabled, 'Control unavailable ' + key);
+  const clickButton = async key => {
+    await until(() => button(key) && !button(key).disabled && !button(key).closest('[hidden]'), 'Control unavailable ' + key);
     button(key).click();
+  };
+  const stepTo = async target => {
+    while (currentStep() !== target) {
+      const current = currentStep(), index = steps.indexOf(current);
+      check(index >= 0, 'No visible Publish step');
+      await clickButton(index > steps.indexOf(target) ? 'publish.editSelection' : current === 'content' ? 'publish.preview' : 'publish.continue');
+      await until(() => currentStep() !== current, 'Did not move from Publish step ' + current);
+    }
+    check(modal().querySelectorAll('[data-publish-step]:not([hidden])').length === 1
+      && modal().querySelector('.kplex-publish-step-count')?.textContent === translate('publish.stepCount', {current: steps.indexOf(target) + 1, total: steps.length}),
+    'Only the current Publish step and its matching progress should be visible');
+  };
+  const click = async key => {
+    if ((key === 'publish.preview' && currentStep() !== 'review') || key === 'publish.save') await stepTo('content');
+    await clickButton(key);
   };
   const create = async (name, body) => {
     const file = await app.vault.create(`${folder}/${name}.md`, body);
@@ -57,6 +76,7 @@ async function scenario(app, c) {
     return file;
   };
   const loadPack = async () => {
+    await stepTo('export');
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
     if (c.download) {
       const fetch = window.fetch, expected = 'https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/runtime-pack.json';
@@ -73,7 +93,7 @@ async function scenario(app, c) {
         check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
         check(requests === 1, 'The latest package URL was not requested once');
       } finally {window.fetch = fetch;}
-      chooseMode('publish.siteRuntime', 'bundle');
+      await chooseMode('publish.siteRuntime', 'bundle');
       return;
     }
     const input = modal().querySelector('input[type=file]');
@@ -82,7 +102,7 @@ async function scenario(app, c) {
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', {bubbles: true}));
     await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
-    chooseMode('publish.siteRuntime', 'bundle');
+    await chooseMode('publish.siteRuntime', 'bundle');
   };
   /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
   const selectDestination = choose => {
@@ -94,6 +114,7 @@ async function scenario(app, c) {
   };
   /** Verify completed files and the progress observed through the installed native modal. */
   const saveFolder = async (name, format) => {
+    await stepTo('export');
     const destination = path.join(c.directory, name);
     fs.mkdirSync(destination);
     let pickerCalls = 0;
@@ -154,7 +175,7 @@ async function scenario(app, c) {
   });
   /** Wait for content review, approving only the explicit graph preparation when offered. */
   const awaitReviewedSite = async () => {
-    const ready = () => modal()?.querySelector('input[type=file]');
+    const ready = readyReview;
     const blocked = () => [translate('publish.unavailable'), translate('publish.failed'), translate('publish.stale')].includes(status());
     await until(() => ready() || button('publish.prepare') || blocked(), 'Graph did not reach review');
     if (button('publish.prepare')) await click('publish.prepare');
@@ -180,7 +201,7 @@ async function scenario(app, c) {
     await until(modal, 'The managed Help window did not open Publish');
     c.progress = {phase: 'help-review'};
     await click('publish.preview');
-    await until(() => button('publish.applyIds') || button('publish.prepare') || modal()?.querySelector('input[type=file]'), 'Help preview did not admit the exact selection');
+    await until(() => button('publish.applyIds') || button('publish.prepare') || readyReview(), 'Help preview did not admit the exact selection');
     for (const row of restoreHelpFiles) check(await app.vault.read(row.file) === row.bytes, 'Preview wrote a Help note');
     if (button('publish.applyIds')) {
       await click('publish.applyIds');
@@ -290,15 +311,16 @@ async function scenario(app, c) {
     win.setBounds(bounds);
     document.body.classList.toggle('theme-light', theme.light);
     document.body.classList.toggle('theme-dark', theme.dark);
-    const compassToggle = () => [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
+    const compassToggle = () => [...modal().querySelectorAll('[data-publish-step="review"] .setting-item')].find(row =>
       row.querySelector('.setting-item-name')?.textContent === 'Assets/Icon - Compass.svg')?.querySelector('.checkbox-container');
     const compassAsset = compassToggle();
     check(compassAsset, 'The Idea Compass dependency is missing from the attachment review');
-    const pendingCompass = () => [...modal().querySelectorAll('.kplex-publish-review li')].some(li =>
+    const pendingCompass = () => [...modal().querySelectorAll('[data-publish-step="review"] li')].some(li =>
       li.textContent.includes('Assets/Icon - Compass.svg') && li.textContent.includes(translate('publish.drawingApprovalNeeded')));
     check(pendingCompass(), 'The SVG must be described as awaiting attachment approval');
     compassAsset.click();
     check(!pendingCompass(), 'Approving the SVG did not clear the drawing dependency warning');
+    await stepTo('export');
     check(setting('publish.siteRuntime')?.querySelector('select')?.value === 'cdn'
       && !button('publish.export')?.disabled && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled,
     'Only the CDN site should be available without a pack');
@@ -357,8 +379,9 @@ async function scenario(app, c) {
     check(openHelpDrawing.view.file?.path === integrationPath && openHelpDrawing.view.getViewType() === "excalidraw",
       'Publishing closed the drawing tab');
     cases.push('An open Excalidraw tab did not block preview or export of the saved drawing');
+    await stepTo('review');
     integrationBack().click();
-    await until(() => integrationBack()?.classList.contains('is-enabled') && button('publish.export') && !button('publish.cancelWork'),
+    await until(() => integrationBack()?.classList.contains('is-enabled') && readyReview(),
       'Approved drawing back did not refresh publication review');
     const approved = await saveSite('help-publication-with-back');
     const back = markup(approved.entries.get(`notes/${integration.id}.html`).toString('utf8'));
@@ -368,6 +391,7 @@ async function scenario(app, c) {
     cases.push('Help publication uses Excalidraw Automate for SVGs with embedded fonts and preserves separate drawing-back approval');
     if (c.pins) {
       plugin.settings.pinnedNodes = [selected[1], 'Start Here.md', selected[0], selected[1]];
+      await stepTo('reader');
       const toggle = setting('publish.includePins')?.querySelector('.checkbox-container');
       check(toggle && !toggle.classList.contains('is-enabled'), 'Include pins did not default off');
       toggle.click();
@@ -377,10 +401,11 @@ async function scenario(app, c) {
       cases.push('Pin opt-in exported only selected note IDs in saved order');
     }
     if (c.colorModes) {
+      await stepTo('reader');
       check(setting('publish.siteColorMode')?.querySelector('select')?.value === 'both'
         && setting('publish.drawingColorMode')?.querySelector('select')?.value === 'current',
       'The default reader and drawing color modes are not independent');
-      chooseMode('publish.drawingColorMode', 'both');
+      await chooseMode('publish.drawingColorMode', 'both');
       const both = await saveSite('help-both-color-modes');
       const styles = both.entries.get('theme/publication.css').toString('utf8');
       const note = markup(both.entries.get(`notes/${integration.id}.html`).toString('utf8'));
@@ -389,8 +414,8 @@ async function scenario(app, c) {
       check(both.manifest.colorMode === 'both' && styles.includes('prefers-color-scheme: light') && styles.includes('prefers-color-scheme: dark'),
         'The export lost one of its reader palettes');
       check(light && dark && light.outerHTML !== dark.outerHTML, 'The export did not contain both Excalidraw renditions');
-      chooseMode('publish.siteColorMode', 'light');
-      chooseMode('publish.drawingColorMode', 'dark');
+      await chooseMode('publish.siteColorMode', 'light');
+      await chooseMode('publish.drawingColorMode', 'dark');
       const fixed = await saveSite('help-light-site-dark-drawings');
       const fixedNode = fixed.manifest.nodes.find(node => node.id === integration.id);
       check(fixed.manifest.colorMode === 'light' && fixedNode.asset !== both.manifest.nodes.find(node => node.id === integration.id)?.asset
@@ -398,9 +423,10 @@ async function scenario(app, c) {
       'A fixed site mode changed or filtered the independently chosen drawing mode');
       cases.push('The Help export verified paired and independent reader and Excalidraw color modes');
     }
-    chooseMode('publish.siteColorMode', 'dark');
-    chooseMode('publish.drawingColorMode', 'light');
+    await chooseMode('publish.siteColorMode', 'dark');
+    await chooseMode('publish.drawingColorMode', 'light');
     for (const [key, value] of [['publish.includePins', true], ['publish.revealOnExport', true], ['publish.openBrowserOnExport', false]]) {
+      await stepTo(key === 'publish.includePins' ? 'reader' : 'export');
       const toggle = setting(key)?.querySelector('.checkbox-container');
       check(toggle, 'Missing preference ' + key);
       if (toggle.classList.contains('is-enabled') !== value) toggle.click();
@@ -411,9 +437,10 @@ async function scenario(app, c) {
       && saved.drawingMode === 'light' && saved.siteRuntime === 'bundle', 'The explicit export preferences did not reach disk');
     plugin.publishModal.close();
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
-    await until(() => button('publish.preview'), 'The Publish modal did not reopen');
+    await until(modal, 'The Publish modal did not reopen');
     await click('publish.preview');
     await awaitReviewedSite();
+    await stepTo('export');
     check(setting('publish.siteColorMode')?.querySelector('select')?.value === 'dark'
       && setting('publish.drawingColorMode')?.querySelector('select')?.value === 'light'
       && setting('publish.siteRuntime')?.querySelector('select')?.value === 'bundle'
@@ -422,19 +449,22 @@ async function scenario(app, c) {
       && !setting('publish.openBrowserOnExport')?.querySelector('.is-enabled'), 'The next export did not show the saved preferences');
     check(compassToggle() && !compassToggle().classList.contains('is-enabled')
       && button('publish.exportOffline')?.disabled, 'The new review must still ask for attachment consent');
+    await stepTo('review');
     compassToggle().click();
+    await stepTo('export');
     check(button('publish.exportOffline') && !button('publish.exportOffline').disabled,
       'The next export did not retain the verified runtime pack');
     cases.push('Completion actions, pins, reader colors, drawing colors and runtime choice reached disk and reopened');
     check(button('publish.editSelection')?.textContent === translate('publish.editSelection'), 'Review did not offer Back');
-    await click('publish.editSelection');
-    check(modal()?.querySelector('.kplex-publish-fields:not([hidden])')
+    await stepTo('selection');
+    check(currentStep() === 'selection'
       && setting('publish.name')?.querySelector('input')?.value === 'Owned publication',
       'Back did not show the same publication setup and draft');
     await click('publish.preview');
+    await stepTo('export');
     check(compassToggle()?.classList.contains('is-enabled') && !button('publish.exportOffline')?.disabled,
       'Checking the setup without edits lost the reviewed attachment selection');
-    await click('publish.editSelection');
+    await stepTo('content');
     const webToggle = setting('publish.webLinks')?.querySelector('.checkbox-container');
     check(webToggle && !webToggle.classList.contains('is-enabled'), 'Missing opt-in to publish web link nodes');
     webToggle.click();
@@ -471,7 +501,7 @@ async function scenario(app, c) {
     c.progress = {phase: 'help-site-parents-review'};
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await click('publish.preview');
-    await until(() => button('publish.applyIds') || button('publish.prepare') || modal()?.querySelector('input[type=file]'),
+    await until(() => button('publish.applyIds') || button('publish.prepare') || readyReview(),
       'The release note did not reach publication review');
     if (button('publish.applyIds')) {
       await click('publish.applyIds');
@@ -522,7 +552,7 @@ async function scenario(app, c) {
       check(publish && !menu.items.includes(publish), 'Publish is missing from the native Export submenu');
       publish.callback(new owner.MouseEvent('click'));
       plugin.dismissKplexMenu();
-      await until(() => modal()?.querySelector('.kplex-publish-fields'), 'The submenu did not open the publication setup');
+      await until(() => currentStep() === 'selection', 'The submenu did not open the publication setup');
       return {cases: ['The native canvas Export submenu opened the Publish setup']};
     } finally {
       plugin.dismissKplexMenu();
@@ -645,6 +675,7 @@ async function scenario(app, c) {
     await click('publish.allVaultNotes');
     check(plugin.publishModal.draft.include.some(rule => rule.kind === 'folder' && rule.path === '/' && rule.recursive),
       'All vault notes did not select the recursive vault root');
+    await stepTo('content');
     const sections = modal().querySelector('.kplex-publish-sections');
     const include = modal().querySelector('[data-publish-selection="include"]');
     const properties = modal().querySelector('[data-publish-selection="properties"]');
@@ -716,12 +747,14 @@ async function scenario(app, c) {
     };
     await click('publish.preview');
     await awaitReviewedSite();
+    await stepTo('export');
     check(button('publish.export') && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled
       && !button('publish.cancelWork'), 'Offline export became available before pack verification');
     await loadPack();
     if (drawing) check(button('publish.export')?.disabled && modal().textContent.includes(svgPath),
       'The review offered to publish a drawing before its exact embedded SVG was approved');
-    const attachment = [...modal().querySelectorAll('.kplex-publish-review .setting-item')].find(row =>
+    await stepTo('review');
+    const attachment = [...modal().querySelectorAll('[data-publish-step="review"] .setting-item')].find(row =>
       row.querySelector('.setting-item-name')?.textContent === picturePath);
     const approval = attachment?.querySelector('.checkbox-container');
     check(approval && !approval.classList.contains('is-enabled'), 'Referenced media must appear unapproved in preview');
@@ -733,6 +766,7 @@ async function scenario(app, c) {
     check([...attachment.closest('details').querySelectorAll('.checkbox-container')].every(toggle => !toggle.classList.contains('is-enabled')),
       'Select none did not clear every reviewed attachment');
     await click('publish.selectAllAttachments');
+    await stepTo('export');
     check(button('publish.export') && button('publish.exportOffline') && button('publish.exportOfflineFolder') && !button('publish.cancelWork'),
       'Completed preview did not reveal exactly the export actions');
     selectDestination(async () => ({canceled: true, filePaths: []}));
@@ -817,8 +851,8 @@ async function scenario(app, c) {
       check([...sections.querySelectorAll('.kplex-publish-rules [hidden]')].every(row => getComputedStyle(row).display === 'none'),
         'A rule displays controls for an unselected rule type');
       const columns = getComputedStyle(sections).gridTemplateColumns;
-      check(columns.split(' ').length === 1 && modal().querySelector('.kplex-publish-fields').hidden,
-        'Only the active review step should be visible');
+      check(columns.split(' ').length === 1 && currentStep() === 'export',
+        'Only the active export step should be visible');
       const modalBounds = modal().getBoundingClientRect();
       for (const key of ['publish.editSelection', 'publish.export', 'publish.exportOffline', 'publish.exportOfflineFolder',
         'publish.showExportFolder', 'publish.openOffline']) {
@@ -831,7 +865,7 @@ async function scenario(app, c) {
     }
     if (drawing) {
       c.progress = {phase: 'png-export', cases};
-      await click('publish.editSelection');
+      await stepTo('content');
       const format = setting('publish.drawingFormat')?.querySelector('select');
       check(format, 'The drawing format choice is missing');
       format.value = 'png';
@@ -844,7 +878,7 @@ async function scenario(app, c) {
       await click('publish.preview');
       await awaitReviewedSite();
       await click('publish.selectAllAttachments');
-      if (c.colorModes) chooseMode('publish.drawingColorMode', 'both');
+      if (c.colorModes) await chooseMode('publish.drawingColorMode', 'both');
       const png = await saveSite('png-drawing-site');
       const asset = png.manifest.nodes.find(node => node.id === drawingId)?.asset;
       check(asset?.endsWith('.png') && png.entries.get(asset)?.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
@@ -872,19 +906,19 @@ async function scenario(app, c) {
         && app.metadataCache.isCacheClean?.() !== false && plugin.index.get(guide.path)?.file === guide
         && plugin.index.get(oldGuidePath)?.file !== guide && !plugin.index.hasActiveSourcePreparation(),
       'The native rename and deletion did not converge');
-      await click('publish.editSelection');
+      await stepTo('content');
       for (let attempt = 0; attempt < 2; attempt++) {
         await click('publish.preview');
-        await until(() => button('publish.prepare') || button('publish.export')
+        await until(() => button('publish.prepare') || readyReview()
           || [translate('publish.unavailable'), translate('publish.stale')].includes(status()), 'Republish graph unavailable');
         if (button('publish.prepare')) await click('publish.prepare');
-        await until(() => button('publish.export')
+        await until(() => readyReview()
           || [translate('publish.unavailable'), translate('publish.stale')].includes(status()), 'Republish did not admit updated scope', 125_000);
-        if (button('publish.export')) break;
+        if (readyReview()) break;
         await until(() => !plugin.index.hasActiveSourcePreparation() && app.metadataCache.isCacheClean?.() !== false,
           'Source inputs did not settle for a fresh preview');
       }
-      check(button('publish.export'), 'Updated scope remained unavailable · ' + JSON.stringify(c.progress.graph));
+      check(readyReview(), 'Updated scope remained unavailable · ' + JSON.stringify(c.progress.graph));
 
       const next = await saveSite('republished-site');
       check(next.manifest.nodes.some(node => node.id === guideId && node.title === 'Guide revised') && next.entries.has(`notes/${guideId}.html`), 'Republish changed the renamed note’s public address');

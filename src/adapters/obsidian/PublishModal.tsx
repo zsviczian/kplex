@@ -38,6 +38,14 @@ import type {PublicationSitePreview} from "./publishSitePreview";
 import {publicationColorStyles} from "./publishTheme";
 
 type RuleGroup = "include" | "exclude";
+const publishSteps = [
+  {id: "selection", headingKey: "publish.setupHeading", purpose: "publish.setupHelp"},
+  {id: "content", headingKey: "publish.contentStep", purpose: "publish.contentStepHelp"},
+  {id: "review", headingKey: "publish.previewHeading", purpose: "publish.reviewStepHelp"},
+  {id: "reader", headingKey: "publish.readerStep", purpose: "publish.readerStepHelp"},
+  {id: "export", headingKey: "publish.exportHeading", purpose: "publish.exportHelp"},
+] as const;
+type PublishStep = typeof publishSteps[number]["id"];
 type RuleKind = PublishRule["kind"];
 const ruleKinds: readonly RuleKind[] = ["note", "folder", "tag", "predicate"];
 const allVaultNotes = {kind: "folder", path: "/", recursive: true} as const;
@@ -97,7 +105,7 @@ export class PublishModal extends KplexModal {
   private generation = 0;
   private work: AbortController | null = null;
   private exporting = false;
-  private phase: "setup" | "review" = "setup";
+  private step: PublishStep = "selection";
   private graphAudit: AbortSignal | null = null;
   private draft: PublishProfile;
   private opening: unknown;
@@ -115,15 +123,16 @@ export class PublishModal extends KplexModal {
   private prepareAvailable = false;
   private confirmDelete = false;
   private sectionsEl: HTMLElement | null = null;
-  private setupEl: HTMLElement | null = null;
-  private previewEl: HTMLElement | null = null;
+  private readonly stepSections = new Map<PublishStep, HTMLElement>();
+  private readonly stepScroll = new Map<PublishStep, number>();
+  private stepCountEl: HTMLElement | null = null;
+  private stepTitleEl: HTMLElement | null = null;
+  private stepPurposeEl: HTMLElement | null = null;
   private outputActions: ReturnType<typeof formActions> | null = null;
   private actions: ReturnType<typeof formActions> | null = null;
   private statusEl: HTMLElement | null = null;
   private progressEl: HTMLProgressElement | null = null;
   private statusText = "";
-  private setupScrollTop = 0;
-  private reviewScrollTop = 0;
   private picker: ActionTargetPicker<string> | null = null;
   private ruleRoots: Root[] = [];
   private pngScale: ReturnType<typeof numberSlider> | null = null;
@@ -186,7 +195,8 @@ export class PublishModal extends KplexModal {
     this.picker?.close();
     this.releaseSetup();
     this.contentEl.replaceChildren();
-    this.sectionsEl = this.setupEl = this.previewEl = null;
+    this.sectionsEl = this.stepCountEl = this.stepTitleEl = this.stepPurposeEl = null;
+    this.stepSections.clear();
     this.ports.closed();
   }
 
@@ -201,7 +211,7 @@ export class PublishModal extends KplexModal {
     this.draft = {...this.draft, ...patch};
     this.retireReview();
     this.status(this.ports.translate("publish.unsaved"));
-    this.renderReview();
+    this.renderStep();
   }
 
   /** Preserve per-file receipts only until another author action changes the review. */
@@ -219,6 +229,7 @@ export class PublishModal extends KplexModal {
     this.drawingFailure = null;
     this.lastDestination = null;
     this.prepareAvailable = false;
+    this.stepScroll.delete("review");
   }
 
   /** Release native slider delivery and React fields before replacing their owning rows. */
@@ -234,17 +245,23 @@ export class PublishModal extends KplexModal {
     const scrollTop = this.sectionsEl?.scrollTop ?? 0;
     this.releaseSetup();
     this.contentEl.replaceChildren();
+    this.stepSections.clear();
+    const heading = this.contentEl.createDiv({cls: "kplex-publish-step-heading"});
+    this.stepCountEl = heading.createEl("p", {cls: "kplex-publish-step-count"});
+    this.stepTitleEl = heading.createEl("h2", {attr: {tabindex: "-1"}});
+    this.stepPurposeEl = heading.createEl("p");
     const sections = this.sectionsEl = this.contentEl.createDiv({cls: "kplex-publish-sections"});
-    const fields = this.setupEl = sections.createDiv({cls: "kplex-publish-fields"});
-    this.previewEl = sections.createDiv({cls: "kplex-publish-review"});
-    fields.createEl("h3", {text: t("publish.setupHeading")});
-    fields.createEl("p", {text: t("publish.setupHelp")});
+    for (const {id} of publishSteps) this.stepSections.set(id, sections.createDiv({cls: "kplex-publish-step",
+      attr: {"data-publish-step": id, hidden: ""}}));
+    const fields = this.stepSections.get("selection")!;
+    const content = this.stepSections.get("content")!;
     formSelect(new FormSetting(fields).setName(t("publish.profile"))).addDropdown(control => {
       control.selectEl.dataset.publishFocus = "profile";
       control.addOption("", t("publish.newProfile"));
       for (const profile of this.profiles?.profiles ?? []) control.addOption(profile.id, profile.title);
       control.setValue(this.profiles?.profiles.some(item => item.id === this.draft.id) ? this.draft.id : "").onChange(id => {
         this.retireReview();
+        this.stepScroll.delete("content");
         this.confirmDelete = false;
         this.draft = this.profiles?.profiles.find(item => item.id === id) ?? this.newProfile();
         this.status("");
@@ -263,8 +280,8 @@ export class PublishModal extends KplexModal {
       .addText(input => input.setValue(this.draft.uuidProperty).onChange(uuidProperty => this.update({uuidProperty})));
     this.renderRuleGroup(fields, "include");
     this.renderRuleGroup(fields, "exclude");
-    this.renderProperties(fields);
-    const options = fields.createDiv({cls: "kplex-publish-options"});
+    this.renderProperties(content);
+    const options = content.createDiv({cls: "kplex-publish-options"});
     new FormSetting(options).setName(t("publish.aliases")).setDesc(t("publish.aliasesHelp"))
       .addToggle(input => input.setValue(this.draft.aliases).onChange(aliases => this.update({aliases})));
     for (const [key, label] of [["fullText", "publish.fullText"], ["theme", "publish.theme"]] as const) {
@@ -275,7 +292,7 @@ export class PublishModal extends KplexModal {
     new FormSetting(options).setName(t("publish.webLinks")).setDesc(t("publish.webLinksHelp"))
       .addToggle(input => input.setValue(this.draft.includeWebLinks).onChange(includeWebLinks => this.update({includeWebLinks})));
     this.renderDrawingOptions(options);
-    const localActions = formActions(fields);
+    const localActions = formActions(content);
     localActions.addButton(button => {
       button.buttonEl.dataset.publishFocus = "save";
       button.setButtonText(t("publish.save")).setDisabled(!this.profiles).onClick(() => {void this.saveDraft(false);});
@@ -301,9 +318,44 @@ export class PublishModal extends KplexModal {
     this.progressEl = actions.infoEl.createEl("progress", {cls: "kplex-publish-progress", attr: {hidden: "", "aria-label": t("publish.exporting")}});
     this.outputActions = formActions(this.contentEl);
     this.outputActions.settingEl.addClass("kplex-publish-output-actions");
-    this.renderReview();
+    this.renderStep();
     sections.scrollTop = scrollTop;
-    if (focus) fields.querySelector<HTMLElement>(`[data-publish-focus="${focus}"]`)?.focus({preventScroll: true});
+    if (focus) this.stepSections.get(this.step)?.querySelector<HTMLElement>(`[data-publish-focus="${focus}"]`)?.focus({preventScroll: true});
+  }
+
+  /** Keep author inputs mounted and restore each step's own scroll position. */
+  private showStep(step: PublishStep, refreshReview = true): void {
+    const changed = this.step !== step;
+    if (changed) {
+      if (this.sectionsEl) this.stepScroll.set(this.step, this.sectionsEl.scrollTop);
+      this.dismissFindingInteractions();
+      this.step = step;
+    }
+    this.renderStep(refreshReview);
+    if (changed && this.sectionsEl) {
+      this.sectionsEl.scrollTop = this.stepScroll.get(step) ?? 0;
+      this.stepTitleEl?.focus({preventScroll: true});
+    }
+  }
+
+  /** Refresh only the visible page and its available actions. */
+  private renderStep(refreshReview = true): void {
+    const root = this.stepSections.get(this.step);
+    if (!root) return;
+    const t = this.ports.translate;
+    const index = publishSteps.findIndex(step => step.id === this.step);
+    const {headingKey, purpose} = publishSteps[index];
+    this.stepCountEl?.setText(t("publish.stepCount", {current: index + 1, total: publishSteps.length}));
+    this.stepTitleEl?.setText(t(headingKey));
+    this.stepPurposeEl?.setText(t(purpose));
+    for (const [id, section] of this.stepSections) section.hidden = this.step !== id;
+    if (this.step === "review" && (refreshReview || !root.childElementCount)) this.renderReview(root);
+    if (this.step === "reader" || this.step === "export") {
+      root.replaceChildren();
+      if (this.step === "reader") this.renderReaderOptions(root);
+      else this.renderRuntimePack(root);
+    }
+    this.updateActions();
   }
 
   /** PNG density is saved with the profile and stays available when switching back from SVG. */
@@ -321,7 +373,7 @@ export class PublishModal extends KplexModal {
     this.pngScale = numberSlider(resolution, {label, value: this.draft.drawingPngScale,
       min: MIN_PUBLISH_DRAWING_PNG_SCALE, max: MAX_PUBLISH_DRAWING_PNG_SCALE, step: 1, disabled: resolution.settingEl.hidden,
       format: /** Keep resolution available while preview and export are still idle. */ value => `${value}×`,
-      isCurrent: /** A retired or hidden slider must not edit the next profile. */ () => this.opened && this.phase === "setup" && !resolution.settingEl.hidden,
+      isCurrent: /** A retired or hidden slider must not edit the next profile. */ () => this.opened && this.step === "content" && !resolution.settingEl.hidden,
       onChange: /** Changing output density invalidates the exact detached preview. */ value => this.update({drawingPngScale: value}),
     });
     format.addDropdown(control => control.addOption("svg", t("publish.drawingSvg")).addOption("png", t("publish.drawingPng"))
@@ -596,7 +648,10 @@ export class PublishModal extends KplexModal {
       if (this.work === controller) {
         this.work = null;this.exporting = false;this.clearProgress();
       }
-      if (this.opened) this.renderReview();
+      if (this.opened) {
+        if (this.step === "export" && this.drawingFailure) this.showStep("review");
+        else this.renderStep();
+      }
     }
   }
 
@@ -648,19 +703,12 @@ export class PublishModal extends KplexModal {
     if (!this.draft.include.length && !this.draft.includePaths.length) {this.status(t("publish.selectNotes"));return;}
     let profile: PublishProfile;
     try {profile = parsePublishProfile(this.draft);} catch {this.status(t("publish.invalid"));return;}
-    const opening = this.phase === "setup";
-    if (opening) this.setupScrollTop = this.sectionsEl?.scrollTop ?? 0;
-    if (opening && this.hasReadyPreview()) {
-      this.phase = "review";
-      this.renderReview();
-      this.previewEl?.querySelector("h3")?.focus({preventScroll: true});
-      if (this.sectionsEl) this.sectionsEl.scrollTop = this.reviewScrollTop;
+    if (this.step === "content" && this.review && (!this.graph || this.graph.isCurrent())) {
+      this.showStep("review", false);
       return;
     }
     this.retireReview();
-    this.phase = "review";
-    this.renderReview();
-    if (opening) this.previewEl?.querySelector("h3")?.focus();
+    this.showStep("review");
     await this.run(async work => {
       const review = await this.#selection.preview(profile, work.current);
       if (!work.current()) return;
@@ -748,9 +796,9 @@ export class PublishModal extends KplexModal {
     const {graph, review, preferences} = this;
     const runtime = this.runtimeFor(format);
     const t = this.ports.translate;
-    if (!graph || !review?.reviewId || !runtime || !this.canExport()) return;
+    if (this.step !== "export" || !graph || !review?.reviewId || !runtime || !this.canExport()) return;
     const scope = this.#selection.capture(review.reviewId);
-    if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.renderReview();return;}
+    if (!scope || !graph.isCurrent()) {this.status(t("publish.stale"));this.showStep("review");return;}
     const approved = new Set(review.profile.includeMedia ? this.approvedMedia : []), allowUnsupportedDrawings = this.omitDrawings;
     const approvedDrawingBacks = new Set(this.approvedDrawingBacks);
     const siteMode = runtime.colorModes ? preferences.siteMode : "current";
@@ -762,6 +810,7 @@ export class PublishModal extends KplexModal {
       if (!work.current()) return;
       if (!folder) {this.status(t("publish.exportCancelled"));return;}
       this.exporting = true;
+      this.drawingFailure = null;
       this.lastDestination = null;
       this.status(t("publish.exporting"));this.updateActions();
       const live = (): boolean => work.current() && graph.isCurrent();
@@ -852,15 +901,10 @@ export class PublishModal extends KplexModal {
   }
 
   /** Show exactly what the review covers and keep every consent action distinct. */
-  private renderReview(): void {
-    const root = this.previewEl, t = this.ports.translate;
-    if (!root) return;
-    root.hidden = this.phase === "setup";
-    if (this.setupEl) this.setupEl.hidden = this.phase === "review";
+  private renderReview(root: HTMLElement): void {
+    const t = this.ports.translate;
     this.dismissFindingInteractions();
     root.replaceChildren();
-    if (root.hidden) {this.updateActions();return;}
-    root.createEl("h3", {text: t("publish.previewHeading"), attr: {tabindex: "-1"}});
     root.createEl("p", {text: t("publish.publicWarning")});
     if (this.ids) this.renderList(root, t("publish.ids"), this.ids.receipts.map(({path, state}) => [{link: path}, ` · ${state}`]));
     const {review, graph, media} = this;
@@ -946,8 +990,6 @@ export class PublishModal extends KplexModal {
       }
       if (review.profile.includeMedia && !media.assets.length) root.createEl("p", {text: t("publish.noMedia")});
     }
-    if (this.hasReadyPreview()) this.renderRuntimePack(root);
-    this.updateActions();
   }
 
   /** Review only the admitted asset paths the author explicitly checks. */
@@ -1006,19 +1048,9 @@ export class PublishModal extends KplexModal {
     }
   }
 
-  /** Show export preferences, runtime source and the pack chooser. */
-  private renderRuntimePack(root: HTMLElement): void {
+  /** Group the site's available palettes, starting view, and optional pins. */
+  private renderReaderOptions(root: HTMLElement): void {
     const t = this.ports.translate;
-    root.createEl("h3", {text: t("publish.exportHeading")});
-    root.createEl("p", {text: t("publish.exportHelp")});
-    for (const [key, label] of [
-      ["openBrowser", "publish.openBrowserOnExport"], ["revealFolder", "publish.revealOnExport"], ["includePins", "publish.includePins"],
-    ] as const) {
-      const setting = new FormSetting(root).setName(t(label));
-      if (key === "includePins") setting.setDesc(t("publish.includePinsHelp"));
-      setting.addToggle(control => control.setValue(this.preferences[key]).setDisabled(Boolean(this.work))
-        .onChange(value => this.setExportPreferences({[key]: value})));
-    }
     let updateThemeAvailability = (): void => {};
     for (const [mode, label, help] of [
       ["siteMode", "publish.siteColorMode", "publish.siteColorModeHelp"],
@@ -1036,6 +1068,14 @@ export class PublishModal extends KplexModal {
       });
     }
     updateThemeAvailability = this.renderReaderDefaults(root);
+    new FormSetting(root).setName(t("publish.includePins")).setDesc(t("publish.includePinsHelp"))
+      .addToggle(control => control.setValue(this.preferences.includePins).onChange(includePins => this.setExportPreferences({includePins})));
+  }
+
+  /** Keep runtime source, pack choice, and completion behavior with the format buttons. */
+  private renderRuntimePack(root: HTMLElement): void {
+    const t = this.ports.translate;
+    if (this.hasReadyPreview() && !this.canExport()) root.createEl("p", {text: t("publish.resolveBeforeExport")});
     formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t("publish.siteRuntimeHelp"))).addDropdown(input => input
       .addOption("cdn", t("publish.siteRuntimeCdn")).addOption("bundle", t("publish.siteRuntimeBundle"))
       .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
@@ -1055,6 +1095,11 @@ export class PublishModal extends KplexModal {
     const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
     fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
     pack.addButton(button => button.setButtonText(t("publish.choose")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
+    for (const [key, label] of [
+      ["openBrowser", "publish.openBrowserOnExport"], ["revealFolder", "publish.revealOnExport"],
+    ] as const) new FormSetting(root).setName(t(label))
+      .addToggle(control => control.setValue(this.preferences[key]).setDisabled(Boolean(this.work))
+        .onChange(value => this.setExportPreferences({[key]: value})));
   }
 
   /** Keep the initial presentation separate from the features and palettes available to readers. */
@@ -1106,7 +1151,7 @@ export class PublishModal extends KplexModal {
     const destination = this.lastDestination, controls = this.outputActions;
     if (!controls) return;
     controls.controlEl.replaceChildren();
-    const canOpen = !this.work && !!destination && publicationOutputCanOpen(destination.parent);
+    const canOpen = this.step === "export" && !this.work && !!destination && publicationOutputCanOpen(destination.parent);
     controls.settingEl.hidden = !canOpen;
     if (!canOpen) return;
     const t = this.ports.translate;
@@ -1213,7 +1258,7 @@ export class PublishModal extends KplexModal {
     });
   }
 
-  /** Navigation exposes only actions appropriate to the current phase. */
+  /** Expose only the navigation and actions appropriate to the visible step. */
   private updateActions(): void {
     const actions = this.actions, t = this.ports.translate;
     if (!actions) return;
@@ -1225,15 +1270,13 @@ export class PublishModal extends KplexModal {
       }));
       return;
     }
-    if (this.phase === "review") actions.addButton(button => button.setButtonText(t("publish.editSelection")).onClick(() => {
-      this.reviewScrollTop = this.sectionsEl?.scrollTop ?? 0;
-      if (!this.hasReadyPreview()) this.retireReview();
-      this.lastDestination = null;
-      this.phase = "setup";this.status("");this.renderReview();
-      if (this.sectionsEl) this.sectionsEl.scrollTop = this.setupScrollTop;
-      this.actions?.controlEl.querySelector("button")?.focus({preventScroll: true});
+    const index = publishSteps.findIndex(step => step.id === this.step);
+    const previous = publishSteps[index - 1], next = publishSteps[index + 1];
+    if (previous) actions.addButton(button => button.setButtonText(t("publish.editSelection")).onClick(() => {
+      this.status("");
+      this.showStep(previous.id, false);
     }));
-    if (this.phase === "review" && this.hasReadyPreview()) {
+    if (this.step === "export" && this.hasReadyPreview()) {
       const exportable = this.canExport();
       for (const [format, label] of [["site", "publish.export"], ["offline-folder", "publish.exportOfflineFolder"],
         ["offline", "publish.exportOffline"]] as const) actions.addButton(button => {
@@ -1242,8 +1285,20 @@ export class PublishModal extends KplexModal {
       });
       return;
     }
-    if ((this.review?.reviewId && this.review.changes.length) || this.prepareAvailable) return;
-    actions.addButton(button => button.setButtonText(t("publish.preview")).setCta().onClick(() => {void this.preview();}));
+    if (this.step === "content" || this.step === "export" || this.step === "review" && !this.hasReadyPreview()) {
+      if (this.step === "review" && ((this.review?.reviewId && this.review.changes.length) || this.prepareAvailable)) return;
+      actions.addButton(button => button.setButtonText(t("publish.preview")).setCta().onClick(() => {void this.preview();}));
+      return;
+    }
+    if (next) actions.addButton(button => button.setButtonText(t("publish.continue")).setCta().onClick(() => {
+        this.status("");
+        if (this.step === "selection") {
+          if (!this.draft.title.trim() || !this.draft.entryPath) {this.status(t("publish.invalid"));return;}
+          if (!this.draft.include.length && !this.draft.includePaths.length) {this.status(t("publish.selectNotes"));return;}
+        }
+        if (this.step === "reader" && !this.hasReadyPreview()) {void this.preview();return;}
+        this.showStep(next.id);
+      }));
   }
 
   /** Reviewed resources become exportable only while their exact source scope is current. */

@@ -4315,14 +4315,21 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   margin-block-start: var(--size-4-1);
 }
 
-.kplex-publish-fields,
-.kplex-publish-review {
+.kplex-publish-step {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.kplex-publish-fields > h3,
-.kplex-publish-review > h3,
+.kplex-publish-step-heading {
+  flex: 0 0 auto;
+  padding-block-end: var(--size-4-3);
+}
+.kplex-publish-step-heading > :is(h2, p) { margin-block: 0; }
+.kplex-publish-step-heading > h2 { margin-block: var(--size-4-1); }
+.kplex-publish-step-heading > p { color: var(--text-muted); overflow-wrap: anywhere; }
+.kplex-publish-step-count { font-size: var(--font-ui-small); }
+
+.kplex-publish-step > h3,
 .kplex-publish-rules > h3,
 .kplex-publish-properties > h3 {
   margin-block: 12px 4px;
@@ -4330,7 +4337,7 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
 
 .kplex-publish-choice.dropdown { width: 100%; min-width: 0; max-width: none; }
 .kplex-publish-choice > input[type="text"] { padding-inline: 0 var(--dropdown-padding-end, 2.4em); }
-.kplex-publish-fields .kplex-form-select-row > .setting-item-control > div { flex: 1 1 100%; min-width: 0; }
+.kplex-publish-step .kplex-form-select-row > .setting-item-control > div { flex: 1 1 100%; min-width: 0; }
 .kplex-publish-setup-actions > .setting-item-control { flex-wrap: wrap; }
 .kplex-publish-selected {
   margin-block-end: var(--kplex-form-gap);
