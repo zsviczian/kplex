@@ -10416,8 +10416,9 @@ export class GraphIndex {
 
   /** Resolve visible semantic relationships from one page to a supplied set of already-visible
    * targets. Cross-link layout calls this once per displayed page, so work scales with graph
-   * degree rather than with every possible pair of visible nodes. */
-  visibleRelationshipsWithin(source: GraphPage, targetPaths: ReadonlySet<string>): Neighbour[] {
+   * degree rather than with every possible pair of visible nodes. An optional admission predicate
+   * lets publication discover directly related web targets during the same certified traversal. */
+  visibleRelationshipsWithin(source: GraphPage, targetPaths: ReadonlySet<string>, admit?: (target: GraphPage) => boolean): Neighbour[] {
     const semantic = this.semanticRelationSource(source);
     const settings = this.plugin.settings;
     const result: Neighbour[] = [];
@@ -10434,7 +10435,7 @@ export class GraphIndex {
 
     const roles = ["parent", "child", "left", "right", "previous", "next"] as const;
     for (const relation of semantic.page.neighbours.values()) {
-      if (!targetPaths.has(relation.target.path) || relation.isHidden || !this.isVisiblePage(relation.target)) continue;
+      if (relation.isHidden || !(targetPaths.has(relation.target.path) || admit?.(relation.target)) || !this.isVisiblePage(relation.target)) continue;
       for (const role of roles) {
         const relationType = classifyRelation(relation, role, this.relationshipInference(semantic.page.path, relation.target.path, semantic.settings.inferAllLinksAsFriends));
         if (!relationType || (relationType === RelationType.INFERRED && !settings.showInferredNodes)) continue;

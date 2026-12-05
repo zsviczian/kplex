@@ -28,6 +28,7 @@ export type PublishedValue = string | boolean | number | readonly string[];
 export type PublishedNode = Readonly<{
   id: string; title: string; kind: typeof kinds[number]; aliases?: readonly string[];
   properties?: Readonly<Record<string, PublishedValue>>; style?: PublishedStyle; asset?: string;
+  url?: string; trailIcon?: number;
   roleStyles?: Readonly<{center?: PublishedStyle; sibling?: PublishedStyle; inferred?: PublishedStyle}>;
 }>;
 export type PublishedRelation = Readonly<{
@@ -44,8 +45,13 @@ export type PublicationManifest = Readonly<{
   colorMode?: "light" | "dark" | "both";
   pins?: readonly string[];
   icons?: readonly PublishedIcon[];
-  noteIcon?: number;
 }>;
+
+/** Admit bounded absolute HTTP(S) destinations without user info or browser-dependent authority parsing. */
+export function isPublicationWebUrl(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 2048 && !/[\s\\<>"\p{Cc}]/u.test(value)
+    && /^https?:\/\/(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d{1,5})?(?:[/?#]|$)/i.test(value);
+}
 
 /** Public site IDs are canonical lowercase UUIDs, independent of private vault paths. */
 export function isPublicationId(id: unknown): id is string {
@@ -225,13 +231,11 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
     });
   }
   const iconCount = icons?.length ?? 0;
-  const {noteIcon} = input;
-  if (noteIcon !== undefined && !iconIndex(noteIcon, iconCount)) throw new Error("Invalid publication note icon");
   const ids = new Set<string>();
   const ownedNotes = new Set<string>();
   const nodes = (input.nodes as unknown[]).map((rawNode): PublishedNode => {
     const row = record(rawNode);
-    const {id, title, aliases, asset} = row;
+    const {id, title, aliases, asset, url, trailIcon} = row;
     const kind = kinds.find(value => value === row.kind);
     if (!isPublicationId(id) || ids.has(id) || !text(title, 512) || !kind) throw new Error("Invalid publication node");
     ids.add(id);
@@ -241,9 +245,12 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
       ownedNotes.add(note);
     }
     if (asset !== undefined && (typeof asset !== "string" || !asset.startsWith("assets/") || !files.has(asset))) throw new Error("Missing publication asset");
+    if (url !== undefined && (kind !== "url" || !isPublicationWebUrl(url))) throw new Error("Invalid publication web link");
+    if (trailIcon !== undefined && !iconIndex(trailIcon, iconCount)) throw new Error("Invalid publication trail icon");
     if (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > 64 || !aliases.every(item => text(item, 512)))) throw new Error("Invalid publication aliases");
     return {id, title, kind, ...(aliases === undefined ? {} : {aliases: [...aliases] as string[]}),
-      ...(asset === undefined ? {} : {asset}), ...(row.style === undefined ? {} : {style: style(row.style, iconCount)}),
+      ...(asset === undefined ? {} : {asset}), ...(url === undefined ? {} : {url}), ...(trailIcon === undefined ? {} : {trailIcon}),
+      ...(row.style === undefined ? {} : {style: style(row.style, iconCount)}),
       ...(row.roleStyles === undefined ? {} : {roleStyles: roleStyles(row.roleStyles, iconCount)}),
       ...(row.properties === undefined ? {} : {properties: properties(row.properties)})};
   });
@@ -273,6 +280,6 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
   });
   return {version: 2, runtimeVersion: input.runtimeVersion, id: input.id, title: input.title, entry: input.entry, fullText: input.fullText,
     nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}), ...(pins === undefined ? {} : {pins}),
-    ...(icons === undefined ? {} : {icons}), ...(noteIcon === undefined ? {} : {noteIcon}),
+    ...(icons === undefined ? {} : {icons}),
     ...(input.appearance === undefined ? {} : {appearance: appearance(input.appearance)})};
 }

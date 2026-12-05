@@ -119,7 +119,7 @@ function readPublishedGraph(manifest: PublicationManifest): Publication {
     if (matches) matches.push(id);
     else shortIds.set(prefix, [id]);
     const kind = row.kind === "folder" ? "container" : row.kind === "drawing" ? "document" : row.kind;
-    nodes.set(id, Object.freeze({id, name: row.title, kind, resolution: "resolved", url: null,
+    nodes.set(id, Object.freeze({id, name: row.title, kind, resolution: "resolved", url: row.url ?? null,
       aliases: row.aliases ?? [], tags: [], styleTags: [], noteType: null, primaryStyleTag: null, maxLabelLength: 30}));
     published.set(id, row);
   }

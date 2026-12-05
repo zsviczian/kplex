@@ -38,6 +38,7 @@ export type PublishProfile = Readonly<{
   properties: readonly string[];
   aliases: boolean;
   fullText: boolean;
+  includeWebLinks: boolean;
   includeMedia: boolean;
   theme: boolean;
   drawingFormat: PublicationDrawingFormat;
@@ -154,7 +155,7 @@ export function parsePublishProfile(value: unknown): PublishProfile {
     return path;
   };
   /** Omitted exposure options default off, including on older profile drafts. */
-  const flag = (key: "aliases" | "fullText" | "includeMedia" | "theme"): boolean => {
+  const flag = (key: "aliases" | "fullText" | "includeMedia" | "includeWebLinks" | "theme"): boolean => {
     const value = profile[key];
     if (value === undefined) return false;
     if (typeof value !== "boolean") throw new Error("invalid-publish-profile");
@@ -170,7 +171,8 @@ export function parsePublishProfile(value: unknown): PublishProfile {
       if (!isPublishPropertyName(property)) throw new Error("invalid-publish-profile");
       return property;
     }))],
-    aliases: flag("aliases"), fullText: flag("fullText"), includeMedia: flag("includeMedia"), theme: flag("theme"), drawingFormat, drawingPngScale,
+    aliases: flag("aliases"), fullText: flag("fullText"), includeMedia: flag("includeMedia"), includeWebLinks: flag("includeWebLinks"),
+    theme: flag("theme"), drawingFormat, drawingPngScale,
     ...(runtimeVersion === undefined ? {} : {runtimeVersion}),
   };
 }

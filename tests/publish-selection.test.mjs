@@ -35,6 +35,12 @@ const bId = '4e1e4d15-cb4a-4ab5-8f3f-ce8ec1c15e52';
 const profile = overrides => parsePublishProfile({version:1, id:'7f43fd0f-8185-43b4-9d65-13045e981c7c', title:'Test',
   entryPath:'Public/Home.md', include:[{kind:'folder',path:'Public',recursive:true}], ...overrides});
 
+test('existing profiles leave web link nodes off and a saved opt-in survives parsing', () => {
+  assert.equal(profile().includeWebLinks, false);
+  assert.equal(parsePublishProfile(profile({includeWebLinks:true})).includeWebLinks, true);
+  assert.throws(() => profile({includeWebLinks:'yes'}), /invalid-publish-profile/);
+});
+
 /** Event leases model Obsidian object identity, independent native edit and metadata convergence. */
 function events() {
   const refs = new Set();

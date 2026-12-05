@@ -21,9 +21,10 @@ to match notes whose **Status** text property is **Public**. Multiple
 inclusion rules add matching notes to the selection. A matching exclusion
 removes the note.
 
-Add public properties individually from the vault's property suggestions to
-share their values. Publish includes visible ontology labels on connections
-between selected notes. Enable **Use configured display names** to use the
+Add **Public properties** when readers should be able to search by values such
+as a project's status. The values are readable in the publication data. Publish includes visible ontology
+labels on connections between selected notes independently of this list.
+Enable **Use configured display names** to use the
 same property priority as **Display aliases** in K-Plex and include note aliases
 in search. Otherwise, nodes use filenames. Choose whether to provide
 full-text search. **Note ID property**
@@ -40,6 +41,16 @@ before generating files. If complete relationship data needs preparation,
 **Prepare publication graph** can check sources across the vault using your
 current indexing mode. If coverage remains unavailable, wait for indexing to
 settle or narrow the selection.
+
+Use **Back** from review to check or edit the setup. Returning to a current
+review after checking setup keeps its approvals. Editing the setup generates
+a fresh review.
+
+Enable **Include web link nodes** to add the visible HTTP(S) nodes connected
+to selected notes. Review the destinations before exporting. A reader who
+selects one of these nodes can view the linked page in the Sidecar or open
+the original in a browser tab. Live pages need an internet connection and
+the destination's permission to be embedded.
 
 Turn on **Review linked attachments** before previewing to list local images,
 audio, video and PDFs that selected notes link to or embed. Approve attachments
@@ -135,7 +146,7 @@ Enable **Include pins** to show the already selected pinned notes at the top
 of the reader in their saved order. After you visit another note, the reader
 shows session history at the bottom.
 
-Choose **Mind Map** from **Graph view** to explore branches. Use the + and −
+Choose **Mind Map** from **Graph options** to explore branches. Use the + and −
 buttons to expand and collapse a branch, or click a note to make it the new
 root. Hold **Alt** (**Option** on macOS) while hovering over a node to highlight
 its visible connections, or hover over a gate to highlight just that gate's
@@ -144,8 +155,8 @@ connections. Click the **K-Plex** logo to open the runtime licenses.
 Right-click the canvas or open **Graph options** to switch views and toggle
 crosslinks or ontology labels. Labels use the author's visibility settings.
 When the publication includes both palettes, you can also change the color
-mode from this menu. In Compass, use **Show siblings** in the menu or the
-canvas button to control the sibling column. Scroll inside a crowded column
+mode from this menu. Left-click the canvas to dismiss it. In Compass, use
+**Show siblings** in the menu or at the bottom left to control the sibling column. Scroll inside a crowded column
 to see more friends, challengers or siblings.
 
 Press **F4** to focus search, **Alt+Shift+S** to show or hide the Sidecar, and

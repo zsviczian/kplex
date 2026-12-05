@@ -59,15 +59,31 @@ test("CDN site export follows only the latest reader entry and leaves data on th
 test("the manifest preserves inert icon geometry and bounds its node and note references", async () => {
   const icon = {viewBox: "0 0 24 24", attrs: {stroke: "currentColor", onClick: "alert(1)", fill: "url(https://example.invalid/icon)"},
     shapes: [{tag: "foreignObject", attrs: {}}, {tag: "path", attrs: {d: "M12 3 L4 14", href: "/private.svg"}}]};
-  const nodes = [{...publication.nodes[0], style: {icon: 0}, roleStyles: {inferred: {icon: null}}}, publication.nodes[1]];
-  const {manifest} = await assemblePublicationSite({...publication, nodes, icons: [icon], noteIcon: 0}, notes, pack, options);
+  const nodes = [{...publication.nodes[0], style: {icon: 0}, roleStyles: {inferred: {icon: null}}}, {...publication.nodes[1], trailIcon: 0}];
+  const {manifest} = await assemblePublicationSite({...publication, nodes, icons: [icon]}, notes, pack, options);
   assert.deepEqual(json(manifest.icons), [{viewBox: icon.viewBox, attrs: {stroke: "currentColor"},
     shapes: [{tag: "path", attrs: {d: "M12 3 L4 14"}, shapes: []}]}]);
   assert.equal(manifest.nodes[0].style.icon, 0);
   assert.equal(manifest.nodes[0].roleStyles.inferred.icon, null);
-  assert.equal(manifest.noteIcon, 0);
+  assert.equal(manifest.nodes[1].trailIcon, 0);
+  assert.equal(readPublicationManifest({...manifest, noteIcon: 0}).noteIcon, undefined);
   assert.throws(() => readPublicationManifest({...manifest, icons: []}), /icon/);
-  assert.throws(() => readPublicationManifest({...manifest, noteIcon: 1}), /icon/);
+  assert.throws(() => readPublicationManifest({...manifest, nodes: [{...manifest.nodes[0], trailIcon: 1}, nodes[1]]}), /icon/);
+});
+
+test("web nodes carry reviewed destinations and enable frames only for publications with web links", async () => {
+  const url = "https://example.test/guide?q=part#heading";
+  const id = "66ee0903-4341-8c31-873a-1e4a37e39637";
+  const node = {id, title: "External guide", kind: "url", url};
+  const ordinary = await assemblePublicationSite(publication, notes, pack, options);
+  assert.doesNotMatch(dec.decode(ordinary.files.find(file => file.path === "index.html").bytes), /frame-src/);
+  const site = await assemblePublicationSite({...publication, nodes: [...publication.nodes, node]}, notes, pack, options);
+  assert.deepEqual(json(site.manifest.nodes.at(-1)), node);
+  assert.match(dec.decode(site.files.find(file => file.path === "index.html").bytes), /frame-src https: http:/);
+  assert(!site.manifest.resources.some(resource => resource.path === publicationNotePath(id)));
+  for (const bad of ["javascript:alert(1)", "file:///private", "//example.test/path", "https://login@example.test", "https://example.test\\path"]) {
+    assert.throws(() => readPublicationManifest({...site.manifest, nodes: [...publication.nodes, {...node, url: bad}]}), /web link/);
+  }
 });
 
 test("export preferences recover legacy defaults while keeping independently saved choices", () => {

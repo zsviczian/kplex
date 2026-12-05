@@ -162,8 +162,10 @@ async function scenario(app, c) {
   };
   const helpPublication = async () => {
     const integrationPath = '03 Build and edit/Excalidraw integration.md';
+    const challengersPath = '07 Use cases/Argument maps with Challengers.md';
     const selected = ['00 Start Here/K-Plex Help.md', '00 Start Here/Get started.md', '00 Start Here/First 5 minutes.md',
-      '01 Core concepts/Idea Compass.md', '01 Core concepts/Relationship roles.md', '01 Core concepts/Ontology and relationship fields.md', integrationPath];
+      '01 Core concepts/Idea Compass.md', '01 Core concepts/Relationship roles.md', '01 Core concepts/Ontology and relationship fields.md',
+      integrationPath, challengersPath];
     const exact = selected.map(item => app.vault.getFileByPath(item));
     check(exact.every(Boolean) && app.vault.getMarkdownFiles().length >= 150, 'The approved Help copy is incomplete');
     for (const file of exact) restoreHelpFiles.push({file, bytes: await app.vault.read(file), reviewed: undefined});
@@ -323,9 +325,11 @@ async function scenario(app, c) {
     const {manifest, entries} = await saveSite('help-publication');
     check(manifest.nodes.length === selected.length && manifest.nodes.every(node => exact.some(file => file.basename === node.title)), 'Publication exposed unselected Help nodes');
     const helpDrawing = manifest.nodes.find(node => node.title === 'Excalidraw integration');
-    check(manifest.icons?.[helpDrawing?.roleStyles?.center?.icon]?.shapes.length > 0
-      && manifest.icons?.[manifest.noteIcon]?.shapes.length > 0, 'The Help drawing lost its configured node or document icon');
-    cases.push('Publication captured the native Help node icon and the Sidecar document icon');
+    check(manifest.icons?.[helpDrawing?.roleStyles?.center?.icon]?.shapes.length > 0 && !('noteIcon' in manifest),
+      'The Help drawing lost its configured node icon or exported a corner document icon');
+    check(manifest.nodes.every(node => node.kind !== 'url') && !entries.get('index.html').toString('utf8').includes('frame-src'),
+      'The default Help export published external graph nodes');
+    cases.push('Publication captured the native Help type icon and kept web nodes opt-in');
     check(entries.has('data/search.json') && entries.has('theme/publication.css'), 'Help presentation or search is missing');
     check(manifest.relations.length > 0 && manifest.relations.every(row => manifest.nodes.some(node => node.id === row.source)
       && manifest.nodes.some(node => node.id === row.target)), 'Help graph relations did not preserve the induced selection');
@@ -421,6 +425,34 @@ async function scenario(app, c) {
     check(button('publish.exportOffline') && !button('publish.exportOffline').disabled,
       'The next export did not retain the verified runtime pack');
     cases.push('Completion actions, pins, reader colors, drawing colors and runtime choice reached disk and reopened');
+    check(button('publish.editSelection')?.textContent === translate('publish.editSelection'), 'Review did not offer Back');
+    await click('publish.editSelection');
+    check(modal()?.querySelector('.kplex-publish-fields:not([hidden])')
+      && setting('publish.name')?.querySelector('input')?.value === 'Owned publication',
+      'Back did not show the same publication setup and draft');
+    await click('publish.preview');
+    check(compassToggle()?.classList.contains('is-enabled') && !button('publish.exportOffline')?.disabled,
+      'Checking the setup without edits lost the reviewed attachment selection');
+    await click('publish.editSelection');
+    const webToggle = setting('publish.webLinks')?.querySelector('.checkbox-container');
+    check(webToggle && !webToggle.classList.contains('is-enabled'), 'Missing opt-in to publish web link nodes');
+    webToggle.click();
+    await click('publish.preview');
+    await awaitReviewedSite();
+    await until(() => compassToggle(), 'The edited profile did not return to content review');
+    if (!compassToggle().classList.contains('is-enabled')) compassToggle().click();
+    check([...modal().querySelectorAll('summary')].some(item => item.textContent.startsWith(translate('publish.webLinksReviewed'))),
+      'The Help review did not list the external destinations');
+    const withWeb = await saveSite('help-publication-with-web-links');
+    const argumentMap = withWeb.manifest.nodes.find(node => node.title === 'Argument maps with Challengers');
+    const alternative = withWeb.manifest.nodes.find(node => node.title === 'Alternative designs');
+    check(argumentMap && alternative?.url === 'https://www.mdpi.com/2071-1050/17/15/7142'
+      && withWeb.manifest.relations.some(row => row.source === argumentMap.id && row.target === alternative.id)
+      && withWeb.manifest.relations.some(row => row.source === alternative.id && row.target === argumentMap.id)
+      && withWeb.manifest.icons?.[alternative.style?.icon]?.shapes.length
+      && withWeb.entries.get('index.html').toString('utf8').includes('frame-src https: http:'),
+      'Help publication missed the authored web node, its globe or its admitted relations');
+    cases.push('Back preserved the draft and the Help Challenger example exported visible web nodes and both directions');
     return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
   };

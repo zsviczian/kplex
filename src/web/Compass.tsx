@@ -7,7 +7,6 @@ import type {ViewPoint} from "../core/plex/views/contracts";
 import {reduceMindMap} from "../core/plex/views/mindmap/actions";
 import type {MindMapState} from "../core/plex/views/mindmap/state";
 import {compassControls} from "../lang/webPublication";
-import {FormSelect} from "../ui/components/FormSelect";
 import {bindHoverHighlight, HoverHighlight} from "../ui/components/hoverHighlight";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
 import {shortPublicationId, type Publication} from "./publication";
@@ -237,7 +236,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }, [publication, attention, view, showSiblings, mindMapState]);
 
   function activate(id: NodeId, fromKeyboard: boolean) {
-    if (navigation.activate({id}) && id !== attention) focusCenter.current = fromKeyboard;
+    const canvas = publication.published.get(id)?.url ? {sidecar: true} : undefined;
+    if (navigation.activate({id, canvas}) && id !== attention) focusCenter.current = fromKeyboard;
   }
 
   /** Return focus to the persistent header action when a Sidecar close button is removed. */
@@ -279,15 +279,21 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     return <nav className={`kplex-publication-trail ${bottom ? "kplex-publication-history" : "kplex-publication-pins"}`} aria-label={label}>
       <span>{label}</span>
       <ol ref={bottom ? historyList : undefined}>
-        {locations.map(location => <li key={location.id}>
-          <a href={publicationAddress(page(), {...location, canvas: {...navigation.attention.canvas, ...location.canvas}}).href}
-            aria-current={location.id === attention ? "location" : undefined}
-            onClick={event => {
-              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-              event.preventDefault();
-              activateDocument(location);
-            }}>{publication.nodes.get(location.id)?.name}</a>
-        </li>)}
+        {locations.map(location => {
+          const node = publication.published.get(location.id);
+          const style = node?.style, iconIndex = style?.icon ?? node?.trailIcon;
+          const icon = iconIndex === undefined ? undefined : publication.manifest?.icons?.[iconIndex];
+          return <li key={location.id}>
+            <a href={publicationAddress(page(), {...location, canvas: {...navigation.attention.canvas, ...location.canvas}}).href}
+              aria-current={location.id === attention ? "location" : undefined}
+              style={{backgroundColor: style?.fill, color: style?.color, "--kplex-publication-trail-border": style?.stroke} as CSSProperties}
+              onClick={event => {
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                event.preventDefault();
+                activateDocument(location);
+              }}>{icon && <PublicationIcon icon={icon} size={12} />}<span>{publication.nodes.get(location.id)?.name}</span></a>
+          </li>;
+        })}
       </ol>
     </nav>;
   }
@@ -337,7 +343,10 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   /** Start canvas drag gestures outside the independently scrolling columns. */
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || withinStrip(event, event.currentTarget)) return;
+    if (event.button !== 0) return;
+    if (canvasMenu) setCanvasMenu(null);
+    if (addressMenu) setAddressMenu(null);
+    if (withinStrip(event, event.currentTarget)) return;
     const state = pointerState.current;
     if (state.points.size >= 2) return;
     const point = {...position(event.currentTarget, event.clientX, event.clientY), id: event.pointerId};
@@ -371,12 +380,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const siblingsControl = <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
     onClick={toggleSiblings}>{showSiblings ? compassControls.hideSiblings : compassControls.showSiblings}</button>;
   const graphControls = <>
-    <FormSelect label={compassControls.graphView} layout="inline" value={view} className="kplex-publication-view-select"
-      onChange={value => navigation.changeCanvas({view: value === "mindmap" ? "mindmap" : "compass"})}>
-      <option value="compass">{compassControls.view}</option>
-      <option value="mindmap">{compassControls.mindMap}</option>
-    </FormSelect>
-    {!resources && view === "compass" && siblingsControl}
+    {view === "compass" && siblingsControl}
     <button type="button" onClick={() => zoom(.8)} aria-label={compassControls.zoomOut}>−</button>
     <button type="button" onClick={() => zoom(1.25)} aria-label={compassControls.zoomIn}>+</button>
     <button type="button" aria-label={compassControls.fit} onClick={() => {motion.cancel(); fit();}}>{compassControls.fit}</button>
@@ -388,9 +392,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const bounds = panel ? {...card.bounds, x: card.bounds.x - panel.x, y: card.bounds.y - panel.contentTop} : card.bounds;
     const icons = publication.manifest?.icons;
     const icon = card.style?.icon != null ? icons?.[card.style.icon] : undefined;
-    const kind = publication.published.get(card.node.id)?.kind;
-    const noteIconIndex = publication.manifest?.noteIcon;
-    const noteIcon = resources && (kind === "document" || kind === "drawing") && noteIconIndex !== undefined ? icons?.[noteIconIndex] : undefined;
     return <Fragment key={`${card.id}:${card.node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}
       className={emphasis(highlightedCards.has(card.id)).trim()}
       data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
@@ -417,16 +418,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null}
           highlighted={highlightedEdges.size > 0 && hovered?.occurrence === card.id && hovered.port === side} aria-hidden="true" />)}
     </PlexNodeCard>
-    {noteIcon && <button type="button" className="kplex-thought-corner-action"
-      aria-label={`${compassControls.openInSidecar} · ${card.node.name}`} title={compassControls.openInSidecar}
-      style={{left: bounds.x + bounds.width / 2 - 10, top: bounds.y - bounds.height / 2 - 6, right: "auto"}}
-      onClick={/** Open the note without adding a history entry when it is already centered. */ event => {
-        if (card.node.id === attention) {
-          navigation.changeCanvas({sidecar: true});
-          return;
-        }
-        if (navigation.activate({id: card.node.id, canvas: {sidecar: true}})) focusCenter.current = event.detail === 0;
-      }}><PublicationIcon icon={noteIcon} size={14} /></button>}
     {card.branch?.canExpand && <button type="button" className="kplex-publication-branch" aria-expanded={card.branch.expanded}
       aria-label={`${card.branch.expanded ? compassControls.collapseBranch : compassControls.expandBranch} · ${card.node.name}`}
       style={{left: bounds.x + 16, top: bounds.y + bounds.height / 2 + 3}}
@@ -484,7 +475,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
     onKeyDown={browser ? undefined : event => readerKey.current(event.nativeEvent)}>
     <header className="kplex-publication-header">
-      <div className="kplex-publication-heading"><PublicationLicenses /><div><h1>{publication.title}</h1><span>{viewLabel}</span></div></div>
+      <div className="kplex-publication-heading"><PublicationLicenses /><h1>{publication.title}</h1></div>
       <div className="kplex-publication-controls">
         <button type="button" onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack} aria-label={compassControls.back}
           aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip}>←</button>
@@ -503,7 +494,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       preferredDock={settings.dock} onDock={dock => navigation.changeCanvas({dock})}
       canvas={<div className="kplex-publication-canvas">
         {canvas}
-        {view === "compass" && <div className="kplex-publication-controls kplex-publication-sibling-actions">{siblingsControl}</div>}
         <div className="kplex-publication-controls kplex-publication-camera-actions">{graphControls}</div>
         <div className="kplex-publication-status" aria-live="polite">
           {navigation.addressProblem && <p>{navigation.addressProblem === "ambiguous"

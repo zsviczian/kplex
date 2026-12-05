@@ -35,11 +35,12 @@ export function PublicationSidecar({publication, resources, location, id, conten
   const [status, setStatus] = useState<"loading" | "ready" | "failed" | "unavailable">("loading");
   const [mediaFailures, setMediaFailures] = useState(0);
   const node = publication.published.get(location.id)!;
+  const webUrl = node.kind === "url" ? node.url : undefined;
 
   useEffect(() => {
     const slot = content.current;
     const owner = slot?.ownerDocument.defaultView;
-    if (!slot || !owner) return;
+    if (!slot || !owner || webUrl) return;
     const abort = new owner.AbortController();
     const signal = abort.signal, urls = new Map<string, string>();
     setMediaFailures(0);
@@ -107,7 +108,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
       slot.replaceChildren();
       for (const url of urls.values()) owner.URL.revokeObjectURL(url);
     };
-  }, [attempt, node, publication, resources, contentScope, colorMode]);
+  }, [attempt, node, publication, resources, contentScope, colorMode, webUrl]);
 
   useEffect(() => {if (content.current) fragmentTarget(content.current, location.fragment)?.scrollIntoView({block: "start"});}, [location.fragment]);
   useEffect(() => {
@@ -131,7 +132,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
     onNavigate(heading ? {...destination, fragment: heading.getAttribute("data-publication-fragment") ?? undefined} : destination);
   }
 
-  return <aside id={id} className="kplex-publication-note" aria-labelledby={`${id}-heading`}>
+  return <aside id={id} className={`kplex-publication-note${webUrl ? " kplex-publication-web-note" : ""}`} aria-labelledby={`${id}-heading`}>
     <header className="kplex-publication-sidecar-heading">
       <h2 ref={headingRef} id={`${id}-heading`} tabIndex={-1}>{node.title}</h2>
       <div className="kplex-publication-sidecar-actions">
@@ -141,10 +142,19 @@ export function PublicationSidecar({publication, resources, location, id, conten
         <button type="button" onClick={onClose} aria-label={compassControls.closeSidecar}>×</button>
       </div>
     </header>
-    {status === "loading" && <p role="status">{compassControls.loadingNote}</p>}
-    {status === "failed" && <div role="alert"><p>{compassControls.noteUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}
-    {status === "unavailable" && <p>{compassControls.noDocument}</p>}
-    <div ref={content} className="kplex-publication-note-content" aria-busy={status === "loading"} onClick={follow} />
-    {mediaFailures > 0 && <div role="status"><p>{compassControls.mediaUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}
+    {webUrl ? <>
+      <div className="kplex-publication-web-source">
+        <a href={webUrl} target="_blank" rel="noopener noreferrer">{compassControls.openWebsite}</a>
+        <p>{compassControls.webFrameHelp}</p>
+      </div>
+      <iframe key={webUrl} className="kplex-publication-web-frame" title={node.title} src={webUrl}
+        sandbox="allow-scripts" referrerPolicy="no-referrer" />
+    </> : <>
+      {status === "loading" && <p role="status">{compassControls.loadingNote}</p>}
+      {status === "failed" && <div role="alert"><p>{compassControls.noteUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}
+      {status === "unavailable" && <p>{compassControls.noDocument}</p>}
+      <div ref={content} className="kplex-publication-note-content" aria-busy={status === "loading"} onClick={follow} />
+      {mediaFailures > 0 && <div role="status"><p>{compassControls.mediaUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}
+    </>}
   </aside>;
 }

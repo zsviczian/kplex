@@ -2,7 +2,7 @@
 export const compassControls = {
   licenses: "Runtime licenses",
   about: "About K-Plex and runtime licenses", close: "Close",
-  graphView: "Graph view", mindMap: "Mind Map", expandBranch: "Expand branch", collapseBranch: "Collapse branch",
+  mindMap: "Mind Map", expandBranch: "Expand branch", collapseBranch: "Collapse branch",
   graphOptions: "Graph options", crossLinks: "Show crosslinks", linkOntology: "Show link ontology",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",
   loadFailed: "Could not open this publication", retry: "Retry", loading: "Opening publication…", loadingNote: "Opening note…",
@@ -20,7 +20,8 @@ export const compassControls = {
   friends: "Friends / Previous", challengers: "Challengers / Next", lateral: "Friends, challengers, and sequence",
   darkMode: "Dark mode", lightMode: "Light mode", systemTheme: "System theme",
   sidecar: "Sidecar", sidecarHide: "Hide", sidecarLeft: "Left", sidecarRight: "Right", sidecarBottom: "Bottom",
-  openInSidecar: "Open in Sidecar",
+  openWebsite: "Open original in a new tab",
+  webFrameHelp: "If the page is blank or blocked, open the original.",
   resizeSidecar: "Resize Sidecar", dockSidecarBottom: "Move Sidecar below", dockSidecarRight: "Move Sidecar right",
   noteUnavailable: "Could not open this note", mediaUnavailable: "Some media could not be opened", noDocument: "No document is available for this thought",
   downloadAsset: "Download file", sceneLimited: "Some connections are outside this view’s display limit", themeUnavailable: "Using the default colors",

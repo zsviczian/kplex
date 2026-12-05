@@ -38,7 +38,7 @@ function offlineContent(site: PublicationSite) {
 }
 
 /** Build the common shell, admitting only the packaged runtime as executable script. */
-async function offlineShell(pack: RuntimePack, options: OfflineOptions, split = false) {
+async function offlineShell(pack: RuntimePack, options: OfflineOptions, webFrames: boolean, split = false) {
   const script = pack.files.find(file => file.path === offlineRuntimePath)?.text.replace(/\r\n?/g, "\n");
   const css = pack.files.find(file => file.path === "runtime/compass.css")?.text;
   // HTML normalizes line endings before the CSP hash check. Reject markup boundaries in the trusted build inputs.
@@ -52,11 +52,13 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, split = 
   checkWork(options);
   // File URLs reject CORS reads. Split data is decoded through CSS, with no script permission for separate files.
   const localStyles = split ? " 'self'" : "";
+  const frames = webFrames ? " frame-src https: http:;" : "";
   const open = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${checksum}'; style-src 'unsafe-inline'${localStyles}; img-src blob:; media-src blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${checksum}'; style-src 'unsafe-inline'${localStyles}; img-src blob:; media-src blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none';${frames}">
 <title>K-Plex</title>
 <style>${css}</style></head><body class="kplex-publication-demo">
 <div data-kplex-demo${split ? " data-kplex-local-folder" : ""}></div>\n`;
@@ -91,7 +93,7 @@ function offlineEncoding(options: OfflineOptions) {
 export async function offlinePublicationHtml(
   site: PublicationSite, pack: RuntimePack, options: OfflineOptions,
 ): Promise<readonly Uint8Array<ArrayBuffer>[]> {
-  const shell = await offlineShell(pack, options);
+  const shell = await offlineShell(pack, options, site.manifest.nodes.some(node => node.url));
   const {manifest, files} = offlineContent(site);
   const encoder = new TextEncoder(), parts: Uint8Array<ArrayBuffer>[] = [];
   const account = offlineBudget(), encode = offlineEncoding(options);
@@ -122,7 +124,7 @@ export async function offlinePublicationFolder(
   site: PublicationSite, pack: RuntimePack, options: OfflineOptions,
 ): Promise<readonly StaticFile[]> {
   if (!pack.offlineFolder) throw new Error("Runtime pack does not support offline folders");
-  const shell = await offlineShell(pack, options, true);
+  const shell = await offlineShell(pack, options, site.manifest.nodes.some(node => node.url), true);
   const {manifest, files} = offlineContent(site);
   const manifestText = JSON.stringify(manifest);
   const encoder = new TextEncoder(), account = offlineBudget(), encode = offlineEncoding(options);

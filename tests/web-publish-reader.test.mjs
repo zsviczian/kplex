@@ -14,6 +14,7 @@ const home = "11111111-1111-4111-8111-111111111111";
 const map = "22222222-2222-4222-8222-222222222222";
 const other = "33333333-3333-4333-8333-333333333333";
 const collision = "22222222-1111-4111-8111-111111111111";
+const reference = "55555555-5555-8555-8555-555555555555";
 const publicationId = "44444444-4444-4444-8444-444444444444";
 const prefix = "/notes/testing/";
 const notePath = id => `notes/${id}.html`;
@@ -31,7 +32,7 @@ async function builtPack() {
   return JSON.parse(await readFile(new URL(`../dist-web/kplex-web-runtime-${version}.json`, import.meta.url), "utf8"));
 }
 
-async function publicationSite(format = "hosted", colorMode, pins) {
+async function publicationSite(format = "hosted", colorMode, pins, webUrl) {
   const pack = await builtPack();
   const notes = new Map();
   // Introduce adversarial content after the authoring boundary to prove the reader sanitizes again.
@@ -84,17 +85,22 @@ async function publicationSite(format = "hosted", colorMode, pins) {
     }
   }
   if (format === "canvas-menu") {
-    graph.icons = [
-      {viewBox: "0 0 24 24", attrs: {stroke: "currentColor", fill: "none"}, shapes: [{tag: "path", attrs: {d: "M4 4 H20 V20 H4 Z"}}]},
-      {viewBox: "0 0 24 24", attrs: {stroke: "currentColor"}, shapes: [{tag: "line", attrs: {x1: "2", x2: "20"}}]},
-    ];
+    graph.icons = [{viewBox: "0 0 24 24", attrs: {stroke: "currentColor", fill: "none"}, shapes: [{tag: "path", attrs: {d: "M4 4 H20 V20 H4 Z"}}]}];
     graph.nodes[0].roleStyles.center.icon = 0;
-    graph.noteIcon = 1;
     delete graph.relations[0].definition;
     delete graph.relations[3].definition;
     graph.relations[2].definition = "Public caption";
     graph.relations[2].style = {...graph.relations[2].style, labelSize: 13};
     graph.relations.push({source: map, target: other, role: "child", relationType: 1, direction: 1});
+  }
+  if (webUrl) {
+    graph.icons = [{viewBox: "0 0 24 24", attrs: {stroke: "currentColor", fill: "none"}, shapes: [{tag: "circle", attrs: {cx: "12", cy: "12", r: "10"}}]}];
+    graph.nodes.push({id: reference, title: "Design reference", kind: "url", url: webUrl,
+      style: {fill: "#183f3b", color: "#f4ede3", stroke: "#49b5b1", icon: 0}});
+    graph.nodes[0].trailIcon = 0;
+    graph.appearance.maximum = 8;
+    graph.relations.push({source: home, target: reference, role: "child", relationType: 1, direction: 1},
+      {source: reference, target: home, role: "parent", relationType: 1, direction: 2});
   }
   if (format === "collision") {
     graph.nodes.push({id: collision, title: "Another Atlas", kind: "document"});
@@ -170,6 +176,12 @@ async function type(host, css, value) {
 
 async function click(host, css) {
   await host.evaluate(`${find(css)}.click()`);
+}
+
+async function chooseView(host, label) {
+  await click(host, 'button[aria-label="Graph options"]');
+  await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")]
+    .find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
 }
 
 test("reader shortcuts, copied addresses, history and optional pins use the same public navigation", async () => {
@@ -316,7 +328,7 @@ test("reader switches to a foldable Mind Map and Alt distinguishes nodes from th
     await host.command("Emulation.setDeviceMetricsOverride", {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
     await host.command("Page.navigate", {url: `${site.url}${prefix}`});
     await waitFor(host, center(home));
-    const selected = find(".kplex-publication-view-select select"), card = find("[data-publication-center]");
+    const card = find("[data-publication-center]");
     const gate = `${card}.querySelector('[data-kplex-gate="right"]')`;
     const highlightCount = `document.querySelectorAll(".kplex-edge.is-highlighted").length`;
     const hover = async (target, modifiers = 0) => {
@@ -337,7 +349,7 @@ test("reader switches to a foldable Mind Map and Alt distinguishes nodes from th
     await alt("keyUp", 0);
     await waitFor(host, `${highlightCount} === 0`);
 
-    await host.evaluate(`${selected}.value = 'mindmap'; ${selected}.dispatchEvent(new Event('change', {bubbles:true}));`);
+    await chooseView(host, "Mind Map");
     const branch = ".kplex-publication-branch";
     await waitFor(host, `${card}.dataset.publicationOccurrence === 'root' && !!${find(`${branch}[aria-expanded="true"]`)}`);
     await click(host, `${branch}[aria-expanded="true"]`);
@@ -345,7 +357,7 @@ test("reader switches to a foldable Mind Map and Alt distinguishes nodes from th
     await click(host, `${branch}[aria-expanded="false"]`);
     await waitFor(host, `!!${find(`[data-publication-node="${map}"]`)}`);
     await click(host, `[data-publication-node="${map}"]`);
-    await waitFor(host, `${center(map)} && ${selected}.value === 'mindmap'`);
+    await waitFor(host, `${center(map)} && ${card}.dataset.publicationOccurrence === 'root'`);
   } finally {await host?.cleanup(); await site.close();}
 });
 
@@ -373,6 +385,8 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
     };
     const labelIcon = find("[data-publication-center] .kplex-publication-node-icon");
     assert.equal(await host.evaluate(`${labelIcon}.querySelector("path").getAttribute("d")`), "M4 4 H20 V20 H4 Z");
+    assert.equal(await host.evaluate(`!!${find(".kplex-thought-corner-action, .kplex-publication-view-select, .kplex-publication-heading span")}`), false);
+    assert.equal(await host.evaluate(`${find(".kplex-publication-camera-actions button:first-child")}.hasAttribute("data-publication-siblings-toggle")`), true);
     const submenu = find('.kplex-publication-canvas-menu [aria-haspopup="menu"]');
     await open();
     await host.evaluate(`${submenu}.focus()`);
@@ -412,19 +426,64 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
     assert.equal(await host.evaluate(`${menu}.textContent.includes("Show siblings")`), false);
     await press(host, "Escape", "Escape", 27);
     await waitFor(host, `!${menu} && document.activeElement === ${find(canvas)}`);
-    await click(host, '.kplex-publication-controls button[aria-expanded="true"][aria-controls]');
-    await waitFor(host, `!${find(selectors.sidecar)}`);
-    const openNote = 'button[aria-label="Open in Sidecar · Start"]';
-    assert.equal(await host.evaluate(`${find(openNote)}.querySelector("line").getAttribute("x2")`), "20");
+    await open();
     const point = await host.evaluate(`(() => {
-      const {x, y, width, height} = ${find(openNote)}.getBoundingClientRect();
-      return {x:x+width/2, y:y+height/2};
+      const {x, y} = ${find(canvas)}.getBoundingClientRect();
+      return {x:x+20, y:y+20};
     })()`);
     await host.command("Input.dispatchMouseEvent", {type:"mousePressed", ...point, button:"left", clickCount:1});
     await host.command("Input.dispatchMouseEvent", {type:"mouseReleased", ...point, button:"left", clickCount:1});
-    await waitFor(host, `${bodyContains("Introduction")}`);
+    await waitFor(host, `!${menu}`);
     assert.equal(await host.evaluate("history.length"), historyLength);
   } finally {await host?.cleanup(); await site.close();}
+});
+
+test("published web nodes use an isolated Sidecar and pins and history retain node paint", async () => {
+  const externalRequests = [];
+  const external = createServer((request, response) => {
+    externalRequests.push({path: request.url, referer: request.headers.referer});
+    response.writeHead(200, {"Content-Type":"text/html"}).end("<h1>External reference</h1>");
+  });
+  await new Promise(resolve => external.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${external.address().port}/reference`;
+  const run = createValidationRun("publication-web-links");
+  let site;
+  try {
+    site = await publicationSite("hosted", undefined, [reference, home], url);
+    const offline = join(run.directory, "index.html");
+    await writeFile(offline, await publicationSite("offline", undefined, [reference, home], url));
+    for (const address of [site.url + prefix, pathToFileURL(offline).href]) {
+      const host = await chromiumHarness("window.sourceModules = {};");
+      try {
+        await host.command("Page.navigate", {url: address});
+        await waitFor(host, center(home));
+        const pin = find(`.kplex-publication-pins a[href*="${reference}"]`);
+        assert.equal(await host.evaluate(`${pin}.querySelector("circle").getAttribute("r")`), "10");
+        assert.equal(await host.evaluate(`getComputedStyle(${pin}).backgroundColor`), "rgb(24, 63, 59)");
+        await click(host, '.kplex-publication-controls button[aria-expanded="true"][aria-controls]');
+        await waitFor(host, `!${find(selectors.sidecar)}`);
+        const seen = externalRequests.length;
+        const webFrame = find(".kplex-publication-web-frame");
+        assert.equal(await host.evaluate(`!!${webFrame}`), false);
+        await click(host, `[data-publication-node="${reference}"]`);
+        await waitFor(host, `${center(reference)} && ${webFrame}?.src === ${JSON.stringify(url)}`);
+        assert.deepEqual(await host.evaluate(`({sandbox:${webFrame}.getAttribute("sandbox"), referrer:${webFrame}.referrerPolicy,
+          fallback:${find(".kplex-publication-web-source a")}.href})`), {sandbox:"allow-scripts", referrer:"no-referrer", fallback:url});
+        const deadline = Date.now() + 5000;
+        while (externalRequests.length === seen && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+        assert.deepEqual(externalRequests[seen], {path:"/reference", referer:undefined});
+        const history = find(`.kplex-publication-history a[href*="${reference}"]`);
+        assert.equal(await host.evaluate(`${history}.querySelector("circle").getAttribute("r")`), "10");
+        assert.equal(await host.evaluate(`getComputedStyle(${history}).color`), "rgb(244, 237, 227)");
+        await click(host, `.kplex-publication-pins a[href*="${home}"]`);
+        await waitFor(host, `${center(home)} && !${webFrame} && ${bodyContains("Introduction")}`);
+      } finally {await host.cleanup();}
+    }
+  } finally {
+    await site?.close();
+    await new Promise(resolve => external.close(resolve));
+    run.complete();
+  }
 });
 
 test("a short-ID collision is actionable in the address field and never opens or copies the wrong note", async () => {
@@ -571,8 +630,7 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await host.command("Page.navigate", {url: `${pathToFileURL(path).href}?view=mindmap#node=${map.slice(0, 8)}&fragment=h-projection`});
     const root = find("[data-publication-center]");
     await waitFor(host, `${center(map)} && ${root}.dataset.publicationOccurrence === "root" && ${bodyContains("shared topology")}`);
-    const viewField = find(".kplex-publication-view-select select");
-    await host.evaluate(`${viewField}.value = 'compass'; ${viewField}.dispatchEvent(new Event('change', {bubbles:true}));`);
+    await chooseView(host, "Compass");
     await waitFor(host, `${root}.dataset.publicationOccurrence === "attention" && location.hash.includes("view=compass")`);
     await host.command("Page.reload");
     await waitFor(host, `${center(map)} && ${root}.dataset.publicationOccurrence === "attention" && ${bodyContains("shared topology")}`);

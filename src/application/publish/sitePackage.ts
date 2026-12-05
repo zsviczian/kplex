@@ -33,7 +33,7 @@ export async function assemblePublicationSite(
   };
   checked();
   const pack = "files" in runtime ? runtime : undefined;
-  put("index.html", encoder.encode(publicationShell(options.previewHint, !pack)));
+  put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, content.nodes.some(node => node.kind === "url" && node.url))));
   put(".nojekyll", new Uint8Array());
   for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
   for (const file of notesAndAssets) {
