@@ -461,13 +461,24 @@ async function scenario(app, c) {
   const helpSiteParents = async () => {
     const releasePath = '11 Release notes/Release 0.1.3.md';
     const note = app.vault.getFileByPath(releasePath);
-    check(note && app.metadataCache.getFileCache(note)?.frontmatter?.['kplex-id'], 'The disposable Help copy is missing its stable release note');
-    const before = await app.vault.read(note);
+    check(note, 'The disposable Help copy is missing Release 0.1.3');
+    const saved = {file: note, bytes: await app.vault.read(note), reviewed: undefined};
+    restoreHelpFiles.push(saved);
+    await until(() => app.vault.getMarkdownFiles().every(file => app.metadataCache.getFileCache(file))
+      && app.metadataCache.isCacheClean?.() !== false, 'Copied Help metadata did not settle', 120_000);
     plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication',
       entryPath: releasePath, uuidProperty: 'kplex-id', include: [{kind: 'note', path: releasePath}], includeWebLinks: true, theme: true}]};
     c.progress = {phase: 'help-site-parents-review'};
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await click('publish.preview');
+    await until(() => button('publish.applyIds') || button('publish.prepare') || modal()?.querySelector('input[type=file]'),
+      'The release note did not reach publication review');
+    if (button('publish.applyIds')) {
+      await click('publish.applyIds');
+      await until(() => status() === translate('publish.idsApplied'), 'The temporary release-note ID was not recorded');
+      saved.reviewed = await app.vault.read(note);
+      await click('publish.preview');
+    }
     await awaitReviewedSite();
     check([...modal().querySelectorAll('summary')].some(item => item.textContent.startsWith(translate('publish.webLinksReviewed'))),
       'The review did not list the linked websites');
@@ -482,7 +493,7 @@ async function scenario(app, c) {
       && manifest.relations.some(row => row.source === github.id && row.target === pull.id && row.role === 'child')
       && entries.get('index.html').toString('utf8').includes("connect-src 'self' https://api.github.com;"),
       'Help publication omitted the indexed GitHub parent or its allowed public preview');
-    check(manifest.nodes.filter(node => node.kind === 'document').length === 1 && await app.vault.read(note) === before,
+    check(manifest.nodes.filter(node => node.kind === 'document').length === 1 && await app.vault.read(note) === (saved.reviewed ?? saved.bytes),
       'The export widened the note selection or modified the source');
     return {cases: ['The native export retained the indexed GitHub site parent and its admitted children from Release 0.1.3'],
       nodes: manifest.nodes.length, relations: manifest.relations.length};
