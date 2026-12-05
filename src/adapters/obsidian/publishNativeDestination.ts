@@ -2,7 +2,7 @@
 import {Platform} from "obsidian";
 import type {PublicationResource} from "../../core/plex/publication";
 import {choosePublicationFolder, PublicationFolderError, type PublicationDestination, type PublicationOpenTarget,
-  type PublicationOutputDirectory} from "./publishDestination";
+  type PublicationOutputDirectory, type PublicationOutputLocation} from "./publishDestination";
 import type {PublicationSitePreview} from "./publishSitePreview";
 
 type DesktopWindow = Window & {electron?: {
@@ -12,7 +12,8 @@ type DesktopWindow = Window & {electron?: {
       canceled: boolean; filePaths: string[];
     }>};
   };
-  shell?: {openPath?: (path: string) => Promise<string>; openExternal?: (url: string) => Promise<void>};
+  shell?: {openPath?: (path: string) => Promise<string>; openExternal?: (url: string) => Promise<void>;
+    showItemInFolder?: (path: string) => void};
 }};
 type NativeFiles = typeof import("node:fs/promises");
 type NativeJoin = typeof import("node:path").join;
@@ -42,6 +43,12 @@ function desktopDirectory(files: NativeFiles, join: NativeJoin, path: string, id
     if (!sameEntry(identity, await lstat(path, {bigint: true})) || await realpath(path) !== path) throw new Error("Export folder changed");
   };
   return {
+    async hasEntry(name) {
+      const child = childPath(join, path, name);
+      await checkDirectory();
+      try {await lstat(child);return true;}
+      catch (error) {if (errorCode(error, "ENOENT")) return false;throw error;}
+    },
     async createDirectory(name) {
       const child = childPath(join, path, name);
       await checkDirectory();
@@ -56,7 +63,10 @@ function desktopDirectory(files: NativeFiles, join: NativeJoin, path: string, id
     async createFile(name) {
       const file = childPath(join, path, name);
       await checkDirectory();
-      const handle = await open(file, "wx");
+      const handle = await open(file, "wx").catch(error => {
+        if (errorCode(error, "EEXIST")) throw new PublicationFolderError("conflict");
+        throw error;
+      });
       let created: NativeIdentity;
       try {created = await handle.stat({bigint: true});} catch (error) {await handle.close();throw error;}
       return {async remove() {
@@ -89,15 +99,26 @@ export async function chooseDesktopPublicationFolder(owner: Window, preview: Pub
       const {lstat, realpath} = files;
       const root = await realpath(path), identity = await lstat(root, {bigint: true});
       if (!identity.isDirectory()) throw new Error("Invalid export destination");
-      return {directory: desktopDirectory(files, join, root, identity), async openOutput(folder, target, site) {
-        const directory = childPath(join, root, folder), output = target === "folder" ? directory : childPath(join, directory, "index.html");
-        if (!sameEntry(identity, await lstat(root, {bigint: true})) || await realpath(output) !== output) return false;
-        const stat = await lstat(output);
-        if (!(target === "folder" ? stat.isDirectory() : stat.isFile())) return false;
-        if (target === "index" && site) {
+      return {name: paths.basename(root) || root, directory: desktopDirectory(files, join, root, identity), async openOutput(location, target, site) {
+        const directory = location.subfolder === null ? root : childPath(join, root, location.subfolder);
+        const output = childPath(join, directory, "index.html");
+        if (!sameEntry(identity, await lstat(root, {bigint: true})) || await realpath(directory) !== directory) return false;
+        const directoryIdentity = await lstat(directory, {bigint: true});
+        if (!directoryIdentity.isDirectory() || directoryIdentity.isSymbolicLink()) return false;
+        if (target === "folder") {
+          // Reveal the exported entry in Explorer or Finder. Opening a directory can reuse an existing background window.
+          if (shell.showItemInFolder) try {
+            if (await realpath(output) === output && (await lstat(output)).isFile()) {
+              shell.showItemInFolder(output);
+              return true;
+            }
+          } catch { /* The folder can still be opened when the entry has been moved or reveal fails. */ }
+          return await shell.openPath?.(directory) === "";
+        }
+        if (await realpath(output) !== output || !(await lstat(output)).isFile()) return false;
+        if (site) {
           if (!shell.openExternal) return false;
           const {createHash} = await import("crypto");
-          const directoryIdentity = await lstat(directory, {bigint: true});
           return await preview.open(site, async (relative, file) => {
             const path = relative.split("/").reduce((parent, segment) => childPath(join, parent, segment), directory);
             if (!sameEntry(directoryIdentity, await lstat(directory, {bigint: true})) || await realpath(path) !== path) return;
@@ -129,8 +150,8 @@ export function publicationOutputCanOpen(destination: PublicationDestination): b
 }
 
 /** Treat OS-open failures as a follow-up action failure without invalidating a completed export. */
-export async function openPublicationOutput(destination: PublicationDestination, folder: string, target: PublicationOpenTarget,
+export async function openPublicationOutput(destination: PublicationDestination, location: PublicationOutputLocation, target: PublicationOpenTarget,
   site?: readonly PublicationResource[]): Promise<boolean> {
-  try {return "openOutput" in destination && await destination.openOutput(folder, target, site);}
+  try {return "openOutput" in destination && await destination.openOutput(location, target, site);}
   catch {return false;}
 }

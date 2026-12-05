@@ -30,7 +30,7 @@ import {createPublishSelection, type NativePublishSelection, type PublishSelecti
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
 import {capturePublicationContent, inspectPublicationContent, PublicationContentError, type PublicationWarningCode} from "./publishContent";
 import {PublicationFolderError, writePublicationFolder, type PublicationDestination, type PublicationExportFormat,
-  type PublicationOutputFile} from "./publishDestination";
+  type PublicationOutputFile, type PublicationOutputLocation} from "./publishDestination";
 import type {PublicationDrawingDiagnostic} from "./publishDrawing";
 import {chooseDesktopPublicationFolder, openPublicationOutput, publicationOutputCanOpen} from "./publishNativeDestination";
 import {loadOfficialRuntimePack} from "./publishRuntimeDownload";
@@ -139,7 +139,7 @@ export class PublishModal extends KplexModal {
   private propertyNames: readonly string[] | null = null;
   private preferences: PublicationExportPreferences;
   private readonly cdn: CdnRuntime;
-  private lastDestination: {parent: PublicationDestination; folder: string; format: PublicationExportFormat; site?: readonly PublicationResource[]} | null = null;
+  private lastDestination: {parent: PublicationDestination; output: PublicationOutputLocation; format: PublicationExportFormat; site?: readonly PublicationResource[]} | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
   constructor(app: App, private readonly ports: PublishPorts) {
@@ -642,7 +642,8 @@ export class PublishModal extends KplexModal {
         this.drawingFailure = {source: error.path ?? "", target: error.target, drawing: error.drawing};
       }
       if (current()) this.status(error instanceof PublishGraphError ? t(error.reason === "stale" ? "publish.stale" : error.reason === "limit" ? "publish.scopeLimit" : "publish.unavailable")
-        : error instanceof PublicationFolderError ? t(error.reason === "unavailable" ? "publish.destinationUnavailable" : "publish.destinationFailed")
+        : error instanceof PublicationFolderError ? t(error.reason === "unavailable" ? "publish.destinationUnavailable"
+          : error.reason === "conflict" ? "publish.destinationConflict" : "publish.destinationFailed")
         : error instanceof PublicationContentError && error.reason === "drawing-unsupported" ? t("publish.drawing") : t("publish.failed"));
     } finally {
       if (this.work === controller) {
@@ -859,14 +860,15 @@ export class PublishModal extends KplexModal {
         {path: manifestFile.path, bytes: manifestFile.bytes.byteLength, sha256: await digest(manifestFile.bytes)}] : undefined;
       if (!current()) {this.status(t("publish.stale"));return;}
       this.showProgress(t("publish.writingProgress", {done: 0, total: outputs.length}), 0, outputs.length);
-      const destination = await writePublicationFolder(folder, graph.title, format, outputs, work.signal, current, (done, total) => {
-        if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);
+      const output = await writePublicationFolder(folder, graph.title, format, outputs, work.signal, current, {
+        placement: preferences.folderPlacement,
+        progress: (done, total) => {if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);},
       });
       if (work.current()) {
-        this.lastDestination = {parent: folder, folder: destination, format, site: previewFiles};
+        this.lastDestination = {parent: folder, output, format, site: previewFiles};
         this.exporting = false;
         this.clearProgress();this.updateActions();
-        this.status(t(format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: destination}));
+        this.status(t(format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: output.name}));
         if (publicationOutputCanOpen(folder)) {
           if (preferences.revealFolder) await this.openOutput("folder");
           if (preferences.openBrowser && work.current()) await this.openOutput("index");
@@ -1076,6 +1078,11 @@ export class PublishModal extends KplexModal {
   private renderRuntimePack(root: HTMLElement): void {
     const t = this.ports.translate;
     if (this.hasReadyPreview() && !this.canExport()) root.createEl("p", {text: t("publish.resolveBeforeExport")});
+    formSelect(new FormSetting(root).setName(t("publish.folderPlacement")).setDesc(t("publish.folderPlacementHelp"))).addDropdown(input => input
+      .addOption("subfolder", t("publish.folderPlacementNew")).addOption("root", t("publish.folderPlacementRoot"))
+      .setValue(this.preferences.folderPlacement).setDisabled(Boolean(this.work)).onChange(value => {
+        if (value === "subfolder" || value === "root") this.setExportPreferences({folderPlacement: value});
+      }));
     formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t("publish.siteRuntimeHelp"))).addDropdown(input => input
       .addOption("cdn", t("publish.siteRuntimeCdn")).addOption("bundle", t("publish.siteRuntimeBundle"))
       .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
@@ -1164,10 +1171,10 @@ export class PublishModal extends KplexModal {
   private async openOutput(target: "folder" | "index"): Promise<void> {
     const state = this.lastDestination;
     if (!state) return;
-    const opened = await openPublicationOutput(state.parent, state.folder, target, state.site);
+    const opened = await openPublicationOutput(state.parent, state.output, target, state.site);
     if (!opened && this.lastDestination === state) {
       const t = this.ports.translate;
-      const complete = t(state.format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: state.folder});
+      const complete = t(state.format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: state.output.name});
       this.status(complete + " " + t("publish.outputOpenFailed"));
     }
   }

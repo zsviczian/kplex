@@ -4,7 +4,7 @@ Use real native Obsidian captures, owned by the Help-authoring session under the
 
 ## 0.5.0 Publish illustrations
 
-**Screenshot - Publish canvas menu.png** and **Screenshot - Publish command palette.png** show both ways to open **Publish static site** in desktop Obsidian. The Publish guide includes both captures, and the draft release note links to the guide from the canvas menu capture.
+**Screenshot - Publish canvas menu.png** and **Screenshot - Publish command palette.png** show both ways to open **Publish static site** in desktop Obsidian. The Publish guide includes both captures. The 0.5.0 draft release note shows five native desktop captures of the repair café example, covering selection, shared content, review, reader setup, and destination selection.
 
 ## Maintained 0.4.5 illustrations
 

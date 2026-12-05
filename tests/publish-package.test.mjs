@@ -114,11 +114,11 @@ test("GitHub pages use only recognized public API routes and render external fie
 
 test("export preferences recover legacy defaults while keeping independently saved choices", () => {
   assert.deepEqual(json(readPublicationExportPreferences(undefined)), {
-    openBrowser: true, revealFolder: false, includePins: false, siteMode: "both", drawingMode: "current", siteRuntime: "cdn",
+    openBrowser: true, revealFolder: false, includePins: false, siteMode: "both", drawingMode: "current", siteRuntime: "cdn", folderPlacement: "subfolder",
   });
   assert.deepEqual(json(readPublicationExportPreferences({openBrowser: false, revealFolder: true, includePins: true,
-    siteMode: "dark", drawingMode: "unknown", siteRuntime: "bundle"})), {
-    openBrowser: false, revealFolder: true, includePins: true, siteMode: "dark", drawingMode: "current", siteRuntime: "bundle",
+    siteMode: "dark", drawingMode: "unknown", siteRuntime: "bundle", folderPlacement: "root"})), {
+    openBrowser: false, revealFolder: true, includePins: true, siteMode: "dark", drawingMode: "current", siteRuntime: "bundle", folderPlacement: "root",
   });
 });
 

@@ -23,13 +23,15 @@ test("desktop exports write exclusively to the chosen native path, report progre
     await mkdir(parent);
     await mkdir(join(parent, "Field guide"));
     await writeFile(join(parent, "Field guide", "keep.txt"), "unchanged");
-    const shellPaths = [], progress = [], owningWindow = {};
+    const shellPaths = [], revealedFiles = [], progress = [], owningWindow = {};
+    let selectedPath = parent;
     const owner = {electron: {remote: {getCurrentWindow: () => owningWindow,
       dialog: {showOpenDialog: async (dialogOwner, options) => {
         assert.equal(dialogOwner, owningWindow);
         assert.deepEqual(options.properties, ["openDirectory", "createDirectory"]);
-        return {canceled: false, filePaths: [parent]};
-      }}}, shell: {openPath: async path => {shellPaths.push(path);return "";}}}};
+        return {canceled: false, filePaths: [selectedPath]};
+      }}}, shell: {openPath: async path => {shellPaths.push(path);return "";},
+        showItemInFolder: path => {revealedFiles.push(path);}}}};
     const destination = await native.chooseDesktopPublicationFolder(owner);
     assert.equal(native.publicationOutputCanOpen(destination), true);
     const file = (path, ...parts) => ({path, parts: parts.map(text => new TextEncoder().encode(text))});
@@ -37,23 +39,53 @@ test("desktop exports write exclusively to the chosen native path, report progre
       file("publication.json", "{}"), file("runtime/demo.js", "ready")];
     const signal = new AbortController().signal;
     const result = await native.writePublicationFolder(destination, "Field guide", "site", files, signal, () => true,
-      (done, total) => progress.push([done, total]));
-    assert.equal(result, "Field guide (2)");
+      {progress: (done, total) => progress.push([done, total])});
+    assert.deepEqual(result, {name: "Field guide (2)", subfolder: "Field guide (2)"});
     assert.deepEqual(progress, [[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]]);
-    assert.equal(await readFile(join(parent, result, "index.html"), "utf8"), "<!doctype html><p>ready");
+    const publishedFile = join(parent, result.subfolder, "index.html");
+    assert.equal(await readFile(publishedFile, "utf8"), "<!doctype html><p>ready");
     assert.equal(await readFile(join(parent, "Field guide", "keep.txt"), "utf8"), "unchanged");
     assert.equal(await native.openPublicationOutput(destination, result, "folder"), true);
     assert.equal(await native.openPublicationOutput(destination, result, "index"), true);
-    assert.equal(await native.openPublicationOutput(destination, "..", "folder"), false);
-    assert.deepEqual(shellPaths, [join(parent, result), join(parent, result, "index.html")]);
+    assert.equal(await native.openPublicationOutput(destination, {name: "..", subfolder: ".."}, "folder"), false);
+    assert.deepEqual(revealedFiles, [publishedFile]);
+    assert.deepEqual(shellPaths, [publishedFile]);
+    owner.electron.shell.showItemInFolder = () => {throw Error("Unavailable shell reveal");};
+    assert.equal(await native.openPublicationOutput(destination, result, "folder"), true);
+    assert.equal(shellPaths.at(-1), join(parent, result.subfolder));
+    owner.electron.shell.showItemInFolder = path => {revealedFiles.push(path);};
 
     const abort = new AbortController();
     await assert.rejects(native.writePublicationFolder(destination, "Cancelled", "site", files, abort.signal, () => true,
-      done => {if (done === 2) abort.abort();}), {name: "AbortError"});
+      {progress: done => {if (done === 2) abort.abort();}}), {name: "AbortError"});
     assert.deepEqual((await readdir(parent)).sort(), ["Field guide", "Field guide (2)"]);
     const concurrent = await Promise.all([1, 2].map(() =>
       native.writePublicationFolder(destination, "Same title", "site", files, signal, () => true)));
-    assert.deepEqual(concurrent.sort(), ["Same title", "Same title (2)"]);
+    assert.deepEqual(concurrent.map(output => output.subfolder).sort(), ["Same title", "Same title (2)"]);
+
+    selectedPath = join(parent, "My exact name");
+    await mkdir(selectedPath);
+    await writeFile(join(selectedPath, "keep.txt"), "unrelated");
+    const rootDestination = await native.chooseDesktopPublicationFolder(owner);
+    const rootOptions = {placement: "root"};
+    const rootOutput = await native.writePublicationFolder(rootDestination, "Different title", "site", files, signal, () => true, rootOptions);
+    assert.deepEqual(rootOutput, {name: "My exact name", subfolder: null});
+    assert.deepEqual((await readdir(selectedPath)).sort(), [".nojekyll", "index.html", "keep.txt", "publication.json", "runtime"]);
+    assert.equal(await native.openPublicationOutput(rootDestination, rootOutput, "folder"), true);
+    assert.equal(revealedFiles.at(-1), join(selectedPath, "index.html"));
+    await assert.rejects(native.writePublicationFolder(rootDestination, "Replacement", "site", files, signal, () => true, rootOptions), {reason: "conflict"});
+    assert.equal(await readFile(join(selectedPath, "keep.txt"), "utf8"), "unrelated");
+    assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "<!doctype html><p>ready");
+
+    selectedPath = join(parent, "Cancel in place");
+    await mkdir(selectedPath);
+    await writeFile(join(selectedPath, "keep.txt"), "unrelated");
+    const interruptedRoot = await native.chooseDesktopPublicationFolder(owner);
+    const interrupt = new AbortController();
+    await assert.rejects(native.writePublicationFolder(interruptedRoot, "Different title", "site", files, interrupt.signal, () => true, {
+      ...rootOptions, progress: done => {if (done === 3) interrupt.abort();},
+    }), {name: "AbortError"});
+    assert.deepEqual(await readdir(selectedPath), ["keep.txt"]);
 
     const requests = [];
     const remote = {fetch: async (url, options) => {requests.push({url, options});return new Response('{"schema":1}');}};
@@ -84,10 +116,10 @@ test("folder exports keep previous publications and cancel without a partial sit
         const chosen=await choosePublicationFolder({showDirectoryPicker:async options=>(pickerMode=options.mode,parent)});
         if(chosen!==parent)throw Error('Lost selected folder capability');
         const cancelledPicker=await choosePublicationFolder({showDirectoryPicker:async()=>{throw new DOMException('Dismissed','AbortError')}});
-        const siteName=await writePublicationFolder(parent,'Field guide','site',site,signal,current);
+        const {name:siteName}=await writePublicationFolder(parent,'Field guide','site',site,signal,current);
         const folder=await parent.getDirectoryHandle(siteName);
         const runtime=await folder.getDirectoryHandle('runtime');
-        const offlineName=await writePublicationFolder(parent,'Field guide','offline',[html],signal,current);
+        const {name:offlineName}=await writePublicationFolder(parent,'Field guide','offline',[html],signal,current);
         const offlineFolder=await parent.getDirectoryHandle(offlineName);
         let checks=0, cancelType, invalidType;
         const abort=new AbortController();
@@ -97,6 +129,13 @@ test("folder exports keep previous publications and cancel without a partial sit
         });} catch(error) {cancelType=error.name;}
         try {await writePublicationFolder(parent,'Invalid','site',[...site,file('../escaped.html','absent')],signal,current);}
         catch(error) {invalidType=error.reason;}
+        const exact=await parent.getDirectoryHandle('Exact folder',{create:true});
+        const exactOutput=await writePublicationFolder(exact,'Ignored','offline',[html],signal,current,{placement:'root'});
+        if(exactOutput.subfolder!==null||exactOutput.name!=='Exact folder'||await read(exact,'index.html')!=='<!doctype html><p>publication')throw Error('Root export did not use the exact folder');
+        let conflict;
+        try {await writePublicationFolder(exact,'Ignored','offline',[file('index.html','replacement')],signal,current,{placement:'root'});}
+        catch(error) {conflict=error.reason;}
+        if(conflict!=='conflict'||await read(exact,'index.html')!=='<!doctype html><p>publication')throw Error('Root export replaced a file');
         const fileNames=[];
         for await(const name of parent.keys())fileNames.push(name);
         return {pickerMode,cancelledPicker,siteName,offlineName,cancelType,invalidType,fileNames:fileNames.sort(),
@@ -106,7 +145,7 @@ test("folder exports keep previous publications and cancel without a partial sit
     })()`);
     assert.deepEqual(result, {
       pickerMode: "readwrite", cancelledPicker: null, siteName: "Field guide (2)", offlineName: "Field guide (offline)",
-      cancelType: "AbortError", invalidType: "write_failed", fileNames: ["Field guide", "Field guide (2)", "Field guide (offline)"],
+      cancelType: "AbortError", invalidType: "write_failed", fileNames: ["Exact folder", "Field guide", "Field guide (2)", "Field guide (offline)"],
       manifest: "{}", nojekyll: "", runtime: "ready", offline: "<!doctype html><p>publication", sentinel: "unchanged",
     });
   } finally {

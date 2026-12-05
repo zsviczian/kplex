@@ -548,7 +548,11 @@ Use `npx skills update kplex-obsidian-cli` to pick up changes. The skill uses K-
 
 ## Publish a static site
 
-On desktop, **K-Plex: Publish static site** lets you review selected notes and export a read-only Compass with linked notes and drawings. Save a site folder for static hosting or a single HTML file for offline reading. [Publishing guide](docs/PUBLISH.md)
+On desktop, **K-Plex: Publish static site** lets you review selected notes and export a read-only graph with linked notes and drawings. Save a site for static hosting, an offline folder, or a single offline HTML file. K-Plex writes the export to a folder you choose, which can be outside the vault. You can use that folder directly or create a subfolder.
+
+**Local preview.** Opening a site export from K-Plex starts a read-only HTTP server inside desktop Obsidian. It listens only on `127.0.0.1` and serves the exported files. The preview ends when K-Plex unloads or you open another site preview. Offline exports open directly in the browser.
+
+**Publish network use.** **Load from jsDelivr** lets the reader fetch its code from jsDelivr when someone opens a site, including a localhost preview. **Download web runtime** fetches a pack from the same service for a bundled or offline export. When a reader opens an exported web link, its preview can contact the linked site or the GitHub API for supported GitHub links. [Publishing guide](docs/PUBLISH.md)
 
 ## Help, issues and contributing
 

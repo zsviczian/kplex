@@ -1,19 +1,23 @@
 /** Write reviewed publication files only through a folder explicitly granted by the operating system. */
 import {isOfflineResourcePath, isPublicationPath, type PublicationResource} from "../../core/plex/publication";
 import {suggestedArtifactFilename} from "../../core/plex/export/artifactFilename";
+import type {PublicationFolderPlacement} from "../../application/publish/exportPreferences";
 
 export type PublicationOutputFile = Readonly<{path: string; parts: readonly Uint8Array<ArrayBuffer>[]}>;
 export type PublicationExportFormat = "site" | "offline" | "offline-folder";
 export type PublicationOpenTarget = "folder" | "index";
+export type PublicationOutputLocation = Readonly<{name: string; subfolder: string | null}>;
 type RemoveEntry = () => Promise<void>;
 export interface PublicationOutputDirectory {
+  /** Check whether any file or directory occupies this name before writing to a selected root. */
+  hasEntry(name: string): Promise<boolean>;
   /** Atomically reserve a fresh child where the destination API supports exclusive creation. */
   createDirectory(name: string): Promise<{directory: PublicationOutputDirectory; remove: RemoveEntry} | null>;
   /** Reserve a fresh file and expose only the writer and cleanup for that entry. */
   createFile(name: string): Promise<{write: (parts: readonly Uint8Array<ArrayBuffer>[], checked: () => void) => Promise<void>; remove: RemoveEntry}>;
 }
-type DesktopDestination = Readonly<{directory: PublicationOutputDirectory;
-  openOutput: (folder: string, target: PublicationOpenTarget, site?: readonly PublicationResource[]) => Promise<boolean>}>;
+type DesktopDestination = Readonly<{name: string; directory: PublicationOutputDirectory;
+  openOutput: (location: PublicationOutputLocation, target: PublicationOpenTarget, site?: readonly PublicationResource[]) => Promise<boolean>}>;
 export type PublicationDestination = FileSystemDirectoryHandle | DesktopDestination;
 type FolderPicker = Window & {
   showDirectoryPicker?: (options: {id: string; mode: "readwrite"}) => Promise<FileSystemDirectoryHandle>;
@@ -21,7 +25,7 @@ type FolderPicker = Window & {
 
 export class PublicationFolderError extends Error {
   /** Keep destination paths out of errors that can appear in the publication review. */
-  constructor(readonly reason: "unavailable" | "write_failed") {super(reason);}
+  constructor(readonly reason: "unavailable" | "write_failed" | "conflict") {super(reason);}
 }
 
 /** Call synchronously from the export button to retain the browser's transient user activation. */
@@ -69,13 +73,14 @@ function browserOutputDirectory(parent: FileSystemDirectoryHandle): PublicationO
     if (await handle.isSameEntry(current)) await parent.removeEntry(handle.name);
   };
   return {
+    hasEntry: name => entryExists(parent, name, "directory"),
     async createDirectory(name) {
       if (await entryExists(parent, name, "directory")) return null;
       const directory = await parent.getDirectoryHandle(name, {create: true});
       return {directory: browserOutputDirectory(directory), remove: remove(directory)};
     },
     async createFile(name) {
-      if (await entryExists(parent, name, "file")) throw new Error("Publication folder changed");
+      if (await entryExists(parent, name, "file")) throw new PublicationFolderError("conflict");
       const file = await parent.getFileHandle(name, {create: true});
       return {remove: remove(file), async write(parts, checked) {
         const stream = await file.createWritable();
@@ -104,11 +109,12 @@ async function removeOwnedEntries(entries: readonly RemoveEntry[]): Promise<void
   }
 }
 
-/** Save a completed publication to a fresh child. The entry page is written last. */
+/** Write into the chosen directory or a fresh child. The entry page is committed last in both modes. */
 export async function writePublicationFolder(
   destination: PublicationDestination, title: string, format: PublicationExportFormat, files: readonly PublicationOutputFile[],
-  signal: AbortSignal, current: () => boolean, progress?: (written: number, total: number) => void,
-): Promise<string> {
+  signal: AbortSignal, current: () => boolean,
+  {placement = "subfolder", progress}: Readonly<{placement?: PublicationFolderPlacement; progress?: (written: number, total: number) => void}> = {},
+): Promise<PublicationOutputLocation> {
   const owned: RemoveEntry[] = [];
   const parent = "directory" in destination ? destination.directory : browserOutputDirectory(destination);
   /** Reject stale preview data before each write and before each file is committed. */
@@ -126,27 +132,37 @@ export async function writePublicationFolder(
     }
     checked();
     progress?.(0, files.length);
-    const base = exportFolderName(title, format);
-    let name = base;
-    let root = await parent.createDirectory(name);
-    for (let suffix = 2; !root; suffix++) {
-      checked();
-      name = `${base} (${suffix})`;
-      root = await parent.createDirectory(name);
+    let outputDirectory = parent;
+    let subfolder: string | null = null;
+    if (placement === "root") {
+      for (const name of new Set(files.map(file => file.path.split("/", 1)[0]))) {
+        checked();
+        if (await parent.hasEntry(name)) throw new PublicationFolderError("conflict");
+      }
+    } else {
+      const base = exportFolderName(title, format);
+      subfolder = base;
+      let root = await parent.createDirectory(subfolder);
+      for (let suffix = 2; !root; suffix++) {
+        checked();
+        subfolder = `${base} (${suffix})`;
+        root = await parent.createDirectory(subfolder);
+      }
+      owned.push(root.remove);
+      outputDirectory = root.directory;
     }
-    owned.push(root.remove);
-    const directories = new Map([["", root.directory]]);
+    const directories = new Map([["", outputDirectory]]);
     let written = 0;
     for (const file of [...files.filter(row => row !== entry), entry]) {
       checked();
       const segments = file.path.split("/"), filename = segments.pop()!;
-      let directory = root.directory, prefix = "";
+      let directory = outputDirectory, prefix = "";
       for (const segment of segments) {
         prefix += segment + "/";
         const cached = directories.get(prefix);
         if (cached) {directory = cached;continue;}
         const next = await directory.createDirectory(segment);
-        if (!next) throw new Error("Publication folder changed");
+        if (!next) throw new PublicationFolderError("conflict");
         owned.push(next.remove);
         checked();
         directories.set(prefix, next.directory);
@@ -158,10 +174,11 @@ export async function writePublicationFolder(
       progress?.(++written, files.length);
     }
     checked();
-    return name;
-  } catch {
+    return {name: subfolder ?? destination.name, subfolder};
+  } catch (error) {
     await removeOwnedEntries(owned);
     signal.throwIfAborted();
+    if (error instanceof PublicationFolderError) throw error;
     throw new PublicationFolderError("write_failed");
   }
 }

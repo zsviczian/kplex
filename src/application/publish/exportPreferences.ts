@@ -3,6 +3,7 @@ import type {PublicationThemeChoice} from "../../core/plex/publicationTheme";
 import {readPublicationCanvasDefaults, type PublicationCanvasSettings} from "../../core/plex/publicationCanvas";
 
 export const publicationColorChoices = ["current", "light", "dark", "both"] as const;
+export type PublicationFolderPlacement = "subfolder" | "root";
 export type PublicationExportPreferences = Readonly<{
   openBrowser: boolean;
   revealFolder: boolean;
@@ -10,6 +11,7 @@ export type PublicationExportPreferences = Readonly<{
   siteMode: PublicationThemeChoice;
   drawingMode: PublicationThemeChoice;
   siteRuntime: "cdn" | "bundle";
+  folderPlacement: PublicationFolderPlacement;
   canvasDefaults?: Readonly<Partial<PublicationCanvasSettings>>;
 }>;
 
@@ -23,6 +25,7 @@ export function readPublicationExportPreferences(value: unknown): PublicationExp
     siteMode: publicationColorChoices.find(mode => mode === raw.siteMode) ?? "both",
     drawingMode: publicationColorChoices.find(mode => mode === raw.drawingMode) ?? "current",
     siteRuntime: raw.siteRuntime === "bundle" ? "bundle" : "cdn",
+    folderPlacement: raw.folderPlacement === "root" ? "root" : "subfolder",
     canvasDefaults: readPublicationCanvasDefaults(raw.canvasDefaults),
   };
 }

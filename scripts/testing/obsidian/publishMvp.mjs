@@ -110,6 +110,7 @@ async function scenario(app, c) {
     Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
       remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose}},
       shell: {...originalElectron.value.shell, openPath: async output => {openedOutputs.push(output);return '';},
+        showItemInFolder: item => {openedOutputs.push(path.dirname(item));},
         openExternal: async url => {openedSites.push(url);}}}});
   };
   /** Verify completed files and the progress observed through the installed native modal. */

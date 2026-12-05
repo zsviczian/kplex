@@ -22,6 +22,8 @@ to match notes whose **Status** text property is **Public**. Multiple
 inclusion rules add matching notes to the selection. A matching exclusion
 removes the note.
 
+## 2. Choose what to share
+
 Add **Public properties** when readers should be able to search by values such
 as a project's status. The values are readable in the publication data. Publish includes visible ontology
 labels on connections between selected notes independently of this list.
@@ -35,7 +37,7 @@ including supported colors, fonts, text sizes, and Markdown styles. Readers
 use fallback fonts when the chosen family is unavailable. **Save profile**
 keeps these settings in your vault for next time.
 
-## 2. Preview and review
+## 3. Review publication
 
 Select **Preview publication** to see the exact notes and relationship count
 before generating files. If complete relationship data needs preparation,
@@ -104,11 +106,24 @@ preserved. Resolve duplicate IDs in Obsidian or exclude the affected notes.
 An interrupted write can leave already-saved IDs in place. Check the results
 and refresh the preview before exporting.
 
-## 3. Get the browser runtime
-
 In Publication review, click a linked finding to inspect it. Use Ctrl/Cmd
 hover for Obsidian's Page preview, or right-click a vault file for the native
 open options. Web links open only when selected.
+
+## 4. Set up the reader
+
+**Site color mode** defaults to **Light and dark**, so readers can switch
+modes in the header. You can also choose a single palette. **Excalidraw image color mode**
+controls the drawings independently. When you export both drawing renditions,
+the reader shows the rendition that matches its current palette.
+
+Under **Reader defaults**, choose the initial view, Sidecar position and
+visibility, siblings, crosslinks, and relationship labels. If the site has both
+palettes, choose light, dark, or **Follow system**. Settings in a shared link take
+priority. Enable **Include pins** to show selected pinned notes in their saved
+order. Session history appears after a reader visits another note.
+
+## 5. Export publication
 
 **Export site** can use **Load from jsDelivr** without downloading a runtime
 in Obsidian. Readers fetch `@zsviczian/kplex-web@latest/cdn.js` from jsDelivr
@@ -136,21 +151,10 @@ After publishing, check that jsDelivr's `@latest/cdn.js` and
 with the [jsDelivr cache tool](https://www.jsdelivr.com/tools/purge).
 If the notes or selection change after review, run **Preview publication** again.
 
-## 4. Export to a folder
-
-**Site color mode** defaults to **Light and dark**, so readers can switch
-modes in the header. You can also choose a single palette. **Excalidraw image color mode** is
-independent. Select Light and dark to export two renditions and show the one
-that matches the reader. A single drawing mode uses the same rendition in
-either reader mode. The latest CDN reader supports both options. For a
-bundled or offline export, use a pack that supports them.
-
-Choose a format and select the parent folder. K-Plex saves the export in a
-fresh subfolder.
-
-Enable **Include pins** to show the already selected pinned notes at the top
-of the reader in their saved order. After you visit another note, the reader
-shows session history at the bottom.
+Under **Save files in**, choose **Create a subfolder** to let K-Plex name a new
+folder inside your selection. To set the exact name, choose **Use selected folder**
+and create or select that folder in the picker. K-Plex stops if the selected
+folder already contains an entry it needs for the export.
 
 Choose **Mind Map** from **Graph options** to explore branches. Use the + and −
 buttons to expand and collapse a branch, or click a note to make it the new
@@ -195,8 +199,8 @@ hosts, **Open publication in browser when finished** opens the offline
 opens on your computer and stays available while K-Plex is running or until
 you open another site preview. **Open export folder when finished** is a
 separate control. Both actions are also available below the export buttons.
-K-Plex remembers these options, the site runtime choice, pins, and the two
-color settings across exports. A loaded runtime pack is reused until K-Plex
+K-Plex remembers these options, the export location mode, reader defaults,
+site runtime choice, pins, and color settings across exports. A loaded runtime pack is reused until K-Plex
 unloads. Review approvals for attachments and drawing backs belong to each
 publication.
 
@@ -216,10 +220,11 @@ attachment to include media directly.
 Open either offline format directly in a browser. The reader, notes, search
 index, and approved media work without a server.
 
-To preview a site export, start a local static preview from the exported
-folder with `python -m http.server 8000 --bind 127.0.0.1` (or use `python3`), then open
-`http://localhost:8000/`. The reader uses browser cryptography to verify files.
-Serve the public site over HTTPS, or use localhost for local preview.
+Choose **Open site in browser** below the export buttons to open the hosted-format
+site from a temporary `http://127.0.0.1:…/` address. K-Plex runs the preview
+inside desktop Obsidian and serves only the completed export. The address is
+for this computer. Use a static host over HTTPS when sharing the site with
+others.
 
 Drag the divider next to the Sidecar to resize it. The Sidecar header can
 move it below the graph or back to the right. Narrow readers place it below
