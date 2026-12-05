@@ -33,7 +33,7 @@ const traditionalChineseTranslations = {
   "publish.drawingApprovalNeeded": "選取此附件即可納入繪圖。",
   "publish.drawingAttachmentUnavailable": "必要圖片遺失或無法納入。",
   "publish.drawingCompanionUnavailable": "啟用或更新 Excalidraw 外掛程式以匯出此繪圖。",
-  "publish.drawingSavedFileNeeded": "請儲存並關閉此繪圖，再重新預覽。",
+  "publish.drawingSavedFileNeeded": "找不到可匯出的已儲存繪圖。",
   "publish.drawingContentUnsupported": "此繪圖含有無法匯出的內容。",
   "publish.drawingConversionFailed": "無法將繪圖轉換為圖片。",
   "publish.drawingWarningHelp": "請查看下方的原因。若繪圖需要附件，請在附件清單中勾選它。",

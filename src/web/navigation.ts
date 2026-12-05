@@ -3,7 +3,8 @@ import {useEffect, useRef, useState} from "react";
 import type {NodeId} from "../core/graph/model";
 import {publicationIdMatches, type Publication} from "./publication";
 
-export type PublicationLocation = Readonly<{id: NodeId; fragment?: string}>;
+export type PublicationView = "compass" | "mindmap";
+export type PublicationLocation = Readonly<{id: NodeId; fragment?: string; view?: PublicationView}>;
 type AddressProblem = "missing" | "ambiguous";
 type NavigationState = Readonly<{
   entries: readonly PublicationLocation[];
@@ -39,14 +40,17 @@ function locationFrom(publication: Publication, url: URL): {
   const matches = raw === null ? [] : publicationIdMatches(publication, raw);
   const id = matches.length === 1 ? matches[0] : undefined;
   const fragment = local ? decodeFragment(encodeURIComponent(local.get("fragment") ?? "")) : decodeFragment(url.hash);
-  return {location: {id: id ?? publication.entry, fragment: id || raw === null ? fragment : undefined},
+  const requestedView = local?.get("view") ?? url.searchParams.get("view");
+  const view = requestedView === "mindmap" || requestedView === "compass" ? requestedView : undefined;
+  return {location: {id: id ?? publication.entry, fragment: id || raw === null ? fragment : undefined, view},
     addressProblem: raw === null || id ? undefined : matches.length ? "ambiguous" : "missing", matches};
 }
 
 /** File navigation can update its fragment without changing the opened file URL. */
-export function offlineNodeAddress(id: string, fragment: string): string {
+export function offlineNodeAddress(id: string, fragment: string, view?: PublicationView): string {
   const parts = new URLSearchParams({node: id});
   if (fragment) parts.set("fragment", fragment);
+  if (view) parts.set("view", view);
   return `#${parts}`;
 }
 
@@ -73,11 +77,13 @@ export function documentDestination(raw: string, site: URL, publication: Publica
 export function publicationAddress(base: URL, location: PublicationLocation, id: string = location.id): URL {
   const url = new URL(base);
   if (url.protocol === "file:") {
-    url.hash = offlineNodeAddress(id, location.fragment ?? "");
+    url.hash = offlineNodeAddress(id, location.fragment ?? "", location.view);
     return url;
   }
   url.searchParams.delete("node-id");
   url.searchParams.set("node", id);
+  if (location.view) url.searchParams.set("view", location.view);
+  else url.searchParams.delete("view");
   url.hash = location.fragment ? encodeURIComponent(location.fragment) : "";
   return url;
 }
@@ -136,8 +142,10 @@ export function usePublicationNavigation(publication: Publication, owner: Window
   }, [owner, publication, publicationId]);
 
   /** Route canvas, addresses, search and safe document links through one history operation. */
-  function activate(location: PublicationLocation): boolean {
-    if (!publication.nodes.has(location.id) || !state.addressProblem && attention.id === location.id && attention.fragment === location.fragment) return false;
+  function activate(destination: PublicationLocation): boolean {
+    const location = {...destination, view: destination.view ?? attention.view};
+    if (!publication.nodes.has(location.id) || !state.addressProblem && attention.id === location.id
+      && attention.fragment === location.fragment && attention.view === location.view) return false;
     prepare.current(location.id);
     if (owner && publicationId && state.browser) {
       const position = state.browser.position + 1, browser = {position, last: position};
@@ -149,6 +157,18 @@ export function usePublicationNavigation(publication: Publication, owner: Window
     const index = state.index + 1;
     setState({entries: [...state.entries.slice(0, index), location], index, visits: visit(state.visits, location)});
     return true;
+  }
+
+  /** Change only the current address. View switches do not add an extra step to note history. */
+  function changeView(view: PublicationView) {
+    if ((attention.view ?? "compass") === view) return;
+    const location = {...attention, view};
+    if (owner && publicationId && state.browser) {
+      owner.history.replaceState(owner.history.state, "", publicationAddress(new URL(owner.location.href), location));
+    }
+    const entries = [...state.entries];
+    entries[state.index] = location;
+    setState({...state, entries});
   }
 
   const canGoBack = state.browser ? state.browser.position > 0 : state.index > 0;
@@ -166,5 +186,5 @@ export function usePublicationNavigation(publication: Publication, owner: Window
     }
   }
 
-  return {attention, activate, move, visits: state.visits, addressProblem: state.addressProblem, canGoBack, canGoForward};
+  return {attention, activate, changeView, move, visits: state.visits, addressProblem: state.addressProblem, canGoBack, canGoForward};
 }

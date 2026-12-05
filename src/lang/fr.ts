@@ -33,7 +33,7 @@ const frenchTranslations = {
   "publish.drawingApprovalNeeded": "Sélectionnez cette pièce jointe pour inclure le dessin.",
   "publish.drawingAttachmentUnavailable": "Une image requise est manquante ou ne peut pas être incluse.",
   "publish.drawingCompanionUnavailable": "Activez ou mettez à jour le module Excalidraw pour exporter ce dessin.",
-  "publish.drawingSavedFileNeeded": "Enregistrez et fermez ce dessin avant de relancer l’aperçu.",
+  "publish.drawingSavedFileNeeded": "Le dessin enregistré n’a pas pu être trouvé pour l’exportation.",
   "publish.drawingContentUnsupported": "Ce dessin contient des éléments qui ne peuvent pas être exportés.",
   "publish.drawingConversionFailed": "Le dessin n’a pas pu être converti en image.",
   "publish.drawingWarningHelp": "Consultez le motif ci-dessous. Si un dessin nécessite une pièce jointe, sélectionnez-la dans la liste des pièces jointes.",

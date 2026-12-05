@@ -33,7 +33,7 @@ export const englishCatalog = {
   "publish.drawingApprovalNeeded": {message: "Select this attachment to include the drawing.", context: "Drawing issue for a local image awaiting approval.", params: []},
   "publish.drawingAttachmentUnavailable": {message: "A required image is missing or cannot be included.", context: "Drawing issue caused by an unavailable image.", params: []},
   "publish.drawingCompanionUnavailable": {message: "Enable or update the Excalidraw plugin to export this drawing.", context: "Drawing issue caused by an unavailable or outdated Excalidraw integration.", params: []},
-  "publish.drawingSavedFileNeeded": {message: "Save and close this drawing before previewing again.", context: "Drawing issue caused by an open file or a source the companion could not resolve.", params: []},
+  "publish.drawingSavedFileNeeded": {message: "The saved drawing could not be resolved for export.", context: "A drawing whose saved file cannot be used as an unambiguous export source.", params: []},
   "publish.drawingContentUnsupported": {message: "This drawing contains content that cannot be exported.", context: "Drawing issue identified while checking the saved source.", params: []},
   "publish.drawingConversionFailed": {message: "The drawing could not be converted to an image.", context: "Drawing issue identified after invoking image conversion.", params: []},
   "publish.drawingWarningHelp": {message: "Check the reason below. If a drawing needs an attachment, select it in the attachment list.", context: "Guides the author through drawing dependency approval and omission.", params: []},

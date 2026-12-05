@@ -33,7 +33,7 @@ const japaneseTranslations = {
   "publish.drawingApprovalNeeded": "描画を含めるには、この添付ファイルを選択してください。",
   "publish.drawingAttachmentUnavailable": "必要な画像が見つからないか、含めることができません。",
   "publish.drawingCompanionUnavailable": "この描画をエクスポートするには Excalidraw プラグインを有効にするか更新してください。",
-  "publish.drawingSavedFileNeeded": "この描画を保存して閉じてから、もう一度プレビューしてください。",
+  "publish.drawingSavedFileNeeded": "書き出しに使用する保存済みの描画を見つけられませんでした。",
   "publish.drawingContentUnsupported": "この描画にはエクスポートできない内容が含まれています。",
   "publish.drawingConversionFailed": "描画を画像に変換できませんでした。",
   "publish.drawingWarningHelp": "下に表示される理由を確認してください。描画に添付ファイルが必要な場合は、添付ファイルの一覧で選択してください。",

@@ -33,7 +33,7 @@ const spanishTranslations = {
   "publish.drawingApprovalNeeded": "Selecciona este archivo adjunto para incluir el dibujo.",
   "publish.drawingAttachmentUnavailable": "Falta una imagen necesaria o no se puede incluir.",
   "publish.drawingCompanionUnavailable": "Activa o actualiza el complemento Excalidraw para exportar este dibujo.",
-  "publish.drawingSavedFileNeeded": "Guarda y cierra este dibujo antes de generar otra vista previa.",
+  "publish.drawingSavedFileNeeded": "No se pudo localizar el dibujo guardado para exportarlo.",
   "publish.drawingContentUnsupported": "Este dibujo contiene elementos que no se pueden exportar.",
   "publish.drawingConversionFailed": "No se pudo convertir el dibujo en una imagen.",
   "publish.drawingWarningHelp": "Consulta el motivo indicado abajo. Si un dibujo necesita un archivo adjunto, selecciónalo en la lista de archivos adjuntos.",

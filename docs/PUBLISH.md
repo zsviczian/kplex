@@ -49,6 +49,8 @@ slider sets the export density from 1× to 3×. Large drawings can be scaled
 down to fit the export limit. SVG embeds supported drawing fonts and keeps links
 to selected notes interactive. Drawing images require an Excalidraw plugin
 build with the `renderMarkdownDrawingEmbed()` Excalidraw Automate API.
+Publish uses saved drawing content, including when a drawing is open in a tab.
+Save drawing changes before previewing if you want to include them.
 
 K-Plex exports the Markdown side of a two-sided drawing that has
 `excalidraw-open-md: true`. Drawings that open on the canvas publish as drawings.
@@ -136,12 +138,21 @@ root. Hold **Alt** (**Option** on macOS) while hovering over a node to highlight
 its visible connections, or hover over a gate to highlight just that gate's
 connections. Click the **K-Plex** logo to open the runtime licenses.
 
+Right-click the canvas or open **Graph options** to switch views and toggle
+crosslinks or ontology labels. Labels use the author's visibility settings and
+the public property selection. When the publication includes both palettes,
+you can also change the color mode from this menu. In Compass, use **Hide
+siblings** to collapse the sibling column and **Show siblings** to bring it back.
+
 Press **F4** to focus search, **Alt+Shift+S** to show or hide the Sidecar, and
 **Alt+←** or **Alt+→** to navigate back or forward. Right-click a graph node
 to copy a link with its short or full public ID. The short ID is the first
 eight characters of the full ID. If several notes share the same prefix,
 use the full ID. The **Note address** field and hosted links accept either
 form, for example `index.html?node-id=8b38a1a3`.
+Add `&view=mindmap` or `&view=compass` to choose a view. Offline links can
+specify the view in the fragment, for example
+`index.html#node=8b38a1a3&view=mindmap`.
 
 - **Export site** creates files for a static web host.
 - **Export offline folder** keeps notes and assets in separate files. Open

@@ -33,7 +33,7 @@ const dutchTranslations = {
   "publish.drawingApprovalNeeded": "Selecteer deze bijlage om de tekening op te nemen.",
   "publish.drawingAttachmentUnavailable": "Een vereiste afbeelding ontbreekt of kan niet worden opgenomen.",
   "publish.drawingCompanionUnavailable": "Schakel de Excalidraw-plug-in in of werk deze bij om de tekening te exporteren.",
-  "publish.drawingSavedFileNeeded": "Sla deze tekening op en sluit deze voordat je opnieuw een voorbeeld maakt.",
+  "publish.drawingSavedFileNeeded": "De opgeslagen tekening kon niet worden gevonden voor de export.",
   "publish.drawingContentUnsupported": "Deze tekening bevat inhoud die niet kan worden geëxporteerd.",
   "publish.drawingConversionFailed": "De tekening kon niet naar een afbeelding worden omgezet.",
   "publish.drawingWarningHelp": "Bekijk de reden hieronder. Als een tekening een bijlage nodig heeft, selecteer je die in de lijst met bijlagen.",

@@ -11,8 +11,8 @@
   --background-secondary: var(--kplex-published-author-background-secondary, var(--kplex-publication-panel));
   --background-modifier-hover: var(--kplex-published-author-background-modifier-hover, light-dark(#ebebeb, #353535));
   --text-faint: var(--kplex-published-author-text-faint, var(--text-muted));
-  --interactive-normal: var(--kplex-published-author-interactive-normal, var(--background-primary));
-  --interactive-hover: var(--kplex-published-author-interactive-hover, var(--background-modifier-hover));
+  --interactive-normal: var(--kplex-published-author-interactive-normal, light-dark(#ffffff, #333333));
+  --interactive-hover: var(--kplex-published-author-interactive-hover, light-dark(#fafafa, #3f3f3f));
   --text-on-accent: var(--kplex-published-author-text-on-accent, #ffffff);
   --kplex-publication-card: var(--background-primary);
   --kplex-publication-center: var(--interactive-accent);
@@ -61,11 +61,11 @@
   border-radius: var(--kplex-published-author-input-radius, .35rem);
   background: var(--background-primary);
 }
-.kplex-publication-production :is(.kplex-publication-tools, .kplex-publication-note, .kplex-publication-controls) button {
+.kplex-publication-production :is(.kplex-publication-tools, .kplex-publication-note, .kplex-publication-controls) :is(button, select) {
   border-radius: var(--kplex-published-author-button-radius, .35rem);
   background: var(--interactive-normal);
 }
-.kplex-publication-production :is(.kplex-publication-tools, .kplex-publication-note, .kplex-publication-controls) button:hover:not(:disabled) {
+.kplex-publication-production :is(.kplex-publication-tools, .kplex-publication-note, .kplex-publication-controls) :is(button, select):hover:not(:disabled) {
   background: var(--interactive-hover);
 }
 .kplex-publication-production .kplex-publication-tools button[aria-pressed="true"] {

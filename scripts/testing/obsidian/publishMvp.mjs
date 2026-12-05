@@ -12,11 +12,13 @@ async function scenario(app, c) {
   delete plugin.settings.publishExportPreferences;
   plugin.publicationRuntime = undefined;
   const previousPins = plugin.settings.pinnedNodes;
+  const previousLinkStyles = plugin.settings.hierarchyLinkStyles;
   const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
   const remote = require('@electron/remote'), win = remote.getCurrentWindow(), bounds = win.getBounds(), wasMaximized = win.isMaximized();
   const theme = {light: document.body.classList.contains('theme-light'), dark: document.body.classList.contains('theme-dark')};
   const folder = `Kplex-Publish-${Date.now()}`, files = [], releases = [], cases = [];
   const restoreHelpFiles = [];
+  let openHelpDrawing;
   const originalElectron = Object.getOwnPropertyDescriptor(window, 'electron');
   const automate = window.ExcalidrawAutomate, eaMethod = 'renderMarkdownDrawingEmbed';
   const renderEmbed = automate?.[eaMethod], eaDescriptor = automate && Object.getOwnPropertyDescriptor(automate, eaMethod);
@@ -167,8 +169,9 @@ async function scenario(app, c) {
     for (const file of exact) restoreHelpFiles.push({file, bytes: await app.vault.read(file), reviewed: undefined});
     await until(() => app.vault.getMarkdownFiles().every(file => app.metadataCache.getFileCache(file)) && app.metadataCache.isCacheClean?.() !== false,
       'Copied Help metadata did not settle', 120_000);
+    plugin.settings.hierarchyLinkStyles = {...previousLinkStyles, child: {...previousLinkStyles.child, showLabel: false}};
     plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: selected[0],
-      uuidProperty: 'kplex-id', include: selected.map(path => ({kind: 'note', path})), exclude: [], includePaths: [], excludePaths: [], properties: [],
+      uuidProperty: 'kplex-id', include: selected.map(path => ({kind: 'note', path})), exclude: [], includePaths: [], excludePaths: [], properties: ['Child', 'Previous', 'Next'],
       aliases: true, fullText: true, includeMedia: true, theme: true}]};
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await until(modal, 'The managed Help window did not open Publish');
@@ -183,6 +186,16 @@ async function scenario(app, c) {
       await click('publish.preview');
     }
     await awaitReviewedSite();
+    plugin.publishModal.close();
+    openHelpDrawing = app.workspace.getLeaf("tab");
+    await openHelpDrawing.setViewState({type: "excalidraw", state: {file: integrationPath}, active: false});
+    await until(() => openHelpDrawing?.view.getViewType() === "excalidraw" && openHelpDrawing.view.file?.path === integrationPath,
+      'The test drawing did not open in an Excalidraw workspace tab');
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await until(modal, 'Publish did not reopen with the drawing tab present');
+    await click('publish.preview');
+    await awaitReviewedSite();
+    check(!modal().textContent.includes(translate('publish.drawingSavedFileNeeded')), 'An open Excalidraw tab blocked the saved drawing');
     const integrationBack = () => {
       const heading = [...modal().querySelectorAll('summary')].find(row => row.textContent === translate('publish.drawingBacks'));
       return [...(heading?.parentElement.querySelectorAll('.setting-item') ?? [])].find(row =>
@@ -312,6 +325,11 @@ async function scenario(app, c) {
     check(entries.has('data/search.json') && entries.has('theme/publication.css'), 'Help presentation or search is missing');
     check(manifest.relations.length > 0 && manifest.relations.every(row => manifest.nodes.some(node => node.id === row.source)
       && manifest.nodes.some(node => node.id === row.target)), 'Help graph relations did not preserve the induced selection');
+    const rootChild = manifest.relations.find(row => row.source === manifest.entry && row.role === 'child' && row.relationType === 1);
+    const sequence = manifest.relations.find(row => row.role === 'next' && /\bnext\b/i.test(row.definition ?? ''));
+    check(rootChild && rootChild.definition === undefined && sequence,
+      'Publication did not honor the visible and hidden source ontology labels');
+    cases.push('Publication kept visible public ontology captions and omitted hidden ones');
     const noteHtml = entries.get(`notes/${manifest.entry}.html`).toString('utf8');
     check(noteHtml.includes('?node='), 'Help entry links did not rewrite to published UUIDs');
     const getStarted = manifest.nodes.find(node => node.title === 'Get started');
@@ -326,6 +344,9 @@ async function scenario(app, c) {
     check(/@font-face[^}]+data:font\/(woff2|woff|ttf|otf);base64,/.test(exportedDrawing)
       && /font-family="[^"]+-font-/.test(exportedDrawing) && /@font-face/.test(defaultDrawing.querySelector('svg style')?.textContent ?? ''),
       'SVG text is missing the actual Excalidraw embedded font in the reader or standalone file');
+    check(openHelpDrawing.view.file?.path === integrationPath && openHelpDrawing.view.getViewType() === "excalidraw",
+      'Publishing closed the drawing tab');
+    cases.push('An open Excalidraw tab did not block preview or export of the saved drawing');
     integrationBack().click();
     await until(() => integrationBack()?.classList.contains('is-enabled') && button('publish.export') && !button('publish.cancelWork'),
       'Approved drawing back did not refresh publication review');
@@ -764,6 +785,7 @@ async function scenario(app, c) {
   finally {
     const problems = [], clean = async (name, fn) => {try{await fn();}catch(error){problems.push(name + ' · ' + error);}};
     await clean('modal', () => plugin.publishModal?.close());
+    await clean('test drawing tab', () => openHelpDrawing?.detach());
     await clean('site preview', () => plugin.publicationPreview.close());
     await clean('EA call tracking', () => {
       if (!automate || !renderEmbed || (!c.help && !c.drawing)) return;
@@ -796,6 +818,7 @@ async function scenario(app, c) {
       if (previousExportPreferences === undefined) delete plugin.settings.publishExportPreferences;
       else plugin.settings.publishExportPreferences = previousExportPreferences;
       plugin.settings.pinnedNodes = previousPins;
+      plugin.settings.hierarchyLinkStyles = previousLinkStyles;
       plugin.savedSettingsPolicy = previousPolicy;
       await app.vault.adapter.write(plugin.manifest.dir + '/data.json', c.originalData);
     });

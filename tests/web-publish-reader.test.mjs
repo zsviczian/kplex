@@ -44,7 +44,7 @@ async function publicationSite(format = "hosted", colorMode, pins) {
   notes.set(notePath(map), Buffer.from(`<h2 id="h-projection">Projection</h2><p>The diagram describes a shared topology.</p><a href="?node=${home}#h-introduction">Start over</a>`));
   notes.set(notePath(other), Buffer.from(`<h2 id="h-elsewhere">Elsewhere</h2><p>A separate public thought.</p>`));
   notes.set(asset, media);
-  const theme = "@media (prefers-color-scheme: light) { .kplex-publication { --background-primary: #faf1f3; } }\n@media (prefers-color-scheme: dark) { .kplex-publication { --background-primary: #21131e; } }\n";
+  const theme = "@media (prefers-color-scheme: light) { .kplex-publication { --background-primary: #faf1f3; --text-normal: #282828; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n@media (prefers-color-scheme: dark) { .kplex-publication { --background-primary: #21131e; --text-normal: #fbf1c7; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n";
   const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins,
     appearance: {maximum: 1, flip: true, typography: {wrapNodeLabels: true}},
     nodes: [{id: home, title: "Start", kind: "document", style: {fill: "#abd9eb", color: "#37243e", fontSize: 22, gateRadius: 8},
@@ -62,12 +62,21 @@ async function publicationSite(format = "hosted", colorMode, pins) {
   };
   if (format === "siblings") {
     graph.appearance.maximum = 100;
+    graph.relations.push({source: home, target: map, role: "parent", relationType: 1, direction: 1},
+      {source: map, target: home, role: "child", relationType: 1, direction: 2});
     for (let index = 0; index < 32; index++) {
       const id = `eeeeeeee-eeee-4eee-8eee-${String(index).padStart(12, "0")}`;
       graph.nodes.push({id, title: `Sibling ${String(index + 1).padStart(2, "0")}`, kind: "document"});
       graph.relations.push({source: map, target: id, role: "child", relationType: 1, direction: 1});
       notes.set(notePath(id), Buffer.from(`<p>Sibling document ${index + 1}.</p>`));
     }
+  }
+  if (format === "canvas-menu") {
+    delete graph.relations[0].definition;
+    delete graph.relations[3].definition;
+    graph.relations[2].definition = "Public caption";
+    graph.relations[2].style = {...graph.relations[2].style, labelSize: 13};
+    graph.relations.push({source: map, target: other, role: "child", relationType: 1, direction: 1});
   }
   if (format === "collision") {
     graph.nodes.push({id: collision, title: "Another Atlas", kind: "document"});
@@ -250,6 +259,59 @@ test("reader switches to a foldable Mind Map and Alt distinguishes nodes from th
   } finally {await host?.cleanup(); await site.close();}
 });
 
+test("canvas menu changes view, crosslinks, published captions and palette independently", async () => {
+  const site = await publicationSite("canvas-menu", "both");
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:"dark"}]});
+    const canvas = ".kplex-publication-viewport", menu = find(".kplex-publication-canvas-menu");
+    const labels = `[...document.querySelectorAll(".kplex-edge-label")].map(label => label.textContent)`;
+    const crosslinks = `document.querySelectorAll("[data-publication-crosslink]").length`;
+    const themedButton = find(".kplex-publication-controls button");
+    const page = `${site.url}${prefix}index.html?node-id=${home.slice(0,8)}&view=compass`;
+    await host.command("Page.navigate", {url: page});
+    await waitFor(host, `${center(home)} && getComputedStyle(${themedButton}).backgroundColor === "rgb(51, 51, 51)"`);
+    const open = async () => {
+      await host.evaluate(`${find(canvas)}.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:140,clientY:120}))`);
+      await waitFor(host, `!!${menu}`);
+    };
+    const choose = async label => {
+      await open();
+      await host.evaluate(`[...${menu}.querySelectorAll("button")].find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
+      await waitFor(host, `!${menu}`);
+    };
+    assert.deepEqual(await host.evaluate(labels), ["Public caption"]);
+    assert.equal(await host.evaluate(`document.querySelector(".kplex-edge-label").getAttribute("font-size")`), "13");
+    assert.equal(await host.evaluate(crosslinks), 0);
+    const camera = await host.evaluate(`document.querySelector(".kplex-camera").style.transform`);
+    const historyLength = await host.evaluate("history.length");
+    await choose("Show crosslinks");
+    assert.equal(await host.evaluate(crosslinks), 1);
+    assert.equal(await host.evaluate(`document.querySelector(".kplex-camera").style.transform`), camera);
+    await choose("Show link ontology");
+    assert.deepEqual(await host.evaluate(labels), []);
+    assert.equal(await host.evaluate(crosslinks), 1);
+    await choose("Show link ontology");
+    assert.deepEqual(await host.evaluate(labels), ["Public caption"]);
+    await choose("Dark mode");
+    await waitFor(host, `getComputedStyle(${themedButton}).backgroundColor === "rgb(255, 255, 255)"`);
+    assert.equal(await host.evaluate(`getComputedStyle(${themedButton}).color`), "rgb(40, 40, 40)");
+
+    await choose("Mind Map");
+    await waitFor(host, `${find("[data-publication-center]")}.dataset.publicationOccurrence === "root"`);
+    assert.equal(await host.evaluate('new URL(location.href).searchParams.get("view")'), "mindmap");
+    assert.equal(await host.evaluate("history.length"), historyLength);
+    await host.command("Page.reload");
+    await waitFor(host, `${find("[data-publication-center]")}?.dataset.publicationOccurrence === "root" && ${center(home)}`);
+    await host.evaluate(`${find(canvas)}.focus()`);
+    await press(host, "F10", "F10", 121, 8);
+    await waitFor(host, `!!${menu}`);
+    await press(host, "Escape", "Escape", 27);
+    await waitFor(host, `!${menu} && document.activeElement === ${find(canvas)}`);
+  } finally {await host?.cleanup(); await site.close();}
+});
+
 test("a short-ID collision is actionable in the address field and never opens or copies the wrong note", async () => {
   const site = await publicationSite("collision");
   let host;
@@ -390,8 +452,14 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await waitFor(host, center(map));
     await click(host, ".kplex-publication-viewport [data-publication-node=\"" + home + "\"]");
     await waitFor(host, `${center(home)} && location.hash==="#node=${home}"`);
-    await host.command("Page.navigate", {url: `${pathToFileURL(path).href}#node=${map.slice(0, 8)}&fragment=h-projection`});
-    await waitFor(host, `${center(map)} && ${bodyContains("shared topology")}`);
+    await host.command("Page.navigate", {url: `${pathToFileURL(path).href}?view=mindmap#node=${map.slice(0, 8)}&fragment=h-projection`});
+    const root = find("[data-publication-center]");
+    await waitFor(host, `${center(map)} && ${root}.dataset.publicationOccurrence === "root" && ${bodyContains("shared topology")}`);
+    const viewField = find(".kplex-publication-view-select select");
+    await host.evaluate(`${viewField}.value = 'compass'; ${viewField}.dispatchEvent(new Event('change', {bubbles:true}));`);
+    await waitFor(host, `${root}.dataset.publicationOccurrence === "attention" && location.hash.includes("view=compass")`);
+    await host.command("Page.reload");
+    await waitFor(host, `${center(map)} && ${root}.dataset.publicationOccurrence === "attention" && ${bodyContains("shared topology")}`);
   } finally {
     await host?.cleanup();
     run.complete();
@@ -464,6 +532,15 @@ test("the reader can hide siblings and scroll a dense sibling column without zoo
     const toggle = '[data-publication-siblings-toggle]';
     await waitFor(host, `${center(home)} && ${region}?.scrollHeight > ${region}?.clientHeight`);
     assert.equal(await host.evaluate(`${find(toggle)}.getAttribute('aria-pressed')`), "true");
+    const geometry = await host.evaluate(`(() => {
+      const strip = ${region}.getBoundingClientRect();
+      const parent = document.querySelector(".kplex-role-parent").getBoundingClientRect();
+      const button = ${find(toggle)}, rect = button.getBoundingClientRect();
+      return {difference: Math.abs(strip.bottom - parent.bottom), height: ${region}.clientHeight,
+        font: getComputedStyle(${region}.querySelector(".kplex-role-sibling")).fontSize,
+        hit: document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2) === button};
+    })()`);
+    assert.deepEqual(geometry, {difference: 0, height: 290, font: "8px", hit: true});
     const routes = `(() => {
       const siblings = new Set([...${region}.querySelectorAll('.kplex-role-sibling')].map(node => node.dataset.publicationOccurrence));
       return [...document.querySelectorAll('[data-publication-target]')].filter(edge => siblings.has(edge.dataset.publicationTarget)).map(edge =>

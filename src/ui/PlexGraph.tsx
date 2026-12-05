@@ -42,7 +42,7 @@ import {editorOverlayClip, editorOverlayFrame} from "./editorOverlayFrame";
 import {edgeViewportClip, edgeViewportEndpoints, revealRowScrollTop, editorToolbarInsets} from "./plexViews/areaVisibility";
 import {nodeCenterConnector} from "./plexViews/nodeConnections";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
-import {hasDirectionalCaption,directionalRelationCaption} from "../core/plex/directionalRelationCaption";
+import {hasDirectionalCaption,directionalRelationCaption,relationLabel} from "../core/plex/directionalRelationCaption";
 import { canDefineConnection, connectionActionAllowed, tagMembershipPair } from "./structuralConnectionActions";
 import { graphTagValue } from "../adapters/obsidian/tagMembership";
 import { structuralDropKind, structuralAreaDrop } from "./StructuralNodeDropActions";
@@ -252,14 +252,6 @@ function supportsCentralEditorFile(page: GraphPage | undefined): boolean {
 }
 
 const NODE_RELINK_HYSTERESIS_PX = 48;
-const GENERIC_RELATION_LABELS = new Set([
-  "parent", "parents", "child", "children", "friend", "friends", "challenger", "jump", "jumps",
-  "previous", "prev", "next", "before", "after", "west", "east", "north", "south", "up", "down",
-  "u", "d", "n", "e", "w", "source", "origin", "inception", "parent domain", "leads to",
-  "contributes to", "nurtures", "similar", "supports", "alternatives", "advantages", "pros", "opposes",
-  "disadvantages", "missing", "cons", "file-tree", "folder-tree", "tag-tree", "inferred-link", "inferred",
-  "sibling", "url", "attachment",
-].map((label) => label.toLowerCase()));
 const gateKey = (path: string, gate: GateSide) => `${path}::${gate}`;
 
 const EVIDENCE_ROLE_LABEL: Record<string, PlainTranslationKey> = {
@@ -434,14 +426,6 @@ function oppositeGate(gate: GateSide): GateSide {
 /** Native styles supply the same diameter used by the card paint. */
 function gatePoint(node: PositionedNode, gate: GateSide): Point {
   return connectorGatePoint(node, gate, gateDiameter(node.style));
-}
-
-/** Keep authored field names even when they match role words; synthetic topology is never a caption. */
-function relationLabel(typeDefinition?: string, authored = false): string | null {
-  const label = typeDefinition?.trim();
-  if (!label || GENERIC_RELATION_LABELS.has(label.toLowerCase()) && (!authored
-    || ["file-tree", "folder-tree", "tag-tree", "inferred-link", "inferred", "sibling", "url", "attachment"].includes(label.toLowerCase()))) return null;
-  return label;
 }
 
 const markerFor = plexMarker;

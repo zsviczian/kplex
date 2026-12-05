@@ -6,6 +6,7 @@ export type ClassicGeometryPreferences = Readonly<{
   parentColumns: number; childColumns: number; siblingRelativeSize: number; lateralArrangement?: "split" | "left";
   parentMaxHeight: number; childMaxHeight: number; friendMaxHeight: number; siblingMaxHeight: number;
   flipEastWest?: boolean;
+  alignSiblingsToFirstParent?: boolean;
 }>;
 export type ClassicMeasuredNode = {x: number; y: number; width: number; height: number; role: Role | "center"; editor?: true};
 export type ClassicGeometryRead<N> = Readonly<{
@@ -374,7 +375,8 @@ export function layoutClassic<N extends ClassicMeasuredNode>(input: {center: N; 
   if (!onLeft) fitVerticalStrip(right, rightTop, rightBottom, read, "midline");
 
   const siblingLift = Math.max(58, 72 * vertical * legacySpacing);
-  const siblingBottom = editor ? siblingBandHeight / 2 : sideBottom - siblingLift;
+  const firstParent = settings.alignSiblingsToFirstParent ? parents[0] : undefined;
+  const siblingBottom = editor ? siblingBandHeight / 2 : firstParent ? firstParent.y + firstParent.height / 2 : sideBottom - siblingLift;
   const siblingTop = editor ? -siblingBandHeight / 2 : siblingBottom - siblingBandHeight;
   fitVerticalStrip(siblings, siblingTop, siblingBottom, read, editor ? "midline" : "center");
 

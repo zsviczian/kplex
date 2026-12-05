@@ -21,6 +21,7 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-
 
 export type PublishedStyle = Readonly<{fill?: string; stroke?: string; color?: string; gate?: string; fontSize?: number; gateRadius?: number}>;
 export type PublishedLinkStyle = Readonly<{stroke?: string; width?: number; arrowStart?: boolean; arrowEnd?: boolean;
+  labelColor?: string; labelSize?: number;
   startHead?: typeof arrowHeads[number]; endHead?: typeof arrowHeads[number]}>;
 export type PublishedValue = string | boolean | number | readonly string[];
 export type PublishedNode = Readonly<{
@@ -32,7 +33,7 @@ export type PublishedRelation = Readonly<{
   source: string; target: string; role: RelationshipRole; relationType: RelationType; direction: LinkDirection | null; definition?: string; style?: PublishedLinkStyle;
 }>;
 export type PublicationAppearance = Readonly<{
-  maximum?: number; flip?: boolean; geometry?: Partial<ClassicGeometryPreferences>;
+  maximum?: number; flip?: boolean; showCrossLinks?: boolean; geometry?: Partial<ClassicGeometryPreferences>;
   typography?: {baseFontSize?: number; wrapNodeLabels?: boolean; propertyFontSize?: number};
 }>;
 export type PublicationResource = Readonly<{path: string; bytes: number; sha256: string}>;
@@ -118,19 +119,21 @@ function roleStyles(raw: unknown): PublishedNode["roleStyles"] {
 
 /** Admit a connector's bounded paint and explicit arrow overrides. */
 function linkStyle(raw: unknown): PublishedLinkStyle {
-  const {stroke, width, arrowStart, arrowEnd, startHead, endHead} = record(raw);
+  const {stroke, width, arrowStart, arrowEnd, startHead, endHead, labelColor, labelSize} = record(raw);
   if ((stroke !== undefined && (typeof stroke !== "string" || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(stroke)))
     || (width !== undefined && !numeric(width, 0.25, 20)) || (arrowStart !== undefined && typeof arrowStart !== "boolean")
     || (arrowEnd !== undefined && typeof arrowEnd !== "boolean")) throw new Error("Invalid publication link style");
   const start = arrowHeads.find(value => value === startHead), end = arrowHeads.find(value => value === endHead);
   if (startHead !== undefined && !start || endHead !== undefined && !end) throw new Error("Invalid publication arrow type");
-  return {stroke, width, arrowStart, arrowEnd, startHead: start, endHead: end};
+  if ((labelColor !== undefined && (typeof labelColor !== "string" || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(labelColor)))
+    || (labelSize !== undefined && !numeric(labelSize, 6, 96))) throw new Error("Invalid publication link label");
+  return {stroke, width, arrowStart, arrowEnd, startHead: start, endHead: end, labelColor, labelSize};
 }
 
 /** Accept only bounded display preferences understood by the shared Compass layout. */
 function appearance(raw: unknown): PublicationAppearance {
   const input = record(raw);
-  const result: {maximum?: number; flip?: boolean; geometry?: Partial<ClassicGeometryPreferences>; typography?: PublicationAppearance["typography"]} = {};
+  const result: {maximum?: number; flip?: boolean; showCrossLinks?: boolean; geometry?: Partial<ClassicGeometryPreferences>; typography?: PublicationAppearance["typography"]} = {};
   if (input.maximum !== undefined) {
     if (!numeric(input.maximum, 1, 400) || !Number.isInteger(input.maximum)) throw new Error("Invalid publication scene limit");
     result.maximum = input.maximum;
@@ -138,6 +141,10 @@ function appearance(raw: unknown): PublicationAppearance {
   if (input.flip !== undefined) {
     if (typeof input.flip !== "boolean") throw new Error("Invalid publication orientation");
     result.flip = input.flip;
+  }
+  if (input.showCrossLinks !== undefined) {
+    if (typeof input.showCrossLinks !== "boolean") throw new Error("Invalid publication crosslinks preference");
+    result.showCrossLinks = input.showCrossLinks;
   }
   if (input.geometry !== undefined) {
     const source = record(input.geometry);

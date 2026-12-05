@@ -33,7 +33,7 @@ const germanTranslations = {
   "publish.drawingApprovalNeeded": "Wähle diesen Anhang aus, um die Zeichnung einzuschließen.",
   "publish.drawingAttachmentUnavailable": "Ein benötigtes Bild fehlt oder kann nicht eingeschlossen werden.",
   "publish.drawingCompanionUnavailable": "Aktiviere oder aktualisiere das Excalidraw-Plugin, um diese Zeichnung zu exportieren.",
-  "publish.drawingSavedFileNeeded": "Speichere und schließe diese Zeichnung, bevor du die Vorschau erneut öffnest.",
+  "publish.drawingSavedFileNeeded": "Die gespeicherte Zeichnung konnte für den Export nicht gefunden werden.",
   "publish.drawingContentUnsupported": "Diese Zeichnung enthält Inhalte, die nicht exportiert werden können.",
   "publish.drawingConversionFailed": "Die Zeichnung konnte nicht in ein Bild umgewandelt werden.",
   "publish.drawingWarningHelp": "Prüfe den unten genannten Grund. Wenn eine Zeichnung einen Anhang benötigt, wähle ihn in der Anhangsliste aus.",

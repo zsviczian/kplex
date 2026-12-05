@@ -1,5 +1,7 @@
 /** Admit only portable theme values. Never attach untrusted CSS to the page. */
 import type {CSSProperties} from "react";
+import {parseLiteralColor} from "../core/contracts/colorValue";
+import {colorContrastRatio, compositeColor} from "../core/plex/colorContrast";
 import {readPublicationThemeToken, type PublicationThemeMode} from "../core/plex/publicationTheme";
 
 const rule = /\s*(?:\.kplex-publication\s*\{([^{}]*)\}|@media\s*\(\s*prefers-color-scheme:\s*(light|dark)\s*\)\s*\{\s*\.kplex-publication\s*\{([^{}]*)\}\s*\})\s*/yu;
@@ -39,9 +41,21 @@ export function readPublicationTheme(value: string): CSSProperties {
 /** Project only the selected palette onto the reader's author variables. */
 export function selectPublicationTheme(values: CSSProperties | undefined, mode: PublicationThemeMode): CSSProperties {
   const prefix = `--kplex-published-${mode}-`;
+  const otherPrefix = `--kplex-published-${mode === "dark" ? "light" : "dark"}-`;
+  const tokens = (values ?? {}) as Readonly<Record<string, unknown>>;
+  const text = parseLiteralColor(tokens[prefix + "text-normal"]);
+  const panel = parseLiteralColor(tokens[prefix + "background-secondary"] ?? tokens[prefix + "background-primary"]);
   const selected: Record<string, string> = {colorScheme: mode};
-  for (const [name, value] of Object.entries(values ?? {})) {
-    if (name.startsWith(prefix) && typeof value === "string") selected["--kplex-published-author-" + name.slice(prefix.length)] = value;
+  for (const [name, value] of Object.entries(tokens)) {
+    if (!name.startsWith(prefix) || typeof value !== "string") continue;
+    const token = name.slice(prefix.length);
+    // Some themes define their button colors only on the active body. An opposite-mode sample can inherit them.
+    if (text && (token === "interactive-normal" || token === "interactive-hover") && value === tokens[otherPrefix + token]) {
+      const fill = parseLiteralColor(value);
+      const contrast = fill && colorContrastRatio(text, panel ? compositeColor(fill, panel) : fill);
+      if (contrast !== null && contrast < 3) continue;
+    }
+    selected["--kplex-published-author-" + token] = value;
   }
   return selected;
 }

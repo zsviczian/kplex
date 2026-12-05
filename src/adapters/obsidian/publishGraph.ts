@@ -1,6 +1,7 @@
 /** Detach an induced public graph from K-Plex's existing certified relation and style owners. */
 import type {App, TFile} from "obsidian";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
+import {ontologyConfiguration} from "../../core/contracts/ontologyConfiguration";
 import {LinkDirection, RelationType} from "../../core/graph/relations";
 import {PUBLICATION_MAX_RELATIONS, type PublicationAppearance, type PublishedNode, type PublishedRelation, type PublishedStyle, type PublishedValue} from "../../core/plex/publication";
 import {classicFlipped} from "../../core/plex/views/classic/configuration";
@@ -9,6 +10,7 @@ import {readViewConfiguration} from "../../core/plex/views/configuration";
 import type {GraphIndex} from "../../index/GraphIndex";
 import {resolveLinkStyle, resolveNodeStyle} from "../../index/style";
 import {captureSettingsPolicy} from "../../core/graph/settingsPolicy";
+import {directionalRelationCaption, hasDirectionalCaption, relationLabel} from "../../core/plex/directionalRelationCaption";
 import type {KplexSettings} from "../../settings";
 import type {NodeStyle} from "../../types";
 import type {NativePublishSelection} from "./publishSelection";
@@ -55,7 +57,7 @@ function publicationAppearance(settings: KplexSettings): PublicationAppearance {
   const {compactingFactor, horizontalCompactingFactor, compactView, minLinkLength, parentColumns, childColumns, siblingRelativeSize, lateralArrangement,
     parentMaxHeight, childMaxHeight, friendMaxHeight, siblingMaxHeight, baseFontSize, wrapNodeLabels, propertyFontSize} = settings;
   return {maximum: Math.min(400, Math.max(1, Math.round(settings.maxItemCount))),
-    flip: classicFlipped(readViewConfiguration(classicViewDefinition, settings.canvasViewSettings)),
+    flip: classicFlipped(readViewConfiguration(classicViewDefinition, settings.canvasViewSettings)), showCrossLinks: settings.showCrossLinks,
     geometry: {compactingFactor, horizontalCompactingFactor, compactView, minLinkLength, parentColumns, childColumns,
       siblingRelativeSize, lateralArrangement, parentMaxHeight, childMaxHeight, friendMaxHeight, siblingMaxHeight},
     typography: {baseFontSize, wrapNodeLabels, propertyFontSize}};
@@ -85,6 +87,10 @@ export async function capturePublishGraph(ports: GraphPorts) {
   const settings = ports.settings(), sourceRevision = ports.revision(), policy = JSON.stringify(captureSettingsPolicy(settings));
   const color = publicationColors(document, settings);
   const {profile, identities: approvedIdentities} = scope.selection;
+  const publicFields = new Set(profile.properties.map(normalizeFieldName));
+  const pairs = ontologyConfiguration(settings).pairs;
+  const publicDefinition = (value: string | null | undefined): value is string =>
+    Boolean(value && value.length <= 192 && !/\p{Cc}/u.test(value) && value.split(",").every(part => publicFields.has(normalizeFieldName(part.trim()))));
   const identities = new Map(approvedIdentities.map(row => [row.path, row.id]));
   const targets = new Set(identities.keys());
   const nodes: PublishedNode[] = [], relations: PublishedRelation[] = [];
@@ -135,10 +141,15 @@ export async function capturePublishGraph(ports: GraphPorts) {
           if (!target) continue;
           const link = resolveLinkStyle(row, settings, page);
           const reverse = row.linkDirection === (settings.inverseArrowDirection ? LinkDirection.TO : LinkDirection.FROM);
-          const definition = row.typeDefinition && row.typeDefinition.split(",").every(part => profile.properties.some(field =>
-            normalizeFieldName(field) === normalizeFieldName(part.trim()))) ? row.typeDefinition : undefined;
-          relations.push({source, target, role: row.role, relationType: row.relationType, direction: row.linkDirection, definition,
+          const definition = publicDefinition(row.typeDefinition) ? row.typeDefinition : undefined;
+          const caption = link.showLabel && hasDirectionalCaption(definition, pairs)
+            ? directionalRelationCaption(definition, pairs, page.path, row.page.path, index.explainRelationship(page.path, row.page.path)?.decisions)
+            : definition;
+          const label = link.showLabel && publicDefinition(caption) ? relationLabel(caption, row.relationType === RelationType.DEFINED) : null;
+          relations.push({source, target, role: row.role, relationType: row.relationType, direction: row.linkDirection, definition: label ?? undefined,
             style: {stroke: color.resolve(link.strokeColor), width: link.strokeWidth,
+              labelColor: label ? color.resolve(link.textColor) : undefined,
+              labelSize: label && link.fontSize !== undefined && link.fontSize >= 6 && link.fontSize <= 96 ? link.fontSize : undefined,
               startHead: reverse ? link.endArrowHead : link.startArrowHead, endHead: reverse ? link.startArrowHead : link.endArrowHead}});
           if (relations.length > PUBLICATION_MAX_RELATIONS) throw new PublishGraphError("limit");
         }

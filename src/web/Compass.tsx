@@ -14,12 +14,13 @@ import {shortPublicationId, type Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
+import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
 import {PublicationLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
 import {PublicationWorkspace} from "./PublicationWorkspace";
-import {publicationEdgeRoute, publicationScene, type PublicationView} from "./scene";
+import {publicationEdgeRoute, publicationScene} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 
@@ -48,12 +49,14 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const navigation = usePublicationNavigation(publication, browser, motion.capture);
   const attention = navigation.attention.id;
   const [showSiblings, setShowSiblings] = useState(true);
-  const [view, setView] = useState<PublicationView>("compass");
+  const [showCrossLinks, setShowCrossLinks] = useState(publication.manifest?.appearance?.showCrossLinks ?? false);
+  const [showOntology, setShowOntology] = useState(true);
+  const view = navigation.attention.view ?? "compass";
   const [mindMapState, setMindMapState] = useState<MindMapState>();
   const [hovered, setHovered] = useState<HoverTarget | null>(null);
   const hover = useRef<HoverHighlight<HoverTarget>>(null);
-  const scene = useMemo(() => publicationScene(publication, attention, showSiblings, view, mindMapState),
-    [publication, attention, showSiblings, view, mindMapState]);
+  const scene = useMemo(() => publicationScene(publication, attention, showSiblings, view, mindMapState, showCrossLinks),
+    [publication, attention, showSiblings, view, mindMapState, showCrossLinks]);
   const viewLabel = view === "mindmap" ? compassControls.mindMap : compassControls.view;
   const entry = scene.cards.find(card => card.center)!;
   const siblingZone = scene.siblingViewport;
@@ -69,6 +72,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const [sidecarOpen, setSidecarOpen] = useState(true);
   const [searchFocus, focusSearch] = useState(0);
   const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
+  const [canvasMenu, setCanvasMenu] = useState<{anchor: HTMLElement; point?: ViewPoint} | null>(null);
   const [addressCopied, setAddressCopied] = useState(false);
   const readerKey = useRef<(event: KeyboardEvent) => void>(() => {});
   const historyList = useRef<HTMLOListElement>(null);
@@ -80,6 +84,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const pins = publication.manifest?.pins;
   const authorMode = theme?.colorScheme === "dark" ? "dark" : theme?.colorScheme === "light" ? "light" : undefined;
   const colorMode = exportedMode === "both" ? chosenMode ?? systemMode : exportedMode ?? authorMode ?? systemMode;
+  const toggleTheme = () => setChosenMode(colorMode === "dark" ? "light" : "dark");
 
   const routes = useMemo(() => scene.edges.flatMap(edge => {
     const route = publicationEdgeRoute(scene, edge, siblingScrollTop);
@@ -156,7 +161,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     if (!element || !siblingZone) return;
     element.scrollTop = siblingZone.initialScrollTop;
     setSiblingScrollTop(element.scrollTop);
-  }, [siblingZone]);
+  }, [attention, view, showSiblings, siblingZone?.initialScrollTop]);
 
   useEffect(() => {
     const owner = viewport.current?.ownerDocument.defaultView;
@@ -230,7 +235,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     observer?.observe(element);
     element.addEventListener("wheel", onWheel, {passive: false});
     return () => {observer?.disconnect(); element.removeEventListener("wheel", onWheel);};
-  }, [scene]);
+  }, [publication, attention, view, showSiblings, mindMapState]);
 
   function activate(id: NodeId, fromKeyboard: boolean) {
     if (navigation.activate({id}) && id !== attention) focusCenter.current = fromKeyboard;
@@ -258,8 +263,16 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   function showAddressMenu(id: NodeId, anchor: HTMLElement): void {
+    setCanvasMenu(null);
     setAddressCopied(false);
     setAddressMenu({id, anchor});
+  }
+
+  /** Canvas and node menus are mutually exclusive. Retain the real trigger for keyboard focus. */
+  function showCanvasMenu(anchor: HTMLElement, point?: ViewPoint) {
+    setAddressMenu(null);
+    hover.current?.clear();
+    setCanvasMenu({anchor, point});
   }
 
   /** Pins and session history navigate through the same address as the canvas. */
@@ -268,7 +281,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       <span>{label}</span>
       <ol ref={bottom ? historyList : undefined}>
         {locations.map(location => <li key={location.id}>
-          <a href={publicationAddress(page(), location).href} aria-current={location.id === attention ? "location" : undefined}
+          <a href={publicationAddress(page(), {...location, view: location.view ?? navigation.attention.view}).href} aria-current={location.id === attention ? "location" : undefined}
             onClick={event => {
               if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
               event.preventDefault();
@@ -282,6 +295,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   /** Keep the graph shortcuts while a focused sibling strip supports native scrolling keys. */
   function onKey(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.altKey) return;
+    if (event.target === event.currentTarget && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      const {left, top} = event.currentTarget.getBoundingClientRect();
+      showCanvasMenu(event.currentTarget, {x: left + 12, y: top + 12});
+      return;
+    }
     if (event.target === siblingScrollElement.current && !event.altKey &&
       ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
     if (event.key === "Home" || event.key === "0") {motion.cancel(); fit();}
@@ -348,17 +367,20 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   const body = publication.body(attention);
+  const siblingsControl = <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
+    onClick={() => setShowSiblings(value => !value)}>{showSiblings ? compassControls.hideSiblings : compassControls.showSiblings}</button>;
   const graphControls = <>
     <FormSelect label={compassControls.graphView} layout="inline" value={view} className="kplex-publication-view-select"
-      onChange={value => setView(value === "mindmap" ? "mindmap" : "compass")}>
+      onChange={value => navigation.changeView(value === "mindmap" ? "mindmap" : "compass")}>
       <option value="compass">{compassControls.view}</option>
       <option value="mindmap">{compassControls.mindMap}</option>
     </FormSelect>
-    {view === "compass" && <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
-      onClick={() => setShowSiblings(value => !value)}>{compassControls.showSiblings}</button>}
+    {!resources && view === "compass" && siblingsControl}
     <button type="button" onClick={() => zoom(.8)} aria-label={compassControls.zoomOut}>−</button>
     <button type="button" onClick={() => zoom(1.25)} aria-label={compassControls.zoomIn}>+</button>
-    <button type="button" onClick={() => {motion.cancel(); fit();}}>{compassControls.fit}</button>
+    <button type="button" aria-label={compassControls.fit} onClick={() => {motion.cancel(); fit();}}>{compassControls.fit}</button>
+    <button type="button" aria-label={compassControls.graphOptions} aria-haspopup="menu" aria-expanded={Boolean(canvasMenu)}
+      onClick={event => showCanvasMenu(event.currentTarget)}>⋯</button>
   </>;
   /** Paint the same card in world coordinates or relative to its sibling scroll content. */
   function renderCard(card: typeof scene.cards[number], clipped = false) {
@@ -396,6 +418,11 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const canvas = <div ref={viewport} className="kplex-publication-viewport" role="group" aria-label={viewLabel} tabIndex={0}
       onKeyDown={onKey} onPointerOver={onPointerOver} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
       onLostPointerCapture={onPointerEnd}
+      onContextMenu={event => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        showCanvasMenu(event.currentTarget, {x: event.clientX, y: event.clientY});
+      }}
       onPointerLeave={event => {hover.current?.clear(); if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);}}
       onClickCapture={/** A completed graph gesture does not swallow a later sibling click. */ event => {
         if (event.detail && pointerState.current.moved && !withinSiblingScroll(event, event.currentTarget)) {
@@ -407,10 +434,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           <PlexArrowMarkers prefix={markerPrefix} />
           {routes.map(({edge, route}) => {
             const {id, source, target, label, stroke, strokeWidth, startHead, endHead} = edge;
-            return <g key={id} className={`kplex-edge${emphasis(highlightedEdges.has(id))}`} data-publication-source={source} data-publication-target={target}>
+            return <g key={id} className={`kplex-edge${emphasis(highlightedEdges.has(id))}`} data-publication-source={source} data-publication-target={target}
+              data-publication-crosslink={edge.crossLink || undefined}>
               <PlexConnectorStroke d={route.d} stroke={stroke ?? "var(--kplex-publication-link)"} strokeWidth={strokeWidth ?? 1.2}
                 markerStart={plexMarker(startHead, markerPrefix)} markerEnd={plexMarker(endHead, markerPrefix)} />
-              <PlexConnectorLabel label={label} midpoint={route.midpoint} color="var(--text-muted)" background="var(--background-primary)" />
+              {showOntology && <PlexConnectorLabel label={label} midpoint={route.midpoint} fontSize={edge.labelSize}
+                color={edge.labelColor ?? "var(--text-muted)"} background="var(--background-primary)" />}
             </g>;
           })}
         </svg>
@@ -450,7 +479,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           aria-keyshortcuts={shortcuts.sidecar} title={sidecarOpen ? compassControls.hideSidecarTooltip : compassControls.showSidecarTooltip}
           onClick={() => setSidecarOpen(open => !open)}>{sidecarOpen ? compassControls.hideSidecar : compassControls.showSidecar}</button> : graphControls}
         {exportedMode === "both" && <button type="button" aria-pressed={colorMode === "dark"}
-          onClick={() => setChosenMode(colorMode === "dark" ? "light" : "dark")}>{compassControls.darkMode}</button>}
+          onClick={toggleTheme}>{compassControls.darkMode}</button>}
       </div>
       {resources && <PublicationTools publication={publication} resources={resources} page={page} searchFocus={searchFocus} onChoose={activateDocument} />}
       {resources && pins?.length ? trail(pins.map(id => ({id: nodeId(id)})), compassControls.pins) : null}
@@ -458,6 +487,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     {resources ? <PublicationWorkspace sidecarId={`sidecar-${captionId}`} sidecarOpen={sidecarOpen}
       canvas={<div className="kplex-publication-canvas">
         {canvas}
+        {view === "compass" && <div className="kplex-publication-controls kplex-publication-sibling-actions">{siblingsControl}</div>}
         <div className="kplex-publication-controls kplex-publication-camera-actions">{graphControls}</div>
         <div className="kplex-publication-status" aria-live="polite">
           {navigation.addressProblem && <p>{navigation.addressProblem === "ambiguous"
@@ -478,9 +508,17 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </section>
     </>}
     {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
+    {canvasMenu && <PublicationCanvasMenu anchor={canvasMenu.anchor} point={canvasMenu.point} onDismiss={() => setCanvasMenu(null)}
+      choices={[
+        {label: compassControls.view, kind: "menuitemradio", checked: view === "compass", select: () => navigation.changeView("compass")},
+        {label: compassControls.mindMap, kind: "menuitemradio", checked: view === "mindmap", select: () => navigation.changeView("mindmap")},
+        {label: compassControls.crossLinks, kind: "menuitemcheckbox", checked: showCrossLinks, select: () => setShowCrossLinks(value => !value)},
+        {label: compassControls.linkOntology, kind: "menuitemcheckbox", checked: showOntology, select: () => setShowOntology(value => !value)},
+        ...(exportedMode === "both" ? [{label: compassControls.darkMode, kind: "menuitemcheckbox" as const, checked: colorMode === "dark", select: toggleTheme}] : []),
+      ]} />}
     {resources && addressMenu && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
-      address={publicationAddress(page(), {id: addressMenu.id}).href}
-      shortAddress={menuShortId && publicationAddress(page(), {id: addressMenu.id}, menuShortId).href}
+      address={publicationAddress(page(), {id: addressMenu.id, view: navigation.attention.view}).href}
+      shortAddress={menuShortId && publicationAddress(page(), {id: addressMenu.id, view: navigation.attention.view}, menuShortId).href}
       onDismiss={restoreFocus => {
         setAddressMenu(null);
         if (restoreFocus && addressMenu.anchor.isConnected) addressMenu.anchor.focus({preventScroll: true});

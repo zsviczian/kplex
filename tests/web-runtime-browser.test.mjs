@@ -201,11 +201,11 @@ test("standalone Compass loads its artifacts over HTTP and interacts with shared
       await host.command("Input.dispatchMouseEvent", {type,x:viewport.x+offset,y:viewport.y+offset,button:"left",buttons:type === "mouseReleased" ? 0 : 1,clickCount:1});
     }
     assert.notEqual(await host.evaluate(transform), zoomed);
-    await click('.kplex-publication-controls button:last-child');
+    await click('[aria-label="Fit graph"]');
     assert.equal(await host.evaluate(transform), before);
     await host.command("Input.dispatchMouseEvent", {type:"mouseWheel",...viewport,deltaX:0,deltaY:-70});
     await waitFor(host, `${transform} !== ${JSON.stringify(before)}`);
-    await click('.kplex-publication-controls button:last-child');
+    await click('[aria-label="Fit graph"]');
 
     await host.command("Emulation.setDeviceMetricsOverride", {width:375,height:700,deviceScaleFactor:2,mobile:true});
     await host.command("Emulation.setTouchEmulationEnabled", {enabled:true,maxTouchPoints:2});

@@ -33,7 +33,7 @@ const russianTranslations = {
   "publish.drawingApprovalNeeded": "Выберите это вложение, чтобы включить рисунок.",
   "publish.drawingAttachmentUnavailable": "Необходимое изображение отсутствует или не может быть включено.",
   "publish.drawingCompanionUnavailable": "Включите или обновите плагин Excalidraw, чтобы экспортировать этот рисунок.",
-  "publish.drawingSavedFileNeeded": "Сохраните и закройте рисунок перед повторным предпросмотром.",
+  "publish.drawingSavedFileNeeded": "Не удалось найти сохранённый рисунок для экспорта.",
   "publish.drawingContentUnsupported": "Этот рисунок содержит данные, которые нельзя экспортировать.",
   "publish.drawingConversionFailed": "Не удалось преобразовать рисунок в изображение.",
   "publish.drawingWarningHelp": "Проверьте причину ниже. Если рисунку нужно вложение, отметьте его в списке вложений.",

@@ -1,5 +1,5 @@
 /** Render a saved, preflighted drawing through the companion; the caller owns every approved image byte. */
-import {FileView, parseLinktext, type App, type TFile} from "obsidian";
+import {parseLinktext, type App, type TFile} from "obsidian";
 import type {PublicationDrawingFormat} from "../../application/publish/selection";
 import type {PublicationThemeMode} from "../../core/plex/publicationTheme";
 import {publicationFragment, publicationNodeLink} from "../../ui/features/publicationContent";
@@ -62,18 +62,12 @@ function bridgeFor(owner: Window): DrawingBridge | null {
   return bridge;
 }
 
-/** Prevent drawing-template compatibility redirects and separate dirty drawing lifetimes. */
+/** Admit the exact saved drawing. Excalidraw Automate reads it without consulting open editors. */
 function canAdmitTemplate(app: App, file: TFile): boolean {
   if (file.extension !== "md" || /[#|^\u005b\u005d\p{Cc}]/u.test(file.path)
     || app.vault.getFileByPath(file.path) !== file) return false;
   const legacyCompanion = app.vault.getFileByPath(`${file.path.slice(0, -3)}.excalidraw`);
-  if (legacyCompanion && legacyCompanion.stat.mtime > file.stat.mtime) return false;
-  let open = false;
-  app.workspace.iterateAllLeaves(leaf => {
-    const view = leaf.view;
-    if (view instanceof FileView && view.file === file && view.getViewType() === "excalidraw") open = true;
-  });
-  return !open;
+  return !legacyCompanion || legacyCompanion.stat.mtime <= file.stat.mtime;
 }
 
 /** Locate only the public prose outside drawing data, retaining original Markdown offsets and line endings. */
