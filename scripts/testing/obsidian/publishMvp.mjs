@@ -171,7 +171,7 @@ async function scenario(app, c) {
       'Copied Help metadata did not settle', 120_000);
     plugin.settings.hierarchyLinkStyles = {...previousLinkStyles, child: {...previousLinkStyles.child, showLabel: false}};
     plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: selected[0],
-      uuidProperty: 'kplex-id', include: selected.map(path => ({kind: 'note', path})), exclude: [], includePaths: [], excludePaths: [], properties: ['Child', 'Previous', 'Next'],
+      uuidProperty: 'kplex-id', include: selected.map(path => ({kind: 'note', path})), exclude: [], includePaths: [], excludePaths: [], properties: [],
       aliases: true, fullText: true, includeMedia: true, theme: true}]};
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await until(modal, 'The managed Help window did not open Publish');
@@ -327,9 +327,10 @@ async function scenario(app, c) {
       && manifest.nodes.some(node => node.id === row.target)), 'Help graph relations did not preserve the induced selection');
     const rootChild = manifest.relations.find(row => row.source === manifest.entry && row.role === 'child' && row.relationType === 1);
     const sequence = manifest.relations.find(row => row.role === 'next' && /\bnext\b/i.test(row.definition ?? ''));
-    check(rootChild && rootChild.definition === undefined && sequence,
-      'Publication did not honor the visible and hidden source ontology labels');
-    cases.push('Publication kept visible public ontology captions and omitted hidden ones');
+    check(rootChild && rootChild.definition === undefined && sequence
+      && manifest.nodes.every(node => !Object.keys(node.properties ?? {}).length),
+      'Publication did not preserve source ontology visibility independently of public note properties');
+    cases.push('Visible ontology captions were exported with an empty property allowlist and hidden captions stayed omitted');
     const noteHtml = entries.get(`notes/${manifest.entry}.html`).toString('utf8');
     check(noteHtml.includes('?node='), 'Help entry links did not rewrite to published UUIDs');
     const getStarted = manifest.nodes.find(node => node.title === 'Get started');

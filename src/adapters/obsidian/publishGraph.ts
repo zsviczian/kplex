@@ -87,10 +87,7 @@ export async function capturePublishGraph(ports: GraphPorts) {
   const settings = ports.settings(), sourceRevision = ports.revision(), policy = JSON.stringify(captureSettingsPolicy(settings));
   const color = publicationColors(document, settings);
   const {profile, identities: approvedIdentities} = scope.selection;
-  const publicFields = new Set(profile.properties.map(normalizeFieldName));
   const pairs = ontologyConfiguration(settings).pairs;
-  const publicDefinition = (value: string | null | undefined): value is string =>
-    Boolean(value && value.length <= 192 && !/\p{Cc}/u.test(value) && value.split(",").every(part => publicFields.has(normalizeFieldName(part.trim()))));
   const identities = new Map(approvedIdentities.map(row => [row.path, row.id]));
   const targets = new Set(identities.keys());
   const nodes: PublishedNode[] = [], relations: PublishedRelation[] = [];
@@ -141,15 +138,17 @@ export async function capturePublishGraph(ports: GraphPorts) {
           if (!target) continue;
           const link = resolveLinkStyle(row, settings, page);
           const reverse = row.linkDirection === (settings.inverseArrowDirection ? LinkDirection.TO : LinkDirection.FROM);
-          const definition = publicDefinition(row.typeDefinition) ? row.typeDefinition : undefined;
+          // A visible ontology caption is public graph presentation. Property values have their own allowlist.
+          const definition = row.typeDefinition;
           const caption = link.showLabel && hasDirectionalCaption(definition, pairs)
             ? directionalRelationCaption(definition, pairs, page.path, row.page.path, index.explainRelationship(page.path, row.page.path)?.decisions)
             : definition;
-          const label = link.showLabel && publicDefinition(caption) ? relationLabel(caption, row.relationType === RelationType.DEFINED) : null;
-          relations.push({source, target, role: row.role, relationType: row.relationType, direction: row.linkDirection, definition: label ?? undefined,
+          const label = link.showLabel ? relationLabel(caption, row.relationType === RelationType.DEFINED) : null;
+          const publicLabel = label && label.length <= 192 && !/\p{Cc}/u.test(label) ? label : undefined;
+          relations.push({source, target, role: row.role, relationType: row.relationType, direction: row.linkDirection, definition: publicLabel,
             style: {stroke: color.resolve(link.strokeColor), width: link.strokeWidth,
-              labelColor: label ? color.resolve(link.textColor) : undefined,
-              labelSize: label && link.fontSize !== undefined && link.fontSize >= 6 && link.fontSize <= 96 ? link.fontSize : undefined,
+              labelColor: publicLabel ? color.resolve(link.textColor) : undefined,
+              labelSize: publicLabel && link.fontSize !== undefined && link.fontSize >= 6 && link.fontSize <= 96 ? link.fontSize : undefined,
               startHead: reverse ? link.endArrowHead : link.startArrowHead, endHead: reverse ? link.startArrowHead : link.endArrowHead}});
           if (relations.length > PUBLICATION_MAX_RELATIONS) throw new PublishGraphError("limit");
         }

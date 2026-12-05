@@ -3,6 +3,7 @@ import {useEffect, useRef, type RefObject} from "react";
 import type {NodeId} from "../core/graph/model";
 import {ElementMotion} from "../ui/components/ElementMotion";
 import {centerArrivalFrames} from "../ui/components/centerArrival";
+import {stripScrollSelector} from "./PublicationScrollStrip";
 
 type VisibleCard = Readonly<{element: HTMLElement; id: string; occurrence: string; rect: DOMRect; clipped: boolean}>;
 const timing = {duration: 320, easing: "cubic-bezier(.2,.72,.22,1)"};
@@ -10,12 +11,12 @@ const timing = {duration: 320, easing: "cubic-bezier(.2,.72,.22,1)"};
 /** Measure only visible content, using the scroll band as an additional aperture for its cards. */
 function visibleCards(root: HTMLElement): VisibleCard[] {
   const viewport = root.getBoundingClientRect();
-  const siblingScroll = root.querySelector("[data-publication-sibling-scroll]");
-  const strip = siblingScroll?.getBoundingClientRect();
+  const strips = new Map(Array.from(root.querySelectorAll(stripScrollSelector), strip => [strip, strip.getBoundingClientRect()]));
   const cards: VisibleCard[] = [];
   for (const element of Array.from(root.querySelectorAll<HTMLElement>("[data-publication-occurrence]"))) {
     const rect = element.getBoundingClientRect();
-    const aperture = strip && siblingScroll?.contains(element) ? strip : viewport;
+    const strip = element.closest(stripScrollSelector);
+    const aperture = strip ? strips.get(strip) ?? viewport : viewport;
     if (rect.left >= Math.min(viewport.right, aperture.right) || rect.right <= Math.max(viewport.left, aperture.left)
       || rect.top >= Math.min(viewport.bottom, aperture.bottom) || rect.bottom <= Math.max(viewport.top, aperture.top)) continue;
     cards.push({element, id: element.dataset.publicationNode!, occurrence: element.dataset.publicationOccurrence!, rect,
@@ -107,7 +108,7 @@ export function usePublicationMotion(viewport: RefObject<HTMLDivElement | null>,
 
     const rect = layer.getBoundingClientRect();
     for (const old of remaining) {
-      // Cards cut off by a sibling scroller should never escape that aperture as exit copies.
+      // Cards cut off by a scroller should never escape that aperture as exit copies.
       if (old.clipped || old.element.isConnected) continue;
       const copy = old.element.cloneNode(true) as HTMLElement;
       copy.removeAttribute("role");

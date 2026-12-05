@@ -17,6 +17,7 @@ export const compassControls = {
   chooseNote: "Choose a matching thought", chooseAddress: "Enter a note ID to select another match",
   showSidecar: "Show Sidecar", hideSidecar: "Hide Sidecar", closeSidecar: "Close Sidecar",
   showSiblings: "Show siblings", hideSiblings: "Hide siblings", siblings: "Siblings",
+  friends: "Friends / Previous", challengers: "Challengers / Next", lateral: "Friends, challengers, and sequence",
   darkMode: "Dark mode",
   resizeSidecar: "Resize Sidecar", dockSidecarBottom: "Move Sidecar below", dockSidecarRight: "Move Sidecar right",
   noteUnavailable: "Could not open this note", mediaUnavailable: "Some media could not be opened", noDocument: "No document is available for this thought",

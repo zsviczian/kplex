@@ -92,8 +92,8 @@
 .kplex-publication-viewport:active { cursor: grabbing; }
 .kplex-publication .kplex-camera { left: 50%; top: 50%; }
 .kplex-publication-exits { position: absolute; inset: 0; pointer-events: none; }
-.kplex-publication .kplex-publication-sibling-scroll { touch-action: pan-y; scrollbar-color: var(--background-modifier-border) transparent; }
-.kplex-publication .kplex-publication-sibling-scroll:focus-visible { outline-offset: -2px; }
+.kplex-publication .kplex-publication-strip-scroll { touch-action: pan-y; scrollbar-color: var(--background-modifier-border) transparent; }
+.kplex-publication .kplex-publication-strip-scroll:focus-visible { outline-offset: -2px; }
 .kplex-publication .kplex-thought {
   background: var(--kplex-publication-card);
   color: var(--text-normal);
@@ -198,7 +198,7 @@
 .kplex-publication-canvas-menu button { display: flex; align-items: center; gap: .45rem; }
 .kplex-publication-menu-check { flex: 0 0 1em; color: var(--interactive-accent); }
 .kplex-publication-canvas-menu button:hover { background: var(--interactive-hover, var(--background-modifier-hover)); }
-.kplex-publication [data-publication-crosslink]:not(.is-highlighted, .is-dimmed) { opacity: .85; }
+.kplex-publication [data-publication-crosslink]:not(.is-highlighted, .is-dimmed) { opacity: .5; }
 .kplex-publication-workspace {
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0;
 }

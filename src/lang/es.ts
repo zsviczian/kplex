@@ -111,7 +111,7 @@ const spanishTranslations = {
   "publish.properties": "Propiedades públicas",
   "publish.propertyName": "Nombre de la propiedad",
   "publish.browseChoices": "Explorar sugerencias",
-  "publish.propertiesHelp": "Elige los valores de propiedades y las etiquetas de relaciones que podrán aparecer en la publicación.",
+  "publish.propertiesHelp": "Elige los valores de propiedades que se publicarán. Las etiquetas visibles de las relaciones se incluyen por separado.",
   "publish.aliases": "Incluir alias de notas",
   "publish.fullText": "Incluir búsqueda de texto completo",
   "publish.media": "Revisar adjuntos enlazados",

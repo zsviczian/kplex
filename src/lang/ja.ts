@@ -111,7 +111,7 @@ const japaneseTranslations = {
   "publish.properties": "公開するプロパティ",
   "publish.propertyName": "プロパティ名",
   "publish.browseChoices": "候補を表示",
-  "publish.propertiesHelp": "公開できるプロパティの値と、それに対応する関連付けラベルを選択します。",
+  "publish.propertiesHelp": "公開するプロパティの値を選択します。表示されている関連付けラベルは別途含まれます。",
   "publish.aliases": "ノートのエイリアスを含める",
   "publish.fullText": "全文検索を有効にする",
   "publish.media": "リンクされた添付ファイルを確認",

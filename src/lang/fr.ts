@@ -111,7 +111,7 @@ const frenchTranslations = {
   "publish.properties": "Propriétés publiques",
   "publish.propertyName": "Nom de la propriété",
   "publish.browseChoices": "Parcourir les suggestions",
-  "publish.propertiesHelp": "Choisissez les valeurs de propriétés et les libellés de relation qui pourront apparaître dans la publication.",
+  "publish.propertiesHelp": "Choisissez les valeurs de propriétés à publier. Les libellés de relation visibles sont inclus séparément.",
   "publish.aliases": "Inclure les alias de notes",
   "publish.fullText": "Inclure la recherche en texte intégral",
   "publish.media": "Examiner les pièces jointes liées",

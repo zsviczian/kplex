@@ -111,7 +111,7 @@ export const englishCatalog = {
   "publish.properties": {message: "Public properties", context: "Heading for the explicit allowlist of properties included in the site.", params: []},
   "publish.propertyName": {message: "Property name", context: "Inline label of the editable public property picker.", params: []},
   "publish.browseChoices": {message: "Browse suggestions", context: "Accessible label for the native dropdown caret of a publication chooser.", params: []},
-  "publish.propertiesHelp": {message: "Choose which property values and matching relationship labels can appear in the publication.", context: "Explains the property allowlist.", params: []},
+  "publish.propertiesHelp": {message: "Choose which property values to publish. Visible relationship labels are included separately.", context: "Explains the property allowlist and the separately published graph captions.", params: []},
   "publish.aliases": {message: "Include note aliases", context: "Opt in to including note aliases in navigation and search.", params: []},
   "publish.fullText": {message: "Include full-text search", context: "Create lazy search data from the approved rendered notes.", params: []},
   "publish.media": {message: "Review linked attachments", context: "Show local linked and embedded files in the preview for individual approval.", params: []},

@@ -21,9 +21,10 @@ to match notes whose **Status** text property is **Public**. Multiple
 inclusion rules add matching notes to the selection. A matching exclusion
 removes the note.
 
-Add public properties individually from the vault's property suggestions.
-Public property names also opt in to matching relationship labels. Choose
-whether to share note aliases and provide full-text search. **Note ID property**
+Add public properties individually from the vault's property suggestions to
+share their values. Publish includes visible ontology labels on connections
+between selected notes. Choose whether to share note aliases and provide
+full-text search. **Note ID property**
 holds the stable identity used in publication links.
 **Match my current Obsidian theme** captures the active light or dark appearance,
 including supported colors, fonts, text sizes, and Markdown styles. Readers
@@ -139,10 +140,11 @@ its visible connections, or hover over a gate to highlight just that gate's
 connections. Click the **K-Plex** logo to open the runtime licenses.
 
 Right-click the canvas or open **Graph options** to switch views and toggle
-crosslinks or ontology labels. Labels use the author's visibility settings and
-the public property selection. When the publication includes both palettes,
-you can also change the color mode from this menu. In Compass, use **Hide
-siblings** to collapse the sibling column and **Show siblings** to bring it back.
+crosslinks or ontology labels. Labels use the author's visibility settings.
+When the publication includes both palettes, you can also change the color
+mode from this menu. In Compass, use **Show siblings** in the menu or the
+canvas button to control the sibling column. Scroll inside a crowded column
+to see more friends, challengers or siblings.
 
 Press **F4** to focus search, **Alt+Shift+S** to show or hide the Sidecar, and
 **Alt+←** or **Alt+→** to navigate back or forward. Right-click a graph node

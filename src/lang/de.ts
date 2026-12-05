@@ -111,7 +111,7 @@ const germanTranslations = {
   "publish.properties": "Öffentliche Eigenschaften",
   "publish.propertyName": "Eigenschaftsname",
   "publish.browseChoices": "Vorschläge durchsuchen",
-  "publish.propertiesHelp": "Wähle die Eigenschaftswerte und zugehörigen Beziehungsbezeichnungen aus, die in der Veröffentlichung erscheinen dürfen.",
+  "publish.propertiesHelp": "Wähle die zu veröffentlichenden Eigenschaftswerte aus. Sichtbare Beziehungsbezeichnungen werden separat aufgenommen.",
   "publish.aliases": "Notiz-Aliasse einschließen",
   "publish.fullText": "Volltextsuche einschließen",
   "publish.media": "Verknüpfte Anhänge prüfen",

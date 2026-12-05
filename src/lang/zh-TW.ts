@@ -111,7 +111,7 @@ const traditionalChineseTranslations = {
   "publish.properties": "公開屬性",
   "publish.propertyName": "屬性名稱",
   "publish.browseChoices": "瀏覽建議",
-  "publish.propertiesHelp": "選擇哪些屬性值及相應的關係標籤可以出現在發佈內容中。",
+  "publish.propertiesHelp": "選擇要發佈的屬性值。可見的關係標籤會另外納入。",
   "publish.aliases": "納入筆記別名",
   "publish.fullText": "啟用全文搜尋",
   "publish.media": "檢查連結的附件",

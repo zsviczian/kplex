@@ -17,10 +17,11 @@ import {PublicationAddressMenu} from "./PublicationAddressMenu";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
 import {PublicationLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
+import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
 import {PublicationWorkspace} from "./PublicationWorkspace";
-import {publicationEdgeRoute, publicationScene} from "./scene";
+import {publicationCardBounds, publicationEdgeRoute, publicationScene, type PublicationScrollOffsets, type PublicationStripBounds} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 
@@ -29,11 +30,13 @@ type Pointer = ViewPoint & {id: number};
 type HoverTarget = {occurrence: string; port?: string};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
+const stripLabels = {left: compassControls.friends, right: compassControls.challengers, sibling: compassControls.siblings};
+const emptyScroll: PublicationScrollOffsets = {};
 
-/** Give native scrolling precedence over camera gestures inside the sibling zone. */
-function withinSiblingScroll(event: {target: EventTarget | null}, viewport: HTMLDivElement): boolean {
+/** Give each clipped column native scrolling before the canvas can pan or zoom. */
+function withinStrip(event: {target: EventTarget | null}, viewport: HTMLDivElement): boolean {
   const Element = viewport.ownerDocument.defaultView?.Element;
-  return Boolean(Element && event.target instanceof Element && event.target.closest("[data-publication-sibling-scroll]"));
+  return Boolean(Element && event.target instanceof Element && event.target.closest(stripScrollSelector));
 }
 
 function gesture(first: Pointer, second?: Pointer) {
@@ -59,9 +62,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     [publication, attention, showSiblings, view, mindMapState, showCrossLinks]);
   const viewLabel = view === "mindmap" ? compassControls.mindMap : compassControls.view;
   const entry = scene.cards.find(card => card.center)!;
-  const siblingZone = scene.siblingViewport;
-  const siblingScrollElement = useRef<HTMLDivElement>(null);
-  const [siblingScrollTop, setSiblingScrollTop] = useState(0);
+  const [stripScroll, setStripScroll] = useState<{attention: NodeId; offsets: PublicationScrollOffsets}>();
+  const scrolls = stripScroll?.attention === attention ? stripScroll.offsets : emptyScroll;
   const group = useRef<HTMLDivElement>(null);
   const camera = useRef<Camera>({x: 0, y: 0, scale: 1});
   const manuallyMoved = useRef(false);
@@ -87,9 +89,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const toggleTheme = () => setChosenMode(colorMode === "dark" ? "light" : "dark");
 
   const routes = useMemo(() => scene.edges.flatMap(edge => {
-    const route = publicationEdgeRoute(scene, edge, siblingScrollTop);
+    const route = publicationEdgeRoute(scene, edge, scrolls);
     return route ? [{edge, route}] : [];
-  }), [scene, siblingScrollTop]);
+  }), [scene, scrolls]);
   const highlightedEdges = new Set<string>();
   const highlightedCards = new Set<string>();
   if (hovered) for (const {edge} of routes) {
@@ -156,13 +158,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     return () => scheme.removeEventListener("change", sync);
   }, []);
 
-  useLayoutEffect(/** Reset only this clipped zone when the displayed graph changes. */ () => {
-    const element = siblingScrollElement.current;
-    if (!element || !siblingZone) return;
-    element.scrollTop = siblingZone.initialScrollTop;
-    setSiblingScrollTop(element.scrollTop);
-  }, [attention, view, showSiblings, siblingZone?.initialScrollTop]);
-
   useEffect(() => {
     const owner = viewport.current?.ownerDocument.defaultView;
     if (!owner || !resources?.has(publicationThemePath)) return;
@@ -177,19 +172,19 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     if (group.current) group.current.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.scale})`;
   }
 
-  /** Fit to the clipped sibling band instead of the entire overflowing column. */
+  /** Fit the visible frames without zooming out to contain their hidden rows. */
   function fit() {
     const element = viewport.current;
     if (!element) return;
     let xExtent = 0, yExtent = 0;
-    for (const {bounds, role} of scene.cards) {
-      if (role === "sibling" && siblingZone) continue;
+    for (const {bounds, strip} of scene.cards) {
+      if (strip) continue;
       xExtent = Math.max(xExtent, Math.abs(bounds.x - entry.bounds.x) + bounds.width / 2);
       yExtent = Math.max(yExtent, Math.abs(bounds.y - entry.bounds.y) + bounds.height / 2);
     }
-    if (siblingZone) {
-      xExtent = Math.max(xExtent, Math.abs(siblingZone.x + siblingZone.width / 2 - entry.bounds.x) + siblingZone.width / 2);
-      yExtent = Math.max(yExtent, Math.abs(siblingZone.y + siblingZone.height / 2 - entry.bounds.y) + siblingZone.height / 2);
+    for (const {x, y, width, height} of scene.strips.values()) {
+      xExtent = Math.max(xExtent, Math.abs(x + width / 2 - entry.bounds.x) + width / 2);
+      yExtent = Math.max(yExtent, Math.abs(y + height / 2 - entry.bounds.y) + height / 2);
     }
     const scale = Math.max(.25, Math.min(1, (element.clientWidth / 2 - 22) / xExtent, (element.clientHeight / 2 - 22) / yExtent));
     manuallyMoved.current = false;
@@ -224,7 +219,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       focusCenter.current = false;
     }
     const onWheel = (event: WheelEvent) => {
-      if (withinSiblingScroll(event, element)) return;
+      if (withinStrip(event, element)) return;
       event.preventDefault();
       const anchor = position(element, event.clientX, event.clientY);
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1);
@@ -292,7 +287,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     </nav>;
   }
 
-  /** Keep the graph shortcuts while a focused sibling strip supports native scrolling keys. */
+  /** Keep graph shortcuts while a focused column supports native scrolling keys. */
   function onKey(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.altKey) return;
     if (event.target === event.currentTarget && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
@@ -301,7 +296,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       showCanvasMenu(event.currentTarget, {x: left + 12, y: top + 12});
       return;
     }
-    if (event.target === siblingScrollElement.current && !event.altKey &&
+    if ((event.target as HTMLElement).matches?.(stripScrollSelector) &&
       ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
     if (event.key === "Home" || event.key === "0") {motion.cancel(); fit();}
     else if (event.key === "+" || event.key === "=") zoom(1.25);
@@ -310,17 +305,17 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       const [x, y] = directionalKeys[event.key as keyof typeof directionalKeys];
       const cards = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-publication-node]"));
       const target = cards.find(card => card === event.target)?.dataset.publicationOccurrence;
-      const origin = target ? scene.cardById.get(target) ?? entry : entry;
+      const origin = publicationCardBounds(scene, target ? scene.cardById.get(target) ?? entry : entry, scrolls);
       let nearest = -1, distance = Infinity;
       for (const [index, card] of cards.entries()) {
-        const bounds = scene.cardById.get(card.dataset.publicationOccurrence!)!.bounds;
-        const dx = bounds.x - origin.bounds.x, dy = bounds.y - origin.bounds.y;
+        const bounds = publicationCardBounds(scene, scene.cardById.get(card.dataset.publicationOccurrence!)!, scrolls);
+        const dx = bounds.x - origin.x, dy = bounds.y - origin.y;
         const forward = dx * x + dy * y;
         const weight = forward + 2 * Math.abs(dx * y - dy * x);
         if (forward > 0 && weight < distance) {nearest = index; distance = weight;}
       }
       const next = cards[nearest];
-      next?.focus({preventScroll: !siblingScrollElement.current?.contains(next)});
+      next?.focus({preventScroll: !next.closest(stripScrollSelector)});
     } else return;
     event.preventDefault();
   }
@@ -335,9 +330,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     else hover.current?.clear();
   }
 
-  /** Start a drag gesture only outside the independently scrollable sibling strip. */
+  /** Start canvas drag gestures outside the independently scrolling columns. */
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || withinSiblingScroll(event, event.currentTarget)) return;
+    if (event.button !== 0 || withinStrip(event, event.currentTarget)) return;
     const state = pointerState.current;
     if (state.points.size >= 2) return;
     const point = {...position(event.currentTarget, event.clientX, event.clientY), id: event.pointerId};
@@ -367,8 +362,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   const body = publication.body(attention);
+  const toggleSiblings = () => setShowSiblings(value => !value);
   const siblingsControl = <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
-    onClick={() => setShowSiblings(value => !value)}>{showSiblings ? compassControls.hideSiblings : compassControls.showSiblings}</button>;
+    onClick={toggleSiblings}>{showSiblings ? compassControls.hideSiblings : compassControls.showSiblings}</button>;
   const graphControls = <>
     <FormSelect label={compassControls.graphView} layout="inline" value={view} className="kplex-publication-view-select"
       onChange={value => navigation.changeView(value === "mindmap" ? "mindmap" : "compass")}>
@@ -382,9 +378,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     <button type="button" aria-label={compassControls.graphOptions} aria-haspopup="menu" aria-expanded={Boolean(canvasMenu)}
       onClick={event => showCanvasMenu(event.currentTarget)}>⋯</button>
   </>;
-  /** Paint the same card in world coordinates or relative to its sibling scroll content. */
-  function renderCard(card: typeof scene.cards[number], clipped = false) {
-    const bounds = clipped && siblingZone ? {...card.bounds, x: card.bounds.x - siblingZone.x, y: card.bounds.y - siblingZone.contentTop} : card.bounds;
+  /** Paint the same card in world coordinates or relative to its scroll content. */
+  function renderCard(card: typeof scene.cards[number], panel?: PublicationStripBounds) {
+    const bounds = panel ? {...card.bounds, x: card.bounds.x - panel.x, y: card.bounds.y - panel.contentTop} : card.bounds;
     return <Fragment key={`${card.id}:${card.node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}
       className={emphasis(highlightedCards.has(card.id)).trim()}
       data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
@@ -424,8 +420,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         showCanvasMenu(event.currentTarget, {x: event.clientX, y: event.clientY});
       }}
       onPointerLeave={event => {hover.current?.clear(); if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);}}
-      onClickCapture={/** A completed graph gesture does not swallow a later sibling click. */ event => {
-        if (event.detail && pointerState.current.moved && !withinSiblingScroll(event, event.currentTarget)) {
+      onClickCapture={/** A completed graph gesture cannot swallow a later click in a column. */ event => {
+        if (event.detail && pointerState.current.moved && !withinStrip(event, event.currentTarget)) {
           event.stopPropagation(); pointerState.current.moved = false;
         }
       }}>
@@ -444,22 +440,17 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           })}
         </svg>
         <div className="kplex-nodes">
-          {scene.cards.map(/** An overflowing sibling area owns its cards separately. */ card =>
-            siblingZone && card.role === "sibling" ? null : renderCard(card))}
+          {scene.cards.map(card => card.strip ? null : renderCard(card))}
         </div>
-        {siblingZone && <div className="kplex-zone-panel" style={{left: siblingZone.x, top: siblingZone.y,
-          width: siblingZone.width, height: siblingZone.height}}>
-          <div className="kplex-zone-scroll kplex-publication-sibling-scroll" data-publication-sibling-scroll
-            ref={siblingScrollElement} role="region" aria-label={compassControls.siblings} tabIndex={0}
-            onScroll={/** Retain the browser's clipped scroll position when repainting connectors. */ event => {
-              setSiblingScrollTop(event.currentTarget.scrollTop);
-            }}>
-            <div className="kplex-zone-content" style={{height: siblingZone.contentHeight}}>
-              {scene.cards.map(/** Position sibling cards relative to the existing Classic content bounds. */ card =>
-                card.role === "sibling" ? renderCard(card, true) : null)}
-            </div>
-          </div>
-        </div>}
+        {[...scene.strips].map(([id, panel]) =>
+          <PublicationScrollStrip key={JSON.stringify([attention, id])} id={id} panel={panel} start={scrolls[id] ?? panel.initialScrollTop}
+            label={id === "left" && publication.manifest?.appearance?.geometry?.lateralArrangement === "left" ? compassControls.lateral : stripLabels[id]}
+            onScroll={top => setStripScroll(previous => {
+              const offsets = previous?.attention === attention ? previous.offsets : emptyScroll;
+              return offsets[id] === top ? previous : {attention, offsets: {...offsets, [id]: top}};
+            })}>
+            {scene.cards.map(card => card.strip === id ? renderCard(card, panel) : null)}
+          </PublicationScrollStrip>)}
       </div>
       <div className="kplex-publication-exits" ref={exitLayer} aria-hidden="true" />
     </div>;
@@ -513,6 +504,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         {label: compassControls.view, kind: "menuitemradio", checked: view === "compass", select: () => navigation.changeView("compass")},
         {label: compassControls.mindMap, kind: "menuitemradio", checked: view === "mindmap", select: () => navigation.changeView("mindmap")},
         {label: compassControls.crossLinks, kind: "menuitemcheckbox", checked: showCrossLinks, select: () => setShowCrossLinks(value => !value)},
+        ...(view === "compass" ? [{label: compassControls.showSiblings, kind: "menuitemcheckbox" as const, checked: showSiblings, select: toggleSiblings}] : []),
         {label: compassControls.linkOntology, kind: "menuitemcheckbox", checked: showOntology, select: () => setShowOntology(value => !value)},
         ...(exportedMode === "both" ? [{label: compassControls.darkMode, kind: "menuitemcheckbox" as const, checked: colorMode === "dark", select: toggleTheme}] : []),
       ]} />}

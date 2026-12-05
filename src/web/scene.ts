@@ -19,6 +19,13 @@ const defaultGeometry: ClassicGeometryPreferences = {
   parentMaxHeight: 300, childMaxHeight: 400, friendMaxHeight: 350, siblingMaxHeight: 250,
 };
 const defaultTypography = {baseFontSize: 12.4, wrapNodeLabels: false, propertyFontSize: 10};
+export type PublicationStripId = "left" | "right" | "sibling";
+export type PublicationScrollOffsets = Readonly<Partial<Record<PublicationStripId, number>>>;
+export type PublicationStripBounds = NonNullable<PlexArea["viewport"]>;
+
+function isStrip(id: string | undefined): id is PublicationStripId {
+  return id === "left" || id === "right" || id === "sibling";
+}
 
 /** Resolve the publication's presentation around the same projection and layout used in Obsidian. */
 export function publicationScene(publication: Publication, attention: NodeId, renderSiblings = true,
@@ -27,7 +34,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
   const appearance = publication.manifest?.appearance;
   const flipped = appearance?.flip ?? false;
   const preferences = {...defaultGeometry, ...appearance?.geometry, flipEastWest: flipped};
-  if (publication.manifest) preferences.siblingMaxHeight += 40;
+  if (publication.manifest) preferences.siblingMaxHeight += 72;
   const typography = {baseFontSize: appearance?.typography?.baseFontSize ?? defaultTypography.baseFontSize,
     wrapNodeLabels: appearance?.typography?.wrapNodeLabels ?? defaultTypography.wrapNodeLabels,
     propertyFontSize: appearance?.typography?.propertyFontSize ?? defaultTypography.propertyFontSize};
@@ -51,7 +58,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     const style = {...published?.style, ...inferred, ...role};
     const styleFont = role?.fontSize ?? inferred?.fontSize ?? published?.style?.fontSize ?? (center ? 30 : sibling ? 15 : 20);
     const gateRadius = role?.gateRadius ?? inferred?.gateRadius ?? published?.style?.gateRadius ?? 5;
-    const fontSize = nodeLabelFontSize(styleFont * scale, center, typography.baseFontSize) * (sibling && publication.manifest ? .8 : 1);
+    const fontSize = nodeLabelFontSize(styleFont * scale, center, typography.baseFontSize) * (sibling && publication.manifest ? .7 : 1);
     const base = nodeSize(node.name, styleFont, typography, center, node.maxLabelLength);
     const size = siblingNodeSize(base, scale, styleFont * scale, typography);
     return {occurrence, node, center, fontSize, style, gateSize: gateDiameter({gateRadius: gateRadius * scale}),
@@ -91,21 +98,28 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     };
     for (const edge of allEdges) {count(edge.source, edge.sourcePort); count(edge.target, edge.targetPort);}
   }
-  const cards = measured.map(({occurrence, node, center, fontSize, gateSize, style}) => ({
-    id: occurrence.id, node, center, fontSize, gateSize, style, role: occurrence.role ?? "center" as const,
-    bounds: layout.positions.get(occurrence.id)!,
-    branch: occurrence.branch,
-    gates: mindMap ? [...connections.get(occurrence.id) ?? []].map(([side, count]) => ({side, count}))
-      : (Object.keys(ports) as PhysicalPort[]).map(side => {
-      const role = ports[side]!;
-      const peers = role === "left" ? "previous" : role === "right" ? "next" : null;
-      const rows = read.relations(node.id, role).items;
-      const count = peers ? new Set([...rows, ...read.relations(node.id, peers).items].map(row => row.node.id)).size : rows.length;
-      return {side, count};
-    }),
-  }));
+  const strips = new Map<PublicationStripId, PublicationStripBounds>();
+  if (!mindMap) for (const {id, viewport} of layout.areas) {
+    if (viewport && isStrip(id)) strips.set(id, viewport);
+  }
+  const cards = measured.map(({occurrence, node, center, fontSize, gateSize, style}) => {
+    const area = occurrence.areaId === "right" && preferences.lateralArrangement === "left" ? "left" : occurrence.areaId;
+    return {
+      id: occurrence.id, node, center, fontSize, gateSize, style, role: occurrence.role ?? "center" as const,
+      bounds: layout.positions.get(occurrence.id)!,
+      branch: occurrence.branch,
+      strip: isStrip(area) && strips.has(area) ? area : undefined,
+      gates: mindMap ? [...connections.get(occurrence.id) ?? []].map(([side, count]) => ({side, count}))
+        : (Object.keys(ports) as PhysicalPort[]).map(side => {
+          const role = ports[side]!;
+          const peers = role === "left" ? "previous" : role === "right" ? "next" : null;
+          const rows = read.relations(node.id, role).items;
+          const count = peers ? new Set([...rows, ...read.relations(node.id, peers).items].map(row => row.node.id)).size : rows.length;
+          return {side, count};
+        }),
+    };
+  });
   const cardById = new Map(cards.map(card => [card.id, card]));
-  const siblingViewport = layout.areas.find(area => area.id === "sibling")?.viewport;
   const edges = allEdges.map((edge, index) => {
     const source = cardById.get(edge.source)!, target = cardById.get(edge.target)!;
     const route = edgeGeometry(connectorGatePoint(source.bounds, edge.sourcePort, source.gateSize),
@@ -120,27 +134,32 @@ export function publicationScene(publication: Publication, attention: NodeId, re
       startHead: style?.startHead ?? ((style?.arrowStart ?? (direction === LinkDirection.FROM || direction === LinkDirection.BOTH)) ? "arrow" : undefined),
       endHead: style?.endHead ?? ((style?.arrowEnd ?? (direction === LinkDirection.TO || direction === LinkDirection.BOTH)) ? "arrow" : undefined)};
   });
-  return {cards, cardById, edges, siblingViewport, wrap: typography.wrapNodeLabels, truncated: projection.truncated || crossLinksLimited, projection};
+  return {cards, cardById, edges, strips, wrap: typography.wrapNodeLabels, truncated: projection.truncated || crossLinksLimited, projection};
 }
 
 type Scene = ReturnType<typeof publicationScene>;
 type Card = Scene["cards"][number];
 type Edge = Scene["edges"][number];
 
-/** Align a connector endpoint to its clipped sibling's actual position during scrolling. */
-function displayedGate(card: Card, port: PhysicalPort, panel: NonNullable<PlexArea["viewport"]>, scrollTop: number) {
-  const point = connectorGatePoint(card.bounds, port, card.gateSize);
-  if (card.role !== "sibling") return point;
-  const y = point.y + panel.y - panel.contentTop - scrollTop;
-  return y >= panel.y && y <= panel.y + panel.height ? {...point, y} : null;
+/** Map a scrolled card into canvas coordinates for keyboard navigation and connector paint. */
+export function publicationCardBounds(scene: Scene, card: Card, scrolls: PublicationScrollOffsets) {
+  if (!card.strip) return card.bounds;
+  const panel = scene.strips.get(card.strip)!;
+  return {...card.bounds, y: card.bounds.y + panel.y - panel.contentTop - (scrolls[card.strip] ?? panel.initialScrollTop)};
 }
 
-/** Keep direct routes intact and paint sibling routes only while their endpoints are visible. */
-export function publicationEdgeRoute(scene: Scene, edge: Edge, scrollTop: number): Edge["route"] | null {
-  const panel = scene.siblingViewport;
-  if (!panel) return edge.route;
+/** A clipped lateral or sibling gate only owns a connector while it is visible. */
+function displayedGate(scene: Scene, card: Card, port: PhysicalPort, scrolls: PublicationScrollOffsets) {
+  const point = connectorGatePoint(publicationCardBounds(scene, card, scrolls), port, card.gateSize);
+  if (!card.strip) return point;
+  const {y, height} = scene.strips.get(card.strip)!;
+  return point.y >= y && point.y <= y + height ? point : null;
+}
+
+/** Reposition both endpoints independently when they belong to scroll strips. */
+export function publicationEdgeRoute(scene: Scene, edge: Edge, scrolls: PublicationScrollOffsets): Edge["route"] | null {
   const source = scene.cardById.get(edge.source)!, target = scene.cardById.get(edge.target)!;
-  if (source.role !== "sibling" && target.role !== "sibling") return edge.route;
-  const from = displayedGate(source, edge.sourcePort, panel, scrollTop), to = displayedGate(target, edge.targetPort, panel, scrollTop);
+  if (!source.strip && !target.strip) return edge.route;
+  const from = displayedGate(scene, source, edge.sourcePort, scrolls), to = displayedGate(scene, target, edge.targetPort, scrolls);
   return from && to ? edgeGeometry(from, to, edge.sourcePort, edge.targetPort, "bezier") : null;
 }

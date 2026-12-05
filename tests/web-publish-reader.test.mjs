@@ -71,6 +71,18 @@ async function publicationSite(format = "hosted", colorMode, pins) {
       notes.set(notePath(id), Buffer.from(`<p>Sibling document ${index + 1}.</p>`));
     }
   }
+  if (format === "friends") {
+    graph.appearance.maximum = 100;
+    graph.appearance.flip = false;
+    graph.appearance.geometry = {lateralArrangement: "left"};
+    for (let index = 0; index < 25; index++) {
+      const id = `dddddddd-dddd-4ddd-8ddd-${String(index).padStart(12, "0")}`;
+      graph.nodes.push({id, title: index === 0 ? "Child" : `Lateral ${index}`, kind: "document"});
+      graph.relations.push({source: home, target: id,
+        role: index === 0 ? "child" : ["left", "previous", "right", "next"][index % 4], relationType: 1, direction: 1});
+      notes.set(notePath(id), Buffer.from("<p>Related document.</p>"));
+    }
+  }
   if (format === "canvas-menu") {
     delete graph.relations[0].definition;
     delete graph.relations[3].definition;
@@ -288,6 +300,7 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
     const historyLength = await host.evaluate("history.length");
     await choose("Show crosslinks");
     assert.equal(await host.evaluate(crosslinks), 1);
+    await waitFor(host, `getComputedStyle(${find("[data-publication-crosslink]")}).opacity === "0.5"`);
     assert.equal(await host.evaluate(`document.querySelector(".kplex-camera").style.transform`), camera);
     await choose("Show link ontology");
     assert.deepEqual(await host.evaluate(labels), []);
@@ -307,6 +320,7 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
     await host.evaluate(`${find(canvas)}.focus()`);
     await press(host, "F10", "F10", 121, 8);
     await waitFor(host, `!!${menu}`);
+    assert.equal(await host.evaluate(`${menu}.textContent.includes("Show siblings")`), false);
     await press(host, "Escape", "Escape", 27);
     await waitFor(host, `!${menu} && document.activeElement === ${find(canvas)}`);
   } finally {await host?.cleanup(); await site.close();}
@@ -528,7 +542,7 @@ test("the reader can hide siblings and scroll a dense sibling column without zoo
   try {
     host = await chromiumHarness("window.sourceModules = {};");
     await host.command("Page.navigate", {url: `${site.url}/`});
-    const region = find("[data-publication-sibling-scroll]");
+    const region = find('[data-publication-strip-scroll="sibling"]');
     const toggle = '[data-publication-siblings-toggle]';
     await waitFor(host, `${center(home)} && ${region}?.scrollHeight > ${region}?.clientHeight`);
     assert.equal(await host.evaluate(`${find(toggle)}.getAttribute('aria-pressed')`), "true");
@@ -540,7 +554,7 @@ test("the reader can hide siblings and scroll a dense sibling column without zoo
         font: getComputedStyle(${region}.querySelector(".kplex-role-sibling")).fontSize,
         hit: document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2) === button};
     })()`);
-    assert.deepEqual(geometry, {difference: 0, height: 290, font: "8px", hit: true});
+    assert.deepEqual(geometry, {difference: 0, height: 322, font: "7px", hit: true});
     const routes = `(() => {
       const siblings = new Set([...${region}.querySelectorAll('.kplex-role-sibling')].map(node => node.dataset.publicationOccurrence));
       return [...document.querySelectorAll('[data-publication-target]')].filter(edge => siblings.has(edge.dataset.publicationTarget)).map(edge =>
@@ -562,7 +576,10 @@ test("the reader can hide siblings and scroll a dense sibling column without zoo
     await press(host, "Home", "Home", 36);
     await waitFor(host, `${region}.scrollTop < ${scrolled}`);
     assert.equal(await host.evaluate("document.querySelector('.kplex-camera').style.transform"), initial.transform);
-    await click(host, toggle);
+    await click(host, 'button[aria-label="Graph options"]');
+    const option = `[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button => button.textContent.endsWith("Show siblings"))`;
+    await waitFor(host, `${option}?.getAttribute("aria-checked") === "true"`);
+    await host.evaluate(`${option}.click()`);
     await waitFor(host, `${center(home)} && !${region} && !document.querySelector('.kplex-role-sibling')`);
     assert.equal(await host.evaluate(`${find(toggle)}.getAttribute('aria-pressed')`), "false");
     assert.ok(await host.evaluate(`!!${find(`[data-publication-node="${map}"]`)}`), "a direct neighbor stays in the graph");
@@ -573,6 +590,48 @@ test("the reader can hide siblings and scroll a dense sibling column without zoo
     await host?.cleanup();
     await site.close();
   }
+});
+
+test("the combined lateral column stays above the children and scrolls independently of the camera", async () => {
+  const site = await publicationSite("friends");
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setDeviceMetricsOverride", {width:1600,height:950,deviceScaleFactor:1,mobile:false});
+    await host.command("Page.navigate", {url: `${site.url}/`});
+    const region = find('[data-publication-strip-scroll="left"]');
+    await waitFor(host, `${center(home)} && ${region}?.scrollHeight > ${region}?.clientHeight`);
+    const visible = await host.evaluate(`(() => {
+      const rect = ${region}.getBoundingClientRect(), child = ${find(".kplex-role-child")}.getBoundingClientRect();
+      return {x:Math.round(rect.left + rect.width/2), y:Math.round(rect.top + rect.height/2),
+        height:${region}.clientHeight, gap:child.top-rect.bottom, left:${region}.querySelectorAll(".kplex-role-left").length,
+        right:${region}.querySelectorAll(".kplex-role-right").length, position:${region}.scrollTop,
+        transform:document.querySelector(".kplex-camera").style.transform};
+    })()`);
+    assert(visible.gap > 10 && visible.gap < 60 && visible.height === 350 && visible.left >= 12 && visible.right >= 12, JSON.stringify(visible));
+    const routes = `(() => {
+      const nodes = new Map([... ${region}.querySelectorAll('[data-publication-occurrence]')].map(card => [card.dataset.publicationOccurrence, card]));
+      return [...document.querySelectorAll('[data-publication-source="attention"]')].flatMap(edge => {
+        const card = nodes.get(edge.dataset.publicationTarget);
+        if (!card) return [];
+        const path = edge.querySelector('path');
+        const point = path.getPointAtLength(path.getTotalLength()).matrixTransform(path.getScreenCTM());
+        const error = Math.min(...[...card.querySelectorAll('[data-kplex-gate]')].map(gate => {
+          const rect = gate.getBoundingClientRect();
+          return Math.hypot(point.x-rect.x-rect.width/2,point.y-rect.y-rect.height/2);
+        }));
+        return [[edge.dataset.publicationTarget,error]];
+      });
+    })()`;
+    const before = await host.evaluate(routes);
+    // The painted gate has a CSS border, so its center can differ from the route by a pixel.
+    assert(before.length > 0 && before.length < visible.left + visible.right && before.every(([, error]) => error < 2), JSON.stringify({visible, before}));
+    await host.command("Input.dispatchMouseEvent", {type:"mouseWheel", x:visible.x, y:visible.y, deltaX:0, deltaY:240});
+    await waitFor(host, `${region}.scrollTop > ${visible.position}`);
+    await waitFor(host, `JSON.stringify(${routes}.map(row=>row[0])) !== ${JSON.stringify(JSON.stringify(before.map(row=>row[0])))}`);
+    assert((await host.evaluate(routes)).every(([, error]) => error < 2));
+    assert.equal(await host.evaluate("document.querySelector('.kplex-camera').style.transform"), visible.transform);
+  } finally {await host?.cleanup(); await site.close();}
 });
 
 /** Read actual hosted output, with support for earlier release fixtures stored as ZIP files. */
@@ -900,10 +959,12 @@ test("static reader remains usable for a 3,000-note publication and reports dens
       const center = document.querySelector('[data-publication-center]');
       return {gate: Number(center.querySelector('.gate-wrap-left .kplex-gate-count')?.textContent),
         cards: document.querySelectorAll('[data-publication-node]').length,
+        lateralCards: document.querySelectorAll('[data-publication-strip-scroll="left"] [data-publication-node]').length,
         directEdges: document.querySelectorAll('.kplex-edge[data-publication-source="attention"]').length};
     })()`);
     assert.equal(dense.gate, denseCount);
-    assert.equal(dense.directEdges, regionMaximum);
+    assert.equal(dense.lateralCards, regionMaximum);
+    assert(dense.directEdges > 0 && dense.directEdges < dense.lateralCards);
     assert(dense.cards > regionMaximum && dense.cards < denseCount + 1);
     report.dense = dense;
     report.heapAfterReadyBytes = (await host.command("Performance.getMetrics")).metrics.find(metric => metric.name === "JSHeapUsedSize")?.value;

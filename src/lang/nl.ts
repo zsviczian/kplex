@@ -111,7 +111,7 @@ const dutchTranslations = {
   "publish.properties": "Openbare eigenschappen",
   "publish.propertyName": "Naam van eigenschap",
   "publish.browseChoices": "Suggesties bekijken",
-  "publish.propertiesHelp": "Kies welke waarden van eigenschappen en bijbehorende relatielabels in de publicatie mogen verschijnen.",
+  "publish.propertiesHelp": "Kies welke eigenschapswaarden je publiceert. Zichtbare relatielabels worden afzonderlijk opgenomen.",
   "publish.aliases": "Notitiealiassen opnemen",
   "publish.fullText": "Volledige tekst doorzoekbaar maken",
   "publish.media": "Gekoppelde bijlagen bekijken",

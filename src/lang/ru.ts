@@ -111,7 +111,7 @@ const russianTranslations = {
   "publish.properties": "Публичные свойства",
   "publish.propertyName": "Имя свойства",
   "publish.browseChoices": "Просмотреть варианты",
-  "publish.propertiesHelp": "Выберите значения свойств и связанные с ними названия отношений, которые могут появиться в публикации.",
+  "publish.propertiesHelp": "Выберите значения свойств для публикации. Видимые названия отношений включаются отдельно.",
   "publish.aliases": "Включить псевдонимы заметок",
   "publish.fullText": "Включить полнотекстовый поиск",
   "publish.media": "Проверить связанные вложения",
