@@ -177,6 +177,7 @@ import type { IndexingActivityCapture } from "./application/IndexingActivity";
 import { SessionEventRecorder } from "./application/SessionEventRecorder";
 import { SupportClipboardSession } from "./application/supportClipboard";
 import {NodeLinkClipboard} from "./adapters/obsidian/nodeLinkClipboard";
+import {resolveNodeDeepLink} from "./adapters/obsidian/nodeDeepLink";
 import {LocalVideoThumbnails} from "./adapters/obsidian/localVideoThumbnails";
 import {contentVisibilityPatch, type ContentVisibilityKey, type ContentVisibilityScope} from "./core/plex/contentVisibility";
 import { SupportReportModal } from "./adapters/obsidian/SupportReportModal";
@@ -552,6 +553,10 @@ export default class KplexPlugin extends Plugin {
     this.translator = createObsidianTranslator();
     this.nodeLinkClipboard = new NodeLinkClipboard(this.app, /** Feedback belongs to this plugin's active catalog. */ key => {new Notice(this.translator(key));});
     this.registerEvent(this.app.workspace.on("editor-paste", /** The native receiver supplies destination context, including embedded and popout editors. */ (event, editor, info) => this.nodeLinkClipboard?.paste(event, editor, info)));
+    this.registerObsidianProtocolHandler("kplex", params => this.openNodeDeepLink(params).catch(error => {
+      console.error("K-Plex deep link failed", error);
+      if (!this.unloading) new Notice(this.translator("copyLink.deepLinkUnavailable"));
+    }));
     this.registerView(KPLEX_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KplexView(leaf, this));
     this.registerView(KPLEX_SIDEPANEL_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KplexSidepanelView(leaf, this));
     this.addRibbonIcon("brain-circuit", this.translator("ribbon.open"), () => void this.activateView());
@@ -5995,6 +6000,34 @@ export default class KplexPlugin extends Plugin {
     await this.focusInKplex(file.path,leaves.find(/** Prefer exact recent native ownership when several Plexes exist. */ leaf=>leaf===recent)??leaves[0]);
   }
 
+  /** Route explicit URI opens through the same view and host identity checks as native navigation. */
+  private async openNodeDeepLink(params: Parameters<typeof resolveNodeDeepLink>[1]): Promise<void> {
+    if (!await this.whenInitialized() || this.unloading) return;
+    if (!this.layoutReady) await new Promise<void>(resolve => this.layoutReadyWaiters.add(resolve));
+    if (this.unloading) return;
+    const target = resolveNodeDeepLink(this.app, params);
+    if (target && "native" in target) {
+      await this.openFileInKplex(target.native, "reuse");
+      return;
+    }
+    if (target) {
+      const {tagPath} = target;
+      if (!this.index.getVaultSearchPage(tagPath)?.isTag) await this.startIndexPreparation();
+      if (this.unloading) return;
+      if (this.index.getVaultSearchPage(tagPath)?.isTag) {
+        await this.activateView();
+        const workspace = this.app.workspace;
+        const leaves = [...workspace.getLeavesOfType(KPLEX_VIEW_TYPE), ...workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE)];
+        const leaf = leaves.find(candidate => candidate === workspace.getMostRecentLeaf()) ?? leaves[0];
+        const view = leaf?.view;
+        if (view instanceof KplexView || view instanceof KplexSidepanelView) await view.waitUntilReady();
+        if (leaf && leaf.view === view && !this.unloading) await this.focusInKplex(tagPath, leaf);
+        return;
+      }
+    }
+    new Notice(this.translator("copyLink.deepLinkUnavailable"));
+  }
+
   /** Reveal an explicit destination using native availability; selected scopes prepare after acceptance. */
   async focusInKplex(path: string, hostLeaf?: WorkspaceLeaf): Promise<void> {
     if (!hostLeaf) {
@@ -6002,7 +6035,7 @@ export default class KplexPlugin extends Plugin {
       await this.activateView();hostLeaf = this.app.workspace.getLeavesOfType(KPLEX_VIEW_TYPE)[0] ?? this.app.workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE)[0];
     }
     const session = this.documentSession(hostLeaf), file = this.app.vault.getFileByPath(path);
-    const page = file ? this.index.getVaultSearchPage(path, file) : this.index.get(path);
+    const page = file || path.startsWith("tag:") ? this.index.getVaultSearchPage(path, file ?? undefined) : this.index.get(path);
     const folder = page?.isFolder ? graphFolder(this.app, page) : null, folderPath = folder?.path;
     if (!hostLeaf || !session || !page || file && page.file !== file || page.isFolder && !folder) return;
     await this.app.workspace.revealLeaf(hostLeaf);

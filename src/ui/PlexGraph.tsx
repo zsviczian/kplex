@@ -5196,9 +5196,16 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         target: { kind: "explicit", node: reference, occurrenceId: occurrenceId ?? sceneNodeKeys.get(node) } });
     };
 
-    if (plugin.nodeLinkClipboard?.canCopy(page, viewport.current?.ownerDocument ?? document))
-      menu.addItem(/** Reuse the existing action's label, target and activation contract. */ item => item.setTitle(translate("actions.node.copy-link")).setIcon("copy")
-        .onClick(/** Retain the opening occurrence rather than a later active note. */ () => runCapturedNodeAction("node.copy-link", page)));
+    const menuDocument = viewport.current?.ownerDocument ?? document;
+    const pathCopies = plugin.nodeLinkClipboard?.pathCopies(page, menuDocument,
+      () => menuCurrent() && (!page.isTag || index.getVaultSearchPage(capturedPage.path)?.isTag === true), clipboardOwner) ?? [];
+    const canCopyLink = plugin.nodeLinkClipboard?.canCopy(page, menuDocument);
+    if (pathCopies.length || canCopyLink) addNativeSubmenu(menu, translate("copyLink.menu"), "clipboard", submenu => {
+      for (const action of pathCopies) submenu.addItem(item => item.setTitle(translate(action.key)).setIcon(action.icon).onClick(action.copy));
+      if (pathCopies.length && canCopyLink) submenu.addSeparator();
+      if (canCopyLink) submenu.addItem(/** Retain the existing destination-aware clipboard action. */ item => item
+        .setTitle(translate("actions.node.copy-link")).setIcon("copy").onClick(() => runCapturedNodeAction("node.copy-link", page)));
+    });
 
     if (persistent && typeof plugin.canAssignCanvasProperty === "function"
       && scene.propertyAssignments?.some(assignment => plugin.canAssignCanvasProperty(persistent, assignment)))

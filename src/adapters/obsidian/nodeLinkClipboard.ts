@@ -4,14 +4,17 @@
  * remains a full vault-path wikilink when rich clipboard/paste support is unavailable. No editor
  * shortcut, arbitrary text matching, source acquisition or file mutation is owned here.
  */
-import type {App, Editor, MarkdownFileInfo, MarkdownView, TFile} from "obsidian";
+import type {App, Editor, FileSystemAdapter, MarkdownFileInfo, MarkdownView, TFile} from "obsidian";
 import type {GraphPage} from "../../types";
 import {tagDisplayName} from "../../core/graph/presentation";
 import {ClipboardSession} from "../../application/ClipboardSession";
+import {nativeRevealTarget} from "./fileReveal";
+import {nodeForUuid, nodeObsidianUri, nodeUuid} from "./nodeDeepLink";
 
 type CopyTarget = Readonly<{file: TFile; path: string; subpath?: string}>;
 type CopyReceipt = {readonly token: string; readonly text: string; capture: Readonly<{target: CopyTarget; current: () => boolean; owner: object}> | null};
-type CopyNotice = "copyLink.failed" | "copyLink.fallback" | "copyLink.targetUnavailable";
+type CopyNotice = "copyLink.failed" | "copyLink.fallback" | "copyLink.targetUnavailable" | "copyLink.pathCopied";
+type PathCopy = Readonly<{key: "copyLink.kplexUrl" | "copyLink.obsidianUrl" | "copyLink.vaultPath" | "copyLink.systemPath"; icon: string; copy: () => void}>;
 
 /** Resolve only real files and meaningful text nodes; folders and display groups have no note link. */
 function copyTarget(page: GraphPage): CopyTarget | string | null {
@@ -44,6 +47,48 @@ export class NodeLinkClipboard {
       && Boolean(clipboard && (typeof clipboard.writeText === "function" || typeof clipboard.write === "function"));
   }
 
+  /** Capture menu-open identities, but resolve the UUID and acquire the clipboard only on selection. */
+  pathCopies(page: GraphPage, document: Document, current: () => boolean, sourceOwner: object): PathCopy[] {
+    if (this.disposed || typeof document.defaultView?.navigator.clipboard?.writeText !== "function" || page.transient?.kind === "group") return [];
+    const vault = this.app.vault;
+    const native = nativeRevealTarget(this.app, page), path = native?.path;
+    const tagPath = page.path, isFolder = page.isFolder;
+    const available = (): boolean => native && path !== undefined
+      ? native.path === path && (isFolder
+        ? (path === "/" ? vault.getRoot() : vault.getFolderByPath(path)) === native
+        : vault.getFileByPath(path) === native)
+      : page.isTag && page.path === tagPath;
+    const action = (key: PathCopy["key"], icon: string, value: () => string): PathCopy => ({key, icon,
+      copy: () => {
+        if (this.disposed || !current()) return;
+        if (!available()) {this.notify("copyLink.targetUnavailable");return;}
+        try {this.write(document, value(), null, current, sourceOwner, "copyLink.pathCopied");}
+        catch {this.notify("copyLink.failed");}
+      }});
+    if (!available()) return [];
+    if (!native || path === undefined) return [
+      action("copyLink.kplexUrl", "brain-circuit", () => nodeObsidianUri("kplex", vault.getName(), "tag", tagDisplayName(tagPath, true))),
+    ];
+    const file = page.file, uriPath = `${path}${page.transient?.subpath ?? ""}`;
+    const actions = [action("copyLink.kplexUrl", "brain-circuit", () => {
+      const id = file && nodeUuid(this.app, file);
+      return id && nodeForUuid(this.app, id) === file
+        ? nodeObsidianUri("kplex", vault.getName(), "id", id)
+        : nodeObsidianUri("kplex", vault.getName(), "file", path);
+    })];
+    if (file) actions.push(action("copyLink.obsidianUrl", "link", () => nodeObsidianUri("open", vault.getName(), "file", uriPath)));
+    actions.push(action("copyLink.vaultPath", "folder", () => path));
+    const adapter = vault.adapter as Partial<Pick<FileSystemAdapter, "getFullPath">> | undefined;
+    if (typeof adapter?.getFullPath === "function") actions.push(
+      action("copyLink.systemPath", "hard-drive", () => {
+        const absolute = adapter.getFullPath?.(path === "/" ? "" : path);
+        if (!absolute) throw new Error("System path unavailable");
+        return absolute;
+      }),
+    );
+    return actions;
+  }
+
   /** Preserve the exact captured native incarnation; rename/delete/replacement never retargets a paste. */
   private valid(target: CopyTarget): boolean {return target.file.path === target.path && this.app.vault.getFileByPath(target.path) === target.file;}
 
@@ -55,32 +100,40 @@ export class NodeLinkClipboard {
   copy(page: GraphPage, document: Document, current: () => boolean, sourceOwner: object = document): void {
     const target = copyTarget(page), owner = document.defaultView;
     if (!owner || !this.canCopy(page, document) || target === null || !current()) return;
-    this.attempt?.session.dispose();this.attempt = null;
     const clipboard = owner.navigator.clipboard;
     const text = typeof target === "string" ? target : `[[${target.path}${target.subpath ?? ""}]]`;
     const rich = typeof target !== "string" && typeof clipboard.write === "function" && typeof owner.ClipboardItem === "function" && typeof owner.crypto?.randomUUID === "function"
       && (!owner.ClipboardItem.supports || owner.ClipboardItem.supports("text/html"));
     const receipt: CopyReceipt | null = rich && typeof target !== "string" ? {token: owner.crypto.randomUUID(), text, capture: {target, current, owner: sourceOwner}} : null;
-    this.receipt = receipt;
     try {
       const payload = receipt ? [new owner.ClipboardItem({
         "text/plain": new owner.Blob([text], {type: "text/plain"}),
         "text/html": new owner.Blob([`<span data-kplex-node-link="${receipt.token}">${htmlText(text)}</span>`], {type: "text/html"}),
       })] : text;
-      const session = new ClipboardSession<string | ClipboardItem[]>(payload, /** Capture only this native window's writer; session disposal releases it. */ value =>
-        typeof value === "string" ? clipboard.writeText(value) : clipboard.write(value));
-      this.attempt = {owner: sourceOwner, session};
-      session.listen(/** Shared revocable completion state prevents late notices retaining retired views. */ state => {
-        if (state === "failed" && receipt) receipt.capture = null;
-        if (this.disposed || !current()) return;
-        if (state === "failed") this.notify("copyLink.failed");
-        if (state === "copied" && typeof target !== "string" && !receipt) this.notify("copyLink.fallback");
-      });
-      session.copy();
+      this.write(document, payload, receipt, current, sourceOwner, typeof target !== "string" && !receipt ? "copyLink.fallback" : undefined);
     } catch {
       if (this.receipt === receipt) this.receipt = null;
       this.notify("copyLink.failed");
     }
+  }
+
+  /** All copy formats share one owning-window writer and retire the previous paste receipt. */
+  private write(document: Document, payload: string | ClipboardItem[], receipt: CopyReceipt | null,
+    current: () => boolean, sourceOwner: object, success?: CopyNotice): void {
+    const clipboard = document.defaultView?.navigator.clipboard;
+    if (!clipboard) return;
+    this.attempt?.session.dispose();
+    this.receipt = receipt;
+    const session = new ClipboardSession<string | ClipboardItem[]>(payload, value =>
+      typeof value === "string" ? clipboard.writeText(value) : clipboard.write(value));
+    this.attempt = {owner: sourceOwner, session};
+    session.listen(/** Shared revocable completion state prevents late notices retaining retired views. */ state => {
+      if (state === "failed" && receipt) receipt.capture = null;
+      if (this.disposed || !current()) return;
+      if (state === "failed") this.notify("copyLink.failed");
+      if (state === "copied" && success) this.notify(success);
+    });
+    session.copy();
   }
 
   /**
