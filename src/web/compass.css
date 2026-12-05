@@ -40,8 +40,30 @@
 }
 .kplex-publication-header h1, .kplex-publication-note h2 { margin: 0; font-size: 1.05rem; }
 .kplex-publication-header span { font-size: .85rem; color: var(--text-muted); }
+.kplex-publication-heading { display: flex; align-items: center; gap: .375rem; }
+.kplex-publication-header .kplex-publication-brand {
+  display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; padding: 0;
+  border-radius: .4rem;
+  background: transparent; border: 0; color: var(--interactive-accent); font: inherit; cursor: pointer;
+}
+.kplex-publication-brand:hover { background: var(--background-primary); }
+.kplex-publication-license-dialog {
+  box-sizing: border-box; width: min(52rem, calc(100% - 2rem)); max-height: 85dvh;
+  padding: 1rem; border: 1px solid var(--background-modifier-border); border-radius: .65rem;
+  background: var(--kplex-publication-panel); color: var(--text-normal); box-shadow: var(--shadow-s);
+}
+.kplex-publication-license-dialog::backdrop { background: #0008; }
+.kplex-publication-license-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+}
+.kplex-publication-license-heading h2 { margin: 0; font-size: 1.25rem; }
+.kplex-publication-license-heading button {
+  padding: .35rem .65rem; border: 1px solid var(--background-modifier-border); border-radius: .45rem;
+  background: var(--background-primary); color: inherit; font: inherit; cursor: pointer;
+}
+.kplex-publication-license-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .kplex-publication-controls { display: flex; flex-wrap: wrap; gap: .35rem; }
-.kplex-publication-controls button {
+.kplex-publication-controls :is(button, select) {
   min-width: 2.75rem;
   min-height: 2.75rem;
   padding: .35rem .6rem;
@@ -53,6 +75,8 @@
   cursor: pointer;
 }
 .kplex-publication-controls button:disabled { opacity: .5; cursor: default; }
+.kplex-publication-controls .kplex-publication-view-select { gap: .45rem; margin: 0; align-items: center; }
+.kplex-publication-view-select > label { font-size: .85rem; }
 .kplex-publication-controls button[aria-pressed="true"] { background: var(--background-primary); border-color: var(--interactive-accent); }
 .kplex-publication :focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
 .kplex-publication-viewport {
@@ -83,7 +107,14 @@
   border-color: transparent;
   border-radius: 18px;
 }
-.kplex-publication .kplex-gate { pointer-events: none; }
+.kplex-publication .kplex-gate { pointer-events: auto; }
+.kplex-publication .kplex-edge.is-highlighted .kplex-edge-visible { stroke-width: 2.5px; }
+.kplex-publication-branch {
+  position: absolute; z-index: 15; width: 21px; height: 21px; padding: 0;
+  border: 1px solid var(--background-modifier-border); border-radius: 50%;
+  background: var(--kplex-publication-panel); color: var(--text-normal); font: 14px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
 .kplex-publication-note { border-top: 1px solid var(--background-modifier-border); }
 .kplex-publication-note p { color: var(--text-muted); margin: .3rem 0 0; max-width: 70ch; }
 .kplex-publication-opening { margin: 1.2rem; font: 1rem/1.5 system-ui, sans-serif; }

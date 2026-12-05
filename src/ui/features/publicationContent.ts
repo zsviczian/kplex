@@ -4,6 +4,7 @@ import {isPublicationId, isPublicationPath} from "../../core/plex/publication";
 const HTML = "http://www.w3.org/1999/xhtml";
 const SVG = "http://www.w3.org/2000/svg";
 const XLINK = "http://www.w3.org/1999/xlink";
+const XML = "http://www.w3.org/XML/1998/namespace";
 const htmlTags = new Set("a article aside audio b blockquote br caption code dd del div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img li mark ol p pre s section span strong sub sup table tbody td th thead tr ul video".split(" "));
 const svgTags = new Set("svg a circle clipPath defs ellipse g image line linearGradient marker mask path pattern polygon polyline radialGradient rect stop symbol text textPath tspan use".split(" "));
 const geometric = new Set("x y x1 x2 y1 y2 cx cy r rx ry fx fy fr d points width height viewBox markerWidth markerHeight refX refY startOffset stroke-width stroke-dasharray stroke-dashoffset font-size letter-spacing textLength pathLength transform gradientTransform patternTransform opacity fill-opacity stroke-opacity offset stop-opacity stroke-miterlimit".split(" "));
@@ -164,7 +165,10 @@ function htmlAttributes(input: Element, output: HTMLElement, policy: Publication
   }
 }
 
-const drawingFontFace = /@font-face\s*\{\s*font-family:\s*(["']?)([a-z0-9][a-z0-9 _-]{0,95})\1\s*;\s*src:\s*url\(\s*(["']?)data:font\/(woff2|woff|ttf|otf);base64,([A-Za-z0-9+/]+={0,2})\3\s*\)\s*;\s*\}/gi;
+const drawingFontFace = /@font-face\s*\{\s*font-family:\s*(["']?)([a-z0-9][a-z0-9 _-]{0,95})\1\s*;\s*src:\s*url\(\s*(["']?)data:font\/(woff2|woff|ttf|otf);base64,([A-Za-z0-9+/]+={0,2})\3\s*\)\s*;([^{}]*)\}/gi;
+const fontWeight = /^(?:normal|bold|[1-9]\d{0,2}|1000)(?: (?:[1-9]\d{0,2}|1000))?$/i;
+const unicodeRange = /^u\+[0-9a-f?]{1,6}(?:-[0-9a-f]{1,6})?(?:\s*,\s*u\+[0-9a-f?]{1,6}(?:-[0-9a-f]{1,6})?)*$/i;
+const svgText = new Set(["text", "tspan", "textPath"]);
 const fontSignatures = {woff2: "wOF2", woff: "wOFF", ttf: "\x00\x01\x00\x00", otf: "OTTO"};
 const maxDrawingFontChars = 512 * 1024;
 type DrawingFonts = Readonly<{families: ReadonlyMap<string, string>; rules: readonly string[]}>;
@@ -181,12 +185,22 @@ function drawingFonts(svg: Element, scope: string): DrawingFonts {
       characters += css.length;
       if (characters > maxDrawingFontChars) return {families: new Map(), rules: []};
       for (const match of css.matchAll(drawingFontFace)) {
-        const family = match[2].trim().toLowerCase(), format = match[4], payload = match[5];
+        const family = match[2].trim().toLowerCase(), format = match[4].toLowerCase(), payload = match[5];
         if (!(format === "woff2" || format === "woff" || format === "ttf" || format === "otf") || payload.length < 8
           || payload.length % 4 || !atob(payload.slice(0, 8)).startsWith(fontSignatures[format])) continue;
         const name = families.get(family) ?? `${scope}-font-${families.size + 1}`;
         families.set(family, name);
-        rules.push(`@font-face{font-family:${name};src:url(data:font/${format};base64,${payload});}`);
+        // Excalidraw emits separate subsets for the same family. Keep their bounded range and weight.
+        const descriptors = new Map<string, string>();
+        for (const declaration of match[6].split(";")) {
+          const [key, value] = declaration.split(":").map(part => part.trim().toLowerCase());
+          if (!value) continue;
+          if (key === "unicode-range" && value.length <= 8192 && unicodeRange.test(value)
+            || key === "font-weight" && fontWeight.test(value)
+            || key === "font-style" && /^(?:normal|italic|oblique)$/.test(value)) descriptors.set(key, value);
+        }
+        const qualifiers = [...descriptors].map(([key, value]) => `${key}:${value};`).join("");
+        rules.push(`@font-face{font-family:${name};src:url(data:font/${format};base64,${payload});${qualifiers}}`);
       }
     }
   }
@@ -203,6 +217,11 @@ function svgAttributes(input: Element, output: Element, scope: ReadonlyMap<strin
   for (const attr of Array.from(input.attributes)) {
     const {localName: key, value} = attr;
     if (value.length > 65_536) continue;
+    if (svgText.has(input.localName) && (key === "style" && !attr.namespaceURI && /(?:^|;)\s*white-space\s*:\s*pre\s*(?:;|$)/i.test(value)
+      || key === "space" && attr.namespaceURI === XML && value === "preserve")) {
+      output.setAttribute("style", "white-space:pre");
+      continue;
+    }
     if (key === "href" && (attr.namespaceURI === null || attr.namespaceURI === XLINK)) {
       if (input.localName === "a") linkTo(output, destination(value, policy));
       else if (input.localName === "image" && assetImage.test(value)) mediaSource(output, "href", value, policy);

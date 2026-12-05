@@ -173,6 +173,9 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     const expected = `${site.url}${prefix}index.html?node=${map}`;
     const short = `${site.url}${prefix}index.html?node=${map.slice(0, 8)}`;
     await waitFor(host, `window.copiedAddress===${JSON.stringify(short)}`);
+    const copied = `${find(".kplex-publication-status")}?.textContent.includes("Note address copied")`;
+    await waitFor(host, copied);
+    await waitFor(host, `!(${copied})`);
     await waitFor(host, `!${find(menuItem)}`);
     await press(host, "F10", "F10", 121, 8);
     await waitFor(host, `document.activeElement===${find(menuItem)}`);
@@ -204,6 +207,47 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     await host.command("Page.reload");
     await waitFor(host, `${center(map)} && !document.querySelector(".kplex-publication-history")`);
   } finally {await host?.cleanup();await site.close();}
+});
+
+test("reader switches to a foldable Mind Map and Alt distinguishes nodes from their physical gates", async () => {
+  const site = await publicationSite("siblings");
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setDeviceMetricsOverride", {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
+    await host.command("Page.navigate", {url: `${site.url}${prefix}`});
+    await waitFor(host, center(home));
+    const selected = find(".kplex-publication-view-select select"), card = find("[data-publication-center]");
+    const gate = `${card}.querySelector('[data-kplex-gate="right"]')`;
+    const highlightCount = `document.querySelectorAll(".kplex-edge.is-highlighted").length`;
+    const hover = async (target, modifiers = 0) => {
+      const position = await host.evaluate(`(() => {
+        const bounds = ${target}.getBoundingClientRect();
+        return {x: bounds.x + bounds.width/2, y: bounds.y + bounds.height/2};
+      })()`);
+      await host.command("Input.dispatchMouseEvent", {type: "mouseMoved", ...position, modifiers});
+    };
+    const alt = (type, modifiers) => host.command("Input.dispatchKeyEvent", {type, key: "Alt", code: "AltLeft", windowsVirtualKeyCode: 18, modifiers});
+    await hover(card);
+    assert.equal(await host.evaluate(highlightCount), 0);
+    await alt("keyDown", 1);
+    await waitFor(host, `${highlightCount} >= 2`);
+    const nodeEdges = await host.evaluate(highlightCount);
+    await hover(gate, 1);
+    await waitFor(host, `${gate}.classList.contains('is-highlighted') && ${highlightCount} > 0 && ${highlightCount} < ${nodeEdges}`);
+    await alt("keyUp", 0);
+    await waitFor(host, `${highlightCount} === 0`);
+
+    await host.evaluate(`${selected}.value = 'mindmap'; ${selected}.dispatchEvent(new Event('change', {bubbles:true}));`);
+    const branch = ".kplex-publication-branch";
+    await waitFor(host, `${card}.dataset.publicationOccurrence === 'root' && !!${find(`${branch}[aria-expanded="true"]`)}`);
+    await click(host, `${branch}[aria-expanded="true"]`);
+    await waitFor(host, `document.querySelectorAll("[data-publication-node]").length === 1`);
+    await click(host, `${branch}[aria-expanded="false"]`);
+    await waitFor(host, `!!${find(`[data-publication-node="${map}"]`)}`);
+    await click(host, `[data-publication-node="${map}"]`);
+    await waitFor(host, `${center(map)} && ${selected}.value === 'mindmap'`);
+  } finally {await host?.cleanup(); await site.close();}
 });
 
 test("a short-ID collision is actionable in the address field and never opens or copies the wrong note", async () => {
@@ -314,6 +358,13 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await host.command("Network.setBlockedURLs", {urls: ["http://*", "https://*"]});
     await host.command("Page.navigate", {url: pathToFileURL(path).href});
     await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
+    const dialog = find(".kplex-publication-license-dialog");
+    const brand = ".kplex-publication-brand";
+    assert.equal(await host.evaluate(find(".kplex-publication-licenses")), null);
+    await host.evaluate(`${find(brand)}.focus(); ${find(brand)}.click();`);
+    await waitFor(host, `${dialog}?.open && ${dialog}.textContent.includes("GNU AFFERO GENERAL PUBLIC LICENSE") && ${dialog}.textContent.includes("Lucide")`);
+    await press(host, "Escape", "Escape", 27);
+    await waitFor(host, `!${dialog}.open && document.activeElement === ${find(brand)}`);
     const modeButton = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode")';
     await waitFor(host, `!!${modeButton}`);
     const nextMode = await host.evaluate(`${modeButton}.getAttribute("aria-pressed")==="true"?"light":"dark"`);
@@ -497,9 +548,12 @@ test("the exact site exported by Obsidian works at a nested static URL",
         const text = ${find(scopedText)};
         const family = text.getAttribute("font-family").split(",")[0];
         const loaded = await document.fonts.load("16px " + family, text.textContent);
-        return {family, loaded: loaded.map(font => font.status), applied: getComputedStyle(text).fontFamily.includes(family)};
+        const indented = [...document.querySelectorAll(${JSON.stringify(scopedText)})].filter(text => /^ +\\S/.test(text.textContent));
+        return {family, loaded: loaded.map(font => font.status), applied: getComputedStyle(text).fontFamily.includes(family),
+          indentation: indented.map(text => ({indent: text.textContent.match(/^ +/)[0].length, whitespace: getComputedStyle(text).whiteSpace}))};
       })()`);
       assert(fonts.applied && fonts.loaded.includes("loaded"), JSON.stringify(fonts));
+      assert(fonts.indentation.length && fonts.indentation.every(row => row.indent > 0 && row.whitespace === "pre"), JSON.stringify(fonts));
       if (manifest.colorMode === "both") {
         const toggle = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode")';
         const next = await browser.evaluate(`${toggle}.getAttribute("aria-pressed")==="true"?"light":"dark"`);

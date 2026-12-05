@@ -130,6 +130,12 @@ Enable **Include pins** to show the already selected pinned notes at the top
 of the reader in their saved order. After you visit another note, the reader
 shows session history at the bottom.
 
+Choose **Mind Map** from **Graph view** to explore branches. Use the + and −
+buttons to expand and collapse a branch, or click a note to make it the new
+root. Hold **Alt** (**Option** on macOS) while hovering over a node to highlight
+its visible connections, or hover over a gate to highlight just that gate's
+connections. Click the **K-Plex** logo to open the runtime licenses.
+
 Press **F4** to focus search, **Alt+Shift+S** to show or hide the Sidecar, and
 **Alt+←** or **Alt+→** to navigate back or forward. Right-click a graph node
 to copy a link with its short or full public ID. The short ID is the first

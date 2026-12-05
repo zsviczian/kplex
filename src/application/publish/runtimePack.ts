@@ -18,7 +18,7 @@ const releaseVersion = /^\d+\.\d+\.\d+$/;
 const sha256 = /^[0-9a-f]{64}$/;
 
 export type RuntimeFile = Readonly<{path: string; bytes: number; sha256: string; text: string}>;
-export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; colorModes?: true; pins?: true; files: readonly RuntimeFile[]}>;
+export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; colorModes?: true; pins?: true; licenseDialog?: true; files: readonly RuntimeFile[]}>;
 export type CdnRuntime = Readonly<{version: string; colorModes: true; pins: true}>;
 export type SiteRuntime = RuntimePack | CdnRuntime;
 export type PublicationDigest = (bytes: Uint8Array<ArrayBuffer>) => Promise<string>;
@@ -54,7 +54,7 @@ export async function readRuntimePack(raw: unknown, digest: PublicationDigest, s
       || !("sha256" in input) || typeof input.sha256 !== "string" || !sha256.test(input.sha256)) throw new RuntimePackError("format");
     const {path, text} = input;
     const folded = path.toLowerCase();
-    if ((!runtimePath.test(path) && path !== offlineRuntimePath && !requiredFiles.includes(path)) || names.has(folded)) throw new RuntimePackError("format");
+    if ((!runtimePath.test(path) && path !== offlineRuntimePath && path !== "LICENSES/Lucide.txt" && !requiredFiles.includes(path)) || names.has(folded)) throw new RuntimePackError("format");
     if (text.length > RUNTIME_PACK_MAX_BYTES) throw new RuntimePackError("limit");
     const bytes = encoder.encode(text);
     total += bytes.byteLength;
@@ -68,10 +68,12 @@ export async function readRuntimePack(raw: unknown, digest: PublicationDigest, s
   const offlineFolder = "offlineFolder" in raw ? raw.offlineFolder : undefined;
   const colorModes = "colorModes" in raw ? raw.colorModes : undefined;
   const pins = "pins" in raw ? raw.pins : undefined;
+  const licenseDialog = "licenseDialog" in raw ? raw.licenseDialog : undefined;
   if (offlineFolder !== undefined && (offlineFolder !== true || !paths.has(offlineRuntimePath))) throw new RuntimePackError("format");
   if (colorModes !== undefined && colorModes !== true || pins !== undefined && pins !== true) throw new RuntimePackError("format");
+  if (licenseDialog !== undefined && (licenseDialog !== true || !paths.has(offlineRuntimePath))) throw new RuntimePackError("format");
   signal?.throwIfAborted();
-  return {schema: 1, version: raw.version, ...(offlineFolder && {offlineFolder}), ...(colorModes && {colorModes}), ...(pins && {pins}),
+  return {schema: 1, version: raw.version, ...(offlineFolder && {offlineFolder}), ...(colorModes && {colorModes}), ...(pins && {pins}), ...(licenseDialog && {licenseDialog}),
     files: files.sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))};
 }
 

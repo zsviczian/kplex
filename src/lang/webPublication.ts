@@ -1,6 +1,8 @@
 /** Copy for the standalone English-language publication reader. */
 export const compassControls = {
   licenses: "Runtime licenses",
+  about: "About K-Plex and runtime licenses", close: "Close",
+  graphView: "Graph view", mindMap: "Mind Map", expandBranch: "Expand branch", collapseBranch: "Collapse branch",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",
   loadFailed: "Could not open this publication", retry: "Retry", loading: "Opening publication…", loadingNote: "Opening note…",
   find: "Find a thought", fullText: "Include note text", searchLoading: "Loading note search…", searchUnavailable: "Note search is unavailable",

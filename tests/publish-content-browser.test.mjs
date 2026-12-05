@@ -143,11 +143,12 @@ test("drawing export uses invocation-local EA link mapping and guards scene depe
           const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
           svg.setAttribute('xmlns',svg.namespaceURI);
           const defs=document.createElementNS(svg.namespaceURI,'defs'), style=document.createElementNS(svg.namespaceURI,'style');
-          style.textContent='@font-face { font-family: Virgil; src: url(data:font/woff2;base64,d09GMgAA); }'
+          style.textContent='@font-face { font-family: Virgil; src: url(data:font/woff2;base64,d09GMgAA); unicode-range: U+0048, U+0061-007A; font-weight: 400; }'
             +'@font-face { font-family: Remote; src: url(https://example.invalid/forbidden.woff2); } * { color:red; }';
           defs.append(style); svg.append(defs);
           const label=document.createElementNS(svg.namespaceURI,'text');
-          label.setAttribute('font-family','Virgil, sans-serif');label.textContent='Hello';svg.append(label);
+          label.setAttribute('font-family','Virgil, sans-serif');
+          label.setAttribute('style','white-space: pre; color:red;');label.textContent='   Hello';svg.append(label);
           for(const file of [selected,excluded]){
             const anchor=document.createElementNS(svg.namespaceURI,'a');
             const href=options.mapLink('[['+file.path+'#Heading]]',drawing);
@@ -179,8 +180,9 @@ test("drawing export uses invocation-local EA link mapping and guards scene depe
     assert(!result.html.includes("obsidian:"));
     assert.equal(result.text, "Hello");
     for (const output of [result.html,result.asset]) {
-      assert.match(output, /@font-face\{font-family:svg-s1-font-1;src:url\(data:font\/woff2;base64,d09GMgAA\);\}/);
+      assert.match(output, /@font-face\{font-family:svg-s1-font-1;src:url\(data:font\/woff2;base64,d09GMgAA\);unicode-range:u\+0048, u\+0061-007a;font-weight:400;\}/);
       assert.match(output, /font-family="svg-s1-font-1, sans-serif"/);
+      assert.match(output, /style="white-space:pre"> {3}Hello<\/text>/);
       assert.doesNotMatch(output, /forbidden\.woff2|color:red/);
     }
     assert.equal(result.untouched, true);

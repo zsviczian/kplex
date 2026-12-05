@@ -1,25 +1,31 @@
 /** Render one standalone reader's navigation, scrollable graph and camera. */
-import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent} from "react";
+import {Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent} from "react";
 import {nodeId, type NodeId} from "../core/graph/model";
 import {publicationThemePath} from "../core/plex/publication";
 import {SEARCH_FOCUS_SHORTCUT} from "../core/plex/shortcutPresentation";
 import type {ViewPoint} from "../core/plex/views/contracts";
+import {reduceMindMap} from "../core/plex/views/mindmap/actions";
+import type {MindMapState} from "../core/plex/views/mindmap/state";
 import {compassControls} from "../lang/webPublication";
+import {FormSelect} from "../ui/components/FormSelect";
+import {bindHoverHighlight, HoverHighlight} from "../ui/components/hoverHighlight";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
 import {shortPublicationId, type Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
+import {PublicationLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
 import {PublicationWorkspace} from "./PublicationWorkspace";
-import {publicationEdgeRoute, publicationScene} from "./scene";
+import {publicationEdgeRoute, publicationScene, type PublicationView} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {id: number};
+type HoverTarget = {occurrence: string; port?: string};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
 
@@ -42,7 +48,13 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const navigation = usePublicationNavigation(publication, browser, motion.capture);
   const attention = navigation.attention.id;
   const [showSiblings, setShowSiblings] = useState(true);
-  const scene = useMemo(() => publicationScene(publication, attention, showSiblings), [publication, attention, showSiblings]);
+  const [view, setView] = useState<PublicationView>("compass");
+  const [mindMapState, setMindMapState] = useState<MindMapState>();
+  const [hovered, setHovered] = useState<HoverTarget | null>(null);
+  const hover = useRef<HoverHighlight<HoverTarget>>(null);
+  const scene = useMemo(() => publicationScene(publication, attention, showSiblings, view, mindMapState),
+    [publication, attention, showSiblings, view, mindMapState]);
+  const viewLabel = view === "mindmap" ? compassControls.mindMap : compassControls.view;
   const entry = scene.cards.find(card => card.center)!;
   const siblingZone = scene.siblingViewport;
   const siblingScrollElement = useRef<HTMLDivElement>(null);
@@ -68,6 +80,38 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const pins = publication.manifest?.pins;
   const authorMode = theme?.colorScheme === "dark" ? "dark" : theme?.colorScheme === "light" ? "light" : undefined;
   const colorMode = exportedMode === "both" ? chosenMode ?? systemMode : exportedMode ?? authorMode ?? systemMode;
+
+  const routes = useMemo(() => scene.edges.flatMap(edge => {
+    const route = publicationEdgeRoute(scene, edge, siblingScrollTop);
+    return route ? [{edge, route}] : [];
+  }), [scene, siblingScrollTop]);
+  const highlightedEdges = new Set<string>();
+  const highlightedCards = new Set<string>();
+  if (hovered) for (const {edge} of routes) {
+    if (edge.source === hovered.occurrence && (!hovered.port || edge.sourcePort === hovered.port) ||
+      edge.target === hovered.occurrence && (!hovered.port || edge.targetPort === hovered.port)) {
+      highlightedEdges.add(edge.id);
+      highlightedCards.add(edge.source);
+      highlightedCards.add(edge.target);
+    }
+  }
+  const emphasis = (highlighted: boolean) => highlighted ? " is-highlighted" : highlightedEdges.size ? " is-dimmed" : "";
+
+  useLayoutEffect(() => {
+    const element = viewport.current, owner = element?.ownerDocument.defaultView;
+    if (!element || !owner) return;
+    const highlight = new HoverHighlight<HoverTarget>(owner, true, setHovered);
+    hover.current = highlight;
+    const unbind = bindHoverHighlight(element, highlight);
+    return () => {hover.current = null; unbind();};
+  }, []);
+  useLayoutEffect(() => {hover.current?.clear();}, [scene]);
+  useEffect(() => {
+    const owner = viewport.current?.ownerDocument.defaultView;
+    if (!addressCopied || !owner) return;
+    const timer = owner.setTimeout(() => setAddressCopied(false), 3500);
+    return () => owner.clearTimeout(timer);
+  }, [addressCopied]);
 
   /** Standalone shortcuts also work before the reader has received its first focus. */
   readerKey.current = event => {
@@ -149,6 +193,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   function adjust(anchor: ViewPoint, destination: ViewPoint, factor: number) {
     motion.cancel();
+    hover.current?.clear();
     const {x, y, scale} = camera.current;
     const nextScale = Math.max(.25, Math.min(3, scale * factor));
     manuallyMoved.current = true;
@@ -261,6 +306,16 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     event.preventDefault();
   }
 
+  /** Track the physical gate under the pointer separately from its card. */
+  function onPointerOver(event: ReactPointerEvent<HTMLDivElement>) {
+    const Element = event.currentTarget.ownerDocument.defaultView?.Element;
+    if (!Element || !(event.target instanceof Element) || pointerState.current.points.size) return;
+    const occurrence = event.target.closest("[data-publication-occurrence]")?.getAttribute("data-publication-occurrence");
+    const port = event.target.closest("[data-kplex-gate]")?.getAttribute("data-kplex-gate") ?? undefined;
+    if (occurrence) hover.current?.enter({occurrence, port}, event);
+    else hover.current?.clear();
+  }
+
   /** Start a drag gesture only outside the independently scrollable sibling strip. */
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || withinSiblingScroll(event, event.currentTarget)) return;
@@ -294,9 +349,13 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   const body = publication.body(attention);
   const graphControls = <>
-    <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
-      onClick={/** Apply the existing Classic projection preference within this reader. */ () => setShowSiblings(
-        /** Toggle the current reader's own preference. */ value => !value)}>{compassControls.showSiblings}</button>
+    <FormSelect label={compassControls.graphView} layout="inline" value={view} className="kplex-publication-view-select"
+      onChange={value => setView(value === "mindmap" ? "mindmap" : "compass")}>
+      <option value="compass">{compassControls.view}</option>
+      <option value="mindmap">{compassControls.mindMap}</option>
+    </FormSelect>
+    {view === "compass" && <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
+      onClick={() => setShowSiblings(value => !value)}>{compassControls.showSiblings}</button>}
     <button type="button" onClick={() => zoom(.8)} aria-label={compassControls.zoomOut}>−</button>
     <button type="button" onClick={() => zoom(1.25)} aria-label={compassControls.zoomIn}>+</button>
     <button type="button" onClick={() => {motion.cancel(); fit();}}>{compassControls.fit}</button>
@@ -304,7 +363,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   /** Paint the same card in world coordinates or relative to its sibling scroll content. */
   function renderCard(card: typeof scene.cards[number], clipped = false) {
     const bounds = clipped && siblingZone ? {...card.bounds, x: card.bounds.x - siblingZone.x, y: card.bounds.y - siblingZone.contentTop} : card.bounds;
-    return <PlexNodeCard key={`${card.id}:${card.node.id}`} bounds={bounds} semanticRole={card.role}
+    return <Fragment key={`${card.id}:${card.node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}
+      className={emphasis(highlightedCards.has(card.id)).trim()}
       data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
       role="button" tabIndex={0} aria-label={card.node.name} aria-current={card.center || undefined}
       style={{fontSize: card.fontSize, backgroundColor: card.style?.fill, borderColor: card.style?.stroke, color: card.style?.color,
@@ -323,13 +383,20 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       }}>
       <PlexNodeLabel wrap={scene.wrap}><PlexNodeText label={card.node.name} maximum={card.node.maxLabelLength} center={card.center} /></PlexNodeLabel>
       {card.gates.map(/** Gates describe this card's published incidence. */ ({side, count}) =>
-        <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null} aria-hidden="true" />)}
-    </PlexNodeCard>;
+        <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null}
+          highlighted={highlightedEdges.size > 0 && hovered?.occurrence === card.id && hovered.port === side} aria-hidden="true" />)}
+    </PlexNodeCard>
+    {card.branch?.canExpand && <button type="button" className="kplex-publication-branch" aria-expanded={card.branch.expanded}
+      aria-label={`${card.branch.expanded ? compassControls.collapseBranch : compassControls.expandBranch} · ${card.node.name}`}
+      style={{left: bounds.x + 16, top: bounds.y + bounds.height / 2 + 3}}
+      onClick={() => setMindMapState(current => reduceMindMap(current, scene.projection, {kind: "toggle", occurrenceId: card.id}) ?? current)}>
+      {card.branch.expanded ? "−" : "+"}
+    </button>}</Fragment>;
   }
-  const canvas = <div ref={viewport} className="kplex-publication-viewport" role="group" aria-label={compassControls.view} tabIndex={0}
-      onKeyDown={onKey} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
+  const canvas = <div ref={viewport} className="kplex-publication-viewport" role="group" aria-label={viewLabel} tabIndex={0}
+      onKeyDown={onKey} onPointerOver={onPointerOver} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
       onLostPointerCapture={onPointerEnd}
-      onPointerLeave={event => {if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);}}
+      onPointerLeave={event => {hover.current?.clear(); if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);}}
       onClickCapture={/** A completed graph gesture does not swallow a later sibling click. */ event => {
         if (event.detail && pointerState.current.moved && !withinSiblingScroll(event, event.currentTarget)) {
           event.stopPropagation(); pointerState.current.moved = false;
@@ -338,11 +405,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       <div className="kplex-camera" ref={group}>
         <svg className="kplex-links" width="3200" height="2400" viewBox="-1600 -1200 3200 2400" aria-hidden="true">
           <PlexArrowMarkers prefix={markerPrefix} />
-          {scene.edges.map(/** Draw direct edges and only in-bounds sibling endpoints. */ edge => {
-            const route = publicationEdgeRoute(scene, edge, siblingScrollTop);
-            if (!route) return null;
+          {routes.map(({edge, route}) => {
             const {id, source, target, label, stroke, strokeWidth, startHead, endHead} = edge;
-            return <g key={id} className="kplex-edge" data-publication-source={source} data-publication-target={target}>
+            return <g key={id} className={`kplex-edge${emphasis(highlightedEdges.has(id))}`} data-publication-source={source} data-publication-target={target}>
               <PlexConnectorStroke d={route.d} stroke={stroke ?? "var(--kplex-publication-link)"} strokeWidth={strokeWidth ?? 1.2}
                 markerStart={plexMarker(startHead, markerPrefix)} markerEnd={plexMarker(endHead, markerPrefix)} />
               <PlexConnectorLabel label={label} midpoint={route.midpoint} color="var(--text-muted)" background="var(--background-primary)" />
@@ -375,7 +440,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
     onKeyDown={browser ? undefined : event => readerKey.current(event.nativeEvent)}>
     <header className="kplex-publication-header">
-      <div><h1>{publication.title}</h1><span>{compassControls.view}</span></div>
+      <div className="kplex-publication-heading"><PublicationLicenses /><div><h1>{publication.title}</h1><span>{viewLabel}</span></div></div>
       <div className="kplex-publication-controls">
         <button type="button" onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack} aria-label={compassControls.back}
           aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip}>←</button>

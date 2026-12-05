@@ -141,6 +141,7 @@ function graphRead(nodes: ReadonlyMap<string, GraphNodeView>, adjacency: Adjacen
   const empty: readonly PlexViewRelation[] = Object.freeze([]);
   return {
     coverage: "local", isCurrent: () => true, node: id => nodes.get(id) ?? null,
+    scope: id => ({coverage: nodes.has(id) ? "local" : "unavailable", complete: nodes.has(id), prepared: nodes.has(id), pending: false}),
     relations(id, role, maximum) {
       if (!nodes.has(id)) return {items: empty, coverage: "unavailable", truncated: false};
       const rows = adjacency.get(id)?.get(role) ?? empty;

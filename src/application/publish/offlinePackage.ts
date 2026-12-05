@@ -61,8 +61,10 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, split = 
 <style>${css}</style></head><body class="kplex-publication-demo">
 <div data-kplex-demo${split ? " data-kplex-local-folder" : ""}></div>\n`;
   const notices = pack.files.filter(file => file.path.startsWith("LICENSES/"));
-  const licenseText = notices.map(notice => `<h2>${publicationHtmlText(notice.path.slice(9, -4))}</h2><pre>${publicationHtmlText(notice.text)}</pre>`).join("");
-  const close = `<details class="kplex-publication-licenses"><summary>${publicationHtmlText(options.licensesLabel)}</summary>${licenseText}</details><script>${script}</script></body></html>\n`;
+  const fallback = pack.licenseDialog ? "" : `<details class="kplex-publication-licenses"><summary>${publicationHtmlText(options.licensesLabel)}</summary>${
+    notices.map(notice => `<h2>${publicationHtmlText(notice.path.slice(9, -4))}</h2><pre>${publicationHtmlText(notice.text)}</pre>`).join("")
+  }</details>`;
+  const close = `${fallback}<script>${script}</script></body></html>\n`;
   return {open, close, notices};
 }
 

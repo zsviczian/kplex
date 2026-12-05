@@ -1,10 +1,12 @@
-/** Resolve shared Classic projection and paint geometry for a standalone publication. */
+/** Resolve shared Compass and Mind Map projection and paint geometry for a standalone publication. */
 import type {NodeId} from "../core/graph/model";
 import {LinkDirection, RelationType} from "../core/graph/relations";
 import {connectorGatePoint, edgeGeometry} from "../core/plex/connectorGeometry";
 import {gateDiameter, nodeLabelFontSize, nodeSize, siblingNodeSize} from "../core/plex/nodeGeometry";
 import {classicNodePorts, classicViewDefinition} from "../core/plex/views/classic/definition";
 import {siblingScale, type ClassicGeometryPreferences} from "../core/plex/views/classic/geometry";
+import {mindMapViewDefinition} from "../core/plex/views/mindmap/definition";
+import type {MindMapState} from "../core/plex/views/mindmap/state";
 import type {PhysicalPort, PlexArea} from "../core/plex/views/contracts";
 import type {Publication} from "./publication";
 
@@ -14,9 +16,11 @@ const defaultGeometry: ClassicGeometryPreferences = {
   parentMaxHeight: 300, childMaxHeight: 400, friendMaxHeight: 350, siblingMaxHeight: 250,
 };
 const defaultTypography = {baseFontSize: 12.4, wrapNodeLabels: false, propertyFontSize: 10};
+export type PublicationView = "compass" | "mindmap";
 
 /** Resolve the publication's presentation around the same projection and layout used in Obsidian. */
-export function publicationScene(publication: Publication, attention: NodeId, renderSiblings = true) {
+export function publicationScene(publication: Publication, attention: NodeId, renderSiblings = true,
+  view: PublicationView = "compass", mindMapState?: MindMapState) {
   const {read} = publication;
   const appearance = publication.manifest?.appearance;
   const flipped = appearance?.flip ?? false;
@@ -25,9 +29,21 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     wrapNodeLabels: appearance?.typography?.wrapNodeLabels ?? defaultTypography.wrapNodeLabels,
     propertyFontSize: appearance?.typography?.propertyFontSize ?? defaultTypography.propertyFontSize};
   const ports = classicNodePorts(flipped);
-  const projection = classicViewDefinition.project({attention, read, maximum: appearance?.maximum ?? 100, state: {renderSiblings},
-    configuration: {status: "available", values: {flipEastWest: flipped}}});
+  const mindMap = view === "mindmap", definition = mindMap ? mindMapViewDefinition : classicViewDefinition;
+  const projection = definition.project({attention, read, maximum: appearance?.maximum ?? 100,
+    ...(mindMap ? {layoutRoot: attention, state: mindMapState} : {state: {renderSiblings},
+      configuration: {status: "available", values: {flipEastWest: flipped}}})});
   if (!projection) throw new Error("Publication attention is unavailable");
+  const connections = new Map<string, Map<PhysicalPort, number>>();
+  if (mindMap) {
+    /** Mind Map gates follow the actual physical tree connectors. */
+    const count = (id: string, port: PhysicalPort): void => {
+      const byPort = connections.get(id) ?? new Map<PhysicalPort, number>();
+      byPort.set(port, (byPort.get(port) ?? 0) + 1);
+      connections.set(id, byPort);
+    };
+    for (const edge of projection.edges) {count(edge.source, edge.sourcePort); count(edge.target, edge.targetPort);}
+  }
   const measured = projection.occurrences.map(occurrence => {
     const node = occurrence.nodeId && read.node(occurrence.nodeId);
     if (!node) throw new Error("Publication occurrence is unavailable");
@@ -46,13 +62,16 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     const base = nodeSize(node.name, styleFont, typography, center, node.maxLabelLength);
     const size = siblingNodeSize(base, scale, styleFont * scale, typography);
     return {occurrence, node, center, fontSize, style, gateSize: gateDiameter({gateRadius: gateRadius * scale}),
-      measurement: {id: occurrence.id, ...size, expandedWidth: size.width, expandedReserve: 0, mini: null, envelope: null}};
+      measurement: {id: occurrence.id, ...size, expandedWidth: size.width, expandedReserve: 0, mini: null, envelope: null,
+        controlReserve: occurrence.branch?.canExpand ? {right: 0, bottom: 23} : undefined}};
   });
-  const layout = classicViewDefinition.layout(projection, measured.map(row => row.measurement), preferences, false);
+  const layout = definition.layout(projection, measured.map(row => row.measurement), preferences, false);
   const cards = measured.map(({occurrence, node, center, fontSize, gateSize, style}) => ({
     id: occurrence.id, node, center, fontSize, gateSize, style, role: occurrence.role ?? "center" as const,
     bounds: layout.positions.get(occurrence.id)!,
-    gates: (Object.keys(ports) as PhysicalPort[]).map(side => {
+    branch: occurrence.branch,
+    gates: mindMap ? [...connections.get(occurrence.id) ?? []].map(([side, count]) => ({side, count}))
+      : (Object.keys(ports) as PhysicalPort[]).map(side => {
       const role = ports[side]!;
       const peers = role === "left" ? "previous" : role === "right" ? "next" : null;
       const rows = read.relations(node.id, role).items;
@@ -75,7 +94,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
       startHead: style?.startHead ?? ((style?.arrowStart ?? (direction === LinkDirection.FROM || direction === LinkDirection.BOTH)) ? "arrow" : undefined),
       endHead: style?.endHead ?? ((style?.arrowEnd ?? (direction === LinkDirection.TO || direction === LinkDirection.BOTH)) ? "arrow" : undefined)};
   });
-  return {cards, cardById, edges, siblingViewport, wrap: typography.wrapNodeLabels, truncated: projection.truncated};
+  return {cards, cardById, edges, siblingViewport, wrap: typography.wrapNodeLabels, truncated: projection.truncated, projection};
 }
 
 type Scene = ReturnType<typeof publicationScene>;
