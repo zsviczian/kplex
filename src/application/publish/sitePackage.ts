@@ -5,6 +5,7 @@ import {
 } from "../../core/plex/publication";
 import {offlineRuntimePath, publicationShell, type PublicationDigest, type SiteRuntime} from "./runtimePack";
 import {buildPublicationSearch, type PublicationSearchRow} from "../../core/plex/publicationSearch";
+import {publicationWebPolicy} from "../../core/plex/githubPreview";
 
 export type StaticFile = Readonly<{path: string; bytes: Uint8Array<ArrayBuffer>}>;
 export type PublicationSite = Readonly<{manifest: PublicationManifest; files: readonly StaticFile[]}>;
@@ -33,7 +34,7 @@ export async function assemblePublicationSite(
   };
   checked();
   const pack = "files" in runtime ? runtime : undefined;
-  put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, content.nodes.some(node => node.kind === "url" && node.url))));
+  put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, publicationWebPolicy(content.nodes))));
   put(".nojekyll", new Uint8Array());
   for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
   for (const file of notesAndAssets) {

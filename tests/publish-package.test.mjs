@@ -6,9 +6,10 @@ import {browserBundle} from "./support/browserTypeScript.mjs";
 
 const window = {};
 runInNewContext(await browserBundle(["src/application/publish/sitePackage.ts", "src/core/plex/publication.ts",
-  "src/application/publish/runtimePack.ts", "src/application/publish/exportPreferences.ts"]),
+  "src/application/publish/runtimePack.ts", "src/application/publish/exportPreferences.ts", "src/core/plex/githubPreview.ts"]),
   {window, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView});
-const {assemblePublicationSite, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences} = window.sourceModules;
+const {assemblePublicationSite, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences,
+  githubPage, readGitHubPreview} = window.sourceModules;
 const a = "cc8d4052-1363-4ac8-834a-50bc688da1d8", b = "32bfa9f4-7162-4bbf-94e2-bfc810aed96b";
 const publication = {id: "39dd0b40-6990-41e1-b2e4-a4911cfe3d00", title: "Public notes", entry: a,
   nodes: [{id: a, title: "Overview", kind: "document"}, {id: b, title: "Example", kind: "drawing"}],
@@ -84,6 +85,31 @@ test("web nodes carry reviewed destinations and enable frames only for publicati
   for (const bad of ["javascript:alert(1)", "file:///private", "//example.test/path", "https://login@example.test", "https://example.test\\path"]) {
     assert.throws(() => readPublicationManifest({...site.manifest, nodes: [...publication.nodes, {...node, url: bad}]}), /web link/);
   }
+});
+
+test("GitHub pages use only recognized public API routes and render external fields as data", async () => {
+  const repo = "https://github.com/zsviczian/kplex";
+  const path = "https://api.github.com/repos/zsviczian/kplex";
+  for (const [location, endpoint] of [
+    ["", path], ["/pull/120/files", path + "/pulls/120"], ["/issues/52", path + "/issues/52"],
+    ["/compare/0.1.2...0.1.3", path + "/compare/0.1.2...0.1.3?per_page=20"],
+    ["/releases/tag/test%2F1", path + "/releases/tags/test%2F1"],
+  ]) assert.equal(githubPage(repo + location).preview.api, endpoint);
+  assert.equal(githubPage(repo + "/settings").preview, undefined);
+  assert.equal(githubPage(repo + "/compare/alpha....beta").preview, undefined);
+  assert.equal(githubPage("https://github.com.evil.example/repo"), null);
+  const url = repo + "/compare/0.1.2...0.1.3";
+  const target = githubPage(url), hash = "2".repeat(40);
+  const result = readGitHubPreview(target.repository, target.preview, {commits: [
+    {sha: hash, html_url: "javascript:alert(1)", commit: {message: "Visible summary\nLong details"}},
+    {sha: "../private", commit: {message: "Ignored"}},
+  ], total_commits: 1});
+  assert.deepEqual(json(result.commits), [{sha:"2222222", title:"Visible summary", href:repo + "/commit/" + hash}]);
+  const id = "66ee0903-4341-8c31-873a-1e4a37e39637";
+  const site = await assemblePublicationSite({...publication, nodes: [...publication.nodes, {id, title:"Changelog", kind:"url", url}]}, notes, pack, options);
+  const html = dec.decode(site.files.find(file => file.path === "index.html").bytes);
+  assert.match(html, /connect-src 'self' https:\/\/api\.github\.com;/);
+  assert.doesNotMatch(html, /frame-src/);
 });
 
 test("export preferences recover legacy defaults while keeping independently saved choices", () => {

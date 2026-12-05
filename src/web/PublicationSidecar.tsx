@@ -1,5 +1,6 @@
 /** A publication's detached note, media and anchor lifetime belongs to its own Sidecar. */
-import {useEffect, useRef, useState, type MouseEvent} from "react";
+import {useEffect, useMemo, useRef, useState, type MouseEvent} from "react";
+import {githubPage} from "../core/plex/githubPreview";
 import {publicationNotePath} from "../core/plex/publication";
 import {compassControls} from "../lang/webPublication";
 import {sanitizePublicationContent} from "../ui/features/publicationContent";
@@ -7,6 +8,7 @@ import {documentDestination, type PublicationLocation} from "./navigation";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import type {SidecarDock} from "./canvasSettings";
+import {PublicationGitHubPreview} from "./PublicationGitHubPreview";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 const mimeByExtension: Readonly<Record<string, string>> = {
@@ -36,6 +38,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
   const [mediaFailures, setMediaFailures] = useState(0);
   const node = publication.published.get(location.id)!;
   const webUrl = node.kind === "url" ? node.url : undefined;
+  const github = useMemo(() => githubPage(webUrl), [webUrl]);
 
   useEffect(() => {
     const slot = content.current;
@@ -145,10 +148,11 @@ export function PublicationSidecar({publication, resources, location, id, conten
     {webUrl ? <>
       <div className="kplex-publication-web-source">
         <a href={webUrl} target="_blank" rel="noopener noreferrer">{compassControls.openWebsite}</a>
-        <p>{compassControls.webFrameHelp}</p>
+        {!github && <p>{compassControls.webFrameHelp}</p>}
       </div>
-      <iframe key={webUrl} className="kplex-publication-web-frame" title={node.title} src={webUrl}
-        sandbox="allow-scripts" referrerPolicy="no-referrer" />
+      {github ? <PublicationGitHubPreview key={webUrl} page={github} />
+        : <iframe key={webUrl} className="kplex-publication-web-frame" title={node.title} src={webUrl}
+          sandbox="allow-scripts" referrerPolicy="no-referrer" />}
     </> : <>
       {status === "loading" && <p role="status">{compassControls.loadingNote}</p>}
       {status === "failed" && <div role="alert"><p>{compassControls.noteUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}

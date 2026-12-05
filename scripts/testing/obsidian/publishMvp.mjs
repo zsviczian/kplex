@@ -163,9 +163,10 @@ async function scenario(app, c) {
   const helpPublication = async () => {
     const integrationPath = '03 Build and edit/Excalidraw integration.md';
     const challengersPath = '07 Use cases/Argument maps with Challengers.md';
+    const releasePath = '11 Release notes/Release 0.1.3.md';
     const selected = ['00 Start Here/K-Plex Help.md', '00 Start Here/Get started.md', '00 Start Here/First 5 minutes.md',
       '01 Core concepts/Idea Compass.md', '01 Core concepts/Relationship roles.md', '01 Core concepts/Ontology and relationship fields.md',
-      integrationPath, challengersPath];
+      integrationPath, challengersPath, releasePath];
     const exact = selected.map(item => app.vault.getFileByPath(item));
     check(exact.every(Boolean) && app.vault.getMarkdownFiles().length >= 150, 'The approved Help copy is incomplete');
     for (const file of exact) restoreHelpFiles.push({file, bytes: await app.vault.read(file), reviewed: undefined});
@@ -453,6 +454,15 @@ async function scenario(app, c) {
       && withWeb.entries.get('index.html').toString('utf8').includes('frame-src https: http:'),
       'Help publication missed the authored web node, its globe or its admitted relations');
     cases.push('Back preserved the draft and the Help Challenger example exported visible web nodes and both directions');
+    const github = withWeb.manifest.nodes.find(node => node.url === 'https://github.com/');
+    const changelog = withWeb.manifest.nodes.find(node => node.url === 'https://github.com/zsviczian/kplex/compare/0.1.2...0.1.3');
+    const pull = withWeb.manifest.nodes.find(node => node.url === 'https://github.com/zsviczian/kplex/pull/120');
+    check(github && changelog && pull
+      && withWeb.manifest.relations.some(row => row.source === changelog.id && row.target === github.id && row.role === 'parent')
+      && withWeb.manifest.relations.some(row => row.source === github.id && row.target === pull.id && row.role === 'child')
+      && withWeb.entries.get('index.html').toString('utf8').includes("connect-src 'self' https://api.github.com;"),
+      'Help publication omitted the indexed GitHub parent or its allowed public preview');
+    cases.push('The Release 0.1.3 links retained their GitHub site parent and its admitted children');
     return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
   };

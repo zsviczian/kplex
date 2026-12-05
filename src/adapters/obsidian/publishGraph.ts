@@ -18,6 +18,7 @@ import {graphNodeKindFromLegacy} from "./graphContracts";
 import type {NativePublishSelection} from "./publishSelection";
 import {publicationColors} from "./publishTheme";
 import {publicationIcons} from "./publishIcons";
+import {webUrlOrigin} from "./urlIdentity";
 
 type GraphPorts = Readonly<{
   app: App; index: GraphIndex; settings: () => KplexSettings; revision: () => number;
@@ -206,7 +207,21 @@ export async function capturePublishGraph(ports: GraphPorts) {
     // Settled global scans also yield so generation can be cancelled under large profiles.
     if (offset + batch.length < scope.files.length) await new Promise<void>(done => owner.setTimeout(done, 0));
   }
-  // Resolve the reverse neighbourhood without following the web or admitting additional nodes.
+  // Only an indexed parent of an admitted URL can add its site root. Never follow
+  // unrelated outgoing links from that root into the exported graph.
+  let originSlice = owner.performance.now();
+  for (const {page} of webPages.values()) {
+    const origin = page.url && webUrlOrigin(page.url);
+    if (!origin || origin === page.path || webPages.has(origin)) continue;
+    const parent = index.visibleRelationshipsWithin(page, new Set([origin])).find(row => row.role === "parent")?.page;
+    if (parent) await captureWeb(parent);
+    if (owner.performance.now() - originSlice >= 8) {
+      await new Promise<void>(done => owner.setTimeout(done, 0));
+      checked();
+      originSlice = owner.performance.now();
+    }
+  }
+  // Include all existing directions among the selected notes, web links, and site roots.
   const publishedPaths = new Set([...targets, ...webPages.keys()]);
   let visitedUrls = 0;
   for (const {page, id} of webPages.values()) {

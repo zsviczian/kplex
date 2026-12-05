@@ -83,9 +83,10 @@ export function publicationHtmlText(text: string): string {
 }
 
 /** Bootstrap relative publication data with bundled files or the single latest CDN reader. */
-export function publicationShell(previewHint = "", cdn = false, webFrames = false): string {
+export function publicationShell(previewHint = "", cdn = false, web: Readonly<{frames?: boolean; github?: "https://api.github.com"}> = {}): string {
   const scriptPolicy = cdn ? ` ${latestRuntimeReaderUrl}` : "";
-  const framePolicy = webFrames ? " frame-src https: http:;" : "";
+  const frames = web.frames ? " frame-src https: http:;" : "";
+  const githubConnect = web.github ? ` ${web.github}` : "";
   const stylesheet = cdn ? "" : '\n  <link rel="stylesheet" href="./runtime/compass.css">';
   const script = cdn ? `src="${latestRuntimeReaderUrl}" crossorigin="anonymous"` : 'src="./runtime/demo.js"';
   return `<!doctype html>
@@ -95,7 +96,7 @@ export function publicationShell(previewHint = "", cdn = false, webFrames = fals
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none';${framePolicy}">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'${githubConnect}; base-uri 'none'; form-action 'none'; object-src 'none';${frames}">
   <title>K-Plex</title>${stylesheet}
 </head>
 <body class="kplex-publication-demo">

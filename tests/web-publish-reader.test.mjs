@@ -486,6 +486,50 @@ test("published web nodes use an isolated Sidecar and pins and history retain no
   }
 });
 
+test("a GitHub comparison previews public commits in hosted and offline Sidecars without an iframe", async () => {
+  const url = "https://github.com/zsviczian/kplex/compare/0.1.2...0.1.3";
+  const api = "https://api.github.com/repos/zsviczian/kplex/compare/0.1.2...0.1.3?per_page=20";
+  const site = await publicationSite("hosted", undefined, [home], url);
+  const run = createValidationRun("publication-github-preview");
+  try {
+    const offline = join(run.directory, "index.html");
+    const offlineBytes = await publicationSite("offline", undefined, [home], url);
+    assert.match(offlineBytes.toString("utf8"), /connect-src https:\/\/api\.github\.com;/);
+    await writeFile(offline, offlineBytes);
+    for (const address of [site.url + prefix, pathToFileURL(offline).href]) {
+      const browser = await chromiumHarness("window.sourceModules = {};");
+      try {
+        await browser.command("Page.addScriptToEvaluateOnNewDocument", {source: `(() => {
+          window.previewRequests = [];
+          const fetch = window.fetch.bind(window);
+          window.fetch = (input, options) => {
+            if (String(input) !== ${JSON.stringify(api)}) return fetch(input, options);
+            previewRequests.push([String(input), options.credentials, options.referrerPolicy]);
+            const body = {total_commits: 23, commits:[{sha:"5".repeat(40),
+              commit:{message:"Preserve site origins\\nDetails"}, html_url:"javascript:alert(1)"}]};
+            return Promise.resolve(new Response(JSON.stringify(body), {status:window.previewLimit ? 403 : 200}));
+          };
+        })()`});
+        await browser.command("Page.navigate", {url: address});
+        await waitFor(browser, center(home));
+        assert.deepEqual(await browser.evaluate("previewRequests"), []);
+        await click(browser, `[data-publication-node="${reference}"]`);
+        const preview = find(".kplex-publication-github-preview");
+        await waitFor(browser, `${preview}?.textContent.includes("Preserve site origins")`);
+        assert.deepEqual(await browser.evaluate("previewRequests"), [[api, "omit", "no-referrer"]]);
+        assert.equal(await browser.evaluate(`!!${find(".kplex-publication-web-frame")}`), false);
+        assert.equal(await browser.evaluate(`${preview}.querySelector("ol a").href`), "https://github.com/zsviczian/kplex/commit/" + "5".repeat(40));
+        await click(browser, `.kplex-publication-pins a[href*="${home}"]`);
+        await waitFor(browser, center(home));
+        await browser.evaluate("window.previewLimit = true");
+        await click(browser, `[data-publication-node="${reference}"]`);
+        await waitFor(browser, `${preview}?.textContent.includes("GitHub preview unavailable")`);
+        assert.equal(await browser.evaluate(`${find(".kplex-publication-web-source a")}.href`), url);
+      } finally {await browser.cleanup();}
+    }
+  } finally {await site.close();run.complete();}
+});
+
 test("a short-ID collision is actionable in the address field and never opens or copies the wrong note", async () => {
   const site = await publicationSite("collision");
   let host;
