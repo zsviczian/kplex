@@ -152,6 +152,10 @@ to copy a link with its short or full public ID. The short ID is the first
 eight characters of the full ID. If several notes share the same prefix,
 use the full ID. The **Note address** field and hosted links accept either
 form, for example `index.html?node-id=8b38a1a3`.
+Copied links include the graph view, sibling, crosslink and ontology visibility,
+Sidecar visibility and dock, and the theme choice. In **Graph options**, pick
+left, right, or below for the Sidecar. **System theme** follows the recipient's
+browser when the publication includes both palettes.
 Add `&view=mindmap` or `&view=compass` to choose a view. Offline links can
 specify the view in the fragment, for example
 `index.html#node=8b38a1a3&view=mindmap`.

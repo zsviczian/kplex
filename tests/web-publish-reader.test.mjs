@@ -191,8 +191,9 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     const menuItem = '.kplex-publication-address-menu [role="menuitem"]';
     await waitFor(host, `!!${find(menuItem)}`);
     await click(host, menuItem);
-    const expected = `${site.url}${prefix}index.html?node=${map}`;
-    const short = `${site.url}${prefix}index.html?node=${map.slice(0, 8)}`;
+    const defaults = "view=compass&siblings=1&ontology=1&crosslinks=0&sidecar=1&dock=right&theme=system";
+    const expected = `${site.url}${prefix}index.html?node=${map}&${defaults}`;
+    const short = `${site.url}${prefix}index.html?node=${map.slice(0, 8)}&${defaults}`;
     await waitFor(host, `window.copiedAddress===${JSON.stringify(short)}`);
     const copied = `${find(".kplex-publication-status")}?.textContent.includes("Note address copied")`;
     await waitFor(host, copied);
@@ -228,6 +229,71 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     await host.command("Page.reload");
     await waitFor(host, `${center(map)} && !document.querySelector(".kplex-publication-history")`);
   } finally {await host?.cleanup();await site.close();}
+});
+
+test("short and full copied links restore the complete canvas in hosted and offline publications", async () => {
+  const site = await publicationSite("hosted", "both");
+  const run = createValidationRun("publication-canvas-addresses");
+  const offlinePath = join(run.directory, "offline.html");
+  try {
+    await writeFile(offlinePath, await publicationSite("offline", "both"));
+    for (const [url, dock, theme] of [[site.url + prefix, "left", "dark"], [pathToFileURL(offlinePath).href, "bottom", "system"]]) {
+      const host = await chromiumHarness("window.sourceModules = {};");
+      try {
+        await host.command("Emulation.setDeviceMetricsOverride", {width:1600,height:850,deviceScaleFactor:1,mobile:false});
+        await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:"dark"}]});
+        await host.command("Page.navigate", {url});
+        await waitFor(host, `${center(home)} && ${bodyContains("dark drawing")}`);
+        const choose = async label => {
+          await click(host, 'button[aria-label="Graph options"]');
+          await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
+        };
+        await click(host, "[data-publication-siblings-toggle]");
+        await choose("Show crosslinks");
+        await choose("Show link ontology");
+        await choose(dock === "left" ? "Sidecar on the left" : "Sidecar below the graph");
+        await waitFor(host, `!!${find(`[data-sidecar-dock="${dock}"]`)}`);
+        await choose(theme === "dark" ? "Dark mode" : "System theme");
+        await click(host, '.kplex-publication-controls button[aria-expanded="true"][aria-controls]');
+        await choose("Mind Map");
+        await waitFor(host, `!${find(selectors.sidecar)} && ${find("[data-publication-center]")}.dataset.publicationOccurrence === "root"`);
+        await host.evaluate(`Object.defineProperty(navigator, "clipboard", {value:{writeText:async text=>{window.canvasAddress=text;}}})`);
+        const copy = async label => {
+          await host.evaluate(`window.canvasAddress = "";
+            ${find("[data-publication-center]")}.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+          await waitFor(host, `!!${find('.kplex-publication-address-menu [role="menuitem"]')}`);
+          await host.evaluate(`[...document.querySelectorAll('.kplex-publication-address-menu [role="menuitem"]')]
+            .find(button => button.textContent.includes(${JSON.stringify(label)})).click()`);
+          await waitFor(host, "Boolean(window.canvasAddress)");
+          return await host.evaluate("window.canvasAddress");
+        };
+        const short = await copy("short ID");
+        const full = await copy("full ID");
+        const params = link => {
+          const parsed = new URL(link);
+          return Object.fromEntries(parsed.protocol === "file:" ? new URLSearchParams(parsed.hash.slice(1)) : parsed.searchParams);
+        };
+        const expected = {view:"mindmap",siblings:"0",ontology:"0",crosslinks:"1",sidecar:"0",dock,theme};
+        assert.deepEqual(params(short), {node:home.slice(0,8),...expected});
+        assert.deepEqual(params(full), {node:home,...expected});
+        await host.command("Emulation.setEmulatedMedia", {features:[{name:"prefers-color-scheme",value:"light"}]});
+        await host.command("Page.navigate", {url:short});
+        await waitFor(host, `location.href === ${JSON.stringify(short)} && document.readyState === "complete"`);
+        await host.command("Page.reload");
+        const restoredMode = theme === "system" ? "light" : "dark";
+        await waitFor(host, `${center(home)} && ${find("[data-publication-center]")}.dataset.publicationOccurrence === "root" &&
+          !${find(selectors.sidecar)} && getComputedStyle(${find(".kplex-publication")}).colorScheme === ${JSON.stringify(restoredMode)}`);
+        await click(host, 'button[aria-label="Graph options"]');
+        const checked = await host.evaluate(`[...document.querySelectorAll('.kplex-publication-canvas-menu [aria-checked="true"]')].map(button=>button.textContent.slice(1))`);
+        assert(checked.includes("Show crosslinks") && !checked.includes("Show link ontology"));
+        await press(host, "Escape", "Escape", 27);
+        await click(host, '.kplex-publication-controls button[aria-expanded="false"][aria-controls]');
+        await waitFor(host, `!!${find(`[data-sidecar-dock="${dock}"]`)} && ${bodyContains(restoredMode + " drawing")}`);
+        await choose("Compass");
+        await waitFor(host, `${find("[data-publication-siblings-toggle]")}?.getAttribute("aria-pressed") === "false"`);
+      } finally {await host.cleanup();}
+    }
+  } finally {run.complete(); await site.close();}
 });
 
 test("reader switches to a foldable Mind Map and Alt distinguishes nodes from their physical gates", async () => {
@@ -307,7 +373,7 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
     assert.equal(await host.evaluate(crosslinks), 1);
     await choose("Show link ontology");
     assert.deepEqual(await host.evaluate(labels), ["Public caption"]);
-    await choose("Dark mode");
+    await choose("Light mode");
     await waitFor(host, `getComputedStyle(${themedButton}).backgroundColor === "rgb(255, 255, 255)"`);
     assert.equal(await host.evaluate(`getComputedStyle(${themedButton}).color`), "rgb(40, 40, 40)");
 
@@ -452,7 +518,8 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     const diagram = `${selectors.content} svg a`;
     await host.evaluate(`${find(diagram)}.focus()`);
     await press(host, "Enter", "Enter", 13);
-    await waitFor(host, `${center(map)} && ${bodyContains("shared topology")} && location.hash === '#node=${map}&fragment=h-projection'`);
+    await waitFor(host, `${center(map)} && ${bodyContains("shared topology")} &&
+      location.hash === '#node=${map}&fragment=h-projection&theme=' + ${JSON.stringify(nextMode)}`);
     await host.command("Page.reload");
     await waitFor(host, `${center(map)} && ${bodyContains("shared topology")}`);
     await host.evaluate("history.back()");

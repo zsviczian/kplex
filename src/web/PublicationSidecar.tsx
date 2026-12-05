@@ -6,7 +6,7 @@ import {sanitizePublicationContent} from "../ui/features/publicationContent";
 import {documentDestination, type PublicationLocation} from "./navigation";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
-import type {SidecarDock} from "./PublicationWorkspace";
+import type {SidecarDock} from "./canvasSettings";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 const mimeByExtension: Readonly<Record<string, string>> = {
@@ -136,7 +136,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
       <h2 ref={headingRef} id={`${id}-heading`} tabIndex={-1}>{node.title}</h2>
       <div className="kplex-publication-sidecar-actions">
         {onSwitchDock && <button type="button" onClick={onSwitchDock}>
-          {dock === "right" ? compassControls.dockSidecarBottom : compassControls.dockSidecarRight}
+          {dock === "bottom" ? compassControls.dockSidecarRight : compassControls.dockSidecarBottom}
         </button>}
         <button type="button" onClick={onClose} aria-label={compassControls.closeSidecar}>×</button>
       </div>

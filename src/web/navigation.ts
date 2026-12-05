@@ -1,10 +1,10 @@
 /** Keep location/history ownership inside one reader. Only the standalone reader receives a window. */
 import {useEffect, useRef, useState} from "react";
 import type {NodeId} from "../core/graph/model";
+import {readCanvasSettings, sameCanvasSettings, writeCanvasSettings, type PublicationCanvasSettings} from "./canvasSettings";
 import {publicationIdMatches, type Publication} from "./publication";
 
-export type PublicationView = "compass" | "mindmap";
-export type PublicationLocation = Readonly<{id: NodeId; fragment?: string; view?: PublicationView}>;
+export type PublicationLocation = Readonly<{id: NodeId; fragment?: string; canvas?: Partial<PublicationCanvasSettings>}>;
 type AddressProblem = "missing" | "ambiguous";
 type NavigationState = Readonly<{
   entries: readonly PublicationLocation[];
@@ -40,17 +40,16 @@ function locationFrom(publication: Publication, url: URL): {
   const matches = raw === null ? [] : publicationIdMatches(publication, raw);
   const id = matches.length === 1 ? matches[0] : undefined;
   const fragment = local ? decodeFragment(encodeURIComponent(local.get("fragment") ?? "")) : decodeFragment(url.hash);
-  const requestedView = local?.get("view") ?? url.searchParams.get("view");
-  const view = requestedView === "mindmap" || requestedView === "compass" ? requestedView : undefined;
-  return {location: {id: id ?? publication.entry, fragment: id || raw === null ? fragment : undefined, view},
+  const canvas = readCanvasSettings(url.searchParams, local);
+  return {location: {id: id ?? publication.entry, fragment: id || raw === null ? fragment : undefined, canvas},
     addressProblem: raw === null || id ? undefined : matches.length ? "ambiguous" : "missing", matches};
 }
 
 /** File navigation can update its fragment without changing the opened file URL. */
-export function offlineNodeAddress(id: string, fragment: string, view?: PublicationView): string {
+export function offlineNodeAddress(id: string, fragment: string, canvas?: Partial<PublicationCanvasSettings>): string {
   const parts = new URLSearchParams({node: id});
   if (fragment) parts.set("fragment", fragment);
-  if (view) parts.set("view", view);
+  writeCanvasSettings(parts, canvas);
   return `#${parts}`;
 }
 
@@ -77,13 +76,12 @@ export function documentDestination(raw: string, site: URL, publication: Publica
 export function publicationAddress(base: URL, location: PublicationLocation, id: string = location.id): URL {
   const url = new URL(base);
   if (url.protocol === "file:") {
-    url.hash = offlineNodeAddress(id, location.fragment ?? "", location.view);
+    url.hash = offlineNodeAddress(id, location.fragment ?? "", location.canvas);
     return url;
   }
   url.searchParams.delete("node-id");
   url.searchParams.set("node", id);
-  if (location.view) url.searchParams.set("view", location.view);
-  else url.searchParams.delete("view");
+  writeCanvasSettings(url.searchParams, location.canvas);
   url.hash = location.fragment ? encodeURIComponent(location.fragment) : "";
   return url;
 }
@@ -143,9 +141,9 @@ export function usePublicationNavigation(publication: Publication, owner: Window
 
   /** Route canvas, addresses, search and safe document links through one history operation. */
   function activate(destination: PublicationLocation): boolean {
-    const location = {...destination, view: destination.view ?? attention.view};
+    const location = {...destination, canvas: {...attention.canvas, ...destination.canvas}};
     if (!publication.nodes.has(location.id) || !state.addressProblem && attention.id === location.id
-      && attention.fragment === location.fragment && attention.view === location.view) return false;
+      && attention.fragment === location.fragment && sameCanvasSettings(attention.canvas, location.canvas)) return false;
     prepare.current(location.id);
     if (owner && publicationId && state.browser) {
       const position = state.browser.position + 1, browser = {position, last: position};
@@ -159,10 +157,11 @@ export function usePublicationNavigation(publication: Publication, owner: Window
     return true;
   }
 
-  /** Change only the current address. View switches do not add an extra step to note history. */
-  function changeView(view: PublicationView) {
-    if ((attention.view ?? "compass") === view) return;
-    const location = {...attention, view};
+  /** Change only the current address. Setting changes do not add extra steps to note history. */
+  function changeCanvas(settings: Partial<PublicationCanvasSettings>) {
+    const canvas = {...attention.canvas, ...settings};
+    if (sameCanvasSettings(attention.canvas, canvas)) return;
+    const location = {...attention, canvas};
     if (owner && publicationId && state.browser) {
       owner.history.replaceState(owner.history.state, "", publicationAddress(new URL(owner.location.href), location));
     }
@@ -186,5 +185,5 @@ export function usePublicationNavigation(publication: Publication, owner: Window
     }
   }
 
-  return {attention, activate, changeView, move, visits: state.visits, addressProblem: state.addressProblem, canGoBack, canGoForward};
+  return {attention, activate, changeCanvas, move, visits: state.visits, addressProblem: state.addressProblem, canGoBack, canGoForward};
 }

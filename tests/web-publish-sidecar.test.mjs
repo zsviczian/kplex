@@ -135,6 +135,22 @@ test("Sidecar resizes and moves below the graph without disturbing content or si
     await waitFor(host, `${element(note)}.offsetWidth === Number(${element(divider)}.getAttribute("aria-valuemin"))`);
     await press(host, "End", 35);
     await waitFor(host, `${element(note)}.offsetWidth === Number(${element(divider)}.getAttribute("aria-valuemax"))`);
+
+    await host.evaluate(`${element('#first [aria-label="Graph options"]')}.click()`);
+    await clickButton(host, "Sidecar on the left");
+    await waitFor(host, `${element("#first [data-sidecar-dock=left]")} !== null`);
+    const leftWidth = await host.evaluate(`${element(note)}.offsetWidth`);
+    assert(await host.evaluate(`${element(note)}.getBoundingClientRect().right <
+      ${element("#first .kplex-publication-viewport")}.getBoundingClientRect().left && window.originalNote === ${element(note)}`));
+    await dragMouse(host, await dividerPoint(host), 55);
+    await waitFor(host, `${element(note)}.offsetWidth >= ${leftWidth + 50}`);
+    const leftAfterDrag = await host.evaluate(`${element(note)}.offsetWidth`);
+    await press(host, "ArrowLeft", 37);
+    await waitFor(host, `${element(note)}.offsetWidth === ${leftAfterDrag - 10}`);
+    await host.evaluate(`${element("#first")}.style.width = "390px"`);
+    await waitFor(host, `${element("#first [data-sidecar-dock=bottom]")} !== null`);
+    await host.evaluate(`${element("#first")}.style.width = "1000px"`);
+    await waitFor(host, `${element("#first [data-sidecar-dock=left]")} !== null && ${element(note)}.offsetWidth === ${leftAfterDrag - 10}`);
   } finally {
     await host.cleanup();
   }

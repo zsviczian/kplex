@@ -11,7 +11,7 @@ import {mindMapViewDefinition} from "../core/plex/views/mindmap/definition";
 import type {MindMapState} from "../core/plex/views/mindmap/state";
 import type {PhysicalPort, PlexArea, PlexOccurrence, PlexViewEdge, PlexViewRelation, ViewPoint} from "../core/plex/views/contracts";
 import type {Publication} from "./publication";
-import type {PublicationView} from "./navigation";
+import type {PublicationView} from "./canvasSettings";
 
 const defaultGeometry: ClassicGeometryPreferences = {
   compactingFactor: 2, horizontalCompactingFactor: 2, compactView: false, minLinkLength: 18,
