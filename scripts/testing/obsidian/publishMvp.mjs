@@ -113,10 +113,11 @@ async function scenario(app, c) {
     try {
       await click(trigger);
       // Success is announced before the optional native folder reveal releases work ownership.
-      await until(() => !publishing.work && (status() === success
-        || [translate('publish.drawing'), translate('publish.failed'), translate('publish.stale')].includes(status())), 'Folder export did not finish');
+      await until(() => !publishing.work && (status() === success || ['publish.drawing', 'publish.failed', 'publish.stale',
+        'publish.destinationFailed', 'publish.destinationUnavailable'].some(key => status() === translate(key))), 'Folder export did not finish');
     } finally {publishing.status = originalStatus;observer.disconnect();}
-    check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status());
+    check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status() + ' · ' +
+      JSON.stringify({name, graphCurrent: publishing.graph?.isCurrent(), progress: observed.slice(-4)}));
     check(sawCancel, 'The in-progress export did not show Cancel');
     check(!button('publish.cancelWork'), 'Cancel remained visible after export completed');
     const reveal = button('publish.showExportFolder'), exportButton = button(trigger);
@@ -163,10 +164,9 @@ async function scenario(app, c) {
   const helpPublication = async () => {
     const integrationPath = '03 Build and edit/Excalidraw integration.md';
     const challengersPath = '07 Use cases/Argument maps with Challengers.md';
-    const releasePath = '11 Release notes/Release 0.1.3.md';
     const selected = ['00 Start Here/K-Plex Help.md', '00 Start Here/Get started.md', '00 Start Here/First 5 minutes.md',
       '01 Core concepts/Idea Compass.md', '01 Core concepts/Relationship roles.md', '01 Core concepts/Ontology and relationship fields.md',
-      integrationPath, challengersPath, releasePath];
+      integrationPath, challengersPath];
     const exact = selected.map(item => app.vault.getFileByPath(item));
     check(exact.every(Boolean) && app.vault.getMarkdownFiles().length >= 150, 'The approved Help copy is incomplete');
     for (const file of exact) restoreHelpFiles.push({file, bytes: await app.vault.read(file), reviewed: undefined});
@@ -454,17 +454,38 @@ async function scenario(app, c) {
       && withWeb.entries.get('index.html').toString('utf8').includes('frame-src https: http:'),
       'Help publication missed the authored web node, its globe or its admitted relations');
     cases.push('Back preserved the draft and the Help Challenger example exported visible web nodes and both directions');
-    const github = withWeb.manifest.nodes.find(node => node.url === 'https://github.com/');
-    const changelog = withWeb.manifest.nodes.find(node => node.url === 'https://github.com/zsviczian/kplex/compare/0.1.2...0.1.3');
-    const pull = withWeb.manifest.nodes.find(node => node.url === 'https://github.com/zsviczian/kplex/pull/120');
-    check(github && changelog && pull
-      && withWeb.manifest.relations.some(row => row.source === changelog.id && row.target === github.id && row.role === 'parent')
-      && withWeb.manifest.relations.some(row => row.source === github.id && row.target === pull.id && row.role === 'child')
-      && withWeb.entries.get('index.html').toString('utf8').includes("connect-src 'self' https://api.github.com;"),
-      'Help publication omitted the indexed GitHub parent or its allowed public preview');
-    cases.push('The Release 0.1.3 links retained their GitHub site parent and its admitted children');
     return {cases, notes: manifest.nodes.length, relations: manifest.relations.length,
       bytes: [...entries.values()].reduce((total, bytes) => total + bytes.length, 0)};
+  };
+  /** Reproduce the reported GitHub example in the native UI with only its source note selected. */
+  const helpSiteParents = async () => {
+    const releasePath = '11 Release notes/Release 0.1.3.md';
+    const note = app.vault.getFileByPath(releasePath);
+    check(note && app.metadataCache.getFileCache(note)?.frontmatter?.['kplex-id'], 'The disposable Help copy is missing its stable release note');
+    const before = await app.vault.read(note);
+    plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication',
+      entryPath: releasePath, uuidProperty: 'kplex-id', include: [{kind: 'note', path: releasePath}], includeWebLinks: true, theme: true}]};
+    c.progress = {phase: 'help-site-parents-review'};
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await click('publish.preview');
+    await awaitReviewedSite();
+    check([...modal().querySelectorAll('summary')].some(item => item.textContent.startsWith(translate('publish.webLinksReviewed'))),
+      'The review did not list the linked websites');
+    await loadPack();
+    c.progress = {phase: 'help-site-parents-export'};
+    const {manifest, entries} = await saveSite('help-site-parents');
+    const github = manifest.nodes.find(node => node.url === 'https://github.com/');
+    const changelog = manifest.nodes.find(node => node.url === 'https://github.com/zsviczian/kplex/compare/0.1.2...0.1.3');
+    const pull = manifest.nodes.find(node => node.url === 'https://github.com/zsviczian/kplex/pull/120');
+    check(github && changelog && pull
+      && manifest.relations.some(row => row.source === changelog.id && row.target === github.id && row.role === 'parent')
+      && manifest.relations.some(row => row.source === github.id && row.target === pull.id && row.role === 'child')
+      && entries.get('index.html').toString('utf8').includes("connect-src 'self' https://api.github.com;"),
+      'Help publication omitted the indexed GitHub parent or its allowed public preview');
+    check(manifest.nodes.filter(node => node.kind === 'document').length === 1 && await app.vault.read(note) === before,
+      'The export widened the note selection or modified the source');
+    return {cases: ['The native export retained the indexed GitHub site parent and its admitted children from Release 0.1.3'],
+      nodes: manifest.nodes.length, relations: manifest.relations.length};
   };
   try {
     check(plugin && app.vault.getFiles().length < 1000, 'An initialized Small vault is required');
@@ -477,7 +498,7 @@ async function scenario(app, c) {
       }});
     }
     win.restore();win.show();win.focus();win.webContents.focus();
-    if (c.help) return await helpPublication();
+    if (c.help) return await (c.siteParents ? helpSiteParents() : helpPublication());
     parent = await app.vault.createFolder(folder);
     const guideId = '5a6cc009-ad52-4744-a541-725bd4aac8a6';
     const sentinel = 'KPLEX_PRIVATE_PUBLISH_8025';
@@ -889,6 +910,7 @@ const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, '
     download: ['true', 'live'].includes(process.env.KPLEX_PUBLISH_DOWNLOAD) ? process.env.KPLEX_PUBLISH_DOWNLOAD : false,
     colorModes: process.env.KPLEX_PUBLISH_COLOR_MODES === 'true',
     pins: process.env.KPLEX_PUBLISH_PINS === 'true',
+    siteParents: process.env.KPLEX_PUBLISH_SITE_PARENTS === 'true',
     help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,
