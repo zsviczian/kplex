@@ -238,7 +238,7 @@ test("standalone Compass loads its artifacts over HTTP and interacts with shared
     assert.equal(await host.evaluate("new Set(Array.from(document.querySelectorAll('marker'),marker=>marker.id)).size"), 12);
     assert.equal(await host.evaluate(`(() => {const outside=document.body.appendChild(document.createElement('div'));outside.className='kplex-thought';const position=getComputedStyle(outside).position;outside.remove();return position;})()`), "static");
     await host.evaluate(`firstMount.update({...fixture, entry:'n5', nodes:fixture.nodes.map(node => node.id==='n5' ? {...node,title:'New survey'} : node).concat(Array.from({length:5000},(_,i)=>({id:'synthetic-'+i,title:'Synthetic '+i})))})`);
-    await waitFor(host, `${center("#first")} === 'n5' && document.querySelector('#first h2')?.textContent === 'New survey'`);
+    await waitFor(host, `${center("#first")} === 'n5' && document.querySelector('#first .kplex-publication-note h2')?.textContent === 'New survey'`);
     assert.equal(await host.evaluate(center("#second")), "n4");
     await host.evaluate("firstMount.dispose();firstMount.dispose()");
     assert.equal(await host.evaluate("document.querySelector('#first').childElementCount"), 0);

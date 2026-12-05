@@ -219,7 +219,7 @@ function svgAttributes(input: Element, output: Element, scope: ReadonlyMap<strin
     if (value.length > 65_536) continue;
     if (svgText.has(input.localName) && (key === "style" && !attr.namespaceURI && /(?:^|;)\s*white-space\s*:\s*pre\s*(?:;|$)/i.test(value)
       || key === "space" && attr.namespaceURI === XML && value === "preserve")) {
-      output.setAttribute("style", "white-space:pre");
+      output.setAttributeNS(XML, "xml:space", "preserve");
       continue;
     }
     if (key === "href" && (attr.namespaceURI === null || attr.namespaceURI === XLINK)) {

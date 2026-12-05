@@ -97,7 +97,7 @@ test("reader strips active content, scopes local SVG and never starts deferred m
         '<svg xmlns="http://www.w3.org/2000/svg" onload="window.bad=true"><defs><clipPath id="aclip"><rect width="20" height="20" /></clipPath></defs>'+
         '<desc>PRIVATE_SVG_METADATA</desc><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">PRIVATE_SVG_FOREIGN</div></foreignObject>'+
         '<a href="?node='+id+'#h-heading"><rect fill="#123456" clip-path="url(#aclip)" transform="matrix(1 0 0 1 0 0)" /></a>'+
-        '<a href="javascript:alert(1)"><text>inert</text></a><image href="data:image/png;base64,private" /></svg>';
+        '<a href="javascript:alert(1)"><text xml:space="preserve">   inert</text></a><image href="data:image/png;base64,private" /></svg>';
       const policy={siteURL:new URL('https://example.test/project/'),nodeIds:new Set([id]),assetPaths:new Set([asset]),idPrefix:'reader-one',deferMedia:true};
       const fragment=contentTest.sanitizePublicationContent(raw,document,policy);
       const other=contentTest.sanitizePublicationContent(raw,document,{...policy,idPrefix:'reader-two'});
@@ -106,7 +106,8 @@ test("reader strips active content, scopes local SVG and never starts deferred m
       return {active:!!window.bad,script:!!document.body.querySelector('script,foreignObject,[onload],[onerror]'),src:document.body.querySelector('img').hasAttribute('src'),
         remote:!!document.querySelector('img[src],image[href]'),asset:document.querySelector('[data-publication-asset]').dataset.publicationAsset,
         heading:document.querySelector('h1').dataset.publicationFragment, ids:[...document.querySelectorAll('clipPath')].map(n=>n.id),clip:nested.getAttribute('clip-path'),transform:nested.getAttribute('transform'),
-        svgAnchor:nested.parentElement.getAttribute('href'),unsafeAnchor:[...document.querySelectorAll('svg a')][1].hasAttribute('href'),private:document.body.textContent.includes('PRIVATE_SVG_')};
+        svgAnchor:nested.parentElement.getAttribute('href'),unsafeAnchor:[...document.querySelectorAll('svg a')][1].hasAttribute('href'),private:document.body.textContent.includes('PRIVATE_SVG_'),
+        whitespace:getComputedStyle(document.querySelector('svg text')).whiteSpace};
     })()`);
     assert.equal(result.active, false);
     assert.equal(result.script, false);
@@ -120,6 +121,7 @@ test("reader strips active content, scopes local SVG and never starts deferred m
     assert.equal(result.svgAnchor, "https://example.test/project/?node=00000000-0000-4000-8000-000000000001#h-heading");
     assert.equal(result.unsafeAnchor, false);
     assert.equal(result.private, false);
+    assert.equal(result.whitespace, "pre");
   } finally { await host.cleanup(); }
 });
 
@@ -182,7 +184,7 @@ test("drawing export uses invocation-local EA link mapping and guards scene depe
     for (const output of [result.html,result.asset]) {
       assert.match(output, /@font-face\{font-family:svg-s1-font-1;src:url\(data:font\/woff2;base64,d09GMgAA\);unicode-range:u\+0048, u\+0061-007a;font-weight:400;\}/);
       assert.match(output, /font-family="svg-s1-font-1, sans-serif"/);
-      assert.match(output, /style="white-space:pre"> {3}Hello<\/text>/);
+      assert.match(output, /xml:space="preserve"> {3}Hello<\/text>/);
       assert.doesNotMatch(output, /forbidden\.woff2|color:red/);
     }
     assert.equal(result.untouched, true);
