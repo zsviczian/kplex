@@ -3725,7 +3725,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (touchDoubleTap.current.complete(target.path, event.timeStamp, event.clientX, event.clientY)) {
       // Android may also synthesize dblclick; consume that duplicate while retaining desktop mouse opening.
       suppressNativeDoubleClickUntil.current = Date.now() + 500;
-      runNodeAction("node.open", target);
+      runNodeAction(target.url && !isObsidianUri(target.url) ? "node.open.browser" : "node.open", target);
     } else {
       const occurrence = capturedOccurrence ?? event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-kplex-keyboard-id]")?.dataset.kplexKeyboardId;
       activateOccurrence(target, occurrence, true);

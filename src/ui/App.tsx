@@ -514,9 +514,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     }
     void plugin.saveSettings(false, false);
     if (syncDocuments) {
-      // Centering a neighbour must never also launch its URL. An opt-in second activation
-      // uses the native external-link owner; explicit Open/double-click remains independent.
       if (target.url && !isObsidianUri(target.url) && origin === "user") {
+        // The managed Sidecar follows focus without opening a browser or changing another tab.
+        void plugin.syncSidecarToPage(hostLeaf, target);
         if (alreadyCentral && plugin.settings.singleClickExternalNavigation === true)
           void plugin.openPage(target, hostLeaf.view.containerEl.ownerDocument, {hostLeaf});
         return true;

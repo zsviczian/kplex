@@ -5446,11 +5446,12 @@ export default class KplexPlugin extends Plugin {
     if (stillCurrent && !stillCurrent()) return;
     if (!stillCurrent) this.retirePassiveSidecarRequestsForLeaf(leaf);
     if (page.url) {
-      const youtubePlayer = Boolean(hostLeaf && this.sidecarLeaves.get(hostLeaf) === leaf && youtubeEmbed(page.url));
+      const managed = Boolean(hostLeaf && this.sidecarLeaves.get(hostLeaf) === leaf);
+      const youtubePlayer = managed && Boolean(youtubeEmbed(page.url));
       // setViewState resolves to a missing-plugin placeholder rather than rejecting an unavailable view.
       // Keep the companion's actual content/restore identity; explicit Open still uses host URL routing.
       if (!youtubePlayer && !isWebViewerAvailable(this.app, page.url)) {
-        new Notice(this.translator("notice.webViewerUnavailable"), 2600);
+        if (!managed || intent) new Notice(this.translator("notice.webViewerUnavailable"), 2600);
         return;
       }
       try {

@@ -79,8 +79,8 @@ function production(name, dependencies = {}, filename = "src/main.ts") {
 function deferred() { let resolve; const promise = new Promise(/** Retain one externally controlled native completion boundary. */ done => { resolve = done; }); return {promise, resolve}; }
 
 /** Provide native file identity, leaf attachment and managed adjacency explicitly. */
-function fixture() {
-  const files = new Map(), leaves = new Set(), opens = [], modes = [];
+function fixture(webViewerAvailable = true) {
+  const files = new Map(), leaves = new Set(), opens = [], modes = [], notices = [];
   const host = {}, pageFile = {path: "A.md"}, otherFile = {path: "B.md"};
   files.set(pageFile.path, pageFile); files.set(otherFile.path, otherFile); leaves.add(host);
   const leaf = {file: otherFile, state: {type: "markdown", state: {file: otherFile.path, mode: "source"}},
@@ -122,7 +122,11 @@ function fixture() {
     ensureSidecarLeaf: /** Explicit provenance inspection uses the owned companion supplied by the fixture. */ () => leaf,
     leafDisplaysPage: production("leafDisplaysPage"),
     retirePassiveSidecarRequestsForLeaf: production("retirePassiveSidecarRequestsForLeaf"),
-    openPageInSidecarLeaf: production("openPageInSidecarLeaf", {isWebViewerAvailable: /** Web Viewer availability is an explicit host capability, not part of identity comparison. */ () => true}),
+    translator: key => key,
+    openPageInSidecarLeaf: production("openPageInSidecarLeaf", {
+      isWebViewerAvailable: () => webViewerAvailable,
+      Notice: class {constructor(message) {notices.push(message);}},
+    }),
     syncPageToDocumentLeaf: production("syncPageToDocumentLeaf"), syncSidecarToPage: production("syncSidecarToPage"),
   };
   const session = context.session = new KplexDocumentSession(context.settings, "host", () => {context.writes++;});
@@ -134,7 +138,7 @@ function fixture() {
   context.syncPageToDocumentLeaf = production("syncPageToDocumentLeaf");
   context.setDocumentSyncMode=production("setDocumentSyncMode");
   context.deleteSidecarOwner=owner=>{context.sidecarLeaves.delete(owner);session.retire();};
-  return {context, session, host, leaf, files, leaves, opens, modes, page: {path: "opaque:A", file: pageFile}, other: {path: "opaque:B", file: otherFile}};
+  return {context, session, host, leaf, files, leaves, opens, modes, notices, page: {path: "opaque:A", file: pageFile}, other: {path: "opaque:B", file: otherFile}};
 }
 
 /** Two actual session owners share only native/index host capabilities and the global saved settings. */
@@ -706,14 +710,14 @@ test("App document follow retains companion propagation while rejecting embedded
   assert.equal(observed.length, 1);
 });
 
-/** Execute the actual App follow owners with independently controlled visibility, eligibility and publication. */
-for(const device of ["phone","tablet","desktop"])for(const viewer of [false,true])test(`external URL activation requires opt-in and an already-central node on ${device}, viewer=${viewer}`,()=>{
+for(const device of ["phone","tablet","desktop"])test(`external URL activation requires opt-in and an already-central node on ${device}`,()=>{
  const {state,pages}=appFollowFixture({device}),target={path:"url:example",url:"https://example.com",file:null};pages.set(target.path,target);
  const opens=[];state.hostLeaf.view={containerEl:{ownerDocument:{id:"owning-document"}}};
- state.plugin.canOpenUrlInWebViewer=()=>viewer;state.plugin.openPage=(...args)=>{opens.push(args)};
+ state.plugin.openPage=(...args)=>{opens.push(args)};
  assert.equal(state.activate(target,true,true,"user"),true);
- assert.equal(opens.length,0,'Default activation centers without opening');assert.equal(state.companions.length,0,'Centering cannot indirectly open a native URL companion');
- state.activate(target,true,true,'user');assert.equal(opens.length,0,'An already-central URL remains inert by default');
+ assert.equal(opens.length,0,'Default activation does not launch a browser');
+ assert.deepEqual(state.companions,[["sidecar",target]],'User activation targets only the owned Sidecar');
+ state.activate(target,true,true,'user');assert.equal(opens.length,0,'An already-central URL does not launch a browser by default');
  state.plugin.settings.singleClickExternalNavigation=true;
  state.activate(pages.get('A.md'),true,false,'user');
  state.activate(target,true,true,'user');assert.equal(opens.length,0,'Opt-in does not open a peripheral URL');
@@ -721,6 +725,42 @@ for(const device of ["phone","tablet","desktop"])for(const viewer of [false,true
  assert.equal(opens[0][0],target);assert.equal(opens[0][1],state.hostLeaf.view.containerEl.ownerDocument);assert.equal(opens[0][2].hostLeaf,state.hostLeaf);
  opens.length=0;state.activate(target,true,false,"user");state.activate(target,true,true,"follow");state.activate(target,true,true,"wander");
  assert.equal(opens.length,0,"Passive follow, Wander and unsynchronized centering never launch the browser");
+});
+
+test("a web node tap updates an open Sidecar independently of external double-tap opening", async () => {
+  const cases = [
+    {url: "https://example.com", webViewer: true, sidecar: true, expected: "webviewer"},
+    {url: "https://example.com", webViewer: false, sidecar: true, expected: "markdown"},
+    {url: "https://youtu.be/ii15UwpsvtU?t=35", webViewer: false, sidecar: true, expected: KPLEX_YOUTUBE_VIEW_TYPE},
+    {url: "https://youtu.be/ii15UwpsvtU?t=35", webViewer: true, sidecar: false, expected: "markdown"},
+  ];
+  for (const {url, webViewer, sidecar, expected} of cases) {
+    const native = fixture(webViewer), {state, pages} = appFollowFixture({device: "phone"});
+    const page = {path: url, url, file: null};
+    pages.set(page.path, page);
+    if (!sidecar) native.context.deleteSidecarOwner(native.host);
+    const updates = [], actions = [];
+    state.plugin.syncSidecarToPage = (_host, target) => updates.push(native.context.syncSidecarToPage(native.host, target));
+    state.plugin.openPage = () => assert.fail("A single tap must not open the URL");
+    const complete = production("completeTouchTap", {
+      index: state.plugin.index, touchDoubleTap: {current: new DoubleTapGesture()},
+      suppressSyntheticClickUntil: {current: 0}, suppressNativeDoubleClickUntil: {current: 0},
+      activateOccurrence: target => state.activate(target),
+      runNodeAction: (id, target) => actions.push([id, target]),
+    }, "src/ui/PlexGraph.tsx");
+    const tap = timeStamp => complete(page, {timeStamp, clientX: 100, clientY: 120}, "node");
+    tap(10);
+    await Promise.all(updates);
+    assert.equal(state.renderPath, page.path);
+    assert.equal(native.leaf.state.type, expected);
+    if (expected !== "markdown") assert.equal(native.leaf.state.state.url, url);
+    assert.deepEqual(native.notices, []);
+    assert.deepEqual(state.companions, [], "Tap leaves other native tabs alone");
+    assert.deepEqual(actions, []);
+    tap(150);
+    assert.deepEqual(actions, [["node.open.browser", page]]);
+    assert.equal(updates.length, 1, "Double-tap does not reactivate or reload the Sidecar");
+  }
 });
 
 for(const device of ['phone','tablet','desktop'])test(`browsing an Obsidian protocol node on ${device} still requires an explicit Open action`,()=>{
