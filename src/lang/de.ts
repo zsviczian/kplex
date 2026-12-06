@@ -173,6 +173,8 @@ const germanTranslations = {
   "publish.prepareHelp": "Um alle eingehenden Beziehungen zu überprüfen, muss K-Plex möglicherweise Quellen im gesamten Tresor auswerten. Dein Indexierungsmodus bleibt unverändert.",
   "publish.export": "Website exportieren",
   "publish.cancelWork": "Export abbrechen",
+  "publish.metadataProgress": "Notizmetadaten werden gelesen · {done} von {total}",
+  "publish.filteringProgress": "Notizen werden gefiltert · {done} von {total}",
   "publish.working": "Veröffentlichung wird vorbereitet…",
   "publish.stale": "Das Profil, die Notizen oder der Graph haben sich geändert. Aktualisiere die Veröffentlichungsvorschau.",
   "publish.failed": "Die Veröffentlichung konnte nicht abgeschlossen werden. Prüfe die Vorschau und versuche es erneut.",

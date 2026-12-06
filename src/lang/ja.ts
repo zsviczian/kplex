@@ -173,6 +173,8 @@ const japaneseTranslations = {
   "publish.prepareHelp": "他のノートからの関係をすべて確認するため、K-Plex が保管庫全体の情報源を調べる場合があります。インデックス作成モードは変わりません。",
   "publish.export": "サイトをエクスポート",
   "publish.cancelWork": "エクスポートをキャンセル",
+  "publish.metadataProgress": "ノートのメタデータを読み込み中 · {total} 件中 {done} 件",
+  "publish.filteringProgress": "ノートを絞り込み中 · {total} 件中 {done} 件",
   "publish.working": "公開内容を準備中…",
   "publish.stale": "プロファイル、ノート、またはグラフが変更されました。公開プレビューを更新してください。",
   "publish.failed": "公開用ファイルを作成できませんでした。プレビューを確認してからやり直してください。",

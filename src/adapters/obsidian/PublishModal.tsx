@@ -711,11 +711,25 @@ export class PublishModal extends KplexModal {
     this.retireReview();
     this.showStep("review");
     await this.run(async work => {
-      const review = await this.#selection.preview(profile, work.current);
+      const root = this.stepSections.get("review")!;
+      const label = t("publish.working");
+      const message = root.createDiv({text: label});
+      const progress = root.createEl("progress", {cls: "kplex-publish-progress", attr: {"aria-label": label}});
+      const review = await this.#selection.preview(profile, work.current, (phase, done, total) => {
+        if (!work.current()) return;
+        const status = t(phase === "metadata" ? "publish.metadataProgress" : "publish.filteringProgress", {done, total});
+        message.setText(status);
+        progress.max = total;
+        progress.value = done;
+        progress.setAttribute("aria-valuetext", status);
+      });
       if (!work.current()) return;
       this.review = review;
       this.status(review.issues.length ? this.issueText(review.issues[0]) : "");
       if (!review.reviewId || review.changes.length) return;
+      message.setText(label);
+      progress.removeAttribute("value");
+      progress.removeAttribute("aria-valuetext");
       const scope = this.#selection.capture(review.reviewId);
       if (!scope) {this.status(t("publish.stale"));return;}
       let graph: PreviewGraph;
@@ -728,7 +742,7 @@ export class PublishModal extends KplexModal {
       if (!graph.isCurrent()) {this.status(t("publish.stale"));return;}
       this.graph = graph;
       await this.reviewContent(review, graph, work, this.approvedDrawingBacks);
-    });
+    }, "");
   }
 
   /** Inspect content for the exact selection and opt-ins. Keep prior approvals if a refresh is cancelled. */
@@ -807,7 +821,7 @@ export class PublishModal extends KplexModal {
     const pinned = preferences.includePins && runtime.pins ? this.ports.pinPaths() : [];
     await this.run(async work => {
       const owner = this.owner();
-      const folder = await chooseDesktopPublicationFolder(owner, this.ports.sitePreview);
+      const folder = await chooseDesktopPublicationFolder(owner, this.ports.sitePreview, this.app);
       if (!work.current()) return;
       if (!folder) {this.status(t("publish.exportCancelled"));return;}
       this.exporting = true;

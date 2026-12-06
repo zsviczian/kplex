@@ -218,7 +218,8 @@ export function publicationMediaAllowed(profile: PublishProfile, path: string): 
 }
 
 /** Resolve selection and UUID proposals from one complete inventory without reading note bodies. */
-export function reviewPublishSelection(profile: PublishProfile, inventory: PublishSelectionInventory, createId: () => string): PublishSelection {
+export async function reviewPublishSelection(profile: PublishProfile, inventory: PublishSelectionInventory, createId: () => string,
+  checkpoint: (done: number, total: number) => Promise<boolean>): Promise<PublishSelection> {
   const result = {profile, selectedPaths: [] as string[], identities: [] as PublishIdentity[], changes: [] as PublishUuidChange[], issues: [] as PublishSelectionIssue[]};
   if (inventory.unavailablePath !== undefined) {
     result.issues.push({code: "metadata-unavailable", ...(inventory.unavailablePath ? {path: inventory.unavailablePath} : {})});
@@ -257,7 +258,12 @@ export function reviewPublishSelection(profile: PublishProfile, inventory: Publi
 
   const used = new Map<string, number>();
   const selected: PublishSelectionNote[] = [];
-  for (const note of inventory.notes) {
+  for (let i = 0; i < inventory.notes.length; i++) {
+    if (i % 128 === 0 && !await checkpoint(i, inventory.notes.length)) {
+      result.issues.push({code: "stale"});
+      return result;
+    }
+    const note = inventory.notes[i];
     for (const field of note.uuidFields) {
       const id = publishUuid(field.value);
       if (id) used.set(id, (used.get(id) ?? 0) + 1);

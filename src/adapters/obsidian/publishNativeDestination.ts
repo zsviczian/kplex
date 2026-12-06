@@ -1,5 +1,5 @@
 /** Bind a desktop export to a user-chosen native folder and open only its completed output. */
-import {Platform} from "obsidian";
+import {Platform, type App} from "obsidian";
 import type {PublicationResource} from "../../core/plex/publication";
 import {choosePublicationFolder, PublicationFolderError, type PublicationDestination, type PublicationOpenTarget,
   type PublicationOutputDirectory, type PublicationOutputLocation} from "./publishDestination";
@@ -8,7 +8,7 @@ import type {PublicationSitePreview} from "./publishSitePreview";
 type DesktopWindow = Window & {electron?: {
   remote?: {
     getCurrentWindow?: () => object;
-    dialog?: {showOpenDialog?: (owner: object, options: {properties: ["openDirectory", "createDirectory"]}) => Promise<{
+    dialog?: {showOpenDialog?: (owner: object, options: {properties: ["openDirectory", "createDirectory"]; defaultPath?: string}) => Promise<{
       canceled: boolean; filePaths: string[];
     }>};
   };
@@ -18,6 +18,8 @@ type DesktopWindow = Window & {electron?: {
 type NativeFiles = typeof import("node:fs/promises");
 type NativeJoin = typeof import("node:path").join;
 type NativeIdentity = import("node:fs").BigIntStats;
+type FolderHistory = Pick<App, "loadLocalStorage" | "saveLocalStorage">;
+const LAST_PUBLISH_FOLDER = "kplex-publish-last-folder";
 
 /** Test an ordinary Node filesystem failure without relying on its localized message. */
 function errorCode(error: unknown, code: string): boolean {
@@ -82,23 +84,41 @@ function desktopDirectory(files: NativeFiles, join: NativeJoin, path: string, id
   };
 }
 
+/** Restore the nearest existing directory. Obsidian keeps this per vault on the device. */
+async function defaultPublicationFolder(history: FolderHistory, files: NativeFiles, paths: typeof import("node:path")): Promise<string | undefined> {
+  let saved: unknown;
+  try {saved = history.loadLocalStorage(LAST_PUBLISH_FOLDER);} catch {return undefined;}
+  if (typeof saved !== "string" || !paths.isAbsolute(saved)) return undefined;
+  let directory = paths.normalize(saved);
+  while (true) {
+    if ((await files.stat(directory).catch(() => undefined))?.isDirectory()) return directory;
+    const parent = paths.dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
+  }
+}
+
 /** Use the supported desktop shell to reveal output, with scoped browser handles as a fallback. */
-export async function chooseDesktopPublicationFolder(owner: Window, preview: PublicationSitePreview): Promise<PublicationDestination | null> {
+export async function chooseDesktopPublicationFolder(owner: Window, preview: PublicationSitePreview, history: FolderHistory): Promise<PublicationDestination | null> {
   const desktop = (owner as DesktopWindow).electron;
   const remote = desktop?.remote, dialog = remote?.dialog, shell = desktop?.shell;
   if (Platform.isDesktop && remote?.getCurrentWindow && dialog?.showOpenDialog && shell?.openPath) {
     try {
-      const selected = await dialog.showOpenDialog(remote.getCurrentWindow(), {properties: ["openDirectory", "createDirectory"]});
-      if (selected.canceled) return null;
-      const path = selected.filePaths[0];
       // The desktop plugin's CommonJS loader supplies these built-ins; mobile never enters this branch.
       const [files, paths] = await Promise.all([import("fs/promises"), import("path")]);
+      const defaultPath = await defaultPublicationFolder(history, files, paths);
+      const selected = await dialog.showOpenDialog(remote.getCurrentWindow(), {
+        properties: ["openDirectory", "createDirectory"], ...(defaultPath ? {defaultPath} : {}),
+      });
+      if (selected.canceled) return null;
+      const path = selected.filePaths[0];
       /** Call Node's path helper through its owning platform module. */
       const join: NativeJoin = (...segments) => paths.join(...segments);
       if (!path || !paths.isAbsolute(path)) throw new Error("Invalid export destination");
       const {lstat, realpath} = files;
       const root = await realpath(path), identity = await lstat(root, {bigint: true});
       if (!identity.isDirectory()) throw new Error("Invalid export destination");
+      try {history.saveLocalStorage(LAST_PUBLISH_FOLDER, root);} catch { /* Export still works when local storage is unavailable. */ }
       return {name: paths.basename(root) || root, directory: desktopDirectory(files, join, root, identity), async openOutput(location, target, site) {
         const directory = location.subfolder === null ? root : childPath(join, root, location.subfolder);
         const output = childPath(join, directory, "index.html");

@@ -1,6 +1,6 @@
 /** Exercise the folder writer against Chromium's actual File System Access handles. */
 import assert from "node:assert/strict";
-import {mkdir, readFile, readdir, writeFile} from "node:fs/promises";
+import {mkdir, readFile, readdir, realpath, rename, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import test from "node:test";
 import {build} from "esbuild";
@@ -24,15 +24,19 @@ test("desktop exports write exclusively to the chosen native path, report progre
     await mkdir(join(parent, "Field guide"));
     await writeFile(join(parent, "Field guide", "keep.txt"), "unchanged");
     const shellPaths = [], revealedFiles = [], progress = [], owningWindow = {};
+    const stored = new Map(), pickerDefaults = [];
+    const history = {loadLocalStorage: key => stored.get(key), saveLocalStorage: (key, path) => stored.set(key, path)};
     let selectedPath = parent;
+    let canceled = false;
     const owner = {electron: {remote: {getCurrentWindow: () => owningWindow,
       dialog: {showOpenDialog: async (dialogOwner, options) => {
         assert.equal(dialogOwner, owningWindow);
         assert.deepEqual(options.properties, ["openDirectory", "createDirectory"]);
-        return {canceled: false, filePaths: [selectedPath]};
+        pickerDefaults.push(options.defaultPath);
+        return {canceled, filePaths: canceled ? [] : [selectedPath]};
       }}}, shell: {openPath: async path => {shellPaths.push(path);return "";},
         showItemInFolder: path => {revealedFiles.push(path);}}}};
-    const destination = await native.chooseDesktopPublicationFolder(owner);
+    const destination = await native.chooseDesktopPublicationFolder(owner, undefined, history);
     assert.equal(native.publicationOutputCanOpen(destination), true);
     const file = (path, ...parts) => ({path, parts: parts.map(text => new TextEncoder().encode(text))});
     const files = [file("index.html", "<!doctype html>", "<p>ready"), file(".nojekyll", ""),
@@ -66,7 +70,7 @@ test("desktop exports write exclusively to the chosen native path, report progre
     selectedPath = join(parent, "My exact name");
     await mkdir(selectedPath);
     await writeFile(join(selectedPath, "keep.txt"), "unrelated");
-    const rootDestination = await native.chooseDesktopPublicationFolder(owner);
+    const rootDestination = await native.chooseDesktopPublicationFolder(owner, undefined, history);
     const rootOptions = {placement: "root"};
     const rootOutput = await native.writePublicationFolder(rootDestination, "Different title", "site", files, signal, () => true, rootOptions);
     assert.deepEqual(rootOutput, {name: "My exact name", subfolder: null});
@@ -80,12 +84,31 @@ test("desktop exports write exclusively to the chosen native path, report progre
     selectedPath = join(parent, "Cancel in place");
     await mkdir(selectedPath);
     await writeFile(join(selectedPath, "keep.txt"), "unrelated");
-    const interruptedRoot = await native.chooseDesktopPublicationFolder(owner);
+    const interruptedRoot = await native.chooseDesktopPublicationFolder(owner, undefined, history);
     const interrupt = new AbortController();
     await assert.rejects(native.writePublicationFolder(interruptedRoot, "Different title", "site", files, interrupt.signal, () => true, {
       ...rootOptions, progress: done => {if (done === 3) interrupt.abort();},
     }), {name: "AbortError"});
     assert.deepEqual(await readdir(selectedPath), ["keep.txt"]);
+    assert.deepEqual(pickerDefaults, [undefined, await realpath(parent), await realpath(join(parent, "My exact name"))]);
+
+    const survivingParent = join(parent, "Surviving parent"), removedParent = join(survivingParent, "Moved folder");
+    selectedPath = join(removedParent, "Nested output");
+    await mkdir(selectedPath, {recursive: true});
+    await native.chooseDesktopPublicationFolder(owner, undefined, history);
+    const savedFolder = await realpath(selectedPath);
+    await rename(removedParent, join(survivingParent, "New name"));
+    canceled = true;
+    assert.equal(await native.chooseDesktopPublicationFolder(owner, undefined, history), null);
+    assert.equal(pickerDefaults.at(-1), await realpath(survivingParent));
+    assert.deepEqual([...stored.values()], [savedFolder], "the fallback and cancellation preserve the last selection");
+
+    canceled = false;
+    selectedPath = parent;
+    const denied = () => {throw Error("Local storage unavailable");};
+    assert.equal(native.publicationOutputCanOpen(await native.chooseDesktopPublicationFolder(owner, undefined,
+      {loadLocalStorage: denied, saveLocalStorage: denied})), true);
+    assert.equal(pickerDefaults.at(-1), undefined);
 
     const requests = [];
     const remote = {fetch: async (url, options) => {requests.push({url, options});return new Response('{"schema":1}');}};

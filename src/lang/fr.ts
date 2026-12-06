@@ -173,6 +173,8 @@ const frenchTranslations = {
   "publish.prepareHelp": "Pour vérifier toutes les relations entrantes, K-Plex peut devoir examiner des sources dans l’ensemble du coffre. Votre mode d’indexation reste inchangé.",
   "publish.export": "Exporter le site",
   "publish.cancelWork": "Annuler l’export",
+  "publish.metadataProgress": "Lecture des métadonnées des notes · {done} sur {total}",
+  "publish.filteringProgress": "Filtrage des notes · {done} sur {total}",
   "publish.working": "Préparation de la publication…",
   "publish.stale": "Le profil, les notes ou le graphe ont changé. Actualisez l’aperçu de la publication.",
   "publish.failed": "La publication n’a pas pu aboutir. Vérifiez l’aperçu et réessayez.",

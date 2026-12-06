@@ -130,6 +130,29 @@ test('profiles validate their version and exact local paths, reserving native bo
   assert.equal(publishUuid(aId.toUpperCase()),aId);
 });
 
+test('review reports real metadata and rule checks and releases the scope if filtering is cancelled', async () => {
+  const rows = [['Public/Home.md', {'kplex-id': aId}], ...Array.from({length: 259}, (_, i) => [`Other/${i}.md`])];
+  const f = fixture(rows);
+  try {
+    const p = profile({includePaths: ['Public/Home.md']});
+    const progress = [];
+    const review = await f.selection.preview(p, () => true, (...counts) => progress.push(counts));
+    assert.deepEqual(progress, [
+      ['metadata', 0, 260], ['metadata', 128, 260], ['metadata', 256, 260],
+      ['filter', 0, 260], ['filter', 128, 260], ['filter', 256, 260],
+    ]);
+    assert.deepEqual(review.selectedPaths, ['Public/Home.md']);
+    assert.ok(f.selection.capture(review.reviewId));
+    let current = true;
+    const cancelled = await f.selection.preview(p, () => current, (phase, done) => {
+      if (phase === 'filter' && done === 128) current = false;
+    });
+    assert.equal(cancelled.reviewId, null);
+    assert.deepEqual(cancelled.issues, [{code: 'stale'}]);
+    assert.equal(f.listeners(), 0);
+  } finally {f.selection.dispose();}
+});
+
 test('selection uses exact paths, explicit recursion, canonical nested tags and excludes before inclusion',async()=>{
   const f=fixture([['Public/Home.md'],['Elsewhere/Home.md'],['Public/sub/One.md'],['Public/sub/Secret.md',{},['#Open/Child']],
     ['Other/Public.md',{},['#OPEN/Child']],['Private.md',{},['#Private']]]);

@@ -173,6 +173,8 @@ const dutchTranslations = {
   "publish.prepareHelp": "Om alle inkomende relaties te verifiëren, moet K-Plex mogelijk bronnen in de hele kluis controleren. Je indexeringsmodus blijft ongewijzigd.",
   "publish.export": "Site exporteren",
   "publish.cancelWork": "Export annuleren",
+  "publish.metadataProgress": "Metadata van notities lezen · {done} van {total}",
+  "publish.filteringProgress": "Notities filteren · {done} van {total}",
   "publish.working": "Publicatie voorbereiden…",
   "publish.stale": "Het profiel, de notities of de grafiek zijn gewijzigd. Vernieuw het publicatievoorbeeld.",
   "publish.failed": "De publicatie kon niet worden voltooid. Controleer het voorbeeld en probeer het opnieuw.",

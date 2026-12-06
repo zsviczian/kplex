@@ -173,6 +173,8 @@ const traditionalChineseTranslations = {
   "publish.prepareHelp": "為了確認所有傳入的關係，K-Plex 可能需要檢查整個儲存庫的來源。您的索引模式會維持不變。",
   "publish.export": "匯出網站",
   "publish.cancelWork": "取消匯出",
+  "publish.metadataProgress": "正在讀取筆記中繼資料 · {done} / {total}",
+  "publish.filteringProgress": "正在篩選筆記 · {done} / {total}",
   "publish.working": "正在準備發佈內容…",
   "publish.stale": "設定檔、筆記或圖譜已變更。請重新整理發佈預覽。",
   "publish.failed": "無法完成發佈作業。請檢查預覽後再試一次。",

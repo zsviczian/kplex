@@ -173,6 +173,8 @@ export const englishCatalog = {
   "publish.prepareHelp": {message: "To verify all incoming relationships, K-Plex may need to check sources across the vault. Your indexing mode stays the same.", context: "Disclosure before user-triggered semantic preparation.", params: []},
   "publish.export": {message: "Export site", context: "Writes a complete static site to a new output folder.", params: []},
   "publish.cancelWork": {message: "Cancel export", context: "Cancels generating or writing a publication folder.", params: []},
+  "publish.metadataProgress": {message: "Reading note metadata · {done} of {total}", context: "Publication review progress during vault metadata collection.", params: ["done", "total"], referenceParams: []},
+  "publish.filteringProgress": {message: "Filtering notes · {done} of {total}", context: "Publication review progress while checking notes against selection rules.", params: ["done", "total"], referenceParams: []},
   "publish.working": {message: "Preparing publication…", context: "Status during bounded read and export operations.", params: []},
   "publish.stale": {message: "The profile, notes or graph changed. Refresh the publication preview.", context: "A captured review became invalid during work.", params: []},
   "publish.failed": {message: "Publication could not be completed. Check the review and try again.", context: "Unexpected local job failure without private details.", params: []},

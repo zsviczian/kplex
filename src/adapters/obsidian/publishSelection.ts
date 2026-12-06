@@ -16,6 +16,7 @@ const MAX_PUBLISH_UUID_SOURCE_BYTES = 1_500_000;
 const DEFAULT_METADATA_SETTLE_MS = 12_000;
 
 export type PublishSelectionPreview = PublishSelection & Readonly<{reviewId: string | null}>;
+type SelectionProgress = (phase: "metadata" | "filter", done: number, total: number) => void;
 export type NativePublishSelection = Readonly<{
   selection: PublishSelection;
   files: readonly TFile[];
@@ -168,7 +169,7 @@ export function createPublishSelection(app: App, options: PublishSelectionOption
   }
 
   /** Inventory all note UUIDs through native metadata, never through reads of unrelated note bodies. */
-  async function preview(value: PublishProfile, current: () => boolean = () => true): Promise<PublishSelectionPreview> {
+  async function preview(value: PublishProfile, current: () => boolean = () => true, progress?: SelectionProgress): Promise<PublishSelectionPreview> {
     const profile = parsePublishProfile(value);
     if (!live() || !current() || applying) return blockedPreview(profile, "stale");
     invalidate();
@@ -182,7 +183,10 @@ export function createPublishSelection(app: App, options: PublishSelectionOption
       if (markdown.length > MAX_PUBLISH_INVENTORY) return blockedPreview(profile, "limit");
       const notes: PublishSelectionNote[] = [], observed = new Map<string, NativeNote>();
       for (let i = 0; i < markdown.length; i++) {
-        if (i && i % 128 === 0) await yieldWork();
+        if (i % 128 === 0 && (i || progress)) {
+          progress?.("metadata", i, markdown.length);
+          await yieldWork();
+        }
         if (!isCurrent()) return blockedPreview(profile, "stale");
         const file = markdown[i], path = file.path, cache = app.metadataCache.getFileCache(file);
         if (!cache || observed.has(path) || app.vault.getFileByPath(path) !== file)
@@ -191,11 +195,15 @@ export function createPublishSelection(app: App, options: PublishSelectionOption
         observed.set(path, note);
         notes.push({path, candidate: candidateFor(note), uuidFields: publishUuidFields(cache.frontmatter ?? {}, profile.uuidProperty)});
       }
-      const selection = reviewPublishSelection(profile, {
+      const selection = await reviewPublishSelection(profile, {
         notes, folderExists: /** Root is an explicit folder rule; other paths are exact native coordinates. */ path => path === "/" || Boolean(app.vault.getFolderByPath(path)),
         predicates: new GraphPredicateEngine(createLegacyPropertyProvider(app, isCurrent,
           /** Bind availability-aware note reads to this inventory's exact file identity. */ node => node.path ? observed.get(node.path)?.file : undefined)),
-      }, createId);
+      }, createId, async (done, total) => {
+        progress?.("filter", done, total);
+        await yieldWork();
+        return isCurrent();
+      });
       if (!isCurrent() || nativeMetadataPending(app)) return blockedPreview(profile, "stale");
       if (selection.issues.length) return {...selection, reviewId: null};
       const id = `publish-${++sequence}`;

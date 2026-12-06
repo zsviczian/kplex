@@ -173,6 +173,8 @@ const spanishTranslations = {
   "publish.prepareHelp": "Para verificar todas las relaciones entrantes, es posible que K-Plex tenga que comprobar fuentes de toda la bóveda. Tu modo de indexación no cambia.",
   "publish.export": "Exportar sitio",
   "publish.cancelWork": "Cancelar exportación",
+  "publish.metadataProgress": "Leyendo los metadatos de las notas · {done} de {total}",
+  "publish.filteringProgress": "Filtrando notas · {done} de {total}",
   "publish.working": "Preparando la publicación…",
   "publish.stale": "El perfil, las notas o el grafo han cambiado. Actualiza la vista previa de la publicación.",
   "publish.failed": "No se pudo completar la publicación. Revisa la vista previa y vuelve a intentarlo.",
