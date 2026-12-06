@@ -14,11 +14,10 @@ import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {defaultPublicationCanvas, type PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
-import {PublicationBrand} from "./PublicationBrand";
+import {PublicationBrand, publicationResourceLinks} from "./PublicationBrand";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
 import {PublicationControl} from "./PublicationControl";
 import {PublicationIcon} from "./PublicationIcon";
-import {PublicationLicenses, publicationHasLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
 import {PublicationTools} from "./PublicationTools";
@@ -34,7 +33,6 @@ type HoverTarget = {occurrence: string; port?: string};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
 const stripLabels = {left: compassControls.friends, right: compassControls.challengers, sibling: compassControls.siblings};
-const themeChoices = [["system", compassControls.systemTheme], ["light", compassControls.lightMode], ["dark", compassControls.darkMode]] as const;
 const toolbarThemes = [["light", readerThemeControls.light, "sun"], ["dark", readerThemeControls.dark, "moon"],
   ["system", readerThemeControls.auto, "sun-moon"]] as const;
 const dockChoices = [["right", compassControls.sidecarRight], ["left", compassControls.sidecarLeft], ["bottom", compassControls.sidecarBottom]] as const;
@@ -86,7 +84,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const focusCenter = useRef(false);
   const captionId = useId();
   const sidecarToggle = useRef<HTMLButtonElement>(null);
-  const licenses = useRef<HTMLDialogElement>(null);
   const [searchFocus, focusSearch] = useState(0);
   const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{anchor: HTMLElement; point?: ViewPoint} | null>(null);
@@ -563,7 +560,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </section>
     </>}
     {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
-    <PublicationLicenses dialog={licenses} />
     {themeMenu && <PublicationCanvasMenu anchor={themeMenu} variant="theme" onDismiss={() => setThemeMenu(null)}
       choices={toolbarThemes.map(([theme, label, icon]) => ({label, icon, kind: "menuitemradio", checked: themeChoice === theme,
         select: () => navigation.changeCanvas({theme})}))} />}
@@ -581,10 +577,11 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
             label, kind: "menuitemradio" as const, checked: sidecarOpen && dock === choice,
             select: () => navigation.changeCanvas(canDockLaterally ? {dock: choice, sidecar: true} : {sidecar: true})})),
         ]}] : []),
-        ...(exportedMode === "both" ? themeChoices.map(([theme, label]) => ({label, kind: "menuitemradio" as const,
-          checked: themeChoice === theme, select: () => navigation.changeCanvas({theme})})) : []),
-        ...(publicationHasLicenses ? [{label: compassControls.licenses, kind: "menuitem" as const,
-          select: () => licenses.current?.showModal()}] : []),
+        ...(exportedMode === "both" ? [{label: compassControls.theme, choices: toolbarThemes.map(([theme, label, icon]) => ({
+          label: theme === "system" ? readerThemeControls.system : label, icon, kind: "menuitemradio" as const,
+          checked: themeChoice === theme, select: () => navigation.changeCanvas({theme}),
+        }))}] : []),
+        {label: compassControls.about, choices: publicationResourceLinks},
       ]} />}
     {resources && addressMenu && copyLocation && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
       address={publicationAddress(page(), copyLocation).href}

@@ -191,6 +191,10 @@ async function click(host, css) {
 
 const themeTrigger = 'button[aria-label^="Color theme"]';
 const themeMenu = '[role="menu"][aria-label="Color theme"]';
+/** Find a submenu trigger by its visible label, ignoring the disclosure glyph. */
+const canvasSubmenuTrigger = label => `[...document.querySelectorAll('.kplex-publication-canvas-menu [aria-haspopup="menu"]')]
+  .find(button => button.textContent.startsWith(${JSON.stringify(label)}))`;
+const canvasSubmenu = label => `.kplex-publication-canvas-menu [role="menu"][aria-label="${label}"]`;
 async function chooseToolbarTheme(host, label) {
   await click(host, themeTrigger);
   await waitFor(host, `!!${find(themeMenu)}`);
@@ -339,20 +343,20 @@ test("short and full copied links restore the complete canvas in hosted and offl
         const choose = async (label, submenu) => {
           await click(host, 'button[aria-label="Graph options"]');
           if (submenu) {
-            await click(host, '.kplex-publication-canvas-menu [aria-haspopup="menu"]');
-            await waitFor(host, '!!document.querySelector(\'.kplex-publication-canvas-menu [role="menu"][aria-label="Sidecar"]\')');
+            await host.evaluate(`${canvasSubmenuTrigger(submenu)}.click()`);
+            await waitFor(host, `!!${find(canvasSubmenu(submenu))}`);
           }
           await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
         };
         await click(host, "[data-publication-siblings-toggle]");
         await choose("Show crosslinks");
         await choose("Show link ontology");
-        await choose("Hide", true);
+        await choose("Hide", "Sidecar");
         await waitFor(host, `!${find(selectors.sidecar)}`);
-        await choose(dock === "left" ? "Left" : "Bottom", true);
+        await choose(dock === "left" ? "Left" : "Bottom", "Sidecar");
         await waitFor(host, `!!${find(`[data-sidecar-dock="${dock}"]`)}`);
-        await choose(theme === "dark" ? "Dark mode" : "System theme");
-        await choose("Hide", true);
+        await choose(theme === "dark" ? "Dark" : "System", "Theme");
+        await choose("Hide", "Sidecar");
         await choose("Mind Map");
         await waitFor(host, `!${find(selectors.sidecar)} && ${find("[data-publication-center]")}.dataset.publicationOccurrence === "root"`);
         await host.evaluate(`Object.defineProperty(navigator, "clipboard", {value:{writeText:async text=>{window.canvasAddress=text;}}})`);
@@ -452,22 +456,32 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
       await host.evaluate(`${find(canvas)}.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:140,clientY:120}))`);
       await waitFor(host, `!!${menu}`);
     };
-    const choose = async label => {
+    const choose = async (label, submenu) => {
       await open();
-      await host.evaluate(`[...${menu}.querySelectorAll("button")].find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
+      if (submenu) await host.evaluate(`${canvasSubmenuTrigger(submenu)}.click()`);
+      const scope = submenu ? find(canvasSubmenu(submenu)) : menu;
+      await host.evaluate(`[...${scope}.querySelectorAll("button")].find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
       await waitFor(host, `!${menu}`);
     };
     const labelIcon = find("[data-publication-center] .kplex-publication-node-icon");
     assert.equal(await host.evaluate(`${labelIcon}.querySelector("path").getAttribute("d")`), "M4 4 H20 V20 H4 Z");
     assert.equal(await host.evaluate(`!!${find(".kplex-thought-corner-action, .kplex-publication-view-select, .kplex-publication-heading span")}`), false);
     assert.equal(await host.evaluate(`${find(".kplex-publication-camera-actions button:first-child")}.hasAttribute("data-publication-siblings-toggle")`), true);
-    const submenu = find('.kplex-publication-canvas-menu [aria-haspopup="menu"]');
+    const submenu = canvasSubmenuTrigger("Sidecar");
     await open();
     await host.evaluate(`${submenu}.focus()`);
     await press(host, "ArrowRight", "ArrowRight", 39);
     await waitFor(host, `document.activeElement.parentElement.getAttribute("aria-label") === "Sidecar"`);
     await press(host, "Escape", "Escape", 27);
     assert.equal(await host.evaluate(`document.activeElement === ${submenu} && ${submenu}.getAttribute("aria-expanded")`), "false");
+    const themeSubmenu = canvasSubmenuTrigger("Theme");
+    await host.evaluate(`${themeSubmenu}.focus()`);
+    await press(host, "ArrowRight", "ArrowRight", 39);
+    await waitFor(host, `document.activeElement === ${find(`${canvasSubmenu("Theme")} [aria-checked="true"]`)}`);
+    assert.deepEqual(await host.evaluate(`[...${find(canvasSubmenu("Theme"))}.querySelectorAll("[role=menuitemradio]")]
+      .map(button => button.textContent.replace(/^✓/, ''))`), ["Light", "Dark", "System"]);
+    await press(host, "ArrowLeft", "ArrowLeft", 37);
+    assert.equal(await host.evaluate(`document.activeElement === ${themeSubmenu} && ${themeSubmenu}.getAttribute("aria-expanded")`), "false");
     await press(host, "Escape", "Escape", 27);
     await waitFor(host, `!${menu}`);
     assert.deepEqual(await host.evaluate(labels), ["Public caption"]);
@@ -484,7 +498,7 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
     assert.equal(await host.evaluate(crosslinks), 1);
     await choose("Show link ontology");
     assert.deepEqual(await host.evaluate(labels), ["Public caption"]);
-    await choose("Light mode");
+    await choose("Light", "Theme");
     await waitFor(host, `getComputedStyle(${themedButton}).backgroundColor === "rgb(255, 255, 255)"`);
     assert.equal(await host.evaluate(`getComputedStyle(${themedButton}).color`), "rgb(40, 40, 40)");
 
@@ -736,26 +750,29 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
   let host;
   try {
     const file = await publicationSite("offline", "both");
+    assert(file.includes("GNU AFFERO GENERAL PUBLIC LICENSE") && file.includes("Lucide") && file.includes("Corresponding source:"));
     await writeFile(path, file);
     host = await chromiumHarness("window.sourceModules = {};");
     await host.command("Network.enable");
     await host.command("Network.setBlockedURLs", {urls: ["http://*", "https://*"]});
     await host.command("Page.navigate", {url: pathToFileURL(path).href});
     await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
-    const dialog = find(".kplex-publication-license-dialog");
     assert.equal(await host.evaluate(find(".kplex-publication-licenses")), null);
     await host.evaluate(`${find(brandTrigger)}.focus()`);
     await press(host, "Enter", "Enter", 13);
     await waitFor(host, `!!${find(brandMenu)} && document.activeElement === ${find(`${brandMenu} a`)}`);
-    assert.deepEqual(await host.evaluate(`[...${find(brandMenu)}.querySelectorAll('a')].map(link => link.getAttribute('href'))`), [
+    const resourceLinks = menu => host.evaluate(`[...${find(menu)}.querySelectorAll('a')].map(link => link.getAttribute('href'))`);
+    const opensNewTabs = menu => host.evaluate(`[...${find(menu)}.querySelectorAll('a')].every(link =>
+      link.target === "_blank" && link.relList.contains("noopener") && link.relList.contains("noreferrer"))`);
+    const links = await resourceLinks(brandMenu);
+    assert.deepEqual(links, [
       "https://github.com/zsviczian/kplex",
       "https://www.npmjs.com/package/@zsviczian/kplex-web",
       "https://community.obsidian.md/plugins/k-plex",
       "https://www.youtube.com/playlist?list=PLH_fBE-KxyiM",
       "https://community.sketch-your-mind.com/sym",
     ]);
-    assert(await host.evaluate(`[...${find(brandMenu)}.querySelectorAll('a')].every(link =>
-      link.target === "_blank" && link.relList.contains("noopener") && link.relList.contains("noreferrer")) && !${dialog}.open`));
+    assert(await opensNewTabs(brandMenu));
     await press(host, "ArrowDown", "ArrowDown", 40);
     assert.equal(await host.evaluate("document.activeElement.textContent"), "K-Plex Web Player on npm");
     await press(host, "Escape", "Escape", 27);
@@ -763,11 +780,20 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
 
     const graphOptions = 'button[aria-label="Graph options"]';
     await click(host, graphOptions);
-    await host.evaluate(`[...document.querySelectorAll('.kplex-publication-canvas-menu button')]
-      .find(button => button.textContent === "Runtime licenses").click()`);
-    await waitFor(host, `${dialog}?.open && ${dialog}.textContent.includes("GNU AFFERO GENERAL PUBLIC LICENSE") && ${dialog}.textContent.includes("Lucide")`);
+    assert.equal(await host.evaluate(`${find('[role="menu"][aria-label="Graph options"]')}.textContent.includes("Runtime licenses")`), false);
+    const aboutTrigger = canvasSubmenuTrigger("About");
+    const aboutMenu = canvasSubmenu("About");
+    await host.evaluate(`${aboutTrigger}.focus()`);
+    await press(host, "ArrowRight", "ArrowRight", 39);
+    await waitFor(host, `document.activeElement === ${find(`${aboutMenu} a`)}`);
+    assert.deepEqual(await resourceLinks(aboutMenu), links);
+    assert(await opensNewTabs(aboutMenu));
+    await press(host, "ArrowDown", "ArrowDown", 40);
+    assert.equal(await host.evaluate("document.activeElement.textContent"), "K-Plex Web Player on npm");
     await press(host, "Escape", "Escape", 27);
-    await waitFor(host, `!${dialog}.open && document.activeElement === ${find(graphOptions)}`);
+    await waitFor(host, `!${find(aboutMenu)} && document.activeElement === ${aboutTrigger}`);
+    await press(host, "Escape", "Escape", 27);
+    await waitFor(host, `!${find('[role="menu"][aria-label="Graph options"]')} && document.activeElement === ${find(graphOptions)}`);
     await waitFor(host, `!!${find(themeTrigger)}`);
     const nextMode = await host.evaluate(`getComputedStyle(${find(".kplex-publication")}).colorScheme === "dark" ? "light" : "dark"`);
     await chooseToolbarTheme(host, nextMode === "dark" ? "Dark" : "Light");
@@ -1165,7 +1191,7 @@ test("the published reader adapts its child grid, Sidecar and controls to the av
     await press(host, "Escape", "Escape", 27);
     await waitFor(host, `!${find(brandMenu)}`);
     await click(host, 'button[aria-label="Graph options"]');
-    await click(host, '.kplex-publication-canvas-menu [aria-haspopup="menu"]');
+    await host.evaluate(`${canvasSubmenuTrigger("Sidecar")}.click()`);
     assert.deepEqual(await host.evaluate(`[...${find('[role="menu"][aria-label="Sidecar"]')}.querySelectorAll('button')]
       .map(button => button.textContent.replace(/^✓/, ''))`), ["Hide", "Bottom"]);
     assert.equal(await host.evaluate(`${find('[role="menu"][aria-label="Sidecar"] [aria-checked="true"]')}.textContent`), "✓Bottom");

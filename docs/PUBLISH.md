@@ -163,13 +163,14 @@ Choose **Mind Map** from **Graph options** to explore branches. Use the + and �
 buttons to expand and collapse a branch, or click a note to make it the new
 root. Hold **Alt** (**Option** on macOS) while hovering over a node to highlight
 its visible connections, or hover over a gate to highlight just that gate's
-connections. Click the **K-Plex** logo for project links. The license notices
-are under **Graph options → Runtime licenses**.
+connections. Click the **K-Plex** logo or choose **Graph options → About** for
+project links. When the export includes the reader, its license notices ship
+in `LICENSES/` or in the source of the self-contained HTML export.
 
 Right-click the canvas or open **Graph options** to switch views and toggle
 crosslinks or ontology labels. Labels use the author's visibility settings.
-When the publication includes both palettes, you can also change the color
-mode from this menu. Left-click the canvas to dismiss it. In Compass, use
+When the publication includes both palettes, choose **Theme** for **Light**,
+**Dark** or **System**. Left-click the canvas to dismiss it. In Compass, use
 **Show siblings** in the menu or at the bottom left to control the sibling column. Scroll inside a crowded column
 to see more friends, challengers or siblings.
 

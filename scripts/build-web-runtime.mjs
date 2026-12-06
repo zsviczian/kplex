@@ -29,11 +29,14 @@ const licenses = {
 };
 const notices = await Promise.all(Object.entries(licenses).map(async ([name, path]) => [name, await readText(path)]));
 notices.push(["Source", `K-Plex Web ${webRuntimeVersion} (pack ${version})\nCopyright K-Plex contributors. Distributed under AGPL-3.0-only.\nCorresponding source: ${sourceUrl}\nUse the source for the exact release that supplied this runtime. When redistributing a custom build, make its exact corresponding source available.\n`]);
+// A single-file publication has no accompanying LICENSES folder, so keep its notices in the inline runtime.
+const offlineNotices = notices.flatMap(([name, content]) => [name, ...content.split(/\r\n?|\n|\u2028|\u2029/)])
+  .map(line => `// ${line}`).join("\n");
 
 const sharedOptions = {
   absWorkingDir: rootPath,
   bundle: true, platform: "browser", target: "es2021", minify: true, charset: "utf8", metafile: true, logLevel: "info",
-  define: {__KPLEX_CDN_CSS__: "undefined", __KPLEX_READER_LICENSES__: JSON.stringify(notices)},
+  define: {__KPLEX_CDN_CSS__: "undefined"},
   plugins: [compactLocalization(rootPath)],
 };
 const [shared, browser, appearance] = await Promise.all([
@@ -47,13 +50,13 @@ const [result, offline, cdn] = await Promise.all([
   build({...sharedOptions, entryPoints: {demo: "src/web/demo.ts", compass: "src/web/mount.tsx"},
     outdir: fileURLToPath(output), splitting: true, chunkNames: "[name]", format: "esm", legalComments: "linked"}),
   build({...sharedOptions, entryPoints: ["src/web/offline.ts"], outfile: fileURLToPath(new URL("offline.js", output)),
-    format: "iife", legalComments: "none", write: false}),
+    format: "iife", legalComments: "none", write: false, banner: {js: offlineNotices}}),
   build({...sharedOptions, entryPoints: ["src/web/demo.ts"], outfile: fileURLToPath(new URL("cdn.js", output)),
     define: {...sharedOptions.define, __KPLEX_CDN_CSS__: JSON.stringify(stylesheet)}, format: "esm", legalComments: "eof", write: false,
     banner: {js: `/*! K-Plex Web ${webRuntimeVersion} | AGPL-3.0-only | Corresponding source: ${sourceUrl} */`}}),
 ]);
 for (const file of [...Object.keys(result.metafile.inputs), ...Object.keys(offline.metafile.inputs), ...Object.keys(cdn.metafile.inputs)]) {
-  if (file !== "<define:__KPLEX_READER_LICENSES__>" && !/^(src\/(?:web|core|lang|ui\/features|ui\/components)\/|node_modules\/(?:react|react-dom|scheduler)\/)/.test(file)) {
+  if (!/^(src\/(?:web|core|lang|ui\/features|ui\/components)\/|node_modules\/(?:react|react-dom|scheduler)\/)/.test(file)) {
     throw new Error(`Unexpected browser input ${file}`);
   }
 }
@@ -76,6 +79,7 @@ const files = await Promise.all(packFiles.map(async ([path, text]) => {
   const encoded = new TextEncoder().encode(text);
   return {path, text, bytes: encoded.byteLength, sha256: await hash(encoded)};
 }));
+// The legacy flag tells existing exporters that the inline runtime carries the notices.
 const pack = await readRuntimePack({schema: 1, version, offlineFolder: true, colorModes: true, pins: true, licenseDialog: true, canvasDefaults: true, files}, hash);
 const packText = JSON.stringify(pack) + "\n";
 await Promise.all([
