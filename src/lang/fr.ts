@@ -10,6 +10,7 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 export function createFrenchCatalog(): LocaleCatalog {
 const frenchTranslations = {
   "publish.command": "Publier un site statique",
+  "sidecar.youtubePlayer": "Lecteur YouTube de K-Plex",
   "publish.setupHeading": "Choisissez le contenu à publier",
   "publish.stepCount": "Étape {current} sur {total}",
   "publish.continue": "Continuer",

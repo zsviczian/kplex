@@ -14,11 +14,15 @@ const actionBuild=await build({entryPoints:['src/application/ActionManager.ts'],
 const {ActionManager}=await import('data:text/javascript;base64,'+Buffer.from(actionBuild.outputFiles[0].text).toString('base64'));
 const actionNodeRef = page => ({identity:page.path,path:page.path,kind:page.file?"file":"ghost"});
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
-const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, graphFolder}} = loadPortableModules(["src/ui/components/DoubleTapGesture.ts", "src/adapters/obsidian/urlIdentity.ts", "src/core/graph/model.ts", "src/adapters/obsidian/deletedFileNavigation.ts", "src/adapters/obsidian/graphFolder.ts"]);
+const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE}} =
+  loadPortableModules(["src/ui/components/DoubleTapGesture.ts", "src/adapters/obsidian/urlIdentity.ts", "src/core/graph/model.ts",
+    "src/adapters/obsidian/deletedFileNavigation.ts", "src/adapters/obsidian/graphFolder.ts", "src/ui/features/urlEmbed.ts",
+    "src/ui/KplexYouTubePlayerView.ts"], {obsidian: "exports.ItemView = class {}; exports.Platform = {};"});
 
 /** Extract a real plugin method or App follow callback without invoking native plugin startup. */
 function production(name, dependencies = {}, filename = "src/main.ts") {
-  dependencies = {isEmbeddedMarkdownLeaf: leaf => Boolean(leaf?.embedded), nativeLeafId: (_workspace, leaf) => leaf?.id ?? null, isObsidianUri, deletedFileNavigationTarget, graphFolder, ...dependencies};
+  dependencies = {isEmbeddedMarkdownLeaf: leaf => Boolean(leaf?.embedded), nativeLeafId: (_workspace, leaf) => leaf?.id ?? null,
+    isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE, ...dependencies};
   if(filename === "src/ui/App.tsx" && ["activatePendingDocumentFollow","activateDeletedFilePlaceholder","centerPublication","presentationPublication","reconcileDocumentFollowVisibility"].includes(name)) {
     dependencies.acquirePendingDocumentDemand ??= production("acquirePendingDocumentDemand", dependencies, filename);
   }
@@ -107,7 +111,7 @@ function fixture() {
     leafIsAttached: /** Let each test retire exact native leaf ownership. */ candidate => leaves.has(candidate),
     adjacentPosition: /** This fixture owns a stable right-adjacent managed companion. */ () => "right",
     fileForLeaf: /** Report the loaded native file incarnation, independently from its string path. */ candidate => candidate?.file ?? null,
-    webViewerUrlForLeaf: /** Expose native URL identity only for actual Web Viewer representations. */ candidate => candidate?.state.type === "webviewer" ? candidate.state.state.url : null,
+    webViewerUrlForLeaf: production("webViewerUrlForLeaf"),
     saveSettings: /** Count only persistence requested by actual production completion paths. */ async () => { context.writes++; },
     /** Companion notifications need no React surface in this bounded host-contract test. */
     notifySidecar() {},
@@ -288,7 +292,7 @@ test("same exact linked file preserves Markdown/drawing representation in recent
 });
 
 test("passive follow still updates a genuinely different-file companion while preserving its originating drawing leaf", /** Distinguish the observed destination from a separately managed follower requiring real navigation. */ async () => {
-  const state = fixture(), origin = {file: state.page.file, state: {type: "excalidraw"}};
+  const state = fixture(), origin = {file: state.page.file, state: {type: "excalidraw"}, getViewState() {return this.state;}};
   state.leaves.add(origin); state.context.target = origin;
   await state.context.syncPageToDocumentLeaf(state.page,state.host); await state.context.syncSidecarToPage(state.host, state.page);
   assert.equal(state.opens.length, 1); assert.equal(state.opens[0].leaf, state.leaf);
@@ -593,6 +597,26 @@ test("passive native opening skips an already correct Markdown mode while explic
   assert.equal(state.opens.length, 1); assert.equal(state.modes.length, 0);
   await state.context.openPageInSidecarLeaf(state.leaf,state.page,undefined,state.host);
   assert.equal(state.opens.length, 2); assert.equal(state.modes.length, 1);
+});
+
+test("the managed Sidecar upgrades a YouTube URL to the player and preserves ordinary web navigation", async () => {
+  const {context, host, leaf, modes, session} = fixture();
+  const video = {url: "https://youtu.be/ii15UwpsvtU?t=35"};
+  leaf.file = null;
+  leaf.state = {type: "webviewer", state: {url: video.url}};
+  await context.syncSidecarToPage(host, video);
+  assert.deepEqual(leaf.state, {type: KPLEX_YOUTUBE_VIEW_TYPE, state: {url: video.url}, active: false});
+  assert.equal(session.preferences.sidecarLastUrl, video.url);
+  assert(production("leafMatchesPersistedSidecarTarget").call(context, leaf, host));
+  await context.syncSidecarToPage(host, video);
+  assert.equal(modes.length, 1, "Repeated observation must not reload the same playing video");
+
+  const web = {url: "https://www.youtube.com/@kplex"};
+  await context.syncSidecarToPage(host, web);
+  assert.deepEqual(leaf.state, {type: "webviewer", state: {url: web.url, navigate: true}, active: false});
+  context.deleteSidecarOwner(host);
+  await context.syncSidecarToPage(host, video, leaf);
+  assert.deepEqual(leaf.state, {type: "webviewer", state: {url: video.url, navigate: true}, active: false});
 });
 
 test("explicit native opens retire only their managed destination's passive completion", /** Keep other Sidecar owners live while testing every explicit same-file native open route. */ async () => {

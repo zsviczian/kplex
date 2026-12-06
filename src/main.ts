@@ -124,6 +124,8 @@ import { DEFAULT_SETTINGS, KplexSettingTab, migrateAndMergeSettings, importExcal
 import { STYLE_SETTINGS_KEYS } from "./core/contracts/appearance";
 import { cyclicSemanticColorSlots, migrateColorPreferences } from "./core/plex/colorPreferences";
 import { KPLEX_VIEW_TYPE, KPLEX_SIDEPANEL_VIEW_TYPE, KplexView, KplexSidepanelView } from "./ui/KplexView";
+import {KPLEX_YOUTUBE_VIEW_TYPE, KplexYouTubePlayerView} from "./ui/KplexYouTubePlayerView";
+import {youtubeEmbed} from "./ui/features/urlEmbed";
 import { nativeLeafId, type KplexDocumentSession, type DocumentFollowIntent } from "./ui/KplexDocumentSession";
 import { RelationModal, type RelationModalOptions } from "./ui/RelationModal";
 import { NewRelatedNoteModal, type RelatedNoteInvocation } from "./ui/NewRelatedNoteModal";
@@ -557,6 +559,8 @@ export default class KplexPlugin extends Plugin {
     }));
     this.registerView(KPLEX_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KplexView(leaf, this));
     this.registerView(KPLEX_SIDEPANEL_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KplexSidepanelView(leaf, this));
+    this.registerView(KPLEX_YOUTUBE_VIEW_TYPE, /** Use a view-owned guest and the existing explicit web browser route. */ leaf =>
+      new KplexYouTubePlayerView(leaf, this.translator, (url, document) => this.openUrlInBrowser(url, document)));
     this.addRibbonIcon("brain-circuit", this.translator("ribbon.open"), () => void this.activateView());
     this.installPreRestoreChangeFence();
     this.register(/** External settings may acquire this main-window clock while startup migration is still pending. */ () => this.stopPeriodicPinTimer());
@@ -4061,11 +4065,11 @@ export default class KplexPlugin extends Plugin {
     return file instanceof TFile ? file : null;
   }
 
-  /** Best-effort Web Viewer identity. `webviewer` is the host view-state identity already used by Sidecar restore. */
+  /** Resolve URL identity from either the native Web Viewer or K-Plex's dedicated Sidecar player. */
   private webViewerUrlForLeaf(leaf: WorkspaceLeaf | null): string | null {
     if (!leaf) return null;
     const viewState = leaf.getViewState();
-    if (viewState.type !== "webviewer") return null;
+    if (viewState.type !== "webviewer" && viewState.type !== KPLEX_YOUTUBE_VIEW_TYPE) return null;
     const state = viewState.state as { url?: unknown } | undefined;
     return typeof state?.url === "string" && state.url.trim() ? state.url.trim() : null;
   }
@@ -4560,10 +4564,11 @@ export default class KplexPlugin extends Plugin {
    * a graph NodeId or enforcing a Markdown/drawing representation. Deferred leaves retain the
    * existing file-state lookup; URLs and genuinely empty pages use their native view identities.
    */
-  private leafDisplaysPage(leaf: WorkspaceLeaf, page: DocumentTarget): boolean {
+  private leafDisplaysPage(leaf: WorkspaceLeaf, page: DocumentTarget, youtubePlayer = false): boolean {
     if (page.file) return this.app.vault.getFileByPath(page.file.path) === page.file
       && this.fileForLeaf(leaf) === page.file;
-    if (page.url) return this.webViewerUrlForLeaf(leaf) === page.url;
+    if (page.url) return this.webViewerUrlForLeaf(leaf) === page.url
+      && (!youtubePlayer || leaf.getViewState().type === KPLEX_YOUTUBE_VIEW_TYPE);
     return leaf.getViewState().type === "empty";
   }
 
@@ -5136,7 +5141,7 @@ export default class KplexPlugin extends Plugin {
     if (direction === "to-plex" && !path) return null;
     if (direction === "to-leaf" && (!page || !page.file && !page.url
       || page.file && this.app.vault.getFileByPath(page.file.path) !== page.file
-      || page.url && !isWebViewerAvailable(this.app, page.url))) return null;
+      || page.url && !youtubeEmbed(page.url) && !isWebViewerAvailable(this.app, page.url))) return null;
     const previous = {
       sidecar: this.sidecarLeaves.get(hostLeaf), targetId: session.targetId,
       linked: session.linkedDocumentLeaf, last: session.lastDocumentLeaf,
@@ -5203,8 +5208,7 @@ export default class KplexPlugin extends Plugin {
         || fileState?.file === session.preferences.sidecarLastFilePath;
     }
     if (session.preferences.sidecarLastUrl) {
-      const urlState = state.state as { url?: unknown } | undefined;
-      return state.type === "webviewer" && urlState?.url === session.preferences.sidecarLastUrl;
+      return this.webViewerUrlForLeaf(leaf) === session.preferences.sidecarLastUrl;
     }
     return false;
   }
@@ -5352,14 +5356,13 @@ export default class KplexPlugin extends Plugin {
       session.preferences.documentSyncMode = "pinned";
       session.preferences.sidecarPosition = actualPosition;
       const restoredFile = this.fileForLeaf(restored);
-      const restoredState = restored.getViewState();
       if (restoredFile) {
         session.preferences.sidecarLastFilePath = restoredFile.path;
         session.preferences.sidecarLastUrl = "";
-      } else if (restoredState.type === "webviewer") {
-        const url = (restoredState.state as { url?: unknown } | undefined)?.url;
-        if (typeof url === "string") {
-          session.preferences.sidecarLastUrl = url;
+      } else {
+        const restoredUrl = this.webViewerUrlForLeaf(restored);
+        if (restoredUrl) {
+          session.preferences.sidecarLastUrl = restoredUrl;
           session.preferences.sidecarLastFilePath = "";
         }
       }
@@ -5443,15 +5446,18 @@ export default class KplexPlugin extends Plugin {
     if (stillCurrent && !stillCurrent()) return;
     if (!stillCurrent) this.retirePassiveSidecarRequestsForLeaf(leaf);
     if (page.url) {
+      const youtubePlayer = Boolean(hostLeaf && this.sidecarLeaves.get(hostLeaf) === leaf && youtubeEmbed(page.url));
       // setViewState resolves to a missing-plugin placeholder rather than rejecting an unavailable view.
       // Keep the companion's actual content/restore identity; explicit Open still uses host URL routing.
-      if (!isWebViewerAvailable(this.app, page.url)) {
+      if (!youtubePlayer && !isWebViewerAvailable(this.app, page.url)) {
         new Notice(this.translator("notice.webViewerUnavailable"), 2600);
         return;
       }
       try {
-        await leaf.setViewState({ type: "webviewer", state: { url: page.url, navigate: true }, active: false });
-        if ((!stillCurrent || stillCurrent()) && this.leafDisplaysPage(leaf, page)) {
+        await leaf.setViewState(youtubePlayer
+          ? {type: KPLEX_YOUTUBE_VIEW_TYPE, state: {url: page.url}, active: false}
+          : {type: "webviewer", state: {url: page.url, navigate: true}, active: false});
+        if ((!stillCurrent || stillCurrent()) && this.leafDisplaysPage(leaf, page, youtubePlayer)) {
           session.preferences.sidecarLastUrl = page.url;session.preferences.sidecarLastFilePath = "";
         }
       } catch {
@@ -5665,11 +5671,12 @@ export default class KplexPlugin extends Plugin {
     const hostView = hostLeaf.view, revision = session.revision;
     const file = page.file;
     const filePath = file?.path;
+    const youtubePlayer = managed === leaf && Boolean(page.url && youtubeEmbed(page.url));
     const ownedPrevious = this.passiveSidecarSyncRequests.get(hostLeaf);
     const previous = this.nativeDocumentRequests.get(leaf);
     // Native openFile can publish its destination after await; another same-target observation
     // must join that pending request rather than start a coalesced open with an early completion.
-    if (!intent && ownedPrevious === previous && previous?.leaf === leaf && (previous.pending || this.leafDisplaysPage(leaf, page)) && previous.file === file
+    if (!intent && ownedPrevious === previous && previous?.leaf === leaf && (previous.pending || this.leafDisplaysPage(leaf, page, youtubePlayer)) && previous.file === file
       && previous.filePath === filePath && previous.url === page.url) return;
     // Publish the completion lease before invoking native code, including synchronous host echoes.
     let completeNative!: () => void;
@@ -5702,7 +5709,7 @@ export default class KplexPlugin extends Plugin {
       // A -> B -> A can return to the opening file after retiring A's original mode work.
       // Finish that owned initial representation without reopening; unrelated same-file
       // observations continue to preserve the user's representation.
-      if (!intent && this.leafDisplaysPage(leaf, page) && (managed !== leaf || !file || pendingNativeFile !== file)) return;
+      if (!intent && this.leafDisplaysPage(leaf, page, youtubePlayer) && (managed !== leaf || !file || pendingNativeFile !== file)) return;
       request.nativeFile = file;
       request.nativeUrl = page.url;
       if (managed === leaf || page.url || intent?.sourceMode !== undefined) await this.openPageInSidecarLeaf(leaf, page, stillCurrent, hostLeaf, intent);
@@ -5710,7 +5717,7 @@ export default class KplexPlugin extends Plugin {
       // Only native open/mode work belongs to the queue. A slow settings write must not
       // hold the next foreground target after the native destination has settled.
       completeNative();
-      if (!stillCurrent() || !this.leafDisplaysPage(leaf, page)) return;
+      if (!stillCurrent() || !this.leafDisplaysPage(leaf, page, youtubePlayer)) return;
       if (intent?.active) await this.app.workspace.revealLeaf(leaf);
       // Persist actual content identity so startup reconnects to the remembered adjacent tab.
       session.persist();

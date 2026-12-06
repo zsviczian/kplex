@@ -10,6 +10,7 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 export function createRussianCatalog(): LocaleCatalog {
 const russianTranslations = {
   "publish.command": "Опубликовать статический сайт",
+  "sidecar.youtubePlayer": "Проигрыватель YouTube для K-Plex",
   "publish.setupHeading": "Выберите, что опубликовать",
   "publish.stepCount": "Шаг {current} из {total}",
   "publish.continue": "Продолжить",

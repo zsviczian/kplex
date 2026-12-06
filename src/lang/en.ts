@@ -10,6 +10,7 @@
  */
 export const englishCatalog = {
   "publish.command": {message: "Publish static site", context: "Command palette and canvas Export menu action opening the local publication workflow.", params: []},
+  "sidecar.youtubePlayer": {message: "K-Plex YouTube Player", context: "Native Sidecar view and embedded player title for YouTube video nodes.", params: []},
   "publish.setupHeading": {message: "Choose what to publish", context: "Heading for the first publication step, before the preview.", params: []},
   "publish.stepCount": {message: "Step {current} of {total}", context: "Publish step progress, navigation, or purpose.", params: ["current", "total"], referenceParams: []},
   "publish.continue": {message: "Continue", context: "Publish step progress, navigation, or purpose.", params: []},

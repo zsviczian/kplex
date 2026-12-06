@@ -62,6 +62,7 @@ import {startCenterWatchdog} from "./components/centerWatchdog";
 import { appearanceColorReferences, STYLE_SETTINGS_KEYS } from "../core/contracts/appearance";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type DragEvent, type MouseEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
 import { createPlexContextMenu } from "./plexContextMenu";
+import type { CanvasVisibilityKey } from "./features/ContentVisibilityActions";
 import { CameraMotion } from "./components/CameraMotion";
 import { ColorSourceModal } from "./ColorSourceModal";
 import { Keymap, Menu, Notice, Platform, type TFile, type WorkspaceLeaf } from "obsidian";
@@ -673,7 +674,7 @@ function EdgeLabel({label,midpoint,style,background,opacity}:{label:string|null;
 }
 
 /** Compose the deterministic Plex scene; native-follow layouts land immediately while explicit navigation retains motion and central Open uses a main tab. */
-export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession, viewContributions, viewRevision = 0, plugin, index, settings: viewSettings, paintSettings, paintLenses, surface, hostLeaf, predicate, lenses, filterLayoutMode, predicateRevision, showCrossLinks, activePath, navigationOrigin = "user", onSemanticDemandAcquired, renderRevision, semanticRevision, findFocusRequest, footprintsControl, onExportBreadcrumbs, onEditStyleLens, hasBreadcrumbs, areaSettingsMode, onAreaSettingsModeChange, onApplyFindFilter, appliedFindFilterQuery, onClearFindFilter, onActivate, onWanderActivate, onOpen, onOpenInSidecar, onCentralNodeEditorChange, onCentralNodeModeChange, onPropertiesFileChange, actionPorts, actionSurfaceId, displayState, fullscreenAvailable, sidecarOpen, publicScene, publicFrame }: {
+export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession, viewContributions, viewRevision = 0, plugin, index, settings: viewSettings, paintSettings, paintLenses, surface, hostLeaf, predicate, lenses, filterLayoutMode, predicateRevision, showCrossLinks, activePath, navigationOrigin = "user", onSemanticDemandAcquired, renderRevision, semanticRevision, findFocusRequest, footprintsControl, onExportBreadcrumbs, onToggleVisibility, onEditStyleLens, hasBreadcrumbs, areaSettingsMode, onAreaSettingsModeChange, onApplyFindFilter, appliedFindFilterQuery, onClearFindFilter, onActivate, onWanderActivate, onOpen, onOpenInSidecar, onCentralNodeEditorChange, onCentralNodeModeChange, onPropertiesFileChange, actionPorts, actionSurfaceId, displayState, fullscreenAvailable, sidecarOpen, publicScene, publicFrame }: {
   viewDefinition?: PlexViewDefinition;
   viewSession?: PlexViewSession;
   viewContributions?: CanvasViewContributionController;
@@ -698,6 +699,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   findFocusRequest: number;
   footprintsControl?: ReactNode;
   onExportBreadcrumbs?: () => void;
+  onToggleVisibility?: (key: CanvasVisibilityKey) => Promise<void>;
   onEditStyleLens?: (id: string) => void;
   hasBreadcrumbs?: () => boolean;
   areaSettingsMode: boolean;
@@ -6006,8 +6008,17 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       event.preventDefault();
       const target = event.target as Element;
       if (target.closest("[data-kplex-path], .kplex-edge-hit, button, input, .kplex-central-editor-overlay") || Date.now() < suppressActivateUntil.current) return;
+      /** Report a failed visibility write without leaving an unhandled native menu callback. */
+      const visibilitySaveFailed = (): void => {new Notice(translate("visibility.saveFailed"));};
       const menu = createPlexContextMenu({ translate, zen: displayState.zen, fullscreen: displayState.fullscreen, fullscreenAvailable,
         contributions: viewContributions?.menus(), views: viewContributions?.selectionMenus(),
+        visibility: onToggleVisibility && {
+          values: plugin.settings,
+          toggle: /** Share individual writes with Views and lenses. */ key => {void onToggleVisibility(key).catch(visibilitySaveFailed);},
+          setAll: /** Share the bulk settings transaction with Views and lenses. */ enabled => {
+            void plugin.setContentVisibility("lenses", enabled).catch(visibilitySaveFailed);
+          },
+        },
         exportBreadcrumbs: onExportBreadcrumbs, breadcrumbsAvailable: hasBreadcrumbs?.() ?? false,
         openPublish: tipEnvironment.device === "desktop" ? /** Reuse the native command's publication workflow. */ () => {void plugin.openPublishModal();} : undefined,
         runAction: /** Reuse the exact view-scoped action owner for playback and display modes. */ id => { void plugin.actionManager.dispatch({ id, source: "context-menu", surfaceId: actionSurfaceId }); },

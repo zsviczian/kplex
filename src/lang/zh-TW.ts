@@ -10,6 +10,7 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 export function createTraditionalChineseCatalog(): LocaleCatalog {
 const traditionalChineseTranslations = {
   "publish.command": "發佈靜態網站",
+  "sidecar.youtubePlayer": "K-Plex YouTube 播放器",
   "publish.setupHeading": "選擇要發佈的內容",
   "publish.stepCount": "第 {current} 步，共 {total} 步",
   "publish.continue": "繼續",

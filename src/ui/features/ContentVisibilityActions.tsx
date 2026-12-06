@@ -4,6 +4,22 @@ import {useEffect, useRef, useState} from "react";
 import {contentVisibilityPatch, type ContentVisibilityScope, type ContentVisibilityValues} from "../../core/plex/contentVisibility";
 import type {Translator} from "../../lang";
 
+/** Node visibility labels shared by Views and lenses and the native canvas menu. */
+export const nodeVisibilityControls = [
+  ["showPageNodes", "filter.visibilityMarkdown"],
+  ["showTagNodes", "filter.visibilityTags"],
+  ["showFolderNodes", "filter.visibilityFolders"],
+  ["showURLNodes", "filter.visibilityWebLinks"],
+  ["showVirtualNodes", "filter.visibilityPlaceholders"],
+  ["showDocumentAttachments", "filter.visibilityDocuments"],
+  ["showImageAttachments", "filter.visibilityImages"],
+  ["showMediaAttachments", "filter.visibilityMedia"],
+  ["showOtherAttachments", "filter.visibilityOtherAttachments"],
+  ["showInferredNodes", "filter.visibilityInferred"],
+] as const;
+export type NodeVisibilityKey = typeof nodeVisibilityControls[number][0];
+export type CanvasVisibilityKey = NodeVisibilityKey | "renderSiblings" | "showCrossLinks";
+
 /** Render explicit accessible choices without changing lenses, filters or unrelated preferences. */
 export function ContentVisibilityActions({values, scope, onSet, translate}: Readonly<{
   values: ContentVisibilityValues; scope: ContentVisibilityScope; onSet: (enabled: boolean) => Promise<void>; translate: Translator;

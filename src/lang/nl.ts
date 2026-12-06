@@ -10,6 +10,7 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 export function createDutchCatalog(): LocaleCatalog {
 const dutchTranslations = {
   "publish.command": "Statische website publiceren",
+  "sidecar.youtubePlayer": "K-Plex YouTube-speler",
   "publish.setupHeading": "Kies wat je wilt publiceren",
   "publish.stepCount": "Stap {current} van {total}",
   "publish.continue": "Doorgaan",

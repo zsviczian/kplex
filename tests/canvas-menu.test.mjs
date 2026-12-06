@@ -32,6 +32,28 @@ test('unavailable fullscreen is omitted without hiding other canvas actions',/**
  assert.equal(menu.items.some(item=>item.title==='publish.command'),false);
 });
 
+test('Visibility groups the twelve current flags and the shared bulk actions', () => {
+ Menu.nativeSubmenus=true;
+ try {
+  const calls=[];
+  const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
+   runAction(){},openSettings(){},chooseBackground(){},reportBug(){},
+   visibility:{values:{showPageNodes:true,showAttachments:true,showImageAttachments:false,renderSiblings:true,showCrossLinks:false},
+    toggle:key=>calls.push(key),setAll:enabled=>calls.push(enabled)}});
+  const items=menu.items.find(row=>row.title==='filter.visibility').submenu.items.filter(row=>!row.separator);
+  assert.equal(items.length,14);
+  const checked=Object.fromEntries(items.slice(2).map(row=>[row.title,row.checked]));
+  assert.equal(checked['filter.visibilityMarkdown'],true);
+  assert.equal(checked['filter.visibilityDocuments'],true);
+  assert.equal(checked['filter.visibilityImages'],false);
+  assert.equal(checked['filter.siblings'],true);
+  assert.equal(checked['filter.crossLinks'],false);
+  for (const label of ['visibility.enableAll','visibility.disableAll','filter.visibilityImages','filter.siblings','filter.crossLinks'])
+   items.find(row=>row.title===label).click();
+  assert.deepEqual(calls,[true,false,'showImageAttachments','renderSiblings','showCrossLinks']);
+ } finally {Menu.nativeSubmenus=false;}
+});
+
 test('View submenu renders current view and subview checks through native menus and the flat fallback',async()=>{
  for(const native of [false,true]){
   Menu.nativeSubmenus=native;

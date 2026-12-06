@@ -10,6 +10,7 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 export function createSpanishCatalog(): LocaleCatalog {
 const spanishTranslations = {
   "publish.command": "Publicar un sitio estático",
+  "sidecar.youtubePlayer": "Reproductor de YouTube de K-Plex",
   "publish.setupHeading": "Elige qué publicar",
   "publish.stepCount": "Paso {current} de {total}",
   "publish.continue": "Continuar",

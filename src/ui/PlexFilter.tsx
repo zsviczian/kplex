@@ -7,7 +7,7 @@
 import {captureAttachmentVisibility} from "../core/plex/attachmentVisibility";
 import {PredicateExpressionField} from "./predicates/PredicateExpressionField";
 import {LayoutSlider} from "./components/LayoutSlider";
-import {ContentVisibilityActions} from "./features/ContentVisibilityActions";
+import {ContentVisibilityActions, nodeVisibilityControls, type NodeVisibilityKey} from "./features/ContentVisibilityActions";
 import type {AppearanceOwner} from "../core/plex/appearanceThemes";
 import type {SemanticColorPair} from "../core/plex/colorPreferences";
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -41,18 +41,7 @@ export type { PlexFilterState } from "../lens/SimplePlexFilter";
 export { EMPTY_PLEX_FILTER } from "../lens/SimplePlexFilter";
 
 export type GraphFilterLayoutMode = "keep" | "reflow";
-export type PlexVisibilitySetting =
-  | "showAttachments"
-  | "showDocumentAttachments"
-  | "showImageAttachments"
-  | "showMediaAttachments"
-  | "showOtherAttachments"
-  | "showVirtualNodes"
-  | "showInferredNodes"
-  | "showPageNodes"
-  | "showFolderNodes"
-  | "showTagNodes"
-  | "showURLNodes";
+export type PlexVisibilitySetting = "showAttachments" | NodeVisibilityKey;
 
 import type {StyleCommitResult} from "./StyleEditorModal";
 import type {ColorPreviewTarget} from "./ColorPreview";
@@ -510,24 +499,13 @@ export function PlexFilter({
       <ContentVisibilityActions values={{...visibility, ...captureAttachmentVisibility(visibility), showCrossLinks: value.showCrossLinks, renderSiblings: showSiblings}}
         scope="lenses" onSet={onVisibilitySet} translate={translate} />
       <div className="kplex-filter-visibility-grid">
-        {[
-          ["showPageNodes", translate("filter.visibilityMarkdown"), translate("filter.visibilityMarkdownHelp")],
-          ["showTagNodes", translate("filter.visibilityTags"), translate("filter.visibilityTagsHelp")],
-          ["showFolderNodes", translate("filter.visibilityFolders"), translate("filter.visibilityFoldersHelp")],
-          ["showURLNodes", translate("filter.visibilityWebLinks"), translate("filter.visibilityWebLinksHelp")],
-          ["showVirtualNodes", translate("filter.visibilityPlaceholders"), translate("filter.visibilityPlaceholdersHelp")],
-          ["showDocumentAttachments", translate("filter.visibilityDocuments"), translate("filter.visibilityDocumentsHelp")],
-          ["showImageAttachments", translate("filter.visibilityImages"), translate("filter.visibilityImagesHelp")],
-          ["showMediaAttachments", translate("filter.visibilityMedia"), translate("filter.visibilityMediaHelp")],
-          ["showOtherAttachments", translate("filter.visibilityOtherAttachments"), translate("filter.visibilityOtherAttachmentsHelp")],
-          ["showInferredNodes", translate("filter.visibilityInferred"), translate("filter.visibilityInferredHelp")],
-        ].map(([key, label, tooltip]) => <label key={key} className="kplex-filter-layout-toggle" aria-label={tooltip} data-tooltip-position="top" data-kplex-long-press-tooltip>
-          <span>{label}</span>
+        {nodeVisibilityControls.map(([key, label]) => <label key={key} className="kplex-filter-layout-toggle" aria-label={translate(`${label}Help`)} data-tooltip-position="top" data-kplex-long-press-tooltip>
+          <span>{translate(label)}</span>
           <input
             type="checkbox"
-            checked={{...visibility, ...captureAttachmentVisibility(visibility)}[key as PlexVisibilitySetting]}
-            aria-label={translate("filter.showLabel", { label: label.toLocaleLowerCase() })}
-            onChange={() => onVisibilityChange(key as PlexVisibilitySetting)}
+            checked={{...visibility, ...captureAttachmentVisibility(visibility)}[key]}
+            aria-label={translate("filter.showLabel", { label: translate(label).toLocaleLowerCase() })}
+            onChange={() => onVisibilityChange(key)}
           />
           <span className="kplex-filter-switch" aria-hidden="true" />
         </label>)}

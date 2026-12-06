@@ -10,6 +10,7 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 export function createJapaneseCatalog(): LocaleCatalog {
 const japaneseTranslations = {
   "publish.command": "静的サイトを公開",
+  "sidecar.youtubePlayer": "K-Plex YouTube プレーヤー",
   "publish.setupHeading": "公開する内容を選択",
   "publish.stepCount": "ステップ {current}/{total}",
   "publish.continue": "続ける",
