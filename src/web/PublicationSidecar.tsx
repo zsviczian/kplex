@@ -9,6 +9,7 @@ import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import type {SidecarDock} from "../core/plex/publicationCanvas";
 import {PublicationGitHubPreview} from "./PublicationGitHubPreview";
+import {PublicationControl} from "./PublicationControl";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 const mimeByExtension: Readonly<Record<string, string>> = {
@@ -139,10 +140,9 @@ export function PublicationSidecar({publication, resources, location, id, conten
     <header className="kplex-publication-sidecar-heading">
       <h2 ref={headingRef} id={`${id}-heading`} tabIndex={-1}>{node.title}</h2>
       <div className="kplex-publication-sidecar-actions">
-        {onSwitchDock && <button type="button" onClick={onSwitchDock}>
-          {dock === "bottom" ? compassControls.dockSidecarRight : compassControls.dockSidecarBottom}
-        </button>}
-        <button type="button" onClick={onClose} aria-label={compassControls.closeSidecar}>×</button>
+        {onSwitchDock && <PublicationControl icon={dock === "bottom" ? "panel-right" : "panel-bottom"} onClick={onSwitchDock}
+          label={dock === "bottom" ? compassControls.dockSidecarRight : compassControls.dockSidecarBottom} />}
+        <PublicationControl icon="x" onClick={onClose} label={compassControls.closeSidecar} />
       </div>
     </header>
     {webUrl ? <>

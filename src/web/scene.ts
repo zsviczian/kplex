@@ -29,11 +29,12 @@ function isStrip(id: string | undefined): id is PublicationStripId {
 
 /** Resolve the publication's presentation around the same projection and layout used in Obsidian. */
 export function publicationScene(publication: Publication, attention: NodeId, renderSiblings = true,
-  view: PublicationView = "compass", mindMapState?: MindMapState, showCrossLinks = false) {
+  view: PublicationView = "compass", mindMapState?: MindMapState, showCrossLinks = false, childColumnLimit?: number) {
   const {read} = publication;
   const appearance = publication.manifest?.appearance;
   const flipped = appearance?.flip ?? false;
   const preferences = {...defaultGeometry, ...appearance?.geometry, flipEastWest: flipped};
+  if (childColumnLimit !== undefined) preferences.childColumns = Math.min(preferences.childColumns, childColumnLimit);
   if (publication.manifest) preferences.siblingMaxHeight += 72;
   const typography = {baseFontSize: appearance?.typography?.baseFontSize ?? defaultTypography.baseFontSize,
     wrapNodeLabels: appearance?.typography?.wrapNodeLabels ?? defaultTypography.wrapNodeLabels,

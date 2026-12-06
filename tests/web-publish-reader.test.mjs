@@ -84,6 +84,15 @@ async function publicationSite(format = "hosted", colorMode, pins, webUrl, canva
       notes.set(notePath(id), Buffer.from("<p>Related document.</p>"));
     }
   }
+  if (format === "responsive") {
+    graph.appearance.maximum = 100;
+    for (let index = 0; index < 7; index++) {
+      const id = `cccccccc-cccc-4ccc-8ccc-${String(index).padStart(12, "0")}`;
+      graph.nodes.push({id, title: `Child ${index + 1}`, kind: "document"});
+      graph.relations.push({source: home, target: id, role: "child", relationType: 1, direction: 1});
+      notes.set(notePath(id), Buffer.from("<p>Child document.</p>"));
+    }
+  }
   if (format === "canvas-menu") {
     graph.icons = [{viewBox: "0 0 24 24", attrs: {stroke: "currentColor", fill: "none"}, shapes: [{tag: "path", attrs: {d: "M4 4 H20 V20 H4 Z"}}]}];
     graph.nodes[0].roleStyles.center.icon = 0;
@@ -178,6 +187,15 @@ async function click(host, css) {
   await host.evaluate(`${find(css)}.click()`);
 }
 
+const themeTrigger = 'button[aria-label^="Color theme"]';
+const themeMenu = '[role="menu"][aria-label="Color theme"]';
+async function chooseToolbarTheme(host, label) {
+  await click(host, themeTrigger);
+  await waitFor(host, `!!${find(themeMenu)}`);
+  await host.evaluate(`[...${find(themeMenu)}.querySelectorAll('[role="menuitemradio"]')]
+    .find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
+}
+
 async function chooseView(host, label) {
   await click(host, 'button[aria-label="Graph options"]');
   await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")]
@@ -235,7 +253,7 @@ test("reader shortcuts, copied addresses, history and optional pins use the same
     await host.command("Emulation.setDeviceMetricsOverride", {width:1600,height:850,deviceScaleFactor:1,mobile:false});
     await host.command("Page.navigate", {url: `${site.url}${prefix}index.html?node-id=${map.slice(0, 8)}&tracking=private`});
     await waitFor(host, center(map));
-    const search = find('input[aria-label="Find a thought"]');
+    const search = find('input[aria-label="Find note"]');
     await press(host, "F4", "F4", 115);
     await waitFor(host, `document.activeElement===${search}`);
     assert.match(await host.evaluate(`${search}.title`), /F4/);
@@ -651,7 +669,7 @@ test("reader search fills its available width and its color switch shows the mat
     })()`);
     assert.equal(before.color, "rgb(250, 241, 243)");
     assert(before.shell > 440 && before.width >= before.shell * .96, JSON.stringify(before));
-    await host.evaluate(`[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode").click()`);
+    await chooseToolbarTheme(host, "Dark");
     await waitFor(host, bodyContains("dark drawing"));
     assert.equal(await host.evaluate(bodyContains("light drawing")), false);
     assert.equal(await host.evaluate(`getComputedStyle(document.querySelector(".kplex-publication-production")).backgroundColor`), "rgb(33, 19, 30)");
@@ -688,10 +706,9 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await waitFor(host, `${dialog}?.open && ${dialog}.textContent.includes("GNU AFFERO GENERAL PUBLIC LICENSE") && ${dialog}.textContent.includes("Lucide")`);
     await press(host, "Escape", "Escape", 27);
     await waitFor(host, `!${dialog}.open && document.activeElement === ${find(brand)}`);
-    const modeButton = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode")';
-    await waitFor(host, `!!${modeButton}`);
-    const nextMode = await host.evaluate(`${modeButton}.getAttribute("aria-pressed")==="true"?"light":"dark"`);
-    await host.evaluate(`${modeButton}.click()`);
+    await waitFor(host, `!!${find(themeTrigger)}`);
+    const nextMode = await host.evaluate(`getComputedStyle(${find(".kplex-publication")}).colorScheme === "dark" ? "light" : "dark"`);
+    await chooseToolbarTheme(host, nextMode === "dark" ? "Dark" : "Light");
     await waitFor(host, bodyContains(`${nextMode} drawing`));
     const picture = find(`${selectors.content} img[alt="Verified media"]`);
     await waitFor(host, `${picture}?.naturalWidth === 1 && ${picture}.src.startsWith('blob:')`);
@@ -705,7 +722,7 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await waitFor(host, `${center(map)} && ${bodyContains("shared topology")}`);
     await host.evaluate("history.back()");
     await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
-    const search = '[aria-label="Find a thought"]';
+    const search = '[aria-label="Find note"]';
     await click(host, '.kplex-publication-search-options button');
     await type(host, search, "rareword");
     await waitFor(host, `${find(".kplex-search-result")}?.textContent.includes('rareword')`);
@@ -767,7 +784,7 @@ test("the split publication double-clicks with isolated verified data, full text
     await host.command("Page.reload");
     await waitFor(host, `${center(map)} && ${bodyContains("shared topology")}`);
     await click(host, '.kplex-publication-search-options button');
-    await type(host, '[aria-label="Find a thought"]', "rareword");
+    await type(host, '[aria-label="Find note"]', "rareword");
     await waitFor(host, `${find(".kplex-search-result")}?.textContent.includes('rareword')`);
     assert.equal(await host.evaluate(`performance.getEntriesByType('resource').some(entry => /^https?:/.test(entry.name))`), false);
     // Keep the base64 payload structurally valid while changing what the note digest verifies.
@@ -938,10 +955,10 @@ test("the exact site exported by Obsidian works at a nested static URL",
       assert(fonts.applied && fonts.loaded.includes("loaded"), JSON.stringify(fonts));
       assert(fonts.indentation.length && fonts.indentation.every(row => row.indent > 0 && row.whitespace === "pre"), JSON.stringify(fonts));
       if (manifest.colorMode === "both") {
-        const toggle = '[...document.querySelectorAll("button")].find(button=>button.textContent==="Dark mode")';
-        const next = await browser.evaluate(`${toggle}.getAttribute("aria-pressed")==="true"?"light":"dark"`);
-        await browser.evaluate(`${toggle}.click()`);
-        await waitFor(browser, `${toggle}.getAttribute("aria-pressed")==="${next === "dark"}"`);
+        const next = await browser.evaluate(`getComputedStyle(${find(".kplex-publication")}).colorScheme === "dark" ? "light" : "dark"`);
+        const label = next === "dark" ? "Dark" : "Light";
+        await chooseToolbarTheme(browser, label);
+        await waitFor(browser, `${find(themeTrigger)}.getAttribute("aria-label") === "Color theme (${label})"`);
         const note = bytes.get(notePath(helpDrawing.id)).toString("utf8");
         if (note.includes('data-publication-drawing-mode="light"') && note.includes('data-publication-drawing-mode="dark"')) {
           await waitFor(browser, `!!${find(`${selectors.content} figure[data-publication-drawing-mode="${next}"] svg`)}`);
@@ -1016,6 +1033,84 @@ test("the exact offline folder exported by Obsidian opens with its separate note
   }
 });
 
+test("the published reader adapts its child grid, Sidecar and controls to the available space", async () => {
+  const site = await publicationSite("responsive", "both", [home, map, other], undefined, {dock: "left"});
+  const visual = process.env.KPLEX_BROWSER_VISUAL_EVIDENCE === "true" ? createValidationRun("responsive-reader-visual") : null;
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: "light"}]});
+    const resize = width => host.command("Emulation.setDeviceMetricsOverride",
+      {width, height: 760, deviceScaleFactor: 1, mobile: width < 600});
+    await resize(1440);
+    await host.command("Page.navigate", {url: site.url + prefix});
+    await waitFor(host, bodyContains("Introduction"));
+    await host.evaluate(`window.responsiveNote = ${find(selectors.content)}.firstElementChild`);
+
+    const columnCount = `(() => {
+      const positions = [...document.querySelectorAll(".kplex-role-child")].map(node => parseFloat(node.style.top));
+      const firstRow = Math.min(...positions);
+      return positions.filter(top => Math.abs(top - firstRow) < 1).length;
+    })()`;
+    for (const [width, columns, dock] of [[1440, 5, "left"], [680, 3, "bottom"], [390, 2, "bottom"], [320, 1, "bottom"], [1440, 5, "left"]]) {
+      await resize(width);
+      await host.command("Emulation.setTouchEmulationEnabled", {enabled: width < 600});
+      await waitFor(host, `${columnCount} === ${columns} && !!${find(`[data-sidecar-dock="${dock}"]`)}`);
+      const layout = await host.evaluate(`(() => {
+        const controls = [...document.querySelectorAll(".kplex-publication-icon-control")];
+        const viewportWidth = document.documentElement.clientWidth;
+        const search = document.querySelector('.kplex-search-shell input').getBoundingClientRect();
+        return {
+          noHorizontalOverflow: document.documentElement.scrollWidth <= viewportWidth,
+          inside: controls.every(control => {const rect = control.getBoundingClientRect();return rect.left >= 0 && rect.right <= viewportWidth;}),
+          icons: controls.every(control => control.ariaLabel && control.title && control.querySelector("svg") && control.textContent === ""),
+          buttonWidth: controls[0].offsetWidth,
+          searchWidth: search.width,
+          noteRetained: window.responsiveNote === ${find(selectors.content)}.firstElementChild,
+        };
+      })()`);
+      assert(layout.noHorizontalOverflow && layout.inside && layout.icons && layout.noteRetained, JSON.stringify(layout));
+      assert.equal(layout.buttonWidth, width < 600 ? 44 : 32);
+      assert(layout.searchWidth > 200, JSON.stringify(layout));
+      if (width === 390) {
+        await waitFor(host, `(() => {
+          const viewport = ${find(".kplex-publication-viewport")}.getBoundingClientRect();
+          const controls = ${find(".kplex-publication-camera-actions")}.getBoundingClientRect();
+          return [...document.querySelectorAll(".kplex-role-child")].every(node => {
+            const rect = node.getBoundingClientRect();
+            return rect.top >= viewport.top && rect.bottom <= controls.top;
+          });
+        })()`);
+      }
+      if (visual && (width === 390 || width === 1440)) await writeFile(join(visual.directory, `reader-${width}.png`),
+        Buffer.from((await host.command("Page.captureScreenshot", {format: "png"})).data, "base64"));
+    }
+
+    await resize(390);
+    await waitFor(host, `!!${find('[data-sidecar-dock="bottom"]')}`);
+    await click(host, 'button[aria-label="Graph options"]');
+    await click(host, '.kplex-publication-canvas-menu [aria-haspopup="menu"]');
+    assert.deepEqual(await host.evaluate(`[...${find('[role="menu"][aria-label="Sidecar"]')}.querySelectorAll('button')]
+      .map(button => button.textContent.replace(/^✓/, ''))`), ["Hide", "Bottom"]);
+    assert.equal(await host.evaluate(`${find('[role="menu"][aria-label="Sidecar"] [aria-checked="true"]')}.textContent`), "✓Bottom");
+    await press(host, "Escape", "Escape", 27);
+    await press(host, "Escape", "Escape", 27);
+    const trigger = find(themeTrigger);
+    await host.evaluate(`${trigger}.focus()`);
+    await press(host, "Enter", "Enter", 13);
+    await waitFor(host, `!!${find(themeMenu)} && document.activeElement.textContent.endsWith("Auto")`);
+    await press(host, "ArrowUp", "ArrowUp", 38);
+    await press(host, "Enter", "Enter", 13);
+    await waitFor(host, `${trigger}.ariaLabel === "Color theme (Dark)" && document.activeElement === ${trigger} && ${bodyContains("dark drawing")}`);
+    await chooseToolbarTheme(host, "Auto");
+    await waitFor(host, `${trigger}.ariaLabel === "Color theme (Auto)" && ${bodyContains("light drawing")}`);
+  } finally {
+    await host?.cleanup();
+    await site.close();
+    if (visual) {visual.complete(); console.log(`Visual evidence ${visual.directory}`);}
+  }
+});
+
 test("a pinned production reader navigates, searches and renders only admitted static resources", async () => {
   const site = await publicationSite();
   const visual = process.env.KPLEX_BROWSER_VISUAL_EVIDENCE === "true" ? createValidationRun("publish-reader-visual") : null;
@@ -1072,7 +1167,7 @@ test("a pinned production reader navigates, searches and renders only admitted s
     await click(host, '[aria-label="History forward"]');
     await waitFor(host, center(map));
 
-    const search = '[aria-label="Find a thought"]';
+    const search = '[aria-label="Find note"]';
     const address = ".kplex-publication-address input";
     await type(host, address, "Atlas");
     await press(host, "Enter", "Enter", 13);
@@ -1093,12 +1188,12 @@ test("a pinned production reader navigates, searches and renders only admitted s
     await host.command("Emulation.setDeviceMetricsOverride", {width: 390, height: 750, deviceScaleFactor: 1, mobile: true});
     await host.command("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: "dark"}]});
     await waitFor(host, `!!${find('[data-sidecar-dock="bottom"]')} && getComputedStyle(${find(".kplex-publication")}).backgroundColor === 'rgb(33, 19, 30)'`);
-    await host.evaluate(`${find('[aria-label="Find a thought"]')}.blur()`);
+    await host.evaluate(`${find('[aria-label="Find note"]')}.blur()`);
     await capture(host, "narrow-dark.png");
     const layout = await host.evaluate(`(() => {const side=${find(selectors.sidecar)}.getBoundingClientRect();const graph=${find(".kplex-publication-viewport")}.getBoundingClientRect();return {sideTop:side.top,graphBottom:graph.bottom,pageWidth: document.documentElement.scrollWidth}})()`);
     assert(layout.sideTop + 0.5 >= layout.graphBottom && layout.pageWidth <= 390, JSON.stringify(layout));
     await click(host, 'button[aria-label="Close Sidecar"]');
-    await waitFor(host, `${find(selectors.sidecar)} === null && document.activeElement.textContent === 'Show Sidecar'`);
+    await waitFor(host, `${find(selectors.sidecar)} === null && document.activeElement.getAttribute('aria-label') === 'Show Sidecar'`);
     await click(host, 'button[aria-expanded="false"][aria-controls]');
     await waitFor(host, bodyContains("shared topology"));
   } finally {
@@ -1216,7 +1311,7 @@ test("static reader remains usable for a 3,000-note publication and reports dens
     report.dense = dense;
     report.heapAfterReadyBytes = (await host.command("Performance.getMetrics")).metrics.find(metric => metric.name === "JSHeapUsedSize")?.value;
     assert.equal(site.requests.includes("data/search.json"), false);
-    const address = ".kplex-publication-address input", search = '[aria-label="Find a thought"]';
+    const address = ".kplex-publication-address input", search = '[aria-label="Find note"]';
     const samples = Array.from({length: 20}, (_, index) => 300 + index * 128);
     const navigation = [], titleSearch = [], textSearch = [];
     for (const index of samples) {

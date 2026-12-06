@@ -9,6 +9,7 @@ import {SearchBox} from "../ui/features/SearchBox";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import {readPublicationAddress, type PublicationLocation} from "./navigation";
+import {PublicationControl} from "./PublicationControl";
 import {publicationSearch, readFullText} from "./search";
 
 /** Find titles and aliases immediately, and load approved note text only when explicitly requested. */
@@ -49,17 +50,19 @@ export function PublicationTools({publication, resources, page, searchFocus, onC
   }
 
   return <div className="kplex-publication-tools" ref={controls}>
-    <SearchBox graph={search.graph} revision={index && full ? 1 : 0} onActivate={id => onChoose({id})} portalSelector=".kplex-publication"
-      appTopbarSelector=".kplex-publication-header" placeholder={compassControls.find} ariaLabel={compassControls.find}
-      focusRequest={searchFocus} inputTitle={`${compassControls.find} (${SEARCH_FOCUS_SHORTCUT.key})`} inputKeyShortcuts={SEARCH_FOCUS_SHORTCUT.key} />
-    {publication.manifest?.fullText && <div className="kplex-publication-search-options">
-      <button type="button" aria-pressed={full} onClick={() => setFull(value => !value)}>{compassControls.fullText}</button>
-      {searchError && full ? <span role="status">{compassControls.searchUnavailable}</span>
-        : full && !index ? <span role="status">{compassControls.searchLoading}</span> : null}
-    </div>}
+    <div className="kplex-publication-search">
+      <SearchBox graph={search.graph} revision={index && full ? 1 : 0} onActivate={id => onChoose({id})} portalSelector=".kplex-publication"
+        appTopbarSelector=".kplex-publication-header" placeholder={compassControls.find} ariaLabel={compassControls.find}
+        focusRequest={searchFocus} inputTitle={`${compassControls.find} (${SEARCH_FOCUS_SHORTCUT.key})`} inputKeyShortcuts={SEARCH_FOCUS_SHORTCUT.key} />
+      {publication.manifest?.fullText && <div className="kplex-publication-search-options">
+        <PublicationControl icon="file-search" label={compassControls.fullText} aria-pressed={full} onClick={() => setFull(value => !value)} />
+        {full && (searchError || !index) && <span role="status">{searchError ? compassControls.searchUnavailable : compassControls.searchLoading}</span>}
+      </div>}
+    </div>
     <form className="kplex-publication-address" onSubmit={jump}>
-      <FormField label={compassControls.address} layout="inline" controlId={id} actions={<button type="submit">{compassControls.open}</button>}>
-        <input id={id} type="text" autoComplete="off" maxLength={512} value={address} onChange={event => {
+      <FormField label={compassControls.address} layout="inline" controlId={id}
+        actions={<PublicationControl icon="corner-down-left" label={compassControls.open} type="submit" />}>
+        <input id={id} type="text" placeholder={compassControls.address} autoComplete="off" maxLength={512} value={address} onChange={event => {
           setAddress(event.currentTarget.value);
           setCandidates([]);
           setAddressMissing(false);

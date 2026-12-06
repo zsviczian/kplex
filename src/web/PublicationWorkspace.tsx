@@ -3,8 +3,8 @@ import {useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEven
 import {compassControls} from "../lang/webPublication";
 import type {SidecarDock} from "../core/plex/publicationCanvas";
 
-const lateralDockMinWidth = 736;
-const dividerSpace = 20;
+export const lateralDockMinWidth = 736;
+const dividerSpace = 6;
 
 type Drag = Readonly<{pointer: number; origin: number; size: number}>;
 
@@ -90,15 +90,13 @@ function SidecarDivider({dock, sidecarId, size, minimum, maximum, onSize}: Divid
 }
 
 /** Fit the split to its own reader element and remember both axes while switching placement. */
-export function PublicationWorkspace({canvas, sidecarId, sidecarOpen, preferredDock, onDock, renderSidecar}: {
-  canvas: ReactNode; sidecarId: string; sidecarOpen: boolean; preferredDock: SidecarDock; onDock: (dock: SidecarDock) => void;
+export function PublicationWorkspace({canvas, sidecarId, sidecarOpen, dock, canDockLaterally, onDock, renderSidecar}: {
+  canvas: ReactNode; sidecarId: string; sidecarOpen: boolean; dock: SidecarDock; canDockLaterally: boolean; onDock: (dock: SidecarDock) => void;
   renderSidecar: (dock: SidecarDock, switchDock?: () => void) => ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState({width: 0, height: 0});
   const [dimensions, setDimensions] = useState<Partial<Record<SidecarDock, number>>>({});
-  const canDockLaterally = available.width >= lateralDockMinWidth;
-  const dock = canDockLaterally ? preferredDock : "bottom";
   const isLateral = dock !== "bottom";
   const extent = isLateral ? available.width : available.height;
   const maximum = Math.max(0, extent - (isLateral ? 260 : 160) - dividerSpace);

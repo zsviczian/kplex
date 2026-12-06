@@ -60,7 +60,8 @@ async function press(host, key, virtualKey) {
 
 /** Activate the browser control that offers the selected destination by name. */
 function clickButton(host, label) {
-  return host.evaluate(`Array.from(document.querySelectorAll('#first button')).find(button => (button.textContent || '').trim() === ${JSON.stringify(label)}).click()`);
+  return host.evaluate(`Array.from(document.querySelectorAll('#first button')).find(button =>
+    (button.getAttribute('aria-label') || button.textContent).trim() === ${JSON.stringify(label)}).click()`);
 }
 
 /** Use genuine trusted mouse events, including a move beyond the separator after capture. */
@@ -96,7 +97,9 @@ test("Sidecar resizes and moves below the graph without disturbing content or si
     })()`);
 
     assert.equal(await host.evaluate(`${element(divider)}.getAttribute("aria-orientation")`), "vertical");
-    await dragMouse(host, await dividerPoint(host), -80);
+    assert.equal(await host.evaluate(`${element(divider)}.offsetWidth`), 6);
+    const verticalHandle = await dividerPoint(host);
+    await dragMouse(host, {...verticalHandle, x: verticalHandle.x + 5}, -80);
     await waitFor(host, `${element(note)}.offsetWidth >= ${initial.first + 75}`);
     assert.equal(await host.evaluate(`${element("#second .kplex-publication-note")}.offsetWidth`), initial.second);
     const afterDrag = await host.evaluate(`${element(note)}.offsetWidth`);
@@ -106,13 +109,15 @@ test("Sidecar resizes and moves below the graph without disturbing content or si
     await clickButton(host, "Move Sidecar below");
     await waitFor(host, `${element("#first [data-sidecar-dock=bottom]")} !== null`);
     assert.equal(await host.evaluate(`${element(divider)}.getAttribute("aria-orientation")`), "horizontal");
+    assert.equal(await host.evaluate(`${element(divider)}.offsetHeight`), 6);
     const anchored = await host.evaluate(`({
       below: ${element(note)}.getBoundingClientRect().top >= ${element("#first .kplex-publication-viewport")}.getBoundingClientRect().bottom,
       retained: window.originalNote === ${element(note)} && window.originalContent === window.originalNote.querySelector(".kplex-publication-note-content > p"),
       height: ${element(note)}.offsetHeight
     })`);
     assert(anchored.below && anchored.retained, JSON.stringify(anchored));
-    await dragTouch(host, await dividerPoint(host), -30);
+    const horizontalHandle = await dividerPoint(host);
+    await dragTouch(host, {...horizontalHandle, y: horizontalHandle.y + 5}, -30);
     await waitFor(host, `${element(note)}.offsetHeight >= ${anchored.height + 24}`);
     const bottom = await host.evaluate(`${element(note)}.offsetHeight`);
     await clickButton(host, "Move Sidecar right");
@@ -124,7 +129,7 @@ test("Sidecar resizes and moves below the graph without disturbing content or si
 
     await host.evaluate(`${element("#first")}.style.width = "390px"`);
     await waitFor(host, `${element("#first [data-sidecar-dock=bottom]")} !== null`);
-    assert.equal(await host.evaluate(`[...${element("#first")}.querySelectorAll("button")].some(button => button.textContent.includes("Move Sidecar"))`), false);
+    assert.equal(await host.evaluate(`!!${element('#first button[aria-label^="Move Sidecar"]')}`), false);
     assert.equal(await host.evaluate(`${element("#second [data-sidecar-dock=right]")} !== null`), true);
     await host.evaluate(`${element("#first")}.style.width = "1000px"`);
     await waitFor(host, `${element("#first [data-sidecar-dock=right]")} !== null`);

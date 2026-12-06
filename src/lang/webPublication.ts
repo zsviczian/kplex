@@ -6,7 +6,7 @@ export const compassControls = {
   graphOptions: "Graph options", crossLinks: "Show crosslinks", linkOntology: "Show link ontology",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",
   loadFailed: "Could not open this publication", retry: "Retry", loading: "Opening publication…", loadingNote: "Opening note…",
-  find: "Find a thought", fullText: "Include note text", searchLoading: "Loading note search…", searchUnavailable: "Note search is unavailable",
+  find: "Find note", fullText: "Include note text", searchLoading: "Loading note search…", searchUnavailable: "Note search is unavailable",
   address: "Note address", open: "Open", nodeUnavailable: "That thought is unavailable in this publication",
   copyAddress: "Copy note address", addressCopied: "Note address copied",
   copyShortAddress: "Copy link (short ID)", copyFullAddress: "Copy link (full ID)",
@@ -31,4 +31,9 @@ export const compassControls = {
   noteUnavailable: "Could not open this note", mediaUnavailable: "Some media could not be opened", noDocument: "No document is available for this thought",
   downloadAsset: "Download file", sceneLimited: "Some connections are outside this view’s display limit", themeUnavailable: "Using the default colors",
   insecure: "Open this publication over HTTPS or through a local preview server",
+} as const;
+
+export const readerThemeControls = {
+  label: "Color theme", light: "Light", dark: "Dark", auto: "Auto",
+  trigger: (theme: string) => `Color theme (${theme})`,
 } as const;

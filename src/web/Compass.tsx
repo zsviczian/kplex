@@ -6,7 +6,7 @@ import {SEARCH_FOCUS_SHORTCUT} from "../core/plex/shortcutPresentation";
 import type {ViewPoint} from "../core/plex/views/contracts";
 import {reduceMindMap} from "../core/plex/views/mindmap/actions";
 import type {MindMapState} from "../core/plex/views/mindmap/state";
-import {compassControls} from "../lang/webPublication";
+import {compassControls, readerThemeControls} from "../lang/webPublication";
 import {bindHoverHighlight, HoverHighlight} from "../ui/components/hoverHighlight";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
 import {shortPublicationId, type Publication} from "./publication";
@@ -15,13 +15,14 @@ import {publicationAddress, type PublicationLocation, usePublicationNavigation} 
 import {defaultPublicationCanvas, type PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
+import {PublicationControl} from "./PublicationControl";
 import {PublicationIcon} from "./PublicationIcon";
 import {PublicationLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
-import {PublicationWorkspace} from "./PublicationWorkspace";
+import {lateralDockMinWidth, PublicationWorkspace} from "./PublicationWorkspace";
 import {publicationCardBounds, publicationEdgeRoute, publicationScene, type PublicationScrollOffsets, type PublicationStripBounds} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
@@ -33,7 +34,11 @@ const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
 const stripLabels = {left: compassControls.friends, right: compassControls.challengers, sibling: compassControls.siblings};
 const themeChoices = [["system", compassControls.systemTheme], ["light", compassControls.lightMode], ["dark", compassControls.darkMode]] as const;
+const toolbarThemes = [["light", readerThemeControls.light, "sun"], ["dark", readerThemeControls.dark, "moon"],
+  ["system", readerThemeControls.auto, "sun-moon"]] as const;
 const dockChoices = [["right", compassControls.sidecarRight], ["left", compassControls.sidecarLeft], ["bottom", compassControls.sidecarBottom]] as const;
+const dockIcons = {right: "panel-right", left: "panel-left", bottom: "panel-bottom"} as const;
+const narrowGraphWidth = 600;
 const emptyScroll: PublicationScrollOffsets = {};
 
 /** Give each clipped column native scrolling before the canvas can pan or zoom. */
@@ -49,6 +54,7 @@ function gesture(first: Pointer, second?: Pointer) {
 
 /** Mount-local navigation and camera. Pointer moves only touch the camera transform. */
 export function Compass({publication, markerPrefix, resources, browser}: {publication: Publication; markerPrefix: string; resources?: PublicationResources; browser?: Window}) {
+  const reader = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const exitLayer = useRef<HTMLDivElement>(null);
   const motion = usePublicationMotion(viewport, exitLayer);
@@ -62,13 +68,17 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const [mindMapState, setMindMapState] = useState<MindMapState>();
   const [hovered, setHovered] = useState<HoverTarget | null>(null);
   const hover = useRef<HoverHighlight<HoverTarget>>(null);
-  const scene = useMemo(() => publicationScene(publication, attention, showSiblings, view, mindMapState, showCrossLinks),
-    [publication, attention, showSiblings, view, mindMapState, showCrossLinks]);
+  const [childColumnLimit, setChildColumnLimit] = useState<number>();
+  const [canDockLaterally, setCanDockLaterally] = useState(true);
+  const dock = canDockLaterally ? settings.dock : "bottom";
+  const scene = useMemo(() => publicationScene(publication, attention, showSiblings, view, mindMapState, showCrossLinks, childColumnLimit),
+    [publication, attention, showSiblings, view, mindMapState, showCrossLinks, childColumnLimit]);
   const viewLabel = view === "mindmap" ? compassControls.mindMap : compassControls.view;
   const entry = scene.cards.find(card => card.center)!;
   const [stripScroll, setStripScroll] = useState<{attention: NodeId; offsets: PublicationScrollOffsets}>();
   const scrolls = stripScroll?.attention === attention ? stripScroll.offsets : emptyScroll;
   const group = useRef<HTMLDivElement>(null);
+  const cameraActions = useRef<HTMLDivElement>(null);
   const camera = useRef<Camera>({x: 0, y: 0, scale: 1});
   const manuallyMoved = useRef(false);
   const pointerState = useRef<{points: Map<number, Pointer>; origin: ViewPoint | null; moved: boolean}>({points: new Map(), origin: null, moved: false});
@@ -78,6 +88,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const [searchFocus, focusSearch] = useState(0);
   const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{anchor: HTMLElement; point?: ViewPoint} | null>(null);
+  const [themeMenu, setThemeMenu] = useState<HTMLButtonElement | null>(null);
   const [addressCopied, setAddressCopied] = useState(false);
   const readerKey = useRef<(event: KeyboardEvent) => void>(() => {});
   const historyList = useRef<HTMLOListElement>(null);
@@ -89,7 +100,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const authorMode = theme?.colorScheme === "dark" ? "dark" : theme?.colorScheme === "light" ? "light" : undefined;
   const themeChoice = exportedMode === "both" ? settings.theme : exportedMode ?? authorMode ?? "system";
   const colorMode = themeChoice === "system" ? systemMode : themeChoice;
-  const toggleTheme = () => navigation.changeCanvas({theme: colorMode === "dark" ? "light" : "dark"});
+  const [, themeName, themeIcon] = toolbarThemes.find(([mode]) => mode === themeChoice)!;
   const toggleSidecar = () => navigation.changeCanvas({sidecar: !sidecarOpen});
 
   const routes = useMemo(() => scene.edges.flatMap(edge => {
@@ -107,6 +118,22 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     }
   }
   const emphasis = (highlighted: boolean) => highlighted ? " is-highlighted" : highlightedEdges.size ? " is-dimmed" : "";
+
+  useLayoutEffect(() => {
+    const root = reader.current, graph = viewport.current, owner = root?.ownerDocument.defaultView;
+    if (!root || !graph || !owner) return;
+    /** The reader width governs docking. The remaining graph width governs the child grid. */
+    const measure = () => {
+      const width = graph.clientWidth;
+      setCanDockLaterally(root.clientWidth >= lateralDockMinWidth);
+      setChildColumnLimit(width < 360 ? 1 : width < narrowGraphWidth ? 2 : width < 880 ? 3 : undefined);
+    };
+    const observer = new owner.ResizeObserver(measure);
+    observer.observe(root);
+    observer.observe(graph);
+    measure();
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     const element = viewport.current, owner = element?.ownerDocument.defaultView;
@@ -180,18 +207,30 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   function fit() {
     const element = viewport.current;
     if (!element) return;
-    let xExtent = 0, yExtent = 0;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    const include = (x: number, y: number, width: number, height: number) => {
+      left = Math.min(left, x); right = Math.max(right, x + width);
+      top = Math.min(top, y); bottom = Math.max(bottom, y + height);
+    };
     for (const {bounds, strip} of scene.cards) {
-      if (strip) continue;
-      xExtent = Math.max(xExtent, Math.abs(bounds.x - entry.bounds.x) + bounds.width / 2);
-      yExtent = Math.max(yExtent, Math.abs(bounds.y - entry.bounds.y) + bounds.height / 2);
+      if (!strip) include(bounds.x - bounds.width / 2, bounds.y - bounds.height / 2, bounds.width, bounds.height);
     }
-    for (const {x, y, width, height} of scene.strips.values()) {
-      xExtent = Math.max(xExtent, Math.abs(x + width / 2 - entry.bounds.x) + width / 2);
-      yExtent = Math.max(yExtent, Math.abs(y + height / 2 - entry.bounds.y) + height / 2);
-    }
-    const scale = Math.max(.25, Math.min(1, (element.clientWidth / 2 - 22) / xExtent, (element.clientHeight / 2 - 22) / yExtent));
+    for (const {x, y, width, height} of scene.strips.values()) include(x, y, width, height);
     manuallyMoved.current = false;
+    if (element.clientWidth < narrowGraphWidth) {
+      // Narrow child grids often extend mainly below the focus. Fit their actual bounds above the controls.
+      const clearance = cameraActions.current ? cameraActions.current.offsetHeight + 10 : 0;
+      const width = element.clientWidth - 32, height = element.clientHeight - 32 - clearance;
+      const contentWidth = right - left, contentHeight = bottom - top;
+      const scale = Math.max(.25, Math.min(1, width / contentWidth, height / contentHeight));
+      const x = contentWidth * scale <= width ? (left + right) / 2 : entry.bounds.x;
+      const y = contentHeight * scale <= height ? (top + bottom) / 2 : entry.bounds.y;
+      paint({x: -x * scale, y: -y * scale - clearance / 2, scale});
+      return;
+    }
+    const xExtent = Math.max(entry.bounds.x - left, right - entry.bounds.x);
+    const yExtent = Math.max(entry.bounds.y - top, bottom - entry.bounds.y);
+    const scale = Math.max(.25, Math.min(1, (element.clientWidth / 2 - 22) / xExtent, (element.clientHeight / 2 - 22) / yExtent));
     paint({x: -entry.bounds.x * scale, y: -entry.bounds.y * scale, scale});
   }
 
@@ -234,7 +273,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     observer?.observe(element);
     element.addEventListener("wheel", onWheel, {passive: false});
     return () => {observer?.disconnect(); element.removeEventListener("wheel", onWheel);};
-  }, [publication, attention, view, showSiblings, mindMapState]);
+  }, [publication, attention, view, showSiblings, mindMapState, childColumnLimit]);
 
   function activate(id: NodeId, fromKeyboard: boolean) {
     const canvas = publication.published.get(id)?.url ? {sidecar: true} : undefined;
@@ -264,6 +303,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   function showAddressMenu(id: NodeId, anchor: HTMLElement): void {
     setCanvasMenu(null);
+    setThemeMenu(null);
     setAddressCopied(false);
     setAddressMenu({id, anchor});
   }
@@ -271,6 +311,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   /** Canvas and node menus are mutually exclusive. Retain the real trigger for keyboard focus. */
   function showCanvasMenu(anchor: HTMLElement, point?: ViewPoint) {
     setAddressMenu(null);
+    setThemeMenu(null);
     hover.current?.clear();
     setCanvasMenu({anchor, point});
   }
@@ -378,15 +419,15 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   const body = publication.body(attention);
   const toggleSiblings = () => navigation.changeCanvas({siblings: !showSiblings});
-  const siblingsControl = <button type="button" data-publication-siblings-toggle aria-pressed={showSiblings}
-    onClick={toggleSiblings}>{showSiblings ? compassControls.hideSiblings : compassControls.showSiblings}</button>;
+  const siblingsControl = <PublicationControl icon="network" label={compassControls.showSiblings} data-publication-siblings-toggle
+    title={showSiblings ? compassControls.hideSiblings : compassControls.showSiblings} aria-pressed={showSiblings} onClick={toggleSiblings} />;
   const graphControls = <>
     {view === "compass" && siblingsControl}
-    <button type="button" onClick={() => zoom(.8)} aria-label={compassControls.zoomOut}>−</button>
-    <button type="button" onClick={() => zoom(1.25)} aria-label={compassControls.zoomIn}>+</button>
-    <button type="button" aria-label={compassControls.fit} onClick={() => {motion.cancel(); fit();}}>{compassControls.fit}</button>
-    <button type="button" aria-label={compassControls.graphOptions} aria-haspopup="menu" aria-expanded={Boolean(canvasMenu)}
-      onClick={event => showCanvasMenu(event.currentTarget)}>⋯</button>
+    <PublicationControl icon="minus" label={compassControls.zoomOut} onClick={() => zoom(.8)} />
+    <PublicationControl icon="plus" label={compassControls.zoomIn} onClick={() => zoom(1.25)} />
+    <PublicationControl icon="maximize" label={compassControls.fit} onClick={() => {motion.cancel(); fit();}} />
+    <PublicationControl icon="ellipsis" label={compassControls.graphOptions} aria-haspopup="menu" aria-expanded={Boolean(canvasMenu)}
+      onClick={event => showCanvasMenu(event.currentTarget)} />
   </>;
   /** Paint the same card in world coordinates or relative to its scroll content. */
   function renderCard(card: typeof scene.cards[number], panel?: PublicationStripBounds) {
@@ -473,29 +514,34 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const copyLocation = addressMenu && {id: addressMenu.id, canvas: {...settings, theme: themeChoice}};
   const colorStyle = exportedMode === "both" ? selectPublicationTheme(theme, colorMode)
     : exportedMode ? {...theme, colorScheme: colorMode} : theme;
-  return <main className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
+  return <main ref={reader} className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
     onKeyDown={browser ? undefined : event => readerKey.current(event.nativeEvent)}>
     <header className="kplex-publication-header">
       <div className="kplex-publication-heading"><PublicationLicenses /><h1>{publication.title}</h1></div>
       <div className="kplex-publication-controls">
-        <button type="button" onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack} aria-label={compassControls.back}
-          aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip}>←</button>
-        <button type="button" onClick={() => navigation.move(1)} disabled={!navigation.canGoForward} aria-label={compassControls.forward}
-          aria-keyshortcuts={shortcuts.forward} title={compassControls.forwardTooltip}>→</button>
-        {resources ? <button type="button" ref={sidecarToggle} aria-expanded={sidecarOpen} aria-controls={`sidecar-${captionId}`}
+        <PublicationControl icon="arrow-left" label={compassControls.back} onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack}
+          aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip} />
+        <PublicationControl icon="arrow-right" label={compassControls.forward} onClick={() => navigation.move(1)} disabled={!navigation.canGoForward}
+          aria-keyshortcuts={shortcuts.forward} title={compassControls.forwardTooltip} />
+        {resources ? <PublicationControl ref={sidecarToggle} icon={dockIcons[dock]} label={sidecarOpen ? compassControls.hideSidecar : compassControls.showSidecar}
+          aria-expanded={sidecarOpen} aria-controls={`sidecar-${captionId}`}
           aria-keyshortcuts={shortcuts.sidecar} title={sidecarOpen ? compassControls.hideSidecarTooltip : compassControls.showSidecarTooltip}
-          onClick={toggleSidecar}>{sidecarOpen ? compassControls.hideSidecar : compassControls.showSidecar}</button> : graphControls}
-        {exportedMode === "both" && <button type="button" aria-pressed={colorMode === "dark"}
-          onClick={toggleTheme}>{compassControls.darkMode}</button>}
+          onClick={toggleSidecar} /> : graphControls}
+        {exportedMode === "both" && <PublicationControl icon={themeIcon} label={readerThemeControls.trigger(themeName)}
+          aria-haspopup="menu" aria-expanded={Boolean(themeMenu)} onClick={event => {
+            setCanvasMenu(null);
+            setAddressMenu(null);
+            setThemeMenu(themeMenu ? null : event.currentTarget);
+          }} />}
       </div>
       {resources && <PublicationTools publication={publication} resources={resources} page={page} searchFocus={searchFocus} onChoose={activateDocument} />}
       {resources && pins?.length ? trail(pins.map(id => ({id: nodeId(id)})), compassControls.pins) : null}
     </header>
     {resources ? <PublicationWorkspace sidecarId={`sidecar-${captionId}`} sidecarOpen={sidecarOpen}
-      preferredDock={settings.dock} onDock={dock => navigation.changeCanvas({dock})}
+      dock={dock} canDockLaterally={canDockLaterally} onDock={dock => navigation.changeCanvas({dock})}
       canvas={<div className="kplex-publication-canvas">
         {canvas}
-        <div className="kplex-publication-controls kplex-publication-camera-actions">{graphControls}</div>
+        <div ref={cameraActions} className="kplex-publication-controls kplex-publication-camera-actions">{graphControls}</div>
         <div className="kplex-publication-status" aria-live="polite">
           {navigation.addressProblem && <p>{navigation.addressProblem === "ambiguous"
             ? compassControls.ambiguousAddress : compassControls.nodeUnavailable}</p>}
@@ -515,6 +561,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </section>
     </>}
     {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
+    {themeMenu && <PublicationCanvasMenu anchor={themeMenu} variant="theme" onDismiss={() => setThemeMenu(null)}
+      choices={toolbarThemes.map(([theme, label, icon]) => ({label, icon, kind: "menuitemradio", checked: themeChoice === theme,
+        select: () => navigation.changeCanvas({theme})}))} />}
     {canvasMenu && <PublicationCanvasMenu anchor={canvasMenu.anchor} point={canvasMenu.point} onDismiss={() => setCanvasMenu(null)}
       choices={[
         {label: compassControls.view, kind: "menuitemradio", checked: view === "compass", select: () => navigation.changeCanvas({view: "compass"})},
@@ -525,8 +574,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         ...(resources ? [{label: compassControls.sidecar, choices: [
           {label: compassControls.sidecarHide, kind: "menuitemradio" as const, checked: !sidecarOpen,
             select: () => navigation.changeCanvas({sidecar: false})},
-          ...dockChoices.map(([dock, label]) => ({label, kind: "menuitemradio" as const,
-            checked: sidecarOpen && settings.dock === dock, select: () => navigation.changeCanvas({dock, sidecar: true})})),
+          ...dockChoices.filter(([choice]) => canDockLaterally || choice === "bottom").map(([choice, label]) => ({
+            label, kind: "menuitemradio" as const, checked: sidecarOpen && dock === choice,
+            select: () => navigation.changeCanvas(canDockLaterally ? {dock: choice, sidecar: true} : {sidecar: true})})),
         ]}] : []),
         ...(exportedMode === "both" ? themeChoices.map(([theme, label]) => ({label, kind: "menuitemradio" as const,
           checked: themeChoice === theme, select: () => navigation.changeCanvas({theme})})) : []),
