@@ -56,8 +56,6 @@ type PublishPorts = Readonly<{
   settings: () => KplexSettings; saveProfiles: (opening: unknown, next: PublicationProfiles, current: () => boolean) => Promise<boolean>;
   saveExportPreferences: (patch: Partial<PublicationExportPreferences>) => Promise<void>;
   sitePreview: PublicationSitePreview;
-  getRuntimePack: () => Readonly<{pack: RuntimePack; filename: string}> | undefined;
-  rememberRuntimePack: (pack: RuntimePack, filename: string) => void;
   pinPaths: () => readonly string[];
   indexActivity: () => void;
   closed: () => void;
@@ -147,8 +145,6 @@ export class PublishModal extends KplexModal {
     this.opening = ports.settings().publishProfiles;
     this.preferences = readPublicationExportPreferences(ports.settings().publishExportPreferences);
     this.cdn = officialCdnRuntime(ports.version);
-    const savedPack = ports.getRuntimePack();
-    if (savedPack) {this.pack = savedPack.pack;this.packFilename = savedPack.filename;}
     this.profiles = readPublicationProfiles(this.opening);
     this.draft = this.profiles?.profiles[0] ?? this.newProfile();
     this.#selection = createPublishSelection(app, {
@@ -682,7 +678,6 @@ export class PublishModal extends KplexModal {
     if (!work.current()) return;
     this.pack = pack;
     this.packFilename = filename ?? `kplex-web-runtime-${pack.version}.json`;
-    this.ports.rememberRuntimePack(pack, this.packFilename);
     this.status(t(this.packSupportsReaderDefaults(pack) ? "publish.packReady" : "publish.readerDefaultsPack"));
   }
 
@@ -1102,18 +1097,14 @@ export class PublishModal extends KplexModal {
       .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
         if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
       }));
-    if (!this.pack) {
-      root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
+    if (!this.pack) root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
+    else if (!this.packSupportsReaderDefaults(this.pack)) {
+      const warning = t("publish.readerDefaultsPack");
+      if (this.statusText !== warning) root.createEl("p", {text: warning});
     }
-    if (!this.pack?.canvasDefaults) {
-      if (this.pack && !this.packSupportsReaderDefaults(this.pack)) {
-        const warning = t("publish.readerDefaultsPack");
-        if (this.statusText !== warning) root.createEl("p", {text: warning});
-      }
-      new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
-        button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
-      });
-    }
+    new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
+      button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
+    });
     const pack = formSelect(new FormSetting(root).setName(t("publish.pack")).setDesc(
       this.pack ? t("publish.packFile", {filename: this.packFilename}) : t("publish.packHelp")));
     const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});

@@ -85,7 +85,6 @@ import { drawingAutomation, drawingTemplateOptions } from "./adapters/obsidian/d
 import type {PublishModal} from "./adapters/obsidian/PublishModal";
 import type {PublicationProfiles} from "./application/publish/profiles";
 import type {PublicationExportPreferences} from "./application/publish/exportPreferences";
-import type {RuntimePack} from "./application/publish/runtimePack";
 import {PublicationSitePreview} from "./adapters/obsidian/publishSitePreview";
 import {markdownTemplateFiles, prepareMarkdownTemplate, type ExplicitCreationTemplate} from "./adapters/obsidian/creationTemplates";
 import {viewLabel} from "./ui/plexViews/labels";
@@ -346,7 +345,6 @@ export default class KplexPlugin extends Plugin {
   private actionPreferenceQueue: Promise<void> = Promise.resolve();
   private settingsWriteQueue: Promise<void> = Promise.resolve();
   private readonly publicationPreview = new PublicationSitePreview();
-  private publicationRuntime?: Readonly<{pack: RuntimePack; filename: string}>;
   private savedSettingsRefresh: SavedSettingsRefresh | undefined;
   private settingsReconciliation?: SettingsReconciliation;
   private settingsWriteContext?: {intent: SettingsWriteIntent; before: SettingsSnapshot};
@@ -3356,8 +3354,6 @@ export default class KplexPlugin extends Plugin {
         pinPaths: () => this.readSavedPins().flatMap(pin => pin.state === "ready" && pin.path ? [pin.path] : []),
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
         saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
-        getRuntimePack: () => this.publicationRuntime,
-        rememberRuntimePack: (pack, filename) => {this.publicationRuntime = {pack, filename};},
         indexActivity: () => {if (!this.unloading) this.refreshIndexActivity(true);},
         closed: () => {if (this.publishModal === modal) this.publishModal = null;}});
       this.publishModal = modal;

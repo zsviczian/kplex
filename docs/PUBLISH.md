@@ -201,9 +201,10 @@ opens on your computer and stays available while K-Plex is running or until
 you open another site preview. **Open export folder when finished** is a
 separate control. Both actions are also available below the export buttons.
 K-Plex remembers these options, the export location mode, reader defaults,
-site runtime choice, pins, and color settings across exports. A loaded runtime pack is reused until K-Plex
-unloads. Review approvals for attachments and drawing backs belong to each
-publication.
+site runtime choice, pins, and color settings across exports. Download or
+choose a runtime pack for each new Publish dialog when exporting offline or
+including the runtime files with a site. Review approvals for attachments
+and drawing backs belong to each publication.
 
 Note, folder and tag rules select Markdown documents. Folder and tag rules do
 not publish the vault's structural index. Unselected targets are absent from

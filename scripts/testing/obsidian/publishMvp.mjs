@@ -8,9 +8,7 @@ async function scenario(app, c) {
   const plugin = app.plugins.plugins['k-plex'], translate = plugin.translator;
   const previousProfiles = plugin.settings.publishProfiles, previousPolicy = plugin.savedSettingsPolicy;
   const previousExportPreferences = plugin.settings.publishExportPreferences;
-  const previousRuntime = plugin.publicationRuntime;
   delete plugin.settings.publishExportPreferences;
-  plugin.publicationRuntime = undefined;
   const previousPins = plugin.settings.pinnedNodes;
   const previousLinkStyles = plugin.settings.hierarchyLinkStyles;
   const crypto = require('node:crypto'), fs = require('node:fs'), path = require('node:path');
@@ -83,7 +81,8 @@ async function scenario(app, c) {
       let requests = 0;
       window.fetch = (url, options) => {
         if (url !== expected) return fetch.call(window, url, options);
-        check(options.credentials === 'omit' && options.referrerPolicy === 'no-referrer', 'Runtime download did not preserve local-only data');
+        check(options.cache === 'reload' && options.credentials === 'omit' && options.referrerPolicy === 'no-referrer',
+          'Runtime download did not refresh the latest runtime or preserve local-only data');
         requests++;
         return c.download === 'live' ? fetch.call(window, url, options) : Promise.resolve(new Response(fs.readFileSync(c.pack)));
       };
@@ -93,15 +92,15 @@ async function scenario(app, c) {
         check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
         check(requests === 1, 'The latest package URL was not requested once');
       } finally {window.fetch = fetch;}
-      await chooseMode('publish.siteRuntime', 'bundle');
-      return;
+    } else {
+      const input = modal().querySelector('input[type=file]');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([fs.readFileSync(c.pack)], 'kplex-web-runtime.json', {type: 'application/json'}));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', {bubbles: true}));
+      await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
     }
-    const input = modal().querySelector('input[type=file]');
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([fs.readFileSync(c.pack)], 'kplex-web-runtime.json', {type: 'application/json'}));
-    input.files = transfer.files;
-    input.dispatchEvent(new Event('change', {bubbles: true}));
-    await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
+    check(button('publish.packDownload')?.disabled === false, 'Download must stay available after verifying a pack');
     await chooseMode('publish.siteRuntime', 'bundle');
   };
   /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
@@ -323,7 +322,8 @@ async function scenario(app, c) {
     check(!pendingCompass(), 'Approving the SVG did not clear the drawing dependency warning');
     await stepTo('export');
     check(setting('publish.siteRuntime')?.querySelector('select')?.value === 'cdn'
-      && !button('publish.export')?.disabled && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled,
+      && button('publish.packDownload')?.disabled === false && !button('publish.export')?.disabled
+      && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled,
     'Only the CDN site should be available without a pack');
     const defaultFolder = setting('publish.revealOnExport')?.querySelector('.checkbox-container');
     const defaultBrowser = setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container');
@@ -453,9 +453,13 @@ async function scenario(app, c) {
     await stepTo('review');
     compassToggle().click();
     await stepTo('export');
-    check(button('publish.exportOffline') && !button('publish.exportOffline').disabled,
-      'The next export did not retain the verified runtime pack');
-    cases.push('Completion actions, pins, reader colors, drawing colors and runtime choice reached disk and reopened');
+    check(button('publish.packDownload')?.disabled === false &&
+      ['publish.export', 'publish.exportOffline', 'publish.exportOfflineFolder'].every(key => button(key)?.disabled === true),
+      'A new Publish dialog must offer a download and wait for an explicit pack before bundled or offline export');
+    await loadPack();
+    check(['publish.export', 'publish.exportOffline', 'publish.exportOfflineFolder'].every(key => button(key)?.disabled === false),
+      'An explicit pack must enable the compatible formats');
+    cases.push('Saved export preferences reopened while the new Publish dialog required a fresh pack selection');
     check(button('publish.editSelection')?.textContent === translate('publish.editSelection'), 'Review did not offer Back');
     await stepTo('selection');
     check(currentStep() === 'selection'
@@ -961,7 +965,6 @@ async function scenario(app, c) {
     });
     await clean('settings queue', () => plugin.settingsWriteQueue);
     await clean('settings', async () => {
-      plugin.publicationRuntime = previousRuntime;
       if (previousProfiles === undefined) delete plugin.settings.publishProfiles;
       else plugin.settings.publishProfiles = previousProfiles;
       if (previousExportPreferences === undefined) delete plugin.settings.publishExportPreferences;
