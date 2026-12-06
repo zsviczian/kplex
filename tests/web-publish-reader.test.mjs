@@ -19,6 +19,8 @@ const publicationId = "44444444-4444-4444-8444-444444444444";
 const prefix = "/notes/testing/";
 const notePath = id => `notes/${id}.html`;
 const selectors = {canvas: "[data-kplex-demo]", sidecar: ".kplex-publication-note", content: ".kplex-publication-note-content"};
+const brandTrigger = ".kplex-publication-brand";
+const brandMenu = '[role="menu"][aria-label="K-Plex resources"]';
 const media = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAScY42YAAAAASUVORK5CYII=", "base64");
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const asset = `assets/${sha256(media)}.png`;
@@ -700,12 +702,31 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
     await host.command("Page.navigate", {url: pathToFileURL(path).href});
     await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
     const dialog = find(".kplex-publication-license-dialog");
-    const brand = ".kplex-publication-brand";
     assert.equal(await host.evaluate(find(".kplex-publication-licenses")), null);
-    await host.evaluate(`${find(brand)}.focus(); ${find(brand)}.click();`);
+    await host.evaluate(`${find(brandTrigger)}.focus()`);
+    await press(host, "Enter", "Enter", 13);
+    await waitFor(host, `!!${find(brandMenu)} && document.activeElement === ${find(`${brandMenu} a`)}`);
+    assert.deepEqual(await host.evaluate(`[...${find(brandMenu)}.querySelectorAll('a')].map(link => link.getAttribute('href'))`), [
+      "https://github.com/zsviczian/kplex",
+      "https://www.npmjs.com/package/@zsviczian/kplex-web",
+      "https://community.obsidian.md/plugins/k-plex",
+      "https://www.youtube.com/playlist?list=PLH_fBE-KxyiM",
+      "https://community.sketch-your-mind.com/sym",
+    ]);
+    assert(await host.evaluate(`[...${find(brandMenu)}.querySelectorAll('a')].every(link =>
+      link.target === "_blank" && link.relList.contains("noopener") && link.relList.contains("noreferrer")) && !${dialog}.open`));
+    await press(host, "ArrowDown", "ArrowDown", 40);
+    assert.equal(await host.evaluate("document.activeElement.textContent"), "K-Plex Web Player on npm");
+    await press(host, "Escape", "Escape", 27);
+    await waitFor(host, `!${find(brandMenu)} && document.activeElement === ${find(brandTrigger)}`);
+
+    const graphOptions = 'button[aria-label="Graph options"]';
+    await click(host, graphOptions);
+    await host.evaluate(`[...document.querySelectorAll('.kplex-publication-canvas-menu button')]
+      .find(button => button.textContent === "Runtime licenses").click()`);
     await waitFor(host, `${dialog}?.open && ${dialog}.textContent.includes("GNU AFFERO GENERAL PUBLIC LICENSE") && ${dialog}.textContent.includes("Lucide")`);
     await press(host, "Escape", "Escape", 27);
-    await waitFor(host, `!${dialog}.open && document.activeElement === ${find(brand)}`);
+    await waitFor(host, `!${dialog}.open && document.activeElement === ${find(graphOptions)}`);
     await waitFor(host, `!!${find(themeTrigger)}`);
     const nextMode = await host.evaluate(`getComputedStyle(${find(".kplex-publication")}).colorScheme === "dark" ? "light" : "dark"`);
     await chooseToolbarTheme(host, nextMode === "dark" ? "Dark" : "Light");
@@ -1088,6 +1109,20 @@ test("the published reader adapts its child grid, Sidecar and controls to the av
 
     await resize(390);
     await waitFor(host, `!!${find('[data-sidecar-dock="bottom"]')}`);
+    await host.command("Emulation.setTouchEmulationEnabled", {enabled: true});
+    const touch = await host.evaluate(`(() => {
+      const {x, y, width, height} = ${find(brandTrigger)}.getBoundingClientRect();
+      return {x: x + width / 2, y: y + height / 2};
+    })()`);
+    await host.command("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [touch]});
+    await host.command("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
+    await waitFor(host, `${find(brandMenu)}?.querySelectorAll("a").length === 5`);
+    assert(await host.evaluate(`(() => {
+      const bounds = ${find(brandMenu)}.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+    })()`));
+    await press(host, "Escape", "Escape", 27);
+    await waitFor(host, `!${find(brandMenu)}`);
     await click(host, 'button[aria-label="Graph options"]');
     await click(host, '.kplex-publication-canvas-menu [aria-haspopup="menu"]');
     assert.deepEqual(await host.evaluate(`[...${find('[role="menu"][aria-label="Sidecar"]')}.querySelectorAll('button')]

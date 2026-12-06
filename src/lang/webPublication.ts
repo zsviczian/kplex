@@ -1,7 +1,7 @@
 /** Copy for the standalone English-language publication reader. */
 export const compassControls = {
   licenses: "Runtime licenses",
-  about: "About K-Plex and runtime licenses", close: "Close",
+  close: "Close",
   mindMap: "Mind Map", expandBranch: "Expand branch", collapseBranch: "Collapse branch",
   graphOptions: "Graph options", crossLinks: "Show crosslinks", linkOntology: "Show link ontology",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",
@@ -36,4 +36,13 @@ export const compassControls = {
 export const readerThemeControls = {
   label: "Color theme", light: "Light", dark: "Dark", auto: "Auto",
   trigger: (theme: string) => `Color theme (${theme})`,
+} as const;
+
+export const readerBrandControls = {
+  label: "K-Plex resources",
+  github: "K-Plex on GitHub",
+  npm: "K-Plex Web Player on npm",
+  community: "K-Plex in Obsidian Community Plugins",
+  playlist: "K-Plex YouTube playlist",
+  book: "Sketch Your Mind book",
 } as const;

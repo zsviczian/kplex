@@ -160,7 +160,8 @@ Choose **Mind Map** from **Graph options** to explore branches. Use the + and âˆ
 buttons to expand and collapse a branch, or click a note to make it the new
 root. Hold **Alt** (**Option** on macOS) while hovering over a node to highlight
 its visible connections, or hover over a gate to highlight just that gate's
-connections. Click the **K-Plex** logo to open the runtime licenses.
+connections. Click the **K-Plex** logo for project links. The license notices
+are under **Graph options â†’ Runtime licenses**.
 
 Right-click the canvas or open **Graph options** to switch views and toggle
 crosslinks or ontology labels. Labels use the author's visibility settings.

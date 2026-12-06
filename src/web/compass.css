@@ -45,11 +45,11 @@
 .kplex-publication-heading { display: flex; align-items: center; gap: .375rem; min-width: 0; }
 .kplex-publication-heading h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kplex-publication-header .kplex-publication-brand {
-  display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; padding: 0;
+  display: grid; place-items: center; flex: none; width: var(--kplex-publication-control-size); height: var(--kplex-publication-control-size); padding: 0;
   border-radius: .4rem;
   background: transparent; border: 0; color: var(--interactive-accent); font: inherit; cursor: pointer;
 }
-.kplex-publication-brand:hover { background: var(--background-primary); }
+.kplex-publication-brand:is(:hover, [aria-expanded="true"]) { background: var(--background-primary); }
 .kplex-publication-license-dialog {
   box-sizing: border-box; width: min(52rem, calc(100% - 2rem)); max-height: 85dvh;
   padding: 1rem; border: 1px solid var(--background-modifier-border); border-radius: .65rem;
@@ -219,11 +219,16 @@
 .kplex-publication-address-menu p { margin: .25rem .4rem; color: var(--text-muted); font-size: .9em; }
 .kplex-publication-canvas-menu { position: fixed; }
 .kplex-publication-canvas-menu button { display: flex; align-items: center; gap: .45rem; }
+.kplex-publication-canvas-menu a {
+  display: flex; align-items: center; box-sizing: border-box; min-height: 2rem;
+  padding: .3rem .6rem; border-radius: .3rem; color: inherit; text-decoration: none;
+}
+.kplex-publication-canvas-menu a:focus-visible { outline-offset: -2px; }
 .kplex-publication-canvas-menu [aria-haspopup="menu"] { margin-block: .25rem; }
 .kplex-publication-canvas-menu [role="menu"] { margin: 0 0 .25rem .75rem; }
 .kplex-publication-submenu-arrow { margin-inline-start: auto; }
 .kplex-publication-menu-check { flex: 0 0 1em; color: var(--interactive-accent); }
-.kplex-publication-canvas-menu button:hover { background: var(--interactive-hover, var(--background-modifier-hover)); }
+.kplex-publication-canvas-menu :is(button, a):hover { background: var(--interactive-hover, var(--background-modifier-hover)); }
 .kplex-publication-node-icon { flex: 0 0 auto; margin-inline-end: 4px; opacity: .88; }
 .kplex-publication [data-publication-crosslink]:not(.is-highlighted, .is-dimmed) { opacity: .5; }
 .kplex-publication-workspace {
@@ -341,6 +346,6 @@
 }
 @media (pointer: coarse) {
   .kplex-publication { --kplex-publication-control-size: 2.75rem; }
-  .kplex-publication-canvas-menu button { min-height: 2.75rem; }
+  .kplex-publication-canvas-menu :is(button, a) { min-height: 2.75rem; }
   .kplex-publication-tools input { font-size: max(16px, 1em); }
 }

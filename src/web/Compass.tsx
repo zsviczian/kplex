@@ -14,10 +14,11 @@ import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {defaultPublicationCanvas, type PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
+import {PublicationBrand} from "./PublicationBrand";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
 import {PublicationControl} from "./PublicationControl";
 import {PublicationIcon} from "./PublicationIcon";
-import {PublicationLicenses} from "./PublicationLicenses";
+import {PublicationLicenses, publicationHasLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
 import {PublicationTools} from "./PublicationTools";
@@ -85,6 +86,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const focusCenter = useRef(false);
   const captionId = useId();
   const sidecarToggle = useRef<HTMLButtonElement>(null);
+  const licenses = useRef<HTMLDialogElement>(null);
   const [searchFocus, focusSearch] = useState(0);
   const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{anchor: HTMLElement; point?: ViewPoint} | null>(null);
@@ -517,7 +519,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   return <main ref={reader} className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
     onKeyDown={browser ? undefined : event => readerKey.current(event.nativeEvent)}>
     <header className="kplex-publication-header">
-      <div className="kplex-publication-heading"><PublicationLicenses /><h1>{publication.title}</h1></div>
+      <div className="kplex-publication-heading"><PublicationBrand /><h1>{publication.title}</h1></div>
       <div className="kplex-publication-controls">
         <PublicationControl icon="arrow-left" label={compassControls.back} onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack}
           aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip} />
@@ -561,6 +563,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </section>
     </>}
     {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
+    <PublicationLicenses dialog={licenses} />
     {themeMenu && <PublicationCanvasMenu anchor={themeMenu} variant="theme" onDismiss={() => setThemeMenu(null)}
       choices={toolbarThemes.map(([theme, label, icon]) => ({label, icon, kind: "menuitemradio", checked: themeChoice === theme,
         select: () => navigation.changeCanvas({theme})}))} />}
@@ -580,6 +583,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         ]}] : []),
         ...(exportedMode === "both" ? themeChoices.map(([theme, label]) => ({label, kind: "menuitemradio" as const,
           checked: themeChoice === theme, select: () => navigation.changeCanvas({theme})})) : []),
+        ...(publicationHasLicenses ? [{label: compassControls.licenses, kind: "menuitem" as const,
+          select: () => licenses.current?.showModal()}] : []),
       ]} />}
     {resources && addressMenu && copyLocation && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
       address={publicationAddress(page(), copyLocation).href}
