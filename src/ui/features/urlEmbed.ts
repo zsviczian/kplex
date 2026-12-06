@@ -3,7 +3,9 @@ import {youtubeVideo} from "../../core/contracts/videoUrl";
 export type UrlEmbed = Readonly<{ url: string; aspectRatio: number | null }>;
 
 /** Use YouTube's player endpoint and forward only the validated video identity and start time. */
-export function youtubeEmbed(target: URL): UrlEmbed | null {
+export function youtubeEmbed(input: URL | string): UrlEmbed | null {
+  let target: URL;
+  try { target = typeof input === "string" ? new URL(input) : input; } catch { return null; }
   const youtube = youtubeVideo(target);
   if (!youtube) return null;
   const video = new URL(`https://www.youtube.com/embed/${youtube.id}`);

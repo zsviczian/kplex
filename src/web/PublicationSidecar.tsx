@@ -41,7 +41,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
   const node = publication.published.get(location.id)!;
   const webUrl = node.kind === "url" ? node.url : undefined;
   const github = useMemo(() => githubPage(webUrl), [webUrl]);
-  const youtube = useMemo(() => webUrl ? youtubeEmbed(new URL(webUrl)) : null, [webUrl]);
+  const youtube = useMemo(() => webUrl ? youtubeEmbed(webUrl) : null, [webUrl]);
   // The player requires a site referrer and its own origin. Direct file exports can still link to it.
   const canEmbedYouTube = youtube && ["https:", "http:"].includes(resources.siteURL.protocol)
     && new URL(youtube.url).origin !== resources.siteURL.origin;
