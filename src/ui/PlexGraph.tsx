@@ -801,9 +801,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const colorConfiguration = useMemo(/** Equal configured colors retain the same scope even when numeric layout preferences change. */ () => ({
     preferences: baseColorConfiguration.preferences, references: [...baseColorConfiguration.references, ...viewColors], observeContext: viewDefinition.capabilities.badges === true,
   }), [baseColorConfiguration, viewColorSignature, viewDefinition.capabilities.badges]);
-  useLayoutEffect(/** Bind exact owner CSS after commit, retaining scene geometry and public token inheritance. */ () => {
+  useLayoutEffect(/** Share live node colors across the graph, pins, and history in this view. */ () => {
     if (colorScope.current) { colorScope.current.update(colorConfiguration); return; }
-    const root = viewport.current; if (!root) return;
+    const root = viewport.current?.closest<HTMLElement>(".kplex-app"); if (!root) return;
     colorScope.current = new ColorScope(root, colorConfiguration, {
       onChange: /** Contrast-aware decorations and Compass reuse this single owning-document CSS context. Ordinary views acquire no badge render work. */ () => {compassRefresh.current();badgeRefresh.current();},
       subscribeCss: changed => { const ref = plugin.app.workspace.on("css-change", changed); return () => plugin.app.workspace.offref(ref); },
