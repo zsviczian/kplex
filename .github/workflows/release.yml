@@ -28,9 +28,10 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # 3. Install dependencies and build assets
-      # This naturally generates dist/manifest.json from the stable one
+      # Use the exact tagged manifest for both builds without changing either source manifest.
       - name: Install dependencies and build
+        env:
+          KPLEX_RELEASE_TAG: ${{ github.ref_name }}
         run: |
           npm ci
           node --test tests/release-metadata.test.mjs tests/release-build.test.mjs
@@ -38,7 +39,7 @@ jobs:
           npm run build:web
 
       # Select and validate the actual shipped manifest before signing or publishing it.
-      - name: Validate release metadata and prepare manifest
+      - name: Validate release metadata and built manifest
         id: release-metadata
         env:
           KPLEX_RELEASE_TAG: ${{ github.ref_name }}
@@ -50,7 +51,7 @@ jobs:
         with:
           subject-path: |
             dist/*
-            dist-web/kplex-web-runtime-*.json
+            dist-web/kplex-web-runtime-${{ steps.release-metadata.outputs.release_version }}.json
 
       # 7. Automatically create a GitHub Release and attach the files
       - name: Create GitHub Release
@@ -61,7 +62,8 @@ jobs:
             dist/main.js
             dist/styles.css
             dist/manifest.json
-            dist-web/kplex-web-runtime-*.json
+            dist-web/kplex-web-runtime-${{ steps.release-metadata.outputs.release_version }}.json
+          fail_on_unmatched_files: true
           prerelease: ${{ steps.release-metadata.outputs.is_prerelease == 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

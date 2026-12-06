@@ -26,12 +26,15 @@ function metadata() {
   };
 }
 
-for (const [tag, prerelease] of [[undefined, false], ["3.2.1", false], ["v3.2.1", false], ["3.2.1-beta-1", true], ["v3.2.1-rc.1", true], ["3.2.1-0.a-1", true]]) {
+for (const [tag, prerelease] of [[undefined, false], ["3.2.1", false], ["v3.2.1", false], ["3.2.2-beta-1", true], ["v3.2.2-rc.1", true], ["3.2.2-0.a-1", true]]) {
   test(`shared metadata policy selects ${String(tag)}`, () => {
-    const data = metadata(), before = structuredClone(data);
+    const data = metadata();
+    if (prerelease) data.betaManifest.version = tag.replace(/^v/, "");
+    const before = structuredClone(data);
     const result = validateReleaseMetadata(data, {tag});
     assert.equal(result.prerelease, prerelease);
-    assert.equal(result.baseVersion, "3.2.1");
+    assert.equal(result.baseVersion, prerelease ? "3.2.2" : "3.2.1");
+    assert.equal(result.version, prerelease ? data.betaManifest.version : data.manifest.version);
     assert.deepEqual(result.manifest, prerelease ? data.betaManifest : data.manifest);
     assert.deepEqual(data, before, "Pure validation never mutates metadata or dependency records");
   });
@@ -63,6 +66,7 @@ const invalidMetadata = [
   ["trailing-newline minimum", data => {data.manifest.minAppVersion = "1.13.0\n";}],
   ["trailing-newline version-map key", data => {data.versions["3.2.1\n"] = "1.13.0";}],
   ["different beta base", data => {data.betaManifest.version = "3.2.2";}],
+  ["beta for an already released version", data => {data.betaManifest.version = "3.2.1-beta-1";}],
   ["different beta identity", data => {data.betaManifest.id = "other";}],
   ["different beta minimum", data => {data.betaManifest.minAppVersion = "1.12.0";}],
   ["Obsidian dependency", data => {data.packageJson.devDependencies.obsidian = data.packageLock.packages[""].devDependencies.obsidian = "1.12.0";}],
@@ -81,9 +85,11 @@ for (const [label, change] of invalidMetadata) {
 
 test("exact shipped manifest follows the validated tag channel", () => {
   const data = metadata();
+  data.betaManifest.version = "3.2.2-beta-1";
   assert.doesNotThrow(() => validateReleaseMetadata({...data, shippedManifest: data.manifest}));
-  assert.doesNotThrow(() => validateReleaseMetadata({...data, shippedManifest: data.betaManifest}, {tag: "v3.2.1-beta-1"}));
-  assert.throws(() => validateReleaseMetadata({...data, shippedManifest: data.manifest}, {tag: "v3.2.1-beta-1"}), /Shipped manifest/);
+  assert.doesNotThrow(() => validateReleaseMetadata({...data, shippedManifest: data.betaManifest}, {tag: "v3.2.2-beta-1"}));
+  assert.throws(() => validateReleaseMetadata({...data, shippedManifest: data.manifest}, {tag: "v3.2.2-beta-1"}), /Shipped manifest/);
+  assert.throws(() => validateReleaseMetadata(data, {tag: "3.2.2-beta-2"}), /Release tag/);
   assert.throws(() => validateReleaseMetadata({...data, shippedManifest: {...data.manifest, extra: true}}), /Shipped manifest/);
 });
 
@@ -133,13 +139,16 @@ test("ordinary CLI remains read-only when GitHub provides an output file", async
 }));
 
 test("actual workflow CLI selects beta from env and emits its validated channel without publishing", async () => fixture(async (root, data) => {
+  data.betaManifest.version = "3.2.2-beta-1";
+  await writeFile(join(root, "manifest-beta.json"), JSON.stringify(data.betaManifest));
+  await writeFile(join(root, "dist/manifest.json"), JSON.stringify(data.betaManifest));
   const before = await snapshot(root), output = join(root, "github-output");
-  const result = invoke(root, ["--prepare-dist"], {KPLEX_RELEASE_TAG: "v3.2.1-beta-1", GITHUB_OUTPUT: output});
+  const result = invoke(root, ["--prepare-dist"], {KPLEX_RELEASE_TAG: "v3.2.2-beta-1", GITHUB_OUTPUT: output});
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(await readFile(output, "utf8"), "is_prerelease=true\n");
+  assert.equal(await readFile(output, "utf8"), "is_prerelease=true\nrelease_version=3.2.2-beta-1\n");
   assert.deepEqual(JSON.parse(await readFile(join(root, "dist/manifest.json"), "utf8")), data.betaManifest);
-  assert.deepEqual(await snapshot(root), {...before, "dist/manifest.json": `${JSON.stringify(data.betaManifest, null, 2)}\n`});
-  assert.equal(invoke(root, ["--tag", "3.2.1-beta-1", "--dist"]).status, 0);
+  assert.deepEqual(await snapshot(root), before);
+  assert.equal(invoke(root, ["--tag", "3.2.2-beta-1", "--dist"]).status, 0);
   assert.deepEqual((await readdir(root)).sort(), ["dist", "github-output", "manifest-beta.json", "manifest.json", "package-lock.json", "package.json", "versions.json"].sort());
 }));
 
@@ -147,7 +156,7 @@ for (const file of ["manifest.json", "manifest-beta.json", "package.json", "pack
   test(`malformed ${file} fails before preparation or workflow output writes`, async () => fixture(async root => {
     await writeFile(join(root, file), "{broken");
     const before = await snapshot(root), output = join(root, "github-output");
-    const result = invoke(root, ["--tag", "3.2.1-beta-1", "--prepare-dist"], {GITHUB_OUTPUT: output});
+    const result = invoke(root, ["--tag", "3.2.1", "--prepare-dist"], {GITHUB_OUTPUT: output});
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Cannot read valid/);
     assert.deepEqual(await snapshot(root), before);
@@ -193,7 +202,21 @@ test("release preparation repairs a partially applied npm version bump", async (
   await checkReleaseRepository({root, tag: "3.2.2"});
 }));
 
-for (const version of [undefined, "3.2.0", "v3.2.2", "3.2.2-beta.1", "03.2.2", "3.2.2\n", "3.2.2+build"]) {
+test("preparing a beta changes only manifest-beta.json and preserves stable metadata byte for byte", async () => fixture(async (root, data) => {
+  const before = await snapshot(root), tag = "3.2.2-beta-1";
+  const script = fileURLToPath(new URL("../scripts/prepare-release.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, tag], {cwd: root, encoding: "utf8", timeout: 10000});
+  assert.equal(result.status, 0, result.stderr);
+  const after = {...before, "manifest-beta.json": `${JSON.stringify({...data.betaManifest, version: tag}, null, 2)}\n`};
+  assert.deepEqual(await snapshot(root), after);
+  await assert.rejects(checkReleaseRepository({root, tag, prepareDist: true}), /Shipped manifest/);
+  await prepareRelease(tag, root);
+  assert.deepEqual(await snapshot(root), after);
+  await checkReleaseRepository({root, tag: data.manifest.version});
+  await checkReleaseRepository({root, tag});
+}));
+
+for (const version of [undefined, "3.2.0", "v3.2.2", "3.2.1-beta.1", "03.2.2", "3.2.2\n", "3.2.2+build"]) {
   test(`release preparation refuses ${JSON.stringify(version)} before writes`, async () => fixture(async root => {
     const before = await snapshot(root);
     await assert.rejects(prepareRelease(version, root));

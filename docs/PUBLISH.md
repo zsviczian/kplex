@@ -154,10 +154,11 @@ After publishing, check that jsDelivr's `@latest/cdn.js` and
 with the [jsDelivr cache tool](https://www.jsdelivr.com/tools/purge).
 If the notes or selection change after review, run **Preview publication** again.
 
-Under **Save files in**, choose **Create a subfolder** to let K-Plex name a new
-folder inside your selection. To set the exact name, choose **Use selected folder**
-and create or select that folder in the picker. K-Plex stops if the selected
-folder already contains an entry it needs for the export.
+For site and offline folder exports, choose **Create a subfolder** under
+**Save files in** to let K-Plex name a new folder. Choose **Use selected folder**
+to use an exact folder name. If that folder has contents, you can keep unrelated
+files and replace conflicting export files, confirm replacement of the folder's
+contents, or choose another folder.
 
 Choose **Mind Map** from **Graph options** to explore branches. Use the + and −
 buttons to expand and collapse a branch, or click a note to make it the new
@@ -194,13 +195,14 @@ specify the view in the fragment, for example
   `index.html` directly and keep the whole folder together. The `local/` folder
   contains additional encoded copies for browsers to read and verify under
   `file:` URLs.
-- **Export offline HTML** creates a single self-contained `index.html` for
-  easy sharing.
+- **Export offline HTML** opens Save As for a single self-contained HTML file.
+  Choose its name and location. The picker asks for confirmation if that file
+  already exists.
 
 The progress bar counts notes during conversion and files during writing.
 **Cancel export** appears during generation and writing. On supported desktop
-hosts, **Open publication in browser when finished** opens the offline
-`index.html` or starts a local HTTP preview for a site export. The preview
+hosts, **Open publication in browser when finished** opens the saved HTML file
+or starts a local HTTP preview for a site export. The preview
 opens on your computer and stays available while K-Plex is running or until
 you open another site preview. **Open export folder when finished** is a
 separate control. Both actions are also available below the export buttons.

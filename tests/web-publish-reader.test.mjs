@@ -8,6 +8,7 @@ import {pathToFileURL} from "node:url";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
 import {createValidationRun} from "../scripts/validationArtifacts.mjs";
+import {readBuildRelease} from "../scripts/releaseMetadata.mjs";
 import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
 
 const home = "11111111-1111-4111-8111-111111111111";
@@ -30,7 +31,7 @@ const {isOfflineResourcePath, isPublicationPath, buildPublicationSearch, readPub
   offlinePublicationHtml, offlinePublicationFolder} = moduleWindow.sourceModules;
 
 async function builtPack() {
-  const version = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8")).version;
+  const {version} = await readBuildRelease(new URL("../", import.meta.url), process.env.KPLEX_RELEASE_TAG);
   return JSON.parse(await readFile(new URL(`../dist-web/kplex-web-runtime-${version}.json`, import.meta.url), "utf8"));
 }
 
@@ -878,9 +879,11 @@ test("the split publication double-clicks with isolated verified data, full text
     // Keep the base64 payload structurally valid while changing what the note digest verifies.
     await writeFile(dataPath, transport.replace(/(--kplex-file-0:")([A-Za-z])/, "$1Z"));
     await host.command("Network.setCacheDisabled", {cacheDisabled: true});
+    // Leave the previous document so the check observes a single fresh load from disk.
+    await host.command("Page.navigate", {url: "about:blank"});
+    await waitFor(host, "location.href === 'about:blank'");
     await host.command("Page.navigate", {url: `${pathToFileURL(index).href}#node=${home}`});
-    await host.command("Page.reload", {ignoreCache: true});
-    await waitFor(host, "document.body?.textContent.includes('Could not open this note')");
+    await waitFor(host, `${center(home)} && ${find(`${selectors.sidecar} [role="alert"]`)}?.textContent.includes('Could not open this note')`);
     assert.equal(await host.evaluate(`${find(selectors.content)}.textContent.length`), 0);
   } finally {
     await host?.cleanup();

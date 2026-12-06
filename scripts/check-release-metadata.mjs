@@ -1,8 +1,8 @@
 /**
- * File/CLI boundary for the shared release-metadata policy. Local verification is read-only;
- * release preparation replaces only a validated ordinary dist manifest, before attestation.
+ * File/CLI boundary for the shared release-metadata policy. Verify the selected manifest before
+ * attestation and emit the exact release channel to GitHub Actions.
  */
-import {readFile, writeFile, appendFile} from "node:fs/promises";
+import {readFile, appendFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {validateReleaseMetadata} from "./releaseMetadata.mjs";
@@ -13,7 +13,7 @@ async function readJson(root, path) {
   catch (error) {throw new Error(`Cannot read valid ${path}: ${error instanceof Error ? error.message : "unknown failure"}`);}
 }
 
-/** Validate all inputs before any output write; beta preparation cannot hide a wrong built manifest. */
+/** Reject an asset built for a different version before emitting any workflow metadata. */
 export async function checkReleaseRepository({root = process.cwd(), tag, prepareDist = false, checkDist = false, githubOutput} = {}) {
   if (prepareDist && tag === undefined) throw new Error("Preparing a release requires an explicit tag");
   const paths = ["manifest.json", "manifest-beta.json", "package.json", "package-lock.json", "versions.json"];
@@ -23,13 +23,9 @@ export async function checkReleaseRepository({root = process.cwd(), tag, prepare
   const result = validateReleaseMetadata(data, {tag});
   if (prepareDist || checkDist) {
     const shippedManifest = await readJson(root, "dist/manifest.json");
-    // The ordinary build embeds the stable numeric identity. Validate its exact artifact before
-    // selecting a beta description, so preparation cannot conceal an unrelated/wrong build.
-    validateReleaseMetadata({...data, shippedManifest}, prepareDist ? {} : {tag});
-    if (prepareDist && result.prerelease) await writeFile(resolve(root, "dist/manifest.json"), `${JSON.stringify(result.manifest, null, 2)}\n`);
-    validateReleaseMetadata({...data, shippedManifest: await readJson(root, "dist/manifest.json")}, {tag});
+    validateReleaseMetadata({...data, shippedManifest}, {tag});
   }
-  if (prepareDist && githubOutput) await appendFile(githubOutput, `is_prerelease=${result.prerelease}\n`);
+  if (prepareDist && githubOutput) await appendFile(githubOutput, `is_prerelease=${result.prerelease}\nrelease_version=${result.version}\n`);
   return result;
 }
 
@@ -45,7 +41,7 @@ async function main(args) {
   }
   if (options.prepareDist) options.githubOutput = process.env.GITHUB_OUTPUT;
   const result = await checkReleaseRepository(options);
-  console.log(`Release metadata valid: ${result.baseVersion} (${result.prerelease ? "prerelease" : "stable"})`);
+  console.log(`Release metadata valid: ${result.version} (${result.prerelease ? "prerelease" : "stable"})`);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

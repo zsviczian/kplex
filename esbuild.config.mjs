@@ -10,9 +10,12 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { minify } from "terser";
 import { compactLocalization } from "./scripts/compact-localization.mjs";
+import {readBuildRelease} from "./scripts/releaseMetadata.mjs";
 
 const mode = process.argv[2];
 const prod = mode === "production" || mode === "local";
+const root = new URL("./", import.meta.url);
+const release = prod ? await readBuildRelease(root, process.env.KPLEX_RELEASE_TAG) : null;
 let lastLocalTime = 0;
 
 /** Distinguish actual local rebuilds even when the host clock repeats or moves backwards. */
@@ -22,12 +25,7 @@ function localBuildStamp() {
 }
 
 /** Keep production reproducible from source archives; only development builds include Git state. */
-async function publicBuildIdentity() {
-  const manifest = JSON.parse(await readFile(new URL("./manifest.json", import.meta.url), "utf8"));
-  const version = manifest.version;
-  if (typeof version !== "string" || !/^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-(?:alpha|beta|rc)\.\d{1,5})?$/.test(version)) {
-    throw new Error("Build identity requires a supported manifest version");
-  }
+function publicBuildIdentity(version) {
   if (mode === "production") return version;
   let identity;
   try {
@@ -40,7 +38,7 @@ async function publicBuildIdentity() {
   return identity + ".local." + localBuildStamp();
 }
 
-const buildId = prod ? await publicBuildIdentity() : null;
+const buildId = release ? publicBuildIdentity(release.version) : null;
 
 /** Harden the generated React branches before minifying and retain dependency license notices. */
 async function optimizeJavaScript(source) {
@@ -67,7 +65,7 @@ async function optimizeJavaScript(source) {
 async function writeArtifacts(output) {
   await mkdir("dist", { recursive: true });
   await Promise.all([
-    copyFile("manifest.json", "dist/manifest.json"),
+    copyFile(release?.manifestUrl ?? new URL("manifest.json", root), "dist/manifest.json"),
     ...(output ? [
       writeFile("dist/main.js", output.code),
       writeFile("dist/styles.css", output.styles),
@@ -116,7 +114,7 @@ const context = await esbuild.context({
     setup(build) {
       build.onResolve({filter: /^kplex-watch-build-identity$/}, () => ({path: "identity", namespace: "kplex-build"}));
       build.onLoad({filter: /^identity$/, namespace: "kplex-build"}, async () => ({
-        contents: `export const __kplexWatchBuildIdentity = ${JSON.stringify(await publicBuildIdentity())};`, loader: "js",
+        contents: `export const __kplexWatchBuildIdentity = ${JSON.stringify(publicBuildIdentity((await readBuildRelease(root)).version))};`, loader: "js",
       }));
     },
   }, {

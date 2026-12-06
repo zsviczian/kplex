@@ -119,23 +119,58 @@ continues to apply within its stated scope.
 
 ### Release metadata
 
-Prepare the next release with one command:
+#### Beta releases
+
+Obsidian's community plugin updater reads the root `manifest.json` on the default
+branch. **Keep that file at the last published stable version throughout beta
+development and release.** Use the exact prerelease version when preparing a beta.
 
 ```bash
-npm run release:prepare -- 0.2.1
+npm run release:prepare -- 0.5.0-beta-1
 ```
 
-This updates both manifests, `package.json`, the lockfile's root versions and `versions.json` together. It preserves locked dependencies and historical minimum versions. Re-running the same version is safe, including after a partially completed bump. It does not build, commit, create a tag or publish.
+The command changes only the version in `manifest-beta.json`. It must match
+the release tag exactly. Before committing a beta, confirm that `manifest.json`,
+`package.json`, `package-lock.json`, and `versions.json` match the stable baseline.
 
-Review and commit the changes, then push a matching tag such as `0.2.1`. The tag-driven release workflow installs the committed lockfile, builds, validates and publishes the three assets automatically. Local build/upload steps are unnecessary for publishing. Tag the release commit after preparing and committing its metadata.
+```bash
+git diff --exit-code origin/main -- manifest.json package.json package-lock.json versions.json
+KPLEX_RELEASE_TAG=0.5.0-beta-1 npm run build
+KPLEX_RELEASE_TAG=0.5.0-beta-1 npm run build:web
+node scripts/check-release-metadata.mjs --tag 0.5.0-beta-1 --dist
+```
+
+In PowerShell, set `$env:KPLEX_RELEASE_TAG = "0.5.0-beta-1"` before both build
+commands and clear it afterward. The beta check must report `0.5.0-beta-1 (prerelease)`.
+Inspect `dist/manifest.json` and confirm that it contains the full beta version.
+The beta web runtime asset filename includes that version. Its internal
+compatibility version stays numeric so existing readers can open its publications.
+
+After review, tag the beta commit with `0.5.0-beta-1`. Pushing the tag triggers
+GitHub Actions to select `manifest-beta.json`, embed the beta version in the
+bundle, ship that manifest as `manifest.json` in the release assets, and mark the
+GitHub release as a prerelease. BRAT reads the version from the release assets.
+
+#### Stable releases
+
+When preparing a stable release, use a numeric version such as
+`npm run release:prepare -- 0.5.0`. That updates both manifests,
+`package.json`, the lockfile's root versions, and `versions.json` together.
+Review and commit the changes before pushing the matching stable tag.
 
 The project grant is **AGPL-3.0-only**. Keep `LICENSE` verbatim and preserve third-party license records. Root `package.json`, the top-level lockfile and its root package entry share the manifest's numeric release version and package name; the project license agrees between `package.json` and the lockfile's root package entry. Dependency records remain unchanged when correcting metadata. The exact Obsidian dependency and locked version match `minAppVersion` (currently `1.13.0`).
 
-Ordinary builds ship `manifest.json`. Both manifests use the same numeric `x.y.z` version and minimum; `manifest-beta.json` may have a different description. This follows [Obsidian's numeric manifest-version format](https://docs.obsidian.md/Reference/Manifest). Release tags accept one optional lowercase `v`: a tag such as `v0.1.3` selects stable, while `0.1.3-beta-1` or `v0.1.3-rc.1` selects beta. The numeric tag base must match both manifests and npm roots. Prerelease identifiers follow SemVer, including its numeric leading-zero rule; build metadata (`+...`) is unsupported. The shipped manifest keeps the numeric base, so its version agrees with the bundle identity embedded by the ordinary build.
+Ordinary builds use the stable `manifest.json`. The tag selects the exact
+manifest version for a release build. Both manifests use the same minimum
+Obsidian version. Release tags accept one optional lowercase `v`. Prerelease
+identifiers follow SemVer, including its numeric leading-zero rule.
 
 `versions.json` maps published numeric versions and the next intended release to their actual minimum Obsidian versions. Its nine initial entries (`0.0.1`–`0.0.5`, `0.1.0`–`0.1.3`) were checked against both public release assets and tagged manifests; all require `1.13.0`. The preparation command adds the next intended release; do not invent historical releases.
 
-Run `npm run check:release` for a read-only consistency check (included in `npm run verify`). Optional local packaging checks use `npm run build` followed by `node scripts/check-release-metadata.mjs --tag 0.2.1 --prepare-dist`; append a prerelease suffix to select beta. This packaging check validates existing versions and built artifacts; it does not bump versions. Rebuild before checking another channel. The release workflow runs this check before attestation/publication. Malformed metadata/tags or mismatched shipped manifests fail before preparation writes.
+Run `npm run check:release` for a read-only consistency check (included in
+`npm run verify`). Rebuild before checking another channel. The release workflow
+checks the selected manifest and the built asset before attestation and
+publication. A tag or built manifest mismatch fails the release.
 
 Production bundles identify themselves by the committed manifest version. Git commit hashes and dirty-working-tree markers appear only in development builds: production output must remain identical when rebuilt from a checkout or its source archive. Release CI uses the exact Node version from `.nvmrc`, `npm ci`, and the same build/hardening path as local production builds. Release tests cover Git-state independence before publication.
 

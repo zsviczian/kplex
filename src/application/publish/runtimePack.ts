@@ -31,7 +31,8 @@ type PackFailure = "format" | "limit" | "integrity";
 
 /** Record the exporter version and the features every release on the CDN channel supports. */
 export function officialCdnRuntime(version: string): CdnRuntime {
-  return {version, colorModes: true, pins: true};
+  // Previously published readers require a numeric runtime version in the publication format.
+  return {version: version.split("-", 1)[0], colorModes: true, pins: true};
 }
 
 export class RuntimePackError extends Error {

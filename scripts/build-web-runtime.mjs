@@ -4,6 +4,7 @@ import {copyFile, mkdir, readFile, writeFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {checkArchitecture} from "./check-architecture.mjs";
 import {compactLocalization} from "./compact-localization.mjs";
+import {readBuildRelease} from "./releaseMetadata.mjs";
 import {publicationFaviconLink, readRuntimePack, WEB_RUNTIME_PACKAGE_NAME, WEB_RUNTIME_PACK_ENTRY} from "../src/application/publish/runtimePack.ts";
 
 const root = new URL("../", import.meta.url);
@@ -11,7 +12,7 @@ const output = new URL("dist-web/", root);
 const rootPath = fileURLToPath(root);
 /** Normalize text packaging across ordinary Windows checkouts and Git source archives. */
 const readText = async path => (await readFile(new URL(path, root), "utf8")).replace(/\r\n/g, "\n");
-const version = JSON.parse(await readText("manifest.json")).version;
+const {version, baseVersion} = await readBuildRelease(root, process.env.KPLEX_RELEASE_TAG);
 const {webRuntimeVersion} = JSON.parse(await readText("package.json"));
 if (!/^\d+\.\d+\.\d+$/.test(webRuntimeVersion)) throw new Error("Specify a numeric webRuntimeVersion in package.json");
 const sourceCommit = process.env.KPLEX_WEB_SOURCE_COMMIT;
@@ -80,7 +81,7 @@ const files = await Promise.all(packFiles.map(async ([path, text]) => {
   return {path, text, bytes: encoded.byteLength, sha256: await hash(encoded)};
 }));
 // The legacy flag tells existing exporters that the inline runtime carries the notices.
-const pack = await readRuntimePack({schema: 1, version, offlineFolder: true, colorModes: true, pins: true, licenseDialog: true, canvasDefaults: true, files}, hash);
+const pack = await readRuntimePack({schema: 1, version: baseVersion, offlineFolder: true, colorModes: true, pins: true, licenseDialog: true, canvasDefaults: true, files}, hash);
 const packText = JSON.stringify(pack) + "\n";
 await Promise.all([
   writeFile(new URL(`kplex-web-runtime-${version}.json`, output), packText),

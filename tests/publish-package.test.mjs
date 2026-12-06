@@ -46,6 +46,8 @@ test("CDN site export follows only the latest reader entry and leaves data on th
   assert.equal(runtime.colorModes, true);
   const site = await assemblePublicationSite({...publication, pins: [b], colorMode: "both"}, notes, runtime, options);
   assert.equal(site.manifest.runtimeVersion, "0.4.6");
+  const betaSite = await assemblePublicationSite(publication, notes, officialCdnRuntime("0.5.0-beta-1"), options);
+  assert.equal(betaSite.manifest.runtimeVersion, "0.5.0");
   assert(site.files.every(({path}) => !path.startsWith("runtime/")));
   const html = dec.decode(site.files.find(file => file.path === "index.html").bytes);
   const reader = "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/cdn.js";

@@ -18,13 +18,17 @@ async function copyBuildConfiguration(root) {
   await Promise.all([
     copyFile(new URL("../esbuild.config.mjs", import.meta.url), join(root, "esbuild.config.mjs")),
     copyFile(new URL("../scripts/compact-localization.mjs", import.meta.url), join(root, "scripts/compact-localization.mjs")),
+    copyFile(new URL("../scripts/releaseMetadata.mjs", import.meta.url), join(root, "scripts/releaseMetadata.mjs")),
     writeFile(join(root, "src/lang/en.ts"), catalogSource),
   ]);
 }
 
 /** Fail with captured build/Git diagnostics instead of accepting a missing tool or partial build. */
-function run(root, executable, args) {
-  const result = spawnSync(executable, args, {cwd: root, encoding: "utf8", timeout: 30000});
+function run(root, executable, args, tag) {
+  const env = {...process.env};
+  delete env.KPLEX_RELEASE_TAG;
+  if (tag) env.KPLEX_RELEASE_TAG = tag;
+  const result = spawnSync(executable, args, {cwd: root, env, encoding: "utf8", timeout: 30000});
   assert.equal(result.status, 0, String(result.error ?? result.stderr ?? result.stdout));
 }
 
@@ -92,6 +96,13 @@ test("production artifacts are identical with clean, dirty and absent Git metada
     assert.deepEqual(await readFile(join(root, "dist/manifest.json")), await readFile(join(root, "manifest.json")));
     assert.equal(await readFile(join(root, "dist/styles.css"), "utf8"), ".test{display:block}\n");
     assert.equal(await readFile(join(root, "styles.css"), "utf8"), sourceCss);
+    const beta = {id: "k-plex", version: "3.2.2-beta-1"};
+    await writeFile(join(root, "manifest-beta.json"), JSON.stringify(beta));
+    const stableManifest = await readFile(join(root, "manifest.json"), "utf8");
+    run(root, process.execPath, ["esbuild.config.mjs", "production"], beta.version);
+    assert.deepEqual(JSON.parse(await readFile(join(root, "dist/manifest.json"), "utf8")), beta);
+    assert.equal(await readFile(join(root, "manifest.json"), "utf8"), stableManifest);
+    assert.equal((await readFile(join(root, "dist/main.js"), "utf8")).replace(beta.version, "3.2.1"), clean.toString());
   } finally {await rm(root, {recursive: true, force: true});}
 });
 

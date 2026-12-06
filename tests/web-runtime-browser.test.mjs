@@ -4,6 +4,7 @@ import {readFile, readdir} from "node:fs/promises";
 import {createServer} from "node:http";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
+import {readBuildRelease} from "../scripts/releaseMetadata.mjs";
 import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
 import {latestRuntimeReaderUrl, publicationShell, readRuntimePack, offlineRuntimePath, WEB_RUNTIME_PACKAGE_NAME} from "../src/application/publish/runtimePack.ts";
 
@@ -66,7 +67,7 @@ async function localPublication(packFiles) {
 }
 
 test("the versioned runtime pack yields a working local static site at root and nested paths", async () => {
-  const version = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8")).version;
+  const {version, baseVersion} = await readBuildRelease(new URL("../", import.meta.url), process.env.KPLEX_RELEASE_TAG);
   const encoded = await readFile(new URL(`kplex-web-runtime-${version}.json`, artifacts), "utf8");
   const raw = JSON.parse(encoded);
   const hash = async bytes => createHash("sha256").update(bytes).digest("hex");
@@ -89,7 +90,7 @@ test("the versioned runtime pack yields a working local static site at root and 
   assert.equal(packageManifest.name, WEB_RUNTIME_PACKAGE_NAME);
   const {webRuntimeVersion} = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(packageManifest.version, webRuntimeVersion);
-  assert.equal(pack.version, version);
+  assert.equal(pack.version, baseVersion, "The publication format keeps a numeric runtime version");
   assert.equal(packageManifest.exports["."], "./compass.js");
   assert.equal(packageManifest.jsdelivr, packageManifest.unpkg);
   assert.equal(await readFile(new URL("runtime-pack.json", npm), "utf8"), encoded);
