@@ -8,6 +8,10 @@ const latestRuntimeBase = "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@lat
 export const latestRuntimePackUrl = `${latestRuntimeBase}${WEB_RUNTIME_PACK_ENTRY}`;
 export const latestRuntimeReaderUrl = `${latestRuntimeBase}cdn.js`;
 
+/** Use the reader's Lucide brain-circuit mark with a fixed stroke for light and dark browser tabs. */
+const faviconSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M9 13a4.5 4.5 0 0 0 3-4M6.003 5.125A3 3 0 0 0 6.401 6.5M3.477 10.896a4 4 0 0 1 .585-.396M6 18a4 4 0 0 1-1.967-.516M12 13h4M12 18h6a2 2 0 0 1 2 2v1M12 8h8M16 8V5a2 2 0 0 1 2-2"/><circle cx="16" cy="13" r=".5"/><circle cx="18" cy="3" r=".5"/><circle cx="20" cy="21" r=".5"/><circle cx="20" cy="8" r=".5"/></svg>';
+export const publicationFaviconLink = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(faviconSvg)}">`;
+
 const requiredFiles = [
   "runtime/demo.js", "runtime/compass.js", "runtime/compass.css",
   "LICENSES/K-Plex.txt", "LICENSES/React.txt", "LICENSES/ReactDOM.txt", "LICENSES/Scheduler.txt", "LICENSES/Source.txt",
@@ -100,7 +104,8 @@ export function publicationShell(previewHint = "", cdn = false, web: Readonly<{f
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'${githubConnect}; base-uri 'none'; form-action 'none'; object-src 'none';${frames}">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'${githubConnect}; base-uri 'none'; form-action 'none'; object-src 'none';${frames}">
+  ${publicationFaviconLink}
   <title>K-Plex</title>${stylesheet}
 </head>
 <body class="kplex-publication-demo">

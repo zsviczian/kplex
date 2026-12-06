@@ -204,7 +204,7 @@ async function chooseView(host, label) {
     .find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
 }
 
-test("published canvas defaults apply to clean URLs and explicit address settings override them per field", async () => {
+test("each publication format loads the K-Plex favicon and applies canvas defaults before URL overrides", async () => {
   const defaults = {sidecar:false, dock:"bottom", theme:"dark", view:"mindmap", siblings:false, crosslinks:true, ontology:false};
   const site = await publicationSite("hosted", "both", undefined, undefined, defaults);
   const run = createValidationRun("publication-reader-defaults");
@@ -224,6 +224,17 @@ test("published canvas defaults apply to clean URLs and explicit address setting
       await host.command("Page.navigate", {url});
       const centerElement = find("[data-publication-center]"), root = find(".kplex-publication-production");
       await waitFor(host, `${center(home)} && ${centerElement}.dataset.publicationOccurrence === "root" && ${root}.style.colorScheme === "dark"`);
+      assert.equal(await host.evaluate(`(async () => {
+        const href = document.querySelector('head link[rel="icon"]')?.href;
+        if (!href?.startsWith("data:image/svg+xml,")) return false;
+        const image = new Image();
+        image.src = href;
+        await image.decode();
+        const svg = new DOMParser().parseFromString(decodeURIComponent(href.slice(href.indexOf(",") + 1)), "image/svg+xml");
+        const paths = root => [...root.querySelectorAll("path")].map(node => node.getAttribute("d"));
+        return image.naturalWidth > 0
+          && JSON.stringify(paths(svg)) === JSON.stringify(paths(document.querySelector(".kplex-publication-brand svg")));
+      })()`), true, "The favicon must load under the publication's CSP with the toolbar mark");
       assert.equal(await host.evaluate("location.search + location.hash"), "");
       assert.equal(await host.evaluate(`!!${find(selectors.sidecar)}`), false);
       await click(host, 'button[aria-label="Graph options"]');

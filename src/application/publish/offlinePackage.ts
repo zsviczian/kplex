@@ -1,7 +1,7 @@
 /** Package the same admitted publication as a local browser document. */
 import {isOfflineContentPath, offlineResourceChunkBytes, offlineResourcePath, PUBLICATION_MAX_BYTES} from "../../core/plex/publication";
 import {publicationWebPolicy} from "../../core/plex/githubPreview";
-import {offlineRuntimePath, publicationHtmlText, type PublicationDigest, type RuntimePack} from "./runtimePack";
+import {offlineRuntimePath, publicationFaviconLink, publicationHtmlText, type PublicationDigest, type RuntimePack} from "./runtimePack";
 import type {PublicationSite, StaticFile} from "./sitePackage";
 
 type OfflineOptions = Readonly<{
@@ -61,7 +61,8 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, nodes: P
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${checksum}'; style-src 'unsafe-inline'${localStyles}; img-src blob:; media-src blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none';${frames}${githubConnect}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${checksum}'; style-src 'unsafe-inline'${localStyles}; img-src blob: data:; media-src blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none';${frames}${githubConnect}">
+${publicationFaviconLink}
 <title>K-Plex</title>
 <style>${css}</style></head><body class="kplex-publication-demo">
 <div data-kplex-demo${split ? " data-kplex-local-folder" : ""}></div>\n`;

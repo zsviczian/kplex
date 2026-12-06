@@ -4,7 +4,7 @@ import {copyFile, mkdir, readFile, writeFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {checkArchitecture} from "./check-architecture.mjs";
 import {compactLocalization} from "./compact-localization.mjs";
-import {readRuntimePack, WEB_RUNTIME_PACKAGE_NAME, WEB_RUNTIME_PACK_ENTRY} from "../src/application/publish/runtimePack.ts";
+import {publicationFaviconLink, readRuntimePack, WEB_RUNTIME_PACKAGE_NAME, WEB_RUNTIME_PACK_ENTRY} from "../src/application/publish/runtimePack.ts";
 
 const root = new URL("../", import.meta.url);
 const output = new URL("dist-web/", root);
@@ -59,7 +59,8 @@ for (const file of [...Object.keys(result.metafile.inputs), ...Object.keys(offli
 }
 await Promise.all([
   writeFile(new URL("compass.css", output), stylesheet),
-  ...["index.html", "publication.json"].map(file => copyFile(new URL(`src/web/${file}`, root), new URL(file, output))),
+  writeFile(new URL("index.html", output), (await readText("src/web/index.html")).replace("<!-- kplex-publication-favicon -->", publicationFaviconLink)),
+  copyFile(new URL("src/web/publication.json", root), new URL("publication.json", output)),
 ]);
 
 const hash = async bytes => createHash("sha256").update(bytes).digest("hex");

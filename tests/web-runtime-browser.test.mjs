@@ -129,6 +129,7 @@ test("the self-contained CDN entry opens an earlier publication and applies its 
     assert.equal(await host.evaluate("getComputedStyle(document.querySelector('[data-publication-center]')).position"), "absolute");
     assert.deepEqual(await host.evaluate("performance.getEntriesByType('resource').map(e => new URL(e.name).pathname.split('/').pop()).filter(name => name !== 'favicon.ico').sort()"),
       ["cdn.js", "publication.json"]);
+    assert.match(await host.evaluate("document.querySelector('head link[rel=icon]').href"), /^data:image\/svg\+xml,/);
   } finally {
     await host?.cleanup();
     await site.close();
@@ -157,6 +158,7 @@ test("standalone Compass loads its artifacts over HTTP and interacts with shared
     await host.command("Page.navigate", {url: `${site.url}/notes/fieldwork/`});
     const center = selector => `document.querySelector('${selector || "[data-kplex-demo]"} [data-publication-center]')?.dataset.publicationNode`;
     assert.equal(await waitFor(host, center()), "n1");
+    assert.match(await host.evaluate("document.querySelector('head link[rel=icon]').href"), /^data:image\/svg\+xml,/);
     const geometry = await host.evaluate(`(() => {
       const cards = [...document.querySelectorAll('[data-publication-node]')];
       const group = document.querySelector('[data-publication-source="attention"]');
