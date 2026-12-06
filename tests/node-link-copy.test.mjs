@@ -5,8 +5,9 @@ import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import {build} from 'esbuild';
 import {randomUUID} from 'node:crypto';
-const bundled=await build({entryPoints:['src/adapters/obsidian/nodeLinkClipboard.ts'],bundle:true,write:false,platform:'node',format:'esm'});
-const {NodeLinkClipboard}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const bundled=await build({stdin:{contents:`export {NodeLinkClipboard} from './src/adapters/obsidian/nodeLinkClipboard';
+  export {resolveNodeDeepLink} from './src/adapters/obsidian/nodeDeepLink';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm'});
+const {NodeLinkClipboard,resolveNodeDeepLink}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
 /** Finite native boundary double: file identity and generator calls, never a competing link resolver. */
 function fixture({rich=true}={}) {
@@ -86,6 +87,64 @@ test('URLs, tags and unresolved links copy as text; folders and display groups a
   }
   for(const page of [{path:'folder:/',isFolder:true},{path:'group:x',transient:{kind:'group'}}])assert(!f.service.canCopy(page,f.document));
   assert.equal(f.generated.length,0);
+});
+
+test('native path copies round-trip a Unicode filename, UUID, folders and nested tags', async () => {
+  const f = fixture();
+  const root = {path:'/'}, folder = {path:'Field notes'}, note = {path:'Field notes/Café + #.md',extension:'md'};
+  const id = '1028203f-b657-4006-aba3-5d999852499e';
+  const ids = new Map([[note, {'KPLEX-ID':id.toUpperCase()}]]);
+  f.files.set(note.path,note);
+  Object.assign(f.app.vault,{getName:()=>'Vault + Docs',getRoot:()=>root,getFolderByPath:path=>path===folder.path?folder:null,
+    getMarkdownFiles:()=>[...ids.keys()],adapter:{getFullPath:path=>`C:/Vault/${path}`}});
+  f.app.metadataCache = {getFileCache:file=>({frontmatter:ids.get(file)})};
+  const document = f.document;
+  const copies = page => Object.fromEntries(f.service.pathCopies(page,document,()=>true,document).map(action=>[action.key,action.copy]));
+  const copied = (page, key) => {copies(page)[`copyLink.${key}`]();return f.writes.at(-1).text;};
+  const read = uri => resolveNodeDeepLink(f.app,Object.fromEntries(new URL(uri).searchParams));
+  const notePage = {file:note,path:note.path};
+  const byId = copied(notePage,'kplexUrl');
+  assert.equal(byId,`obsidian://kplex?vault=Vault%20%2B%20Docs&id=${id}`);
+  assert.deepEqual(read(byId),{native:note});
+  f.files.delete(note.path);
+  note.path = 'Field notes/Renamed.md';
+  f.files.set(note.path,note);
+  assert.deepEqual(read(byId),{native:note});
+  note.path = 'Field notes/Café + #.md';
+  f.files.delete('Field notes/Renamed.md');
+  f.files.set(note.path,note);
+  const duplicate = {path:'Duplicate.md',extension:'md'};
+  ids.set(duplicate,{'kplex-id':id});
+  assert.equal(read(byId),undefined);
+  const byPath = copied(notePage,'kplexUrl');
+  assert.equal(byPath,'obsidian://kplex?vault=Vault%20%2B%20Docs&file=Field%20notes%2FCaf%C3%A9%20%2B%20%23.md');
+  assert.deepEqual(read(byPath),{native:note});
+  assert.deepEqual(resolveNodeDeepLink(f.app,{id,file:note.path.slice(0,-3)}),{native:note});
+  assert.equal(copied(notePage,'obsidianUrl'),byPath.replace('://kplex?', '://open?'));
+  assert.equal(copied(notePage,'vaultPath'),note.path);
+  assert.equal(copied(notePage,'systemPath'),`C:/Vault/${note.path}`);
+  const folderPage = {isFolder:true,path:`folder:${folder.path}`};
+  assert(!copies(folderPage)['copyLink.obsidianUrl']);
+  assert.deepEqual(read(copied(folderPage,'kplexUrl')),{native:folder});
+  assert.equal(copied(folderPage,'vaultPath'),folder.path);
+  assert.equal(copied(folderPage,'systemPath'),`C:/Vault/${folder.path}`);
+  assert.deepEqual(read(copied({isFolder:true,path:'folder:/'},'kplexUrl')),{native:root});
+  assert.equal(copied({isFolder:true,path:'folder:/'},'systemPath'),'C:/Vault/');
+  const tag = {isTag:true,path:'tag:Work/Planning'};
+  assert.deepEqual(Object.keys(copies(tag)),['copyLink.kplexUrl']);
+  assert.deepEqual(read(copied(tag,'kplexUrl')),{tagPath:'tag:Work/Planning'});
+  assert.equal(resolveNodeDeepLink(f.app,{tag:'Work something'}),undefined);
+  await Promise.resolve();
+  assert.equal(f.notices.at(-1),'copyLink.pathCopied');
+});
+
+test('a replaced native target cannot inherit a captured path action', () => {
+  const f = fixture();
+  const actions = f.service.pathCopies({file:f.file,path:f.file.path},f.document,()=>true,f.document);
+  f.files.set(f.file.path,{path:f.file.path});
+  actions.find(action=>action.key==='copyLink.vaultPath').copy();
+  assert.equal(f.writes.length,0);
+  assert.deepEqual(f.notices,['copyLink.targetUnavailable']);
 });
 
 test('clipboard rejection reports failure without retaining paste authority or claiming fallback success',async()=>{

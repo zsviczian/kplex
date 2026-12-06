@@ -46,6 +46,23 @@ for (const item of cases) {
   });
 }
 
+test("publication display names follow configured property order independently of native alias visibility", async () => {
+  const f = replayFixture();
+  try {
+    const file = f.add("Candidate.md", "", {aliases: ["Alias"], Title: ["", "Preferred title"]});
+    await seedTitleBodies(f);
+    const index = await fullTitleIndex(f, {renderAlias: false, nameFields: "Title, aliases"});
+    try {
+      const page = index.state.pages.get(file.path);
+      assert.equal(index.titleFor(page), "Candidate");
+      assert.equal(index.titleFor(page, {renderAlias: true, nameFields: "Title, aliases"}), "Preferred title");
+      assert.equal(index.titleFor(page, {renderAlias: true, nameFields: "aliases, Title"}), "Alias");
+      assert.equal(index.titleFor(page, {renderAlias: true, nameFields: "Missing"}), "Candidate");
+      assert.equal(index.titleFor(page), "Candidate");
+    } finally { index.destroy(); }
+  } finally { f.close(); }
+});
+
 test("selected-title dormant scalar and field-order changes require live inputs, not new source heads", async () => {
   const f = replayFixture();
   try {

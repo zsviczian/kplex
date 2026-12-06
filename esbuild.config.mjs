@@ -102,6 +102,8 @@ const context = await esbuild.context({
   ],
   format: "cjs",
   target: "es2021",
+  // Obsidian evaluates a CommonJS plugin. Route lazy desktop-only built-ins through its require loader.
+  supported: {"dynamic-import": false},
   logLevel: "info",
   sourcemap: prod ? false : "inline",
   treeShaking: true,

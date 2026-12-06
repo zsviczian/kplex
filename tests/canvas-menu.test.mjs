@@ -19,16 +19,17 @@ await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/ui/p
 const{createPlexContextMenu,Menu}=(await import(pathToFileURL(join(dir,'suite.cjs')))).default;
 
 test('desktop canvas menu routes settings/display/playback/background and ends with support',/** Checked states belong to the caller and support is invoked synchronously. */()=>{
- const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:true,fullscreen:false,fullscreenAvailable:true,runAction:id=>calls.push(id),openSettings:()=>calls.push('settings'),chooseBackground:()=>calls.push('background'),reportBug:()=>calls.push('report'),breadcrumbsAvailable:true,exportBreadcrumbs:()=>calls.push('breadcrumbs')});
+ const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:true,fullscreen:false,fullscreenAvailable:true,runAction:id=>calls.push(id),openSettings:()=>calls.push('settings'),chooseBackground:()=>calls.push('background'),reportBug:()=>calls.push('report'),breadcrumbsAvailable:true,exportBreadcrumbs:()=>calls.push('breadcrumbs'),openPublish:()=>calls.push('publish')});
  const items=menu.items.filter(item=>!item.separator);
- assert.deepEqual(items.map(item=>item.title),['actions.view.wander.start','export.menu','export.canvasMarkdown','export.canvasImage','export.breadcrumbsMarkdown','actions.canvasSettings','actions.canvasZen','actions.canvasFullscreen','actions.canvasBackground','support.reportTitle']);
- assert.equal(items[6].checked,true);assert.equal(items[7].checked,false);assert.equal(menu.items.at(-2).separator,true);
- items.filter(item=>item.click).forEach(item=>item.click());assert.deepEqual(calls,['view.wander.start','view.export.markdown','view.export.image','breadcrumbs','settings','view.zen.toggle','view.fullscreen.toggle','background','report']);
+ assert.deepEqual(items.map(item=>item.title),['actions.view.wander.start','export.menu','export.canvasMarkdown','export.canvasImage','export.breadcrumbsMarkdown','publish.command','actions.canvasSettings','actions.canvasZen','actions.canvasFullscreen','actions.canvasBackground','support.reportTitle']);
+ assert.equal(items.find(item=>item.title==='actions.canvasZen').checked,true);assert.equal(items.find(item=>item.title==='actions.canvasFullscreen').checked,false);assert.equal(menu.items.at(-2).separator,true);
+ items.filter(item=>item.click).forEach(item=>item.click());assert.deepEqual(calls,['view.wander.start','view.export.markdown','view.export.image','breadcrumbs','publish','settings','view.zen.toggle','view.fullscreen.toggle','background','report']);
 });
 
 test('unavailable fullscreen is omitted without hiding other canvas actions',/** Mobile retains every supported operation and independent Zen state. */()=>{
  const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:true,fullscreenAvailable:false,runAction(){},openSettings(){},chooseBackground(){},reportBug(){}});
  assert.equal(menu.items.some(item=>item.title==='actions.canvasFullscreen'),false);assert.equal(menu.items.find(item=>item.title==='actions.canvasZen').checked,false);assert.equal(menu.items.at(-1).title,'support.reportTitle');
+ assert.equal(menu.items.some(item=>item.title==='publish.command'),false);
 });
 
 test('View submenu renders current view and subview checks through native menus and the flat fallback',async()=>{
@@ -85,15 +86,15 @@ test('registered native submenu fallback preserves common items and checked/disa
  assert.equal(menu.items.at(-1).title,'support.reportTitle');assert.equal(menu.items.some(item=>item.title==='actions.canvasSettings'),true);
 });
 
-/** Actual host submenu capability groups exactly the three export actions without duplicating top-level entries. */
-test('native Export submenu routes all three actions and disables empty breadcrumbs',()=>{
+/** The native submenu groups every available export and disables empty breadcrumbs. */
+test('native Export submenu includes Publish and disables empty breadcrumbs',()=>{
  Menu.nativeSubmenus=true;
  try{
-  const calls=[],menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction:id=>calls.push(id),openSettings(){},chooseBackground(){},reportBug(){},breadcrumbsAvailable:true,exportBreadcrumbs:()=>calls.push('breadcrumbs')});
+  const calls=[],menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction:id=>calls.push(id),openSettings(){},chooseBackground(){},reportBug(){},breadcrumbsAvailable:true,exportBreadcrumbs:()=>calls.push('breadcrumbs'),openPublish:()=>calls.push('publish')});
   const exports=menu.items.find(item=>item.title==='export.menu').submenu.items;
-  assert.deepEqual(exports.map(item=>item.title),['export.canvasMarkdown','export.canvasImage','export.breadcrumbsMarkdown']);
-  exports.forEach(item=>item.click());assert.deepEqual(calls,['view.export.markdown','view.export.image','breadcrumbs']);
-  assert.equal(menu.items.some(item=>item.title==='export.canvasImage'),false);
+  assert.deepEqual(exports.map(item=>item.title),['export.canvasMarkdown','export.canvasImage','export.breadcrumbsMarkdown','publish.command']);
+  exports.forEach(item=>item.click());assert.deepEqual(calls,['view.export.markdown','view.export.image','breadcrumbs','publish']);
+  assert.equal(menu.items.some(item=>item.title==='export.canvasImage'||item.title==='publish.command'),false);
   const empty=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},openSettings(){},chooseBackground(){},reportBug(){},breadcrumbsAvailable:false,exportBreadcrumbs:()=>calls.push('unexpected')});
   const breadcrumbs=empty.items.find(item=>item.title==='export.menu').submenu.items[2];assert.equal(breadcrumbs.disabled,true);breadcrumbs.click();assert.equal(calls.includes('unexpected'),false);
  }finally{Menu.nativeSubmenus=false}

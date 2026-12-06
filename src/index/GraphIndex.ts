@@ -3108,14 +3108,15 @@ export class GraphIndex {
   }
 
   /** Register one visible semantic center. Releasing the final demand cancels its in-flight work. */
-  acquireSemanticDemand(path: string): () => void {
+  acquireSemanticDemand(path: string, canonicalRead = false): () => void {
     this.flushUrlPublication();
     if (/^(?:https?|obsidian):\/\//i.test(path)) { path = canonicalWebUrl(path); this.ensureUrlTarget(path); }
     const previous = this.semanticDemandCounts.get(path) ?? 0;
     this.semanticDemandCounts.set(path, previous + 1);
     this.releasedSemanticScopePaths.delete(path);
     if (previous === 0) this.semanticDemandRevision.set(path, (this.semanticDemandRevision.get(path) ?? 0) + 1);
-    this.startSemanticDemand(path);
+    if (canonicalRead) void this.ensureSemanticScope(path);
+    else this.startSemanticDemand(path);
     let released = false;
     return () => {
       if (released) return;
@@ -3133,6 +3134,18 @@ export class GraphIndex {
         this.recoveryObservationWakeups.get(path)?.();
       } else this.semanticDemandCounts.set(path, count);
     };
+  }
+
+  /** Join the existing source owner on explicit export approval. The configured indexing mode is
+   * unchanged. A host-local preview alone cannot prove complete incoming relationships. */
+  async preparePublicationAuthority(current: () => boolean): Promise<boolean> {
+    if (!current() || this.diagnosticsClosed || this.persistentCachePurged) return false;
+    this.admitPreparation();
+    if (this.sourceAcquisition.hasSemanticDependencies()) return true;
+    // The source owner runs at its own background checkpoints. Holding a higher lane across
+    // this await would stop the audit we are waiting for.
+    const ready = await this.sourceAcquisition.flush();
+    return ready && current() && this.sourceAcquisition.hasSemanticDependencies();
   }
 
   /** Keep bounded canonical navigation history readable after a view releases its demand.
@@ -10403,8 +10416,9 @@ export class GraphIndex {
 
   /** Resolve visible semantic relationships from one page to a supplied set of already-visible
    * targets. Cross-link layout calls this once per displayed page, so work scales with graph
-   * degree rather than with every possible pair of visible nodes. */
-  visibleRelationshipsWithin(source: GraphPage, targetPaths: ReadonlySet<string>): Neighbour[] {
+   * degree rather than with every possible pair of visible nodes. An optional admission predicate
+   * lets publication discover directly related web targets during the same certified traversal. */
+  visibleRelationshipsWithin(source: GraphPage, targetPaths: ReadonlySet<string>, admit?: (target: GraphPage) => boolean): Neighbour[] {
     const semantic = this.semanticRelationSource(source);
     const settings = this.plugin.settings;
     const result: Neighbour[] = [];
@@ -10421,7 +10435,7 @@ export class GraphIndex {
 
     const roles = ["parent", "child", "left", "right", "previous", "next"] as const;
     for (const relation of semantic.page.neighbours.values()) {
-      if (!targetPaths.has(relation.target.path) || relation.isHidden || !this.isVisiblePage(relation.target)) continue;
+      if (relation.isHidden || !(targetPaths.has(relation.target.path) || admit?.(relation.target)) || !this.isVisiblePage(relation.target)) continue;
       for (const role of roles) {
         const relationType = classifyRelation(relation, role, this.relationshipInference(semantic.page.path, relation.target.path, semantic.settings.inferAllLinksAsFriends));
         if (!relationType || (relationType === RelationType.INFERRED && !settings.showInferredNodes)) continue;
@@ -10555,7 +10569,7 @@ export class GraphIndex {
   }
 
   /** Select configured MetadataCache/staged display fields; URL search aliases never replace the primary label. */
-  private displayNameFromConfiguredFields(page: GraphPage, settings = this.presentationSettings): string | null {
+  private displayNameFromConfiguredFields(page: GraphPage, settings: Pick<KplexSettings, "renderAlias" | "nameFields"> = this.presentationSettings): string | null {
     // URL aliases are search vocabulary; the canonical primary label owns its display name.
     if (!settings.renderAlias || page.url) return null;
     const fields = settings.nameFields
@@ -10597,8 +10611,9 @@ export class GraphIndex {
     return null;
   }
 
-  /** Read the synchronous prepared display facade; no storage or parsing occurs during render. */
-  titleFor(page: GraphPage): string {
+  /** Read the prepared display name, or resolve an explicit display policy without changing the live cache. */
+  titleFor(page: GraphPage, display?: Pick<KplexSettings, "renderAlias" | "nameFields">): string {
+    if (display) return this.displayNameFromConfiguredFields(page, display) ?? page.name;
     const settings = this.presentationSettings;
     const signature = [
       page.mtime ?? 0,

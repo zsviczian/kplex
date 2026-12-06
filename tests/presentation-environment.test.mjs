@@ -602,7 +602,7 @@ test("adjacent file panes split beyond the Plex/Sidecar pair on every side", () 
 });
 
 const urlEmbedCompiled = compilePureModule("src/ui/features/urlEmbed.ts", ["src/core/contracts/videoUrl.ts"]);
-const { urlEmbed } = urlEmbedCompiled.exports;
+const { urlEmbed, youtubeEmbed } = urlEmbedCompiled.exports;
 process.on("exit", () => rmSync(urlEmbedCompiled.temp, { recursive: true, force: true }));
 
 test("URL expansion normalizes videos, preserves private Vimeo tokens and rejects executable protocols", () => {
@@ -614,6 +614,7 @@ test("URL expansion normalizes videos, preserves private Vimeo tokens and reject
   assert.deepEqual(urlEmbed("https://vimeo.com/123456789/abcdef0123"), { url: "https://player.vimeo.com/video/123456789?h=abcdef0123", aspectRatio: 16 / 9 });
   assert.deepEqual(urlEmbed("https://help.obsidian.md/"), { url: "https://help.obsidian.md/", aspectRatio: null });
   assert.deepEqual(urlEmbed(`https://youtube.com.evil.example/watch?v=${id}`), { url: `https://youtube.com.evil.example/watch?v=${id}`, aspectRatio: null });
+  assert.equal(youtubeEmbed(`https://www.youtube.com:99999/watch?v=${id}`), null);
   for (const raw of ["javascript:alert(1)", "file:///private/secrets", "data:text/html,test", "invalid"]) assert.equal(urlEmbed(raw), null);
 });
 

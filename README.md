@@ -546,6 +546,14 @@ npx skills add zsviczian/kplex --skill kplex-obsidian-cli
 
 Use `npx skills update kplex-obsidian-cli` to pick up changes. The skill uses K-Plex in an explicitly selected vault in the running Obsidian desktop app. Enable Obsidian CLI and K-Plex in that vault, then follow the [CLI guide](docs/CLI.md) and the [skill instructions](skills/kplex-obsidian-cli/SKILL.md).
 
+## Publish a static site
+
+On desktop, **K-Plex: Publish static site** lets you review selected notes and export a read-only graph with linked notes and drawings. Save a site for static hosting, an offline folder, or a single offline HTML file. K-Plex writes the export to a folder you choose, which can be outside the vault. You can use that folder directly or create a subfolder.
+
+**Local preview.** Opening a site export from K-Plex starts a read-only HTTP server inside desktop Obsidian. It listens only on `127.0.0.1` and serves the exported files. The preview ends when K-Plex unloads or you open another site preview. Offline exports open directly in the browser.
+
+**Publish network use.** **Load from jsDelivr** lets the reader fetch its code from jsDelivr when someone opens a site, including a localhost preview. **Download web runtime** fetches a pack from the same service for a bundled or offline export. When a reader opens an exported web link, its preview can contact the linked site or the GitHub API for supported GitHub links. [Publishing guide](docs/PUBLISH.md)
+
 ## Help, issues and contributing
 
 Select **Report a bug** (the Bug icon in the toolbar) to copy a diagnostic report and view reporting guidance. In Zen mode, use **K-Plex: Report a bug** from Obsidian’s Command Palette. Search existing issues first, describe how to reproduce the problem, and paste the report at the bottom. The report includes active plugin names and versions, the custom theme name, and enabled/available CSS snippet counts. It excludes note contents, paths and snippet names. Inspect the preview before posting; nothing is submitted automatically. If copying fails, select the preview to copy it manually or select **Copy again**.

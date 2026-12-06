@@ -12,6 +12,8 @@ export function SearchBox({
   onActivate,
   revision,
   focusRequest,
+  inputTitle,
+  inputKeyShortcuts,
   placeholder,
   ariaLabel,
   clearOnActivate = true,
@@ -26,6 +28,8 @@ export function SearchBox({
   /** Publication/presentation revision. Invalidates mapped views after index publication. */
   revision: number;
   focusRequest?: number;
+  inputTitle?: string;
+  inputKeyShortcuts?: string;
   placeholder: string;
   ariaLabel: string;
   clearOnActivate?: boolean;
@@ -53,6 +57,8 @@ export function SearchBox({
     portalSelector={portalSelector}
     appTopbarSelector={appTopbarSelector}
     focusRequest={focusRequest}
+    inputTitle={inputTitle}
+    inputKeyShortcuts={inputKeyShortcuts}
     closeOnChoose={!repeatFind}
     advanceOnChoose={repeatFind}
   />;

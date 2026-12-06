@@ -8,6 +8,7 @@ import {build} from 'esbuild';
 import {chromiumHarness} from './support/browserTypeScript.mjs';
 import {nativeIconBoundary} from './support/nativeIconBoundary.mjs';
 const source=ts.createSourceFile('App.tsx',readFileSync('src/ui/App.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+const graph=ts.createSourceFile('PlexGraph.tsx',readFileSync('src/ui/PlexGraph.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 let history,pins,beginDrag,endDrag,enterPreview;
 /** Extract production JSX so shared style wiring and disabled/loading behavior are exercised. */
 function find(node){
@@ -19,12 +20,22 @@ function find(node){
  ts.forEachChild(node,find);
 }
 find(source);assert(history&&pins);
+let bindColors;
+function findColorBinding(node){
+ if(ts.isCallExpression(node)&&node.expression.getText(graph)==='useLayoutEffect'
+   &&node.arguments[0]?.getText(graph).includes('new ColorScope('))bindColors=node.arguments[0].getText(graph);
+ ts.forEachChild(node,findColorBinding);
+}
+findColorBinding(graph);assert(bindColors);
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React from 'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';
 import{HoverPreview,bindHoverPreview}from'./src/ui/components/hoverPreview';
 import{HorizontalDragScroll}from'./src/ui/components/HorizontalDragScroll';
 import{nodeListPresentation}from'./src/ui/nodeListPresentation';
+import{ColorScope}from'./src/adapters/obsidian/colorScope';
+import{defaultColorPreferences}from'./src/core/plex/colorPreferences';
 import{PinnedNodeBar}from'./src/ui/PinnedNodeBar';
+import{ObsidianIcon}from'./src/ui/ObsidianIcon';
 import{canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag,draggedGraphPage,isNodeLinkDragCurrent}from'./src/adapters/obsidian/nodeLinkDrag';
 import{savedPinEntries,moveSavedPin}from'./src/core/plex/savedPins';
 export {nodeListPresentation};
@@ -51,12 +62,31 @@ const result={draggable:button.draggable,prevented:event.defaultPrevented,path:t
 button.dispatchEvent(new DragEvent('dragend',{bubbles:true}));result.cleaned=!plugin.app.dragManager.draggable&&!savedNodeDrag.current;return result};
 const activePath=pages[2].path,page=pages[2],paintSettings=settings;
 const movePin=move=>{const next=moveSavedPin(plugin.settings.pinnedNodes,move);if(next){plugin.settings.pinnedNodes=next;window.mount()}},pinMoveMenu=()=>{},activateSavedPin=id=>{const row=savedPinEntries(plugin.settings.pinnedNodes).find(row=>row.id===id);if(row)actions.dispatch({id:'node.activate',target:{node:actionNodeRef(plugin.index.get(row.entry))}})};
-const ObsidianIcon=({name})=><span className='kplex-icon' data-icon={name}/>;
-let host,root,releasePreview;function Surface(){const pinnedPages=savedPinEntries(plugin.settings.pinnedNodes).map(row=>{const p=plugin.index.get(row.entry),v=nodeListPresentation(p,p.name,settings);return {id:row.id,path:row.entry,...v,active:row.entry===activePath,available:true,draggable:canDragNodeLink(p)}});return <>{${pins}}{${history}}</>};
+let host,root,releasePreview;function Surface(){const pinnedPages=savedPinEntries(plugin.settings.pinnedNodes).map(row=>{const p=plugin.index.get(row.entry),v=nodeListPresentation(p,p.name,settings);return {id:row.id,path:row.entry,...v,active:row.entry===activePath,available:true,draggable:canDragNodeLink(p)}});return <>{${pins}}<div data-graph style={nodeListPresentation(page,page.name,settings).style}/>{${history}}</>};
 window.mount=()=>{if(!root){host=document.body.appendChild(document.createElement('div'));host.className='kplex-main-column';host.style.width='450px';rootRef.current=host;releasePreview=bindHoverPreview(host,savedNodePreview.current);root=createRoot(host)}flushSync(()=>root.render(<Surface/>))};window.unmount=()=>{releasePreview?.();endSavedNodeDrag();flushSync(()=>root.unmount())};
 window.repaint=()=>{settings.tagNodeStyles["#Guide"].backgroundColor='#336699';delete settings.tagNodeStyles["#Guide"].prefix;window.mount()};
 window.expected=()=>nodePaint(resolveNodeStyle(pages[2],null,'child',settings),nodePaintFallbacks({page:pages[2],role:'child'}));
 window.project=()=>pages.slice(0,8).map(p=>nodeListPresentation(p,p.name,settings));
+window.readThemeColor=()=>{
+ const source={kind:'theme',variable:'--text-highlight-bg'};
+ settings.tagNodeStyles['#Guide'].backgroundColor=source;
+ host.classList.add('kplex-app');document.body.style.setProperty(source.variable,'#d79921');
+ const viewport={current:host.querySelector('[data-graph]')},colorScope={current:null};
+ const colorConfiguration={preferences:defaultColorPreferences(),references:[source]};
+ const compassRefresh={current:()=>{}},badgeRefresh={current:()=>{}};
+ plugin.app.workspace={on:()=>({}),offref:()=>{}};
+ for(const root of [host,viewport.current])root.createSpan=()=>{
+  const span=root.appendChild(document.createElement('span'));
+  span.setCssStyles=styles=>Object.assign(span.style,styles);
+  return span;
+ };
+ (${bindColors})();
+ window.mount();
+ const pin=host.querySelector('[data-kplex-pinned-path="Note-2.md"]').parentElement;
+ const history=host.querySelector('[data-kplex-history-path="Note-2.md"]');
+ try{return [viewport.current,pin,history].map(el=>getComputedStyle(el).backgroundColor)}
+ finally{colorScope.current?.dispose()}
+};
 window.checkOwnerDocument=()=>{const frame=document.body.appendChild(document.createElement('iframe')),doc=frame.contentDocument,counts={add:0,remove:0};
 const add=doc.addEventListener.bind(doc),remove=doc.removeEventListener.bind(doc);doc.addEventListener=(type,...args)=>{if(['pointermove','pointerup','pointercancel'].includes(type))counts.add++;return add(type,...args)};doc.removeEventListener=(type,...args)=>{if(['pointermove','pointerup','pointercancel'].includes(type))counts.remove++;return remove(type,...args)};
 const root=createRoot(doc.body.appendChild(doc.createElement('div')));flushSync(()=>root.render(<HorizontalDragScroll className='kplex-history-list'><button>Other document</button></HorizontalDragScroll>));flushSync(()=>root.unmount());frame.remove();return counts};
@@ -82,6 +112,27 @@ test('History and pins use live type/tag/kind node paint, prefix and icon withou
   assert.equal(result.history.bg,'rgb(119, 68, 17)');assert.equal(result.pin.bg,result.history.bg);assert.equal(result.pin.color,result.history.color);assert.equal(result.history.border,'dashed');assert.equal(result.pin.border,'dashed');assert.equal(result.history.width,180);
   assert.equal(result.all[1].icon,'tag');assert.equal(result.all[1].style.borderStyle,'dotted');assert.equal(result.all[3].style.background,'#227722');assert(result.all[4].label.includes('#topic/child'));assert(result.all[5].style.background.includes('gradient'));assert.equal(result.all[6].style.background,'#777722');
   await b.evaluate('repaint()');assert.deepEqual(await b.evaluate(`(()=>{const p=document.querySelector('[data-kplex-pinned-path="Note-2.md"]'),h=document.querySelector('[data-kplex-history-path="Note-2.md"]');return [getComputedStyle(p.parentElement).backgroundColor,getComputedStyle(h).backgroundColor,p.textContent,h.textContent]})()`),['rgb(51, 102, 153)','rgb(51, 102, 153)','T Note 2','T Note 2']);
+ }finally{await b.cleanup()}
+});
+
+test('theme-linked note type colors reach the graph, pins and history from the same view scope',async()=>{
+ const b=await browser();try{
+  assert.deepEqual(await b.evaluate('readThemeColor()'),Array(3).fill('rgb(215, 153, 33)'));
+ }finally{await b.cleanup()}
+});
+
+test('pinned glyphs inherit the note foreground just like history glyphs',async()=>{
+ const b=await browser();try{
+  const paint=await b.evaluate(`(()=>{
+   document.body.style.setProperty('--text-accent','#f08020');
+   return ['[data-kplex-pinned-path="Note-2.md"]','[data-kplex-history-path="Note-2.md"]'].map(selector=>{
+    const button=document.querySelector(selector);
+    return {foreground:getComputedStyle(button).color,stroke:getComputedStyle(button.querySelector('svg')).stroke};
+   });
+  })()`);
+  assert.equal(paint[1].stroke,'rgb(255, 255, 255)');
+  assert.equal(paint[0].stroke,paint[0].foreground);
+  assert.deepEqual(paint[0],paint[1]);
  }finally{await b.cleanup()}
 });
 

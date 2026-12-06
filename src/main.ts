@@ -82,6 +82,10 @@ import {calendarDay, calendarDayKey, todayJournalGap, shiftCalendarDay, adjacent
 import {DailyNoteCalendarModal} from "./ui/DailyNoteCalendarModal";
 import {FileCreationAutomation} from "./adapters/obsidian/fileCreationAutomation";
 import { drawingAutomation, drawingTemplateOptions } from "./adapters/obsidian/drawingTemplates";
+import type {PublishModal} from "./adapters/obsidian/PublishModal";
+import type {PublicationProfiles} from "./application/publish/profiles";
+import type {PublicationExportPreferences} from "./application/publish/exportPreferences";
+import {PublicationSitePreview} from "./adapters/obsidian/publishSitePreview";
 import {markdownTemplateFiles, prepareMarkdownTemplate, type ExplicitCreationTemplate} from "./adapters/obsidian/creationTemplates";
 import {viewLabel} from "./ui/plexViews/labels";
 import {startupIndexPolicy} from './core/plex/startupIndexPreferences';
@@ -172,6 +176,7 @@ import type { IndexingActivityCapture } from "./application/IndexingActivity";
 import { SessionEventRecorder } from "./application/SessionEventRecorder";
 import { SupportClipboardSession } from "./application/supportClipboard";
 import {NodeLinkClipboard} from "./adapters/obsidian/nodeLinkClipboard";
+import {resolveNodeDeepLink} from "./adapters/obsidian/nodeDeepLink";
 import {LocalVideoThumbnails} from "./adapters/obsidian/localVideoThumbnails";
 import {contentVisibilityPatch, type ContentVisibilityKey, type ContentVisibilityScope} from "./core/plex/contentVisibility";
 import { SupportReportModal } from "./adapters/obsidian/SupportReportModal";
@@ -320,6 +325,8 @@ export default class KplexPlugin extends Plugin {
   /** Shared action engine; React surface ports retain their own state and owning document. */
   actionManager!: ActionManager;
   private actionPublisher: ActionCommandPublisher | null = null;
+  private publishModal: PublishModal | null = null;
+  private openingPublish = false;
   private readonly actionPreferenceListeners = new Set<() => void>();
   private readonly actionSurfaceHosts = new Map<string, { generation: number; leaf: WorkspaceLeaf }>();
   private readonly actionWindows = new WeakMap<Window, string>();
@@ -337,6 +344,7 @@ export default class KplexPlugin extends Plugin {
   private periodicPinSignature: string | null = null;
   private actionPreferenceQueue: Promise<void> = Promise.resolve();
   private settingsWriteQueue: Promise<void> = Promise.resolve();
+  private readonly publicationPreview = new PublicationSitePreview();
   private savedSettingsRefresh: SavedSettingsRefresh | undefined;
   private settingsReconciliation?: SettingsReconciliation;
   private settingsWriteContext?: {intent: SettingsWriteIntent; before: SettingsSnapshot};
@@ -543,6 +551,10 @@ export default class KplexPlugin extends Plugin {
     this.translator = createObsidianTranslator();
     this.nodeLinkClipboard = new NodeLinkClipboard(this.app, /** Feedback belongs to this plugin's active catalog. */ key => {new Notice(this.translator(key));});
     this.registerEvent(this.app.workspace.on("editor-paste", /** The native receiver supplies destination context, including embedded and popout editors. */ (event, editor, info) => this.nodeLinkClipboard?.paste(event, editor, info)));
+    this.registerObsidianProtocolHandler("kplex", params => this.openNodeDeepLink(params).catch(error => {
+      console.error("K-Plex deep link failed", error);
+      if (!this.unloading) new Notice(this.translator("copyLink.deepLinkUnavailable"));
+    }));
     this.registerView(KPLEX_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KplexView(leaf, this));
     this.registerView(KPLEX_SIDEPANEL_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KplexSidepanelView(leaf, this));
     this.addRibbonIcon("brain-circuit", this.translator("ribbon.open"), () => void this.activateView());
@@ -596,7 +608,7 @@ export default class KplexPlugin extends Plugin {
     this.startupDiagnostics.mark("settings-loaded");
     this.index = new GraphIndex(this, this.app, true, this.startupIndexPolicy.mode,
       /** Keep startup/cache hydration at its original rate; focus only paces settled-session work. */
-      () => !this.initialIndexComplete || this.isKplexIndexingForeground(),
+      () => !this.initialIndexComplete || this.isKplexIndexingForeground() || this.publishModal?.indexPreparationFocused() === true,
       /** Snapshot serialization/writes require actual focus, including during initial preparation. */
       () => this.isKplexIndexingForeground());
     // Replay only genuine early body/destructive events through the existing deferred source owner.
@@ -885,6 +897,8 @@ export default class KplexPlugin extends Plugin {
   /** Release action publications, surface registrations and host resources before index teardown. */
   onunload(): void {
     this.unloading = true;
+    this.publishModal?.close();
+    this.publicationPreview.close();
     this.initializationComplete = false;
     this.finishInitialization(false);
     this.indexingHistory?.close();
@@ -3298,6 +3312,8 @@ export default class KplexPlugin extends Plugin {
     });
     const publication = this.actionPublisher.sync(this.settings.actionPreferences);
     if (publication.failures.length) { console.error("K-Plex action registration failed", publication.failures); new Notice(this.translator("actions.publicationFailed")); }
+    if (readObsidianPresentationEnvironment().device === "desktop") this.addCommand({id: "kplex-publish-static-site", name: this.translator("publish.command"),
+      callback: () => {void this.openPublishModal();}});
   }
 
   /**
@@ -3324,6 +3340,53 @@ export default class KplexPlugin extends Plugin {
     });
     if (changed && !this.unloading) this.index.notifyPresentation();
     return changed;
+  }
+
+  /** Open the shared desktop publication workflow in response to an explicit command or menu choice. */
+  async openPublishModal(): Promise<void> {
+    if (this.unloading || this.openingPublish || this.publishModal) return;
+    this.openingPublish = true;
+    try {
+      const {PublishModal} = await import("./adapters/obsidian/PublishModal");
+      if (this.unloading) return;
+      const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, hoverSource: KPLEX_VIEW_TYPE, index: this.index,
+        revision: () => this.getIndexSourceRevision(), settings: () => this.settings, sitePreview: this.publicationPreview,
+        pinPaths: () => this.readSavedPins().flatMap(pin => pin.state === "ready" && pin.path ? [pin.path] : []),
+        saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
+        saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
+        indexActivity: () => {if (!this.unloading) this.refreshIndexActivity(true);},
+        closed: () => {if (this.publishModal === modal) this.publishModal = null;}});
+      this.publishModal = modal;
+      modal.open();
+    } catch {this.publishModal = null;if (!this.unloading) new Notice(this.translator("publish.failed"));}
+    finally {this.openingPublish = false;}
+  }
+
+  /** Rebase each submitted export preference on the latest settings without modifying a profile. */
+  private async savePublicationExportPreferences(patch: Partial<PublicationExportPreferences>): Promise<void> {
+    await this.enqueueSettingsWrite(async () => {
+      if (this.unloading) return;
+      const source = this.settingsForWrite(), prior = source.publishExportPreferences;
+      const preferences = {...(prior && typeof prior === "object" && !Array.isArray(prior) ? prior : {}), ...patch};
+      const next = {...source, publishExportPreferences: preferences};
+      await this.writeSettingsSnapshot(this.settingsSnapshotForPersistence(source.actionPreferencesFuture ?? source.actionPreferences, next));
+      if (!this.unloading) this.settings.publishExportPreferences = preferences;
+    });
+  }
+
+  /** Store only the private profile compartment through the existing settings reconciliation queue. */
+  private async savePublicationProfiles(opening: unknown, next: PublicationProfiles, current: () => boolean): Promise<boolean> {
+    const expected = JSON.stringify(opening);
+    let committed = false;
+    await this.enqueueSettingsWrite(async () => {
+      const source = this.settingsForWrite();
+      if (this.unloading || !current() || JSON.stringify(source.publishProfiles) !== expected) return;
+      const draft = {...source, publishProfiles: next};
+      await this.writeSettingsSnapshot(this.settingsSnapshotForPersistence(source.actionPreferencesFuture ?? source.actionPreferences, draft));
+      if (!this.unloading && JSON.stringify(this.settings.publishProfiles) === expected) this.settings.publishProfiles = next;
+      committed = true;
+    });
+    return committed;
   }
 
   /** Save an explicit common-property draft under its opening identity, without preparing sources.
@@ -5933,6 +5996,34 @@ export default class KplexPlugin extends Plugin {
     await this.focusInKplex(file.path,leaves.find(/** Prefer exact recent native ownership when several Plexes exist. */ leaf=>leaf===recent)??leaves[0]);
   }
 
+  /** Route explicit URI opens through the same view and host identity checks as native navigation. */
+  private async openNodeDeepLink(params: Parameters<typeof resolveNodeDeepLink>[1]): Promise<void> {
+    if (!await this.whenInitialized() || this.unloading) return;
+    if (!this.layoutReady) await new Promise<void>(resolve => this.layoutReadyWaiters.add(resolve));
+    if (this.unloading) return;
+    const target = resolveNodeDeepLink(this.app, params);
+    if (target && "native" in target) {
+      await this.openFileInKplex(target.native, "reuse");
+      return;
+    }
+    if (target) {
+      const {tagPath} = target;
+      if (!this.index.getVaultSearchPage(tagPath)?.isTag) await this.startIndexPreparation();
+      if (this.unloading) return;
+      if (this.index.getVaultSearchPage(tagPath)?.isTag) {
+        await this.activateView();
+        const workspace = this.app.workspace;
+        const leaves = [...workspace.getLeavesOfType(KPLEX_VIEW_TYPE), ...workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE)];
+        const leaf = leaves.find(candidate => candidate === workspace.getMostRecentLeaf()) ?? leaves[0];
+        const view = leaf?.view;
+        if (view instanceof KplexView || view instanceof KplexSidepanelView) await view.waitUntilReady();
+        if (leaf && leaf.view === view && !this.unloading) await this.focusInKplex(tagPath, leaf);
+        return;
+      }
+    }
+    new Notice(this.translator("copyLink.deepLinkUnavailable"));
+  }
+
   /** Reveal an explicit destination using native availability; selected scopes prepare after acceptance. */
   async focusInKplex(path: string, hostLeaf?: WorkspaceLeaf): Promise<void> {
     if (!hostLeaf) {
@@ -5940,7 +6031,7 @@ export default class KplexPlugin extends Plugin {
       await this.activateView();hostLeaf = this.app.workspace.getLeavesOfType(KPLEX_VIEW_TYPE)[0] ?? this.app.workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE)[0];
     }
     const session = this.documentSession(hostLeaf), file = this.app.vault.getFileByPath(path);
-    const page = file ? this.index.getVaultSearchPage(path, file) : this.index.get(path);
+    const page = file || path.startsWith("tag:") ? this.index.getVaultSearchPage(path, file ?? undefined) : this.index.get(path);
     const folder = page?.isFolder ? graphFolder(this.app, page) : null, folderPath = folder?.path;
     if (!hostLeaf || !session || !page || file && page.file !== file || page.isFolder && !folder) return;
     await this.app.workspace.revealLeaf(hostLeaf);

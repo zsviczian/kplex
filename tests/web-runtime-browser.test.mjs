@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {readFile, readdir} from "node:fs/promises";
 import {createServer} from "node:http";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
 import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
+import {latestRuntimeReaderUrl, publicationShell, readRuntimePack, offlineRuntimePath, WEB_RUNTIME_PACKAGE_NAME} from "../src/application/publish/runtimePack.ts";
 
 const artifacts = new URL("../dist-web/", import.meta.url);
 
@@ -48,19 +50,91 @@ test("one synthetic publication has the same Compass roles, bounds and connector
     comparable(routes.sort()));
 });
 
-async function localPublication() {
-  const files = new Set(await readdir(artifacts));
+async function localPublication(packFiles) {
+  const files = packFiles ?? new Map((await readdir(artifacts)).map(name => [name, new URL(name, artifacts)]));
   const types = {html: "text/html", js: "text/javascript", css: "text/css", json: "application/json"};
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
     const name = path.replace(/^\/(?:notes\/fieldwork\/)?/, "") || "index.html";
     if (!files.has(name)) return void response.writeHead(404).end();
     response.setHeader("Content-Type", types[name.split(".").at(-1)] ?? "text/plain");
-    response.end(await readFile(new URL(name, artifacts)));
+    const file = files.get(name);
+    response.end(file instanceof URL ? await readFile(file) : file);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   return {url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve))};
 }
+
+test("the versioned runtime pack yields a working local static site at root and nested paths", async () => {
+  const version = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8")).version;
+  const encoded = await readFile(new URL(`kplex-web-runtime-${version}.json`, artifacts), "utf8");
+  const raw = JSON.parse(encoded);
+  const hash = async bytes => createHash("sha256").update(bytes).digest("hex");
+  const pack = await readRuntimePack(raw, hash);
+  assert.deepEqual(pack, raw);
+  assert.equal(pack.offlineFolder, true);
+  await assert.rejects(() => readRuntimePack({...raw, files: raw.files.filter(({path}) => path !== offlineRuntimePath)}, hash),
+    {reason: "format"});
+  const later = await readRuntimePack({...raw, version: "999.0.0"}, hash);
+  assert.equal(later.version, "999.0.0");
+  for (const bad of [
+    {...raw, files: raw.files.slice(1)},
+    {...raw, files: [...raw.files, {...raw.files[0], path: "runtime/../outside.js"}]},
+    {...raw, files: [...raw.files, {...raw.files[0], path: raw.files[0].path.toUpperCase()}]},
+    {...raw, files: [{...raw.files[0], text: `${raw.files[0].text}a`}, ...raw.files.slice(1)]},
+    {...raw, schema: 2},
+  ]) await assert.rejects(() => readRuntimePack(bad, hash));
+  const npm = new URL("npm/", artifacts);
+  const packageManifest = JSON.parse(await readFile(new URL("package.json", npm), "utf8"));
+  assert.equal(packageManifest.name, WEB_RUNTIME_PACKAGE_NAME);
+  const {webRuntimeVersion} = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(packageManifest.version, webRuntimeVersion);
+  assert.equal(pack.version, version);
+  assert.equal(packageManifest.exports["."], "./compass.js");
+  assert.equal(packageManifest.jsdelivr, packageManifest.unpkg);
+  assert.equal(await readFile(new URL("runtime-pack.json", npm), "utf8"), encoded);
+  for (const {path, text} of pack.files) {
+    assert.equal(await readFile(new URL(path.replace(/^runtime\//, ""), npm), "utf8"), text);
+  }
+  const files = new Map(pack.files.map(({path, text}) => [path, text]));
+  files.set("index.html", publicationShell());
+  files.set("publication.json", await readFile(new URL("publication.json", artifacts), "utf8"));
+  const site = await localPublication(files);
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    for (const path of ["/", "/notes/fieldwork/"]) {
+      await host.command("Page.navigate", {url: `${site.url}${path}`});
+      await waitFor(host, `${JSON.stringify(`${site.url}${path}`)} === location.href && document.querySelector('[data-publication-center]')?.dataset.publicationNode === 'n1'`);
+      assert.equal(await host.evaluate("document.querySelector('link[rel=stylesheet]').href"), `${site.url}${path}runtime/compass.css`);
+    }
+  } finally {
+    await host?.cleanup();
+    await site.close();
+  }
+});
+
+test("the self-contained CDN entry opens an earlier publication and applies its own styles", async () => {
+  const id = "39dd0b40-6990-41e1-b2e4-a4911cfe3d00";
+  const manifest = {version: 2, runtimeVersion: "0.4.5", id, title: "Earlier publication", entry: id,
+    fullText: false, nodes: [{id, title: "Earlier thought", kind: "tag"}], relations: [], resources: []};
+  const shell = publicationShell("", true).replace(` ${latestRuntimeReaderUrl}`, "").replace(latestRuntimeReaderUrl, "./cdn.js");
+  const site = await localPublication(new Map([["index.html", shell], ["publication.json", JSON.stringify(manifest)],
+    ["cdn.js", new URL("npm/cdn.js", artifacts)]]));
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Page.navigate", {url: `${site.url}/notes/fieldwork/`});
+    await waitFor(host, `document.querySelector('[data-publication-center]')?.dataset.publicationNode === '${id}'`);
+    assert.equal(await host.evaluate("getComputedStyle(document.querySelector('[data-publication-center]')).position"), "absolute");
+    assert.deepEqual(await host.evaluate("performance.getEntriesByType('resource').map(e => new URL(e.name).pathname.split('/').pop()).filter(name => name !== 'favicon.ico').sort()"),
+      ["cdn.js", "publication.json"]);
+    assert.match(await host.evaluate("document.querySelector('head link[rel=icon]').href"), /^data:image\/svg\+xml,/);
+  } finally {
+    await host?.cleanup();
+    await site.close();
+  }
+});
 
 async function waitFor(host, expression) {
   const deadline = Date.now() + 10_000;
@@ -84,6 +158,7 @@ test("standalone Compass loads its artifacts over HTTP and interacts with shared
     await host.command("Page.navigate", {url: `${site.url}/notes/fieldwork/`});
     const center = selector => `document.querySelector('${selector || "[data-kplex-demo]"} [data-publication-center]')?.dataset.publicationNode`;
     assert.equal(await waitFor(host, center()), "n1");
+    assert.match(await host.evaluate("document.querySelector('head link[rel=icon]').href"), /^data:image\/svg\+xml,/);
     const geometry = await host.evaluate(`(() => {
       const cards = [...document.querySelectorAll('[data-publication-node]')];
       const group = document.querySelector('[data-publication-source="attention"]');
@@ -128,11 +203,11 @@ test("standalone Compass loads its artifacts over HTTP and interacts with shared
       await host.command("Input.dispatchMouseEvent", {type,x:viewport.x+offset,y:viewport.y+offset,button:"left",buttons:type === "mouseReleased" ? 0 : 1,clickCount:1});
     }
     assert.notEqual(await host.evaluate(transform), zoomed);
-    await click('.kplex-publication-controls button:last-child');
+    await click('[aria-label="Fit graph"]');
     assert.equal(await host.evaluate(transform), before);
     await host.command("Input.dispatchMouseEvent", {type:"mouseWheel",...viewport,deltaX:0,deltaY:-70});
     await waitFor(host, `${transform} !== ${JSON.stringify(before)}`);
-    await click('.kplex-publication-controls button:last-child');
+    await click('[aria-label="Fit graph"]');
 
     await host.command("Emulation.setDeviceMetricsOverride", {width:375,height:700,deviceScaleFactor:2,mobile:true});
     await host.command("Emulation.setTouchEmulationEnabled", {enabled:true,maxTouchPoints:2});
@@ -165,7 +240,7 @@ test("standalone Compass loads its artifacts over HTTP and interacts with shared
     assert.equal(await host.evaluate("new Set(Array.from(document.querySelectorAll('marker'),marker=>marker.id)).size"), 12);
     assert.equal(await host.evaluate(`(() => {const outside=document.body.appendChild(document.createElement('div'));outside.className='kplex-thought';const position=getComputedStyle(outside).position;outside.remove();return position;})()`), "static");
     await host.evaluate(`firstMount.update({...fixture, entry:'n5', nodes:fixture.nodes.map(node => node.id==='n5' ? {...node,title:'New survey'} : node).concat(Array.from({length:5000},(_,i)=>({id:'synthetic-'+i,title:'Synthetic '+i})))})`);
-    await waitFor(host, `${center("#first")} === 'n5' && document.querySelector('#first h2')?.textContent === 'New survey'`);
+    await waitFor(host, `${center("#first")} === 'n5' && document.querySelector('#first .kplex-publication-note h2')?.textContent === 'New survey'`);
     assert.equal(await host.evaluate(center("#second")), "n4");
     await host.evaluate("firstMount.dispose();firstMount.dispose()");
     assert.equal(await host.evaluate("document.querySelector('#first').childElementCount"), 0);

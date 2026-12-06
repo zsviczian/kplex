@@ -20,6 +20,8 @@ export interface FloatingLayerPositioning {
 export interface FloatingLayerProps {
   open: boolean;
   anchorRef: RefObject<HTMLElement | null>;
+  /** A context menu can open at a viewport point and keep the real trigger for focus. */
+  anchorPoint?: Readonly<{x: number; y: number}>;
   panelRef: RefObject<HTMLElement | null>;
   /** Opt into shared pointer dragging; manual coordinates remain local to one open lifetime. */
   dragHandleRef?: RefObject<HTMLElement | null>;
@@ -54,6 +56,7 @@ function isInsideEvent(event: PointerEvent, roots: readonly (Node | null | undef
 export function FloatingLayer({
   open,
   anchorRef,
+  anchorPoint,
   panelRef,
   dragHandleRef,
   insideRoots,
@@ -72,6 +75,7 @@ export function FloatingLayer({
   const ownerDocument = anchor?.ownerDocument ?? null;
   const boundary = anchor?.closest<HTMLElement>("[data-floating-layer-boundary]") ?? null;
   const target = open && ownerDocument ? boundary ?? portalTarget(ownerDocument) : null;
+  const anchorX = anchorPoint?.x, anchorY = anchorPoint?.y;
 
   useLayoutEffect(/** Bind geometry and dismissal to the anchor's current document for this open lifetime. */ () => {
     if (!open) return;
@@ -101,13 +105,14 @@ export function FloatingLayer({
       const boundsRight = Math.min((visual?.offsetLeft ?? 0) + Math.min(view.innerWidth, visual?.width ?? view.innerWidth), scope?.right ?? Infinity);
       const boundsBottom = Math.min((visual?.offsetTop ?? 0) + Math.min(view.innerHeight, visual?.height ?? view.innerHeight), scope?.bottom ?? Infinity);
       const margin = Math.min(positioning.viewportMargin, Math.max(0, (boundsRight - boundsLeft) / 2));
+      const anchorLeft = anchorX ?? rect.left, anchorTop = anchorY ?? rect.top, anchorBottom = anchorY ?? rect.bottom;
       const desiredWidth = Math.max(0, Math.min(Math.max(positioning.minimumWidth, positioning.preferredWidth), boundsRight - boundsLeft - margin * 2));
-      const left = Math.max(boundsLeft + margin, Math.min(draggedPosition?.left ?? rect.left, boundsRight - desiredWidth - margin));
-      const below = boundsBottom - rect.bottom - positioning.anchorGap - margin;
-      const above = rect.top - boundsTop - positioning.anchorGap - margin;
+      const left = Math.max(boundsLeft + margin, Math.min(draggedPosition?.left ?? anchorLeft, boundsRight - desiredWidth - margin));
+      const below = boundsBottom - anchorBottom - positioning.anchorGap - margin;
+      const above = anchorTop - boundsTop - positioning.anchorGap - margin;
       const preferredTop = below < positioning.minimumMaxHeight && above > below
-        ? rect.top - positioning.anchorGap - Math.min(panelRef.current?.scrollHeight || positioning.minimumMaxHeight, above)
-        : rect.bottom + positioning.anchorGap;
+        ? anchorTop - positioning.anchorGap - Math.min(panelRef.current?.scrollHeight || positioning.minimumMaxHeight, above)
+        : anchorBottom + positioning.anchorGap;
       const top = Math.max(boundsTop + margin, Math.min(draggedPosition?.top ?? preferredTop, boundsBottom - Math.min(positioning.minimumMaxHeight, Math.max(0, boundsBottom - boundsTop - margin * 2)) - margin));
       setStyle({
         position: boundary ? "absolute" : "fixed",
@@ -175,6 +180,8 @@ export function FloatingLayer({
     open,
     dismissWhenAnchorHidden,
     anchorRef,
+    anchorX,
+    anchorY,
     panelRef,
     dragHandleRef,
     ownerDocument,

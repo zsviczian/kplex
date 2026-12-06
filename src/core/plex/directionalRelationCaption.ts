@@ -5,6 +5,22 @@ import {normalizeFieldName} from '../contracts/fieldName';
 import type {OntologyPair} from '../contracts/ontologyConfiguration';
 import type {EvidenceDecision} from '../graph/evidence';
 
+const structuralLabels = new Set(["file-tree", "folder-tree", "tag-tree", "inferred-link", "inferred", "sibling", "url", "attachment"]);
+const genericLabels = new Set([
+  ...structuralLabels, "parent", "parents", "child", "children", "friend", "friends", "challenger", "jump", "jumps",
+  "previous", "prev", "next", "before", "after", "west", "east", "north", "south", "up", "down",
+  "u", "d", "n", "e", "w", "source", "origin", "inception", "parent domain", "leads to",
+  "contributes to", "nurtures", "similar", "supports", "alternatives", "advantages", "pros", "opposes",
+  "disadvantages", "missing", "cons",
+]);
+
+/** Keep authored field names that match role words and suppress structural topology captions. */
+export function relationLabel(definition?: string, authored = false): string | null {
+  const label = definition?.trim();
+  const hidden = authored ? structuralLabels : genericLabels;
+  return label && !hidden.has(label.toLowerCase()) ? label : null;
+}
+
 /** Check joined physical labels before requesting already-cached exact-pair evidence. */
 export function hasDirectionalCaption(definition:string|undefined,pairs:ReadonlyMap<string,OntologyPair>):boolean {
   return pairs.size>0&&Boolean(definition?.split(',').some(/** Existing definition aggregation uses comma-separated physical labels. */ field=>pairs.has(normalizeFieldName(field.trim()))));

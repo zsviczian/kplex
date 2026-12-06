@@ -42,7 +42,7 @@ import {editorOverlayClip, editorOverlayFrame} from "./editorOverlayFrame";
 import {edgeViewportClip, edgeViewportEndpoints, revealRowScrollTop, editorToolbarInsets} from "./plexViews/areaVisibility";
 import {nodeCenterConnector} from "./plexViews/nodeConnections";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
-import {hasDirectionalCaption,directionalRelationCaption} from "../core/plex/directionalRelationCaption";
+import {hasDirectionalCaption,directionalRelationCaption,relationLabel} from "../core/plex/directionalRelationCaption";
 import { canDefineConnection, connectionActionAllowed, tagMembershipPair } from "./structuralConnectionActions";
 import { graphTagValue } from "../adapters/obsidian/tagMembership";
 import { structuralDropKind, structuralAreaDrop } from "./StructuralNodeDropActions";
@@ -252,14 +252,6 @@ function supportsCentralEditorFile(page: GraphPage | undefined): boolean {
 }
 
 const NODE_RELINK_HYSTERESIS_PX = 48;
-const GENERIC_RELATION_LABELS = new Set([
-  "parent", "parents", "child", "children", "friend", "friends", "challenger", "jump", "jumps",
-  "previous", "prev", "next", "before", "after", "west", "east", "north", "south", "up", "down",
-  "u", "d", "n", "e", "w", "source", "origin", "inception", "parent domain", "leads to",
-  "contributes to", "nurtures", "similar", "supports", "alternatives", "advantages", "pros", "opposes",
-  "disadvantages", "missing", "cons", "file-tree", "folder-tree", "tag-tree", "inferred-link", "inferred",
-  "sibling", "url", "attachment",
-].map((label) => label.toLowerCase()));
 const gateKey = (path: string, gate: GateSide) => `${path}::${gate}`;
 
 const EVIDENCE_ROLE_LABEL: Record<string, PlainTranslationKey> = {
@@ -434,14 +426,6 @@ function oppositeGate(gate: GateSide): GateSide {
 /** Native styles supply the same diameter used by the card paint. */
 function gatePoint(node: PositionedNode, gate: GateSide): Point {
   return connectorGatePoint(node, gate, gateDiameter(node.style));
-}
-
-/** Keep authored field names even when they match role words; synthetic topology is never a caption. */
-function relationLabel(typeDefinition?: string, authored = false): string | null {
-  const label = typeDefinition?.trim();
-  if (!label || GENERIC_RELATION_LABELS.has(label.toLowerCase()) && (!authored
-    || ["file-tree", "folder-tree", "tag-tree", "inferred-link", "inferred", "sibling", "url", "attachment"].includes(label.toLowerCase()))) return null;
-  return label;
 }
 
 const markerFor = plexMarker;
@@ -817,9 +801,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const colorConfiguration = useMemo(/** Equal configured colors retain the same scope even when numeric layout preferences change. */ () => ({
     preferences: baseColorConfiguration.preferences, references: [...baseColorConfiguration.references, ...viewColors], observeContext: viewDefinition.capabilities.badges === true,
   }), [baseColorConfiguration, viewColorSignature, viewDefinition.capabilities.badges]);
-  useLayoutEffect(/** Bind exact owner CSS after commit, retaining scene geometry and public token inheritance. */ () => {
+  useLayoutEffect(/** Share live node colors across the graph, pins, and history in this view. */ () => {
     if (colorScope.current) { colorScope.current.update(colorConfiguration); return; }
-    const root = viewport.current; if (!root) return;
+    const root = viewport.current?.closest<HTMLElement>(".kplex-app"); if (!root) return;
     colorScope.current = new ColorScope(root, colorConfiguration, {
       onChange: /** Contrast-aware decorations and Compass reuse this single owning-document CSS context. Ordinary views acquire no badge render work. */ () => {compassRefresh.current();badgeRefresh.current();},
       subscribeCss: changed => { const ref = plugin.app.workspace.on("css-change", changed); return () => plugin.app.workspace.offref(ref); },
@@ -5212,9 +5196,16 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         target: { kind: "explicit", node: reference, occurrenceId: occurrenceId ?? sceneNodeKeys.get(node) } });
     };
 
-    if (plugin.nodeLinkClipboard?.canCopy(page, viewport.current?.ownerDocument ?? document))
-      menu.addItem(/** Reuse the existing action's label, target and activation contract. */ item => item.setTitle(translate("actions.node.copy-link")).setIcon("copy")
-        .onClick(/** Retain the opening occurrence rather than a later active note. */ () => runCapturedNodeAction("node.copy-link", page)));
+    const menuDocument = viewport.current?.ownerDocument ?? document;
+    const pathCopies = plugin.nodeLinkClipboard?.pathCopies(page, menuDocument,
+      () => menuCurrent() && (!page.isTag || index.getVaultSearchPage(capturedPage.path)?.isTag === true), clipboardOwner) ?? [];
+    const canCopyLink = plugin.nodeLinkClipboard?.canCopy(page, menuDocument);
+    if (pathCopies.length || canCopyLink) addNativeSubmenu(menu, translate("copyLink.menu"), "clipboard", submenu => {
+      for (const action of pathCopies) submenu.addItem(item => item.setTitle(translate(action.key)).setIcon(action.icon).onClick(action.copy));
+      if (pathCopies.length && canCopyLink) submenu.addSeparator();
+      if (canCopyLink) submenu.addItem(/** Retain the existing destination-aware clipboard action. */ item => item
+        .setTitle(translate("actions.node.copy-link")).setIcon("copy").onClick(() => runCapturedNodeAction("node.copy-link", page)));
+    });
 
     if (persistent && typeof plugin.canAssignCanvasProperty === "function"
       && scene.propertyAssignments?.some(assignment => plugin.canAssignCanvasProperty(persistent, assignment)))
@@ -6018,6 +6009,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const menu = createPlexContextMenu({ translate, zen: displayState.zen, fullscreen: displayState.fullscreen, fullscreenAvailable,
         contributions: viewContributions?.menus(), views: viewContributions?.selectionMenus(),
         exportBreadcrumbs: onExportBreadcrumbs, breadcrumbsAvailable: hasBreadcrumbs?.() ?? false,
+        openPublish: tipEnvironment.device === "desktop" ? /** Reuse the native command's publication workflow. */ () => {void plugin.openPublishModal();} : undefined,
         runAction: /** Reuse the exact view-scoped action owner for playback and display modes. */ id => { void plugin.actionManager.dispatch({ id, source: "context-menu", surfaceId: actionSurfaceId }); },
         openSettings: /** Preserve the guarded native settings bridge. */ () => plugin.openSettings(),
         chooseBackground: /** The view owns this picker and closes it on migration/unmount. */ () => {

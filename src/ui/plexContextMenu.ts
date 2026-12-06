@@ -24,6 +24,7 @@ export function createPlexContextMenu(options: {
   views?: readonly CapturedCanvasViewMenuItem[];
   exportBreadcrumbs?: () => void;
   breadcrumbsAvailable?: boolean;
+  openPublish?: () => void;
 }): Menu {
   const { translate, runAction } = options;
   const menu = new Menu();
@@ -43,6 +44,9 @@ export function createPlexContextMenu(options: {
       .setTitle(translate("export.breadcrumbsMarkdown")).setIcon("footprints")
       .setDisabled(!options.breadcrumbsAvailable || !options.exportBreadcrumbs)
       .onClick(/** Copy starts before yielding so the native menu gesture remains valid. */ () => {if (options.breadcrumbsAvailable) options.exportBreadcrumbs?.();}));
+    const openPublish = options.openPublish;
+    if (openPublish) submenu.addItem(/** Open the same publication setup as the desktop command. */ item => item
+      .setTitle(translate("publish.command")).setIcon("globe").onClick(openPublish));
   });
   menu.addSeparator();
   menu.addItem(/** Native settings owns its existing page and lifetime. */ item => item
