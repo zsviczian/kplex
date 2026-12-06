@@ -53,6 +53,7 @@ export function DrawingTemplateSelect({choices, value, kind, disabled, translate
       floating:true,floatingMode:"viewport",maxFloatingHeight:320,minFloatingWidth:360,openResultsOnFocus:false,closeOnBlur:true,combobox:true,preferSuggestionOnModifiedEnter:true,
       onFocusChange:/** Abandoned query text cannot impersonate the selected template. */ focused=>{if(!focused)setQuery(committed.current);},
       onDismiss:/** Escape or disclosure closure restores the accepted path without faking native blur. */ ()=>setQuery(committed.current),
-      disclosure:{label:translate("template.browse"),icon:null,onOpen:/** Browse all choices without changing the committed selection. */ ()=>setQuery("")},
+      disclosure:{label:translate("template.browse"),icon:null,touchBrowseWithoutKeyboard:true,
+        onOpen:/** Browse all choices without changing the committed selection. */ ()=>setQuery("")},
     })});
 }

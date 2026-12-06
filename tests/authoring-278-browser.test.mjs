@@ -794,6 +794,26 @@ test('daily-gap consent reviews only after explicit creation and never on Cancel
  `),true);
 });
 
+test('touch browsing the Template list keeps the text input unfocused and selects a template',async()=>{
+ assert.equal(await authoringScenario(`
+ const entries=[{path:'Templates/Alpha.md',kind:'markdown'},{path:'Templates/Beta.md',kind:'markdown'}];
+ const container=host.createDiv(),templateRoot=M.createRoot(container);
+ let chosen;
+ M.flushSync(()=>templateRoot.render(M.React.createElement(M.DrawingTemplateSelect,{choices:{files:entries,selected:'',root:''},
+  value:'',kind:'markdown',translate:t,onChange:path=>{chosen=path}})));
+ const input=container.querySelector('input'),browse=container.querySelector('.kplex-fuzzy-disclosure');
+ browse.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));browse.click();
+ await waitFor(()=>browse.getAttribute('aria-expanded')==='true');
+ check(document.activeElement===browse,'A tap to browse must not focus the editable field or open the keyboard');
+ const list=document.getElementById(browse.getAttribute('aria-controls'));
+ [...list.querySelectorAll('[role=option]')].find(option=>option.textContent.includes('Beta.md')).click();
+ await waitFor(()=>chosen==='Templates/Beta.md'&&browse.getAttribute('aria-expanded')==='false');
+ check(document.activeElement!==input,'Choosing a template must not open the keyboard');
+ input.focus();reactInput(input,'Alpha');await waitFor(()=>document.querySelector('.kplex-search-results')?.textContent.includes('Alpha.md'));
+ templateRoot.unmount();
+ `,{styles:true,width:390}),true);
+});
+
 test('late native editor focus does not disable the reviewed daily-gap Link button',async()=>{
  assert.equal(await authoringScenario(`
  const modal=openComposer(target,{additiveOnly:true});
@@ -820,8 +840,10 @@ test('native Move picker rejects replacement and Tab dismisses suggestions witho
 
 test('Move context dialog uses the canonical native move for an ordinary file',async()=>{
  assert.equal(await authoringScenario(`
- const modal=new M.MoveNodeModal(p.app,origin.file,t,()=>true,()=>{},host);modal.open();await waitFor(()=>modal.contentEl.querySelector('input'));
+ const originalPath=origin.file.path;let retired=0;
+ const modal=new M.MoveNodeModal(p.app,origin.file,t,()=>files.get(originalPath)===origin.file,()=>{retired++},host);modal.open();await waitFor(()=>modal.contentEl.querySelector('input'));
  reactInput(modal.contentEl.querySelector('input'),'Folder');button(modal,'moveNode.move').click();await waitFor(()=>!modal.modalEl.isConnected);
+ check(retired===1&&!files.has(originalPath),'The accepted move must close its dialog after invalidating the menu target');
  check(files.get('Folder/Source.md')===origin.file,'Move did not retain exact file identity');equal(writes.filter(row=>row[0]==='move'),[['move','Source.md','Folder/Source.md']],'Move bypassed canonical native owner');
  `),true);
 });
