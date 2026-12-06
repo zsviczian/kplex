@@ -441,6 +441,8 @@ for (const file of [
   "src/adapters/obsidian/localVideoFrame.ts",
   "src/adapters/obsidian/localVideoThumbnails.ts",
   "src/ui/CommonNodePropertiesModal.ts",
+  "src/ui/KplexYouTubePlayerView.ts",
+  "src/ui/features/urlEmbed.ts",
   "src/ui/NodePropertyCaption.tsx",
   "src/ui/features/CreationPropertyFields.tsx",
   "src/ui/features/NodeVisualImage.tsx",
@@ -861,6 +863,7 @@ class Plugin {
 }
 class FileView { constructor() { this.containerEl = null; } }
 class MarkdownView extends FileView {}
+class ItemView {}
 class Menu {}
 class Notice { constructor() {} }
 class Modal { constructor(app) { this.app = app; this.modalEl = {addClass() {}, isConnected: false}; this.contentEl = {addClass() {}}; } open() { Modal.latest = this; } close() {} onEscapeKey(event) { if (!event.defaultPrevented) { event.preventDefault(); this.close(); } } }
@@ -876,7 +879,7 @@ function getIconIds() { return []; }
 function normalizePath(path) { return path; }
 function setIcon() {}
 module.exports = {
-  TAbstractFile, TFile, TFolder, getAllTags, moment, Platform, apiVersion: "1.14.2", Plugin, FileView, MarkdownView,
+  TAbstractFile, TFile, TFolder, getAllTags, moment, Platform, apiVersion: "1.14.2", Plugin, FileView, MarkdownView, ItemView,
   Menu, Notice, normalizePath, setIcon, Modal, Setting, App, AbstractInputSuggest, PluginSettingTab, getIcon, getIconIds, SuggestModal, ColorComponent, getLanguage,
 };
 `);
