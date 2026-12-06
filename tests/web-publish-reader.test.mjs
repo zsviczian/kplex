@@ -983,6 +983,44 @@ test("the combined lateral column stays above the children and scrolls independe
     await waitFor(host, `JSON.stringify(${routes}.map(row=>row[0])) !== ${JSON.stringify(JSON.stringify(before.map(row=>row[0])))}`);
     assert((await host.evaluate(routes)).every(([, error]) => error < 2));
     assert.equal(await host.evaluate("document.querySelector('.kplex-camera').style.transform"), visible.transform);
+
+    await host.command("Emulation.setTouchEmulationEnabled", {enabled:true,maxTouchPoints:2});
+    const touch = (type, touchPoints) => host.command("Input.dispatchTouchEvent", {type,touchPoints});
+    const stripCards = `[...${region}.querySelectorAll('[data-publication-node]')]`;
+    const pointFor = `card => {
+      const {x,y,width,height} = card.getBoundingClientRect();
+      const point = {x:x+width/2,y:y+height/2};
+      return card.contains(document.elementFromPoint(point.x,point.y)) ? point : null;
+    }`;
+    const visibleCards = `${stripCards}.map(${pointFor}).filter(Boolean)`;
+    const [scrollStart] = await host.evaluate(`${visibleCards}.slice(-1)`);
+    const scrollBefore = await host.evaluate(`${region}.scrollTop`);
+    await touch("touchStart", [{...scrollStart,id:1}]);
+    for (const delta of [12, 38, 72]) await touch("touchMove", [{x:scrollStart.x,y:scrollStart.y-delta,id:1}]);
+    await touch("touchEnd", []);
+    await waitFor(host, `${region}.scrollTop > ${scrollBefore}`);
+    assert.equal(await host.evaluate("document.querySelector('.kplex-camera').style.transform"), visible.transform);
+
+    const cameraScale = "new DOMMatrix(getComputedStyle(document.querySelector('.kplex-camera')).transform).a";
+    for (const origins of ["both cards in the strip", "column card and center"]) {
+      await click(host, '[aria-label="Fit graph"]');
+      const [a,b] = await host.evaluate(`(() => {
+        const cards = ${visibleCards};
+        const first = cards[1], second = ${origins === "both cards in the strip"
+          ? "cards[4]" : `(${pointFor})(${find("[data-publication-center]")})`};
+        return [first,second];
+      })()`);
+      assert(a && b, origins);
+      const first = {...a,id:1}, second = {...b,id:2};
+      const beforePinch = await host.evaluate(cameraScale);
+      await touch("touchStart", [first]);
+      await touch("touchStart", [first,second]);
+      const dx = (b.x-a.x)*.12, dy = (b.y-a.y)*.12;
+      await touch("touchMove", [{x:a.x-dx,y:a.y-dy,id:1},{x:b.x+dx,y:b.y+dy,id:2}]);
+      await touch("touchEnd", []);
+      await waitFor(host, `${cameraScale} > ${beforePinch * 1.12}`);
+      assert.equal(await host.evaluate(center(home)), true, origins);
+    }
   } finally {await host?.cleanup(); await site.close();}
 });
 
