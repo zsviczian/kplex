@@ -35,6 +35,7 @@ import{nodeListPresentation}from'./src/ui/nodeListPresentation';
 import{ColorScope}from'./src/adapters/obsidian/colorScope';
 import{defaultColorPreferences}from'./src/core/plex/colorPreferences';
 import{PinnedNodeBar}from'./src/ui/PinnedNodeBar';
+import{ObsidianIcon}from'./src/ui/ObsidianIcon';
 import{canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag,draggedGraphPage,isNodeLinkDragCurrent}from'./src/adapters/obsidian/nodeLinkDrag';
 import{savedPinEntries,moveSavedPin}from'./src/core/plex/savedPins';
 export {nodeListPresentation};
@@ -61,7 +62,6 @@ const result={draggable:button.draggable,prevented:event.defaultPrevented,path:t
 button.dispatchEvent(new DragEvent('dragend',{bubbles:true}));result.cleaned=!plugin.app.dragManager.draggable&&!savedNodeDrag.current;return result};
 const activePath=pages[2].path,page=pages[2],paintSettings=settings;
 const movePin=move=>{const next=moveSavedPin(plugin.settings.pinnedNodes,move);if(next){plugin.settings.pinnedNodes=next;window.mount()}},pinMoveMenu=()=>{},activateSavedPin=id=>{const row=savedPinEntries(plugin.settings.pinnedNodes).find(row=>row.id===id);if(row)actions.dispatch({id:'node.activate',target:{node:actionNodeRef(plugin.index.get(row.entry))}})};
-const ObsidianIcon=({name})=><span className='kplex-icon' data-icon={name}/>;
 let host,root,releasePreview;function Surface(){const pinnedPages=savedPinEntries(plugin.settings.pinnedNodes).map(row=>{const p=plugin.index.get(row.entry),v=nodeListPresentation(p,p.name,settings);return {id:row.id,path:row.entry,...v,active:row.entry===activePath,available:true,draggable:canDragNodeLink(p)}});return <>{${pins}}<div data-graph style={nodeListPresentation(page,page.name,settings).style}/>{${history}}</>};
 window.mount=()=>{if(!root){host=document.body.appendChild(document.createElement('div'));host.className='kplex-main-column';host.style.width='450px';rootRef.current=host;releasePreview=bindHoverPreview(host,savedNodePreview.current);root=createRoot(host)}flushSync(()=>root.render(<Surface/>))};window.unmount=()=>{releasePreview?.();endSavedNodeDrag();flushSync(()=>root.unmount())};
 window.repaint=()=>{settings.tagNodeStyles["#Guide"].backgroundColor='#336699';delete settings.tagNodeStyles["#Guide"].prefix;window.mount()};
@@ -118,6 +118,21 @@ test('History and pins use live type/tag/kind node paint, prefix and icon withou
 test('theme-linked note type colors reach the graph, pins and history from the same view scope',async()=>{
  const b=await browser();try{
   assert.deepEqual(await b.evaluate('readThemeColor()'),Array(3).fill('rgb(215, 153, 33)'));
+ }finally{await b.cleanup()}
+});
+
+test('pinned glyphs inherit the note foreground just like history glyphs',async()=>{
+ const b=await browser();try{
+  const paint=await b.evaluate(`(()=>{
+   document.body.style.setProperty('--text-accent','#f08020');
+   return ['[data-kplex-pinned-path="Note-2.md"]','[data-kplex-history-path="Note-2.md"]'].map(selector=>{
+    const button=document.querySelector(selector);
+    return {foreground:getComputedStyle(button).color,stroke:getComputedStyle(button.querySelector('svg')).stroke};
+   });
+  })()`);
+  assert.equal(paint[1].stroke,'rgb(255, 255, 255)');
+  assert.equal(paint[0].stroke,paint[0].foreground);
+  assert.deepEqual(paint[0],paint[1]);
  }finally{await b.cleanup()}
 });
 

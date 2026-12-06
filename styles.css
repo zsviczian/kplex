@@ -1389,7 +1389,7 @@ button.kplex-sidecar-unfold-plex,
   text-align: left;
   font-size: 10px;
 }
-.kplex-pinned-open svg { flex: 0 0 auto; color: var(--text-accent); }
+.kplex-pinned-open svg { flex: 0 0 auto; }
 .kplex-pinned-open span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kplex-view-host .kplex-pinned-remove {
   width: 25px;
