@@ -3767,6 +3767,10 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   right: calc(1px + var(--kplex-window-controls-inset, 0px));
 }
 .kplex-fullscreen-overlay > .kplex-view-host { padding: 0; }
+.workspace-leaf-content > .kplex-view-host:has(> .kplex-app.is-zen) { padding: 0; }
+/* Hide this window's status bar only while its active canvas or fullscreen overlay is in Zen. */
+body:has(.workspace-leaf.mod-active .kplex-view-host > .kplex-app.is-zen,
+  .kplex-fullscreen-overlay > .kplex-view-host > .kplex-app.is-zen) .status-bar { display: none; }
 .kplex-app.is-zen > .kplex-main-column { grid-template-rows: minmax(0, 1fr); }
 .kplex-app.is-zen > .kplex-main-column > .kplex-top-stack,
 .kplex-app.is-zen > .kplex-main-column > .kplex-history-bar { display: none; }
