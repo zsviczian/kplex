@@ -348,51 +348,83 @@ async function scenario(app, c) {
     const placement = setting('publish.folderPlacement').querySelector('select');
     placement.value = 'root';
     placement.dispatchEvent(new Event('change', {bubbles: true}));
-    let conflictingPickerCalls = 0;
+    const sentinel = path.join(publishedRoot, 'keep.txt'), nested = path.join(publishedRoot, 'notes', 'keep.txt');
+    fs.writeFileSync(sentinel, 'keep in root');
+    fs.writeFileSync(nested, 'keep alongside notes');
+    const alternateRoot = path.join(c.directory, 'another destination');
+    fs.mkdirSync(alternateRoot);
+    let pickerCalls = 0;
     selectDestination(async () => {
-      conflictingPickerCalls++;
-      return {canceled: false, filePaths: [publishedRoot]};
+      return {canceled: false, filePaths: [++pickerCalls === 1 ? publishedRoot : alternateRoot]};
     });
+    const prompt = () => plugin.publishModal.destinationPrompt?.modalEl;
+    const promptButton = key => [...(prompt()?.querySelectorAll('button') ?? [])]
+      .find(element => element.textContent === translate(key) && !element.disabled);
+    /** Drive the choices in the child modal while the original export remains pending. */
+    const chooseDestinationAction = async key => {
+      await until(() => promptButton(key), 'Missing destination action ' + key);
+      promptButton(key).click();
+    };
     await click('publish.export');
-    await until(() => !plugin.publishModal.work && status() === translate('publish.destinationConflict'),
-      'Reusing a completed export as the root did not report the collision');
-    check(button('publish.showExportFolder') && button('publish.openSite'),
-      'A destination conflict erased the last completed export actions');
-    check(fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry),
-      'The failed export touched the previous entry page');
+    await until(() => prompt()?.textContent.includes(publishedRoot), 'The non-empty destination prompt did not identify the chosen folder');
+    const choiceKeys = ['publish.keepAndExport', 'publish.replaceAndExport', 'publish.chooseAnotherFolder'];
     for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
       win.setSize(width, 760);
       document.body.classList.toggle('theme-light', mode === 'light');
       document.body.classList.toggle('theme-dark', mode === 'dark');
       await wait(200);
-      const bounds = modal().getBoundingClientRect();
-      for (const key of ['publish.retrySubfolder', 'publish.showExportFolder', 'publish.openSite']) {
-        const rect = button(key)?.getBoundingClientRect();
+      const bounds = prompt().getBoundingClientRect();
+      for (const key of choiceKeys) {
+        const rect = promptButton(key)?.getBoundingClientRect();
         check(rect?.height && rect.left >= bounds.left && rect.right <= bounds.right
           && rect.top >= bounds.top && rect.bottom <= Math.min(bounds.bottom, innerHeight),
         'Publication recovery action is clipped at ' + width + ' px: ' + key);
       }
-      fs.writeFileSync(path.join(c.directory, `export-conflict-${mode}.png`), (await win.webContents.capturePage()).toPNG());
+      fs.writeFileSync(path.join(c.directory, `export-existing-${mode}.png`), (await win.webContents.capturePage()).toPNG());
     }
     win.setBounds(bounds);
     document.body.classList.toggle('theme-light', theme.light);
     document.body.classList.toggle('theme-dark', theme.dark);
-    await click('publish.showExportFolder');
-    await until(() => openedOutputs.at(-1) === publishedRoot, 'The previous export folder could not be opened after the conflict');
-    await click('publish.openSite');
-    await until(() => openedSites.length === 2, 'The previous publication could not be opened after the conflict');
-    const retriedRoot = path.join(publishedRoot, 'Owned publication');
-    await click('publish.retrySubfolder');
+    await chooseDestinationAction('publish.replaceAndExport');
+    check(promptButton('publish.confirmReplaceAndExport') && prompt().textContent.includes(publishedRoot)
+      && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry) && fs.existsSync(sentinel),
+    'Replacement touched the previous output before confirmation');
+    await chooseDestinationAction('publish.editSelection');
+    await chooseDestinationAction('publish.chooseAnotherFolder');
+    await until(() => !plugin.publishModal.work && openedSites.length === 2 && button('publish.openSite'),
+      'Choosing a different folder did not complete the export');
+    check(pickerCalls === 2 && fs.readFileSync(path.join(alternateRoot, 'index.html')).equals((await requestPreview(openedSites.at(-1))).bytes)
+      && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry), 'Choosing a new folder touched the original');
+
+    selectDestination(async () => ({canceled: false, filePaths: [publishedRoot]}));
+    fs.writeFileSync(path.join(publishedRoot, 'index.html'), 'old entry page');
+    await click('publish.export');
+    await chooseDestinationAction('publish.keepAndExport');
     await until(() => !plugin.publishModal.work && openedSites.length === 3 && button('publish.openSite'),
-      'The subfolder retry did not complete and auto-open the new site');
-    const retriedPage = await requestPreview(openedSites.at(-1));
-    check(conflictingPickerCalls === 1 && retriedPage.status === 200
-      && fs.readFileSync(path.join(retriedRoot, 'index.html')).equals(retriedPage.bytes)
-      && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry)
-      && setting('publish.folderPlacement').querySelector('select').value === 'root',
-    'Retry did not write only the new child under the selected folder and preserve the original placement preference');
+      'Keeping folder contents did not complete and auto-open the publication');
+    check(fs.readFileSync(path.join(publishedRoot, 'index.html')).equals((await requestPreview(openedSites.at(-1))).bytes)
+      && fs.readFileSync(path.join(publishedRoot, 'index.html'), 'utf8') !== 'old entry page'
+      && fs.readFileSync(sentinel, 'utf8') === 'keep in root' && fs.readFileSync(nested, 'utf8') === 'keep alongside notes',
+    'The keep choice did not update the publication while retaining unrelated root and nested files');
+
+    await click('publish.export');
+    await chooseDestinationAction('publish.replaceAndExport');
+    plugin.publishModal.destinationPrompt.close();
+    await until(() => !plugin.publishModal.work && status() === translate('publish.exportCancelled'),
+      'Dismissing the destructive confirmation did not cancel');
+    check(fs.existsSync(sentinel) && fs.existsSync(nested) && button('publish.showExportFolder') && button('publish.openSite'),
+      'Dismissing the confirmation changed the export or removed the previous open actions');
+    await click('publish.export');
+    await chooseDestinationAction('publish.replaceAndExport');
+    await chooseDestinationAction('publish.confirmReplaceAndExport');
+    await until(() => !plugin.publishModal.work && openedSites.length === 4 && button('publish.openSite'),
+      'Confirmed replacement did not complete and auto-open the publication');
+    check(!fs.existsSync(sentinel) && !fs.existsSync(nested)
+      && !fs.readdirSync(publishedRoot).some(name => name.startsWith('.kplex-export-'))
+      && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals((await requestPreview(openedSites.at(-1))).bytes),
+    'Confirmed replacement left stale contents behind or failed to write the publication');
     await click('publish.showExportFolder');
-    await until(() => openedOutputs.at(-1) === retriedRoot, 'Folder action still pointed to the previous export');
+    await until(() => openedOutputs.at(-1) === publishedRoot, 'Folder action did not point to the replacement');
     selectDestination(async () => ({canceled: true, filePaths: []}));
     await click('publish.export');
     await until(() => !plugin.publishModal.work && status() === translate('publish.exportCancelled'),
@@ -402,7 +434,7 @@ async function scenario(app, c) {
     const restoredPlacement = setting('publish.folderPlacement').querySelector('select');
     restoredPlacement.value = 'subfolder';
     restoredPlacement.dispatchEvent(new Event('change', {bubbles: true}));
-    cases.push('A root collision kept the previous export accessible, and a one-click retry exported and opened a fresh child');
+    cases.push('A non-empty root offered a different destination, merged over existing output, and cleared the folder only after confirmation');
     await loadPack();
     c.progress = {phase: 'help-site', selected: exact.length};
     const {manifest, entries} = await saveSite('help-publication');
@@ -1059,5 +1091,5 @@ const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, '
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,
   ['src/adapters/obsidian/PublishModal.tsx', 'src/adapters/obsidian/publishSelection.ts', 'src/adapters/obsidian/publishGraph.ts', 'src/adapters/obsidian/publishContent.ts',
-    'src/adapters/obsidian/publishDestination.ts', 'src/adapters/obsidian/publishNativeDestination.ts', 'src/adapters/obsidian/publishRuntimeDownload.ts'],
+    'src/adapters/obsidian/PublishDestinationModal.ts', 'src/adapters/obsidian/publishDestination.ts', 'src/adapters/obsidian/publishNativeDestination.ts', 'src/adapters/obsidian/publishRuntimeDownload.ts'],
   {maximumMs: 300_000});

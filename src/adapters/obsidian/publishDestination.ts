@@ -6,7 +6,15 @@ import type {PublicationFolderPlacement} from "../../application/publish/exportP
 export type PublicationOutputFile = Readonly<{path: string; parts: readonly Uint8Array<ArrayBuffer>[]}>;
 export type PublicationExportFormat = "site" | "offline" | "offline-folder";
 export type PublicationOpenTarget = "folder" | "index";
-export type PublicationOutputLocation = Readonly<{name: string; subfolder: string | null}>;
+export type PublicationOutputLocation = Readonly<{name: string; subfolder: string | null; cleanupFolder?: string}>;
+export type PublicationOverwriteMode = "keep" | "replace";
+export type PublicationOccupiedFolder = Readonly<{
+  path: string;
+  canReplace: boolean;
+  /** Stage complete output before moving any existing entries. Returns a recovery path if cleanup needs attention. */
+  write?(mode: PublicationOverwriteMode, paths: readonly string[], stage: (directory: PublicationOutputDirectory) => Promise<void>,
+    checked: () => void, committed?: () => void): Promise<string | undefined>;
+}>;
 type RemoveEntry = () => Promise<void>;
 export interface PublicationOutputDirectory {
   /** Check whether any file or directory occupies this name before writing to a selected root. */
@@ -17,6 +25,7 @@ export interface PublicationOutputDirectory {
   createFile(name: string): Promise<{write: (parts: readonly Uint8Array<ArrayBuffer>[], checked: () => void) => Promise<void>; remove: RemoveEntry}>;
 }
 type DesktopDestination = Readonly<{name: string; directory: PublicationOutputDirectory;
+  inspectOccupied(): Promise<PublicationOccupiedFolder | null>;
   openOutput: (location: PublicationOutputLocation, target: PublicationOpenTarget, site?: readonly PublicationResource[]) => Promise<boolean>}>;
 export type PublicationDestination = FileSystemDirectoryHandle | DesktopDestination;
 type FolderPicker = Window & {
@@ -25,7 +34,16 @@ type FolderPicker = Window & {
 
 export class PublicationFolderError extends Error {
   /** Keep destination paths out of errors that can appear in the publication review. */
-  constructor(readonly reason: "unavailable" | "write_failed" | "conflict") {super(reason);}
+  constructor(readonly reason: "unavailable" | "write_failed" | "conflict" | "changed" | "rollback_failed", readonly recoveryFolder?: string) {super(reason);}
+}
+
+/** Ask about any existing entry, including files the new publication would otherwise leave alone. */
+export async function inspectPublicationFolder(destination: PublicationDestination): Promise<PublicationOccupiedFolder | null> {
+  if ("directory" in destination) return destination.inspectOccupied();
+  // The fallback picker offers directory handles without native moves required for rollback.
+  const iterable = destination as FileSystemDirectoryHandle & {keys(): AsyncIterableIterator<string>};
+  for await (const _ of iterable.keys()) return {path: destination.name, canReplace: false};
+  return null;
 }
 
 /** Call synchronously from the export button to retain the browser's transient user activation. */
@@ -109,11 +127,13 @@ async function removeOwnedEntries(entries: readonly RemoveEntry[]): Promise<void
   }
 }
 
-/** Write into the chosen directory or a fresh child. The entry page is committed last in both modes. */
+/** Write into the chosen directory or a fresh child. Only an explicit root choice can overwrite files. */
 export async function writePublicationFolder(
   destination: PublicationDestination, title: string, format: PublicationExportFormat, files: readonly PublicationOutputFile[],
   signal: AbortSignal, current: () => boolean,
-  {placement = "subfolder", progress}: Readonly<{placement?: PublicationFolderPlacement; progress?: (written: number, total: number) => void}> = {},
+  {placement = "subfolder", overwrite, progress, committed}: Readonly<{placement?: PublicationFolderPlacement;
+    overwrite?: {folder: PublicationOccupiedFolder; mode: PublicationOverwriteMode};
+    progress?: (written: number, total: number) => void; committed?: () => void}> = {},
 ): Promise<PublicationOutputLocation> {
   const owned: RemoveEntry[] = [];
   const parent = "directory" in destination ? destination.directory : browserOutputDirectory(destination);
@@ -132,6 +152,42 @@ export async function writePublicationFolder(
     }
     checked();
     progress?.(0, files.length);
+    const ordered = [...files.filter(row => row !== entry), entry];
+    /** Stage resources first, and write the entry page only after its resources. */
+    const write = async (directory: PublicationOutputDirectory): Promise<void> => {
+      const directories = new Map([["", directory]]);
+      let written = 0;
+      for (const file of ordered) {
+        checked();
+        const segments = file.path.split("/"), filename = segments.pop()!;
+        let parent = directory, prefix = "";
+        for (const segment of segments) {
+          prefix += segment + "/";
+          const cached = directories.get(prefix);
+          if (cached) {parent = cached;continue;}
+          const next = await parent.createDirectory(segment);
+          if (!next) throw new PublicationFolderError("conflict");
+          owned.push(next.remove);
+          checked();
+          directories.set(prefix, next.directory);
+          parent = next.directory;
+        }
+        const output = await parent.createFile(filename);
+        owned.push(output.remove);
+        await output.write(file.parts, checked);
+        progress?.(++written, files.length);
+      }
+      checked();
+    };
+    if (overwrite) {
+      if (placement !== "root" || overwrite.mode === "replace" && (!overwrite.folder.write || !overwrite.folder.canReplace)) {
+        throw new PublicationFolderError("unavailable");
+      }
+      if (overwrite.folder.write) {
+        const cleanupFolder = await overwrite.folder.write(overwrite.mode, ordered.map(row => row.path), write, checked, committed);
+        return {name: destination.name, subfolder: null, ...(cleanupFolder ? {cleanupFolder} : {})};
+      }
+    }
     let outputDirectory = parent;
     let subfolder: string | null = null;
     if (placement === "root") {
@@ -151,31 +207,10 @@ export async function writePublicationFolder(
       owned.push(root.remove);
       outputDirectory = root.directory;
     }
-    const directories = new Map([["", outputDirectory]]);
-    let written = 0;
-    for (const file of [...files.filter(row => row !== entry), entry]) {
-      checked();
-      const segments = file.path.split("/"), filename = segments.pop()!;
-      let directory = outputDirectory, prefix = "";
-      for (const segment of segments) {
-        prefix += segment + "/";
-        const cached = directories.get(prefix);
-        if (cached) {directory = cached;continue;}
-        const next = await directory.createDirectory(segment);
-        if (!next) throw new PublicationFolderError("conflict");
-        owned.push(next.remove);
-        checked();
-        directories.set(prefix, next.directory);
-        directory = next.directory;
-      }
-      const output = await directory.createFile(filename);
-      owned.push(output.remove);
-      await output.write(file.parts, checked);
-      progress?.(++written, files.length);
-    }
-    checked();
+    await write(outputDirectory);
     return {name: subfolder ?? destination.name, subfolder};
   } catch (error) {
+    if (error instanceof PublicationFolderError && error.reason === "rollback_failed") throw error;
     await removeOwnedEntries(owned);
     signal.throwIfAborted();
     if (error instanceof PublicationFolderError) throw error;

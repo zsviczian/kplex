@@ -1,6 +1,7 @@
 /** Exercise the folder writer against Chromium's actual File System Access handles. */
 import assert from "node:assert/strict";
-import {mkdir, readFile, readdir, realpath, rename, writeFile} from "node:fs/promises";
+import {existsSync} from "node:fs";
+import {mkdir, readFile, readdir, realpath, rename, symlink, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import test from "node:test";
 import {build} from "esbuild";
@@ -9,7 +10,7 @@ import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
 
 test("desktop exports write exclusively to the chosen native path, report progress and open the completed output", async () => {
   const bundle = await build({stdin: {contents: `
-    export {writePublicationFolder} from './src/adapters/obsidian/publishDestination.ts';
+    export {inspectPublicationFolder, writePublicationFolder} from './src/adapters/obsidian/publishDestination.ts';
     export * from './src/adapters/obsidian/publishNativeDestination.ts';
     export {loadOfficialRuntimePack} from './src/adapters/obsidian/publishRuntimeDownload.ts';`, resolveDir: process.cwd()},
     bundle: true, write: false, platform: "node", format: "esm", plugins: [{name: "desktop-host", setup(context) {
@@ -81,6 +82,59 @@ test("desktop exports write exclusively to the chosen native path, report progre
     assert.equal(await readFile(join(selectedPath, "keep.txt"), "utf8"), "unrelated");
     assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "<!doctype html><p>ready");
 
+    const newFiles = [file("index.html", "second publication"), file(".nojekyll", ""), file("publication.json", '{"version":2}'),
+      file("runtime/demo.js", "updated reader"), file("runtime/chunk-new.js", "new file")];
+    await writeFile(join(selectedPath, "runtime", "custom.js"), "keep alongside runtime");
+    const occupied = await native.inspectPublicationFolder(rootDestination);
+    assert.equal(occupied.path, await realpath(selectedPath));
+    assert.equal(occupied.canReplace, true);
+    assert.deepEqual(await native.writePublicationFolder(rootDestination, "Different title", "site", newFiles, signal, () => true,
+      {...rootOptions, overwrite: {folder: occupied, mode: "keep"}}), rootOutput);
+    assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "second publication");
+    assert.equal(await readFile(join(selectedPath, "runtime", "demo.js"), "utf8"), "updated reader");
+    assert.equal(await readFile(join(selectedPath, "runtime", "custom.js"), "utf8"), "keep alongside runtime");
+    assert.equal(await readFile(join(selectedPath, "keep.txt"), "utf8"), "unrelated");
+
+    await mkdir(join(selectedPath, "runtime", "chunk-occupied.js"));
+    await writeFile(join(selectedPath, "runtime", "chunk-occupied.js", "keep.txt"), "directory");
+    await assert.rejects(native.writePublicationFolder(rootDestination, "Different title", "site",
+      [...files, file("runtime/chunk-occupied.js", "must not overwrite a directory")], signal, () => true,
+      {...rootOptions, overwrite: {folder: await native.inspectPublicationFolder(rootDestination), mode: "keep"}}), {reason: "conflict"});
+    assert.equal(await readFile(join(selectedPath, "runtime", "demo.js"), "utf8"), "updated reader");
+    assert.equal(await readFile(join(selectedPath, "runtime", "chunk-occupied.js", "keep.txt"), "utf8"), "directory");
+    assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "second publication");
+
+    const outside = join(parent, "outside the export");
+    await mkdir(outside);
+    await writeFile(join(outside, "publication.css"), "outside contents");
+    await symlink(outside, join(selectedPath, "theme"), "junction");
+    await assert.rejects(native.writePublicationFolder(rootDestination, "Different title", "site",
+      [...files, file("theme/publication.css", "must not follow a junction")], signal, () => true,
+      {...rootOptions, overwrite: {folder: await native.inspectPublicationFolder(rootDestination), mode: "keep"}}), {reason: "conflict"});
+    assert.equal(await readFile(join(outside, "publication.css"), "utf8"), "outside contents");
+
+    const stale = await native.inspectPublicationFolder(rootDestination);
+    await writeFile(join(selectedPath, "added.txt"), "added while confirming");
+    await assert.rejects(native.writePublicationFolder(rootDestination, "Different title", "site", files, signal, () => true,
+      {...rootOptions, overwrite: {folder: stale, mode: "replace"}}), {reason: "changed"});
+    const beforeReplace = (await readdir(selectedPath)).sort();
+    const cancelReplace = new AbortController();
+    await assert.rejects(native.writePublicationFolder(rootDestination, "Different title", "site", files, cancelReplace.signal, () => {
+      if (!existsSync(join(selectedPath, "index.html"))) cancelReplace.abort();
+      cancelReplace.signal.throwIfAborted();
+      return true;
+    }, {...rootOptions, overwrite: {folder: await native.inspectPublicationFolder(rootDestination), mode: "replace"}}), {name: "AbortError"});
+    assert.deepEqual((await readdir(selectedPath)).sort(), beforeReplace);
+    assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "second publication");
+    assert.equal(await readFile(join(selectedPath, "added.txt"), "utf8"), "added while confirming");
+
+    const replaceFolder = await native.inspectPublicationFolder(rootDestination);
+    assert.deepEqual(await native.writePublicationFolder(rootDestination, "Different title", "offline", [file("index.html", "clean replacement")],
+      signal, () => true, {...rootOptions, overwrite: {folder: replaceFolder, mode: "replace"}}), rootOutput);
+    assert.deepEqual(await readdir(selectedPath), ["index.html"]);
+    assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "clean replacement");
+    assert.equal(await readFile(join(outside, "publication.css"), "utf8"), "outside contents");
+
     selectedPath = join(parent, "Cancel in place");
     await mkdir(selectedPath);
     await writeFile(join(selectedPath, "keep.txt"), "unrelated");
@@ -123,7 +177,7 @@ test("folder exports keep previous publications and cancel without a partial sit
   const browser = await chromiumHarness(await browserBundle(["src/adapters/obsidian/publishDestination.ts"]));
   try {
     const result = await browser.evaluate(`(async()=>{
-      const {choosePublicationFolder,writePublicationFolder} = window.sourceModules;
+      const {choosePublicationFolder,inspectPublicationFolder,writePublicationFolder} = window.sourceModules;
       const root=await navigator.storage.getDirectory(), scope='publish-'+crypto.randomUUID();
       const parent=await root.getDirectoryHandle(scope,{create:true});
       const existing=await parent.getDirectoryHandle('Field guide',{create:true});
@@ -159,6 +213,10 @@ test("folder exports keep previous publications and cancel without a partial sit
         try {await writePublicationFolder(exact,'Ignored','offline',[file('index.html','replacement')],signal,current,{placement:'root'});}
         catch(error) {conflict=error.reason;}
         if(conflict!=='conflict'||await read(exact,'index.html')!=='<!doctype html><p>publication')throw Error('Root export replaced a file');
+        const occupied=await inspectPublicationFolder(existing);
+        if(!occupied||occupied.canReplace||occupied.write)throw Error('Browser inspection granted native overwrite access');
+        await writePublicationFolder(existing,'Ignored','offline',[html],signal,current,{placement:'root',overwrite:{folder:occupied,mode:'keep'}});
+        if(await read(existing,'index.html')!=='<!doctype html><p>publication')throw Error('Fallback picker could not keep a non-conflicting file');
         const fileNames=[];
         for await(const name of parent.keys())fileNames.push(name);
         return {pickerMode,cancelledPicker,siteName,offlineName,cancelType,invalidType,fileNames:fileNames.sort(),
