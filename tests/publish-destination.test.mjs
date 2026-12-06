@@ -114,7 +114,7 @@ test("desktop exports write exclusively to the chosen native path, report progre
     const remote = {fetch: async (url, options) => {requests.push({url, options});return new Response('{"schema":1}');}};
     assert.deepEqual(await native.loadOfficialRuntimePack(remote, signal), {schema: 1});
     assert.deepEqual(requests, [{url: "https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/runtime-pack.json",
-      options: {credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal}}]);
+      options: {cache: "reload", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal}}]);
     await assert.rejects(native.loadOfficialRuntimePack({fetch: async () => new Response(null, {status: 404})}, signal), {reason: "format"});
   } finally {run.complete();}
 });

@@ -683,7 +683,7 @@ export class PublishModal extends KplexModal {
     this.pack = pack;
     this.packFilename = filename ?? `kplex-web-runtime-${pack.version}.json`;
     this.ports.rememberRuntimePack(pack, this.packFilename);
-    this.status(t("publish.packReady"));
+    this.status(t(this.packSupportsReaderDefaults(pack) ? "publish.packReady" : "publish.readerDefaultsPack"));
   }
 
   /** Download the current official pack only in response to the author's explicit action. */
@@ -1106,7 +1106,10 @@ export class PublishModal extends KplexModal {
       root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
     }
     if (!this.pack?.canvasDefaults) {
-      if (this.pack) root.createEl("p", {text: t("publish.readerDefaultsPack")});
+      if (this.pack && !this.packSupportsReaderDefaults(this.pack)) {
+        const warning = t("publish.readerDefaultsPack");
+        if (this.statusText !== warning) root.createEl("p", {text: warning});
+      }
       new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
         button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
       });
@@ -1325,11 +1328,16 @@ export class PublishModal extends KplexModal {
   /** Reviewed resources become exportable only while their exact source scope is current. */
   private hasReadyPreview(): boolean {return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent());}
 
+  /** A verified pack must also support any reader defaults included in this export. */
+  private packSupportsReaderDefaults(pack: RuntimePack): boolean {
+    return pack.canvasDefaults === true || !publicationCanvasForExport(this.preferences, pack.colorModes === true);
+  }
+
   /** Hosted export can use the latest CDN reader without a download. Offline formats always embed a validated pack. */
   private runtimeFor(format: PublicationExportFormat): SiteRuntime | null {
     if (format === "site" && this.preferences.siteRuntime === "cdn") return this.cdn;
     const pack = this.pack;
-    if (!pack || !pack.canvasDefaults && publicationCanvasForExport(this.preferences, pack.colorModes === true)) return null;
+    if (!pack || !this.packSupportsReaderDefaults(pack)) return null;
     if (format === "site") return pack;
     if (format === "offline-folder") return pack.offlineFolder ? pack : null;
     return pack.files.some(file => file.path === offlineRuntimePath) ? pack : null;

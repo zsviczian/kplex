@@ -4,7 +4,8 @@ import {latestRuntimePackUrl, RUNTIME_PACK_MAX_BYTES, RuntimePackError} from "..
 /** Request the latest npm pack, omitting credentials, referrer and vault data. */
 export async function loadOfficialRuntimePack(owner: Window, signal: AbortSignal): Promise<unknown> {
   const response = await owner.fetch(latestRuntimePackUrl, {
-    credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal,
+    // The latest URL can still be fresh in Obsidian's HTTP cache after a new npm release.
+    cache: "reload", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal,
   });
   const advertisedLength = Number(response.headers.get("content-length"));
   if (!response.ok || !response.body) {
