@@ -2058,7 +2058,7 @@ const result=document.querySelector("#result"), container=document.createElement
 document.body.append(container);
 const root=createRoot(container);
 const check=(ok,message)=>{if(!ok)throw new Error(message)};
-${uiDefinitions("src/ui/PlexGraph.tsx",["GENERIC_RELATION_LABELS","relationLabel"])}
+import {relationLabel} from ${JSON.stringify(join(root,"src/core/plex/directionalRelationCaption.ts"))};
 let query="", focusRequest=0, cycles=[], includePath=false, visible=true, appliedFilters=[], exposeFilter=true, appliedFilterQuery=null, filterClears=0;
 const render=()=>flushSync(()=>root.render(React.createElement(PlexFind,{
   query,focusRequest,includePath,visible,pathIcon:"Paths",pathLabel:"Include paths",onIncludePathChange:value=>{includePath=value;render()},icon:"Find",closeIcon:"Close",label:"Find in Plex",placeholder:"Find in Plex…",
@@ -2670,7 +2670,7 @@ const classic=classicFixturePolicy();
 import React,{useCallback,useState,useMemo,useRef,useEffect} from 'react';import{flushSync}from'react-dom';import{createRoot}from'react-dom/client';
 import {classicExpandedChildren} from ${JSON.stringify(join(root,'src/core/plex/views/classic/projection.ts'))};
 import{ontologyConfiguration}from ${JSON.stringify(join(root,"src/core/contracts/ontologyConfiguration.ts"))};
-import{hasDirectionalCaption,directionalRelationCaption}from ${JSON.stringify(join(root,"src/core/plex/directionalRelationCaption.ts"))};
+import{hasDirectionalCaption,directionalRelationCaption,relationLabel}from ${JSON.stringify(join(root,"src/core/plex/directionalRelationCaption.ts"))};
 import{HoverHighlight,bindHoverHighlight}from ${JSON.stringify(join(root,'src/ui/components/hoverHighlight.ts'))};
 import{LinkDirection,RelationType}from ${JSON.stringify(join(root,'src/types.ts'))};
 import{edgeViewportEndpoints,edgeViewportClip}from ${JSON.stringify(join(root,'src/ui/plexViews/areaVisibility.ts'))};
@@ -2680,7 +2680,7 @@ const result=document.querySelector('#result'),check=(value,message)=>{if(!value
 const css=document.createElement('style');css.textContent=${JSON.stringify(readFileSync('styles.css','utf8'))};document.head.append(css);
 import {connectorGatePoint,edgeGeometry} from ${JSON.stringify(join(root,'src/core/plex/connectorGeometry.ts'))};
 import {PlexConnectorStroke,PlexConnectorLabel,plexMarker} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
-${uiDefinitions('src/ui/PlexGraph.tsx',['GENERIC_RELATION_LABELS','gateKey','gatesForEdge','gatePoint','relationLabel','markerFor','Edge','EdgeLabel'])}
+${uiDefinitions('src/ui/PlexGraph.tsx',['gateKey','gatesForEdge','gatePoint','markerFor','Edge','EdgeLabel'])}
 const page=path=>({path,name:path,file:{path,extension:'md'},aliases:[],tags:[],styleTags:[],neighbours:new Map()});
 const pages=new Map(['Center','A','B','C','D','E'].map(name=>[name,page(name)]));
 const pairs={A:[['B','child','ab'],['C','parent','ac'],['D','left','ad'],['E','right','ae']],B:[['A','parent','ab'],['C','left','unrelated']],C:[['A','child','ac'],['B','right','unrelated']],D:[['A','right','ad']],E:[['A','left','ae']]};
@@ -2738,7 +2738,7 @@ function directionalCaptionBrowserEntry(){return `
 import React,{useCallback}from'react';import{flushSync}from'react-dom';import{createRoot}from'react-dom/client';
 import{edgePhysicalOccurrence}from ${JSON.stringify(join(root,'src/ui/plexViews/scene.ts'))};
 import{ontologyConfiguration}from ${JSON.stringify(join(root,'src/core/contracts/ontologyConfiguration.ts'))};
-import{hasDirectionalCaption,directionalRelationCaption}from ${JSON.stringify(join(root,'src/core/plex/directionalRelationCaption.ts'))};
+import{hasDirectionalCaption,directionalRelationCaption,relationLabel}from ${JSON.stringify(join(root,'src/core/plex/directionalRelationCaption.ts'))};
 import{classicPorts}from ${JSON.stringify(join(root,"src/core/plex/views/classic/definition.ts"))};
 import{gateDiameter}from ${JSON.stringify(join(root,"src/ui/layout.ts"))};
 import{LinkDirection,RelationType}from ${JSON.stringify(join(root,'src/types.ts'))};
@@ -2746,7 +2746,7 @@ import{edgeViewportEndpoints,edgeViewportClip}from ${JSON.stringify(join(root,'s
 import{alphaHexToCss,DEFAULT_RENDERED_LINK_WIDTH,NATIVE_LINK_STROKE,NATIVE_LINK_TEXT}from ${JSON.stringify(join(root,'src/index/style.ts'))};
 import {connectorGatePoint,edgeGeometry} from ${JSON.stringify(join(root,'src/core/plex/connectorGeometry.ts'))};
 import {PlexConnectorStroke,PlexConnectorLabel,plexMarker} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
-${uiDefinitions('src/ui/PlexGraph.tsx',['GENERIC_RELATION_LABELS','gateKey','gatesForEdge','gatePoint','relationLabel','markerFor','Edge','EdgeLabel'])}
+${uiDefinitions('src/ui/PlexGraph.tsx',['gateKey','gatesForEdge','gatePoint','markerFor','Edge','EdgeLabel'])}
 const result=document.querySelector('#result'),check=(value,message)=>{if(!value)throw Error(message)},page=path=>({path,style:{},x:path==='A'?0:200,y:0,width:100,height:40,page:{path}});
 let reads=0;const decisions=[{active:true,evidence:{fieldName:'replies to',definition:'replies to',declaredByPath:'B',declaredTargetPath:'A'}}],index={explainRelationship(){reads++;return{decisions}}};
 function App({reverse=false,show=true,paired=true,transient=false,folded=false,definition='replies to',mini=false,relationType=RelationType.DEFINED,captionOverride,fontSize=12}){
