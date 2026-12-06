@@ -262,56 +262,59 @@ async function revealPublicationFile(shell: DesktopShell, files: NativeFiles, di
 export async function chooseDesktopPublicationFile(owner: Window, title: string, history: FolderHistory): Promise<PublicationFileDestination | null> {
   const {remote, shell} = (owner as DesktopWindow).electron ?? {};
   const dialog = remote?.dialog, suggestedName = suggestedArtifactFilename(title, "html");
-  if (!Platform.isDesktop || !remote?.getCurrentWindow || !dialog?.showSaveDialog) return choosePublicationFile(owner, suggestedName);
-  const [files, paths] = await Promise.all([import("fs/promises"), import("path")]);
-  const defaultFolder = await defaultPublicationFolder(history, files, paths);
-  const selected = await dialog.showSaveDialog(remote.getCurrentWindow(), {
-    defaultPath: defaultFolder ? paths.join(defaultFolder, suggestedName) : suggestedName,
-    filters: [{name: "HTML", extensions: ["html", "htm"]}],
-    properties: ["createDirectory", "showOverwriteConfirmation"],
-  }).catch(() => {throw new PublicationFolderError("unavailable");});
-  if (selected.canceled) return null;
-  const path = selected.filePath;
-  if (!path || !paths.isAbsolute(path) || !/\.html?$/i.test(path)) throw new PublicationFolderError("write_failed");
-  const name = paths.basename(path), root = await files.realpath(paths.dirname(path));
-  const output = childPath(paths.join, root, name);
-  const identity = await files.lstat(root, {bigint: true});
-  const before = await entryIdentity(files, output);
-  if (!identity.isDirectory() || before && (!before.isFile() || before.isSymbolicLink())) throw new PublicationFolderError("write_failed");
-  try {history.saveLocalStorage(LAST_PUBLISH_FOLDER, root);} catch { /* Export still works when local storage is unavailable. */ }
-  return {
-    name,
-    async write(parts, checked) {
-      checked();
-      await checkDirectory(files, root, identity);
-      const staging = await files.mkdtemp(paths.join(root, ".kplex-export-"));
-      const stagingIdentity = await files.lstat(staging, {bigint: true});
-      const stagedPath = paths.join(staging, name);
-      let staged: Awaited<ReturnType<PublicationOutputDirectory["createFile"]>> | undefined;
-      try {
-        staged = await desktopDirectory(files, paths.join, staging, stagingIdentity).createFile(name);
-        await staged.write(parts, checked);
-        await checkDirectory(files, staging, stagingIdentity);
-        await checkDirectory(files, root, identity);
-        const current = await entryIdentity(files, output);
-        if (before ? !current || !sameSnapshot(before, current) : current) throw new PublicationFolderError("changed");
+  if (Platform.isDesktop && remote?.getCurrentWindow && dialog?.showSaveDialog) {
+    const [files, paths] = await Promise.all([import("fs/promises"), import("path")]);
+    const defaultFolder = await defaultPublicationFolder(history, files, paths);
+    const selected = await dialog.showSaveDialog(remote.getCurrentWindow(), {
+      defaultPath: defaultFolder ? paths.join(defaultFolder, suggestedName) : suggestedName,
+      filters: [{name: "HTML", extensions: ["html", "htm"]}],
+      properties: ["createDirectory", "showOverwriteConfirmation"],
+    }).catch(() => {throw new PublicationFolderError("unavailable");});
+    if (selected.canceled) return null;
+    const path = selected.filePath;
+    if (!path || !paths.isAbsolute(path) || !/\.html?$/i.test(path)) throw new PublicationFolderError("write_failed");
+    const name = paths.basename(path), root = await files.realpath(paths.dirname(path));
+    const join: NativeJoin = (...segments) => paths.join(...segments);
+    const output = childPath(join, root, name);
+    const identity = await files.lstat(root, {bigint: true});
+    const before = await entryIdentity(files, output);
+    if (!identity.isDirectory() || before && (!before.isFile() || before.isSymbolicLink())) throw new PublicationFolderError("write_failed");
+    try {history.saveLocalStorage(LAST_PUBLISH_FOLDER, root);} catch { /* Export still works when local storage is unavailable. */ }
+    return {
+      name,
+      async write(parts, checked) {
         checked();
-        if (before) await files.rename(stagedPath, output);
-        else await files.copyFile(stagedPath, output, files.constants.COPYFILE_EXCL);
-      } finally {
-        await staged?.remove().catch(() => undefined);
+        await checkDirectory(files, root, identity);
+        const staging = await files.mkdtemp(paths.join(root, ".kplex-export-"));
+        const stagingIdentity = await files.lstat(staging, {bigint: true});
+        const stagedPath = paths.join(staging, name);
+        let staged: Awaited<ReturnType<PublicationOutputDirectory["createFile"]>> | undefined;
         try {
+          staged = await desktopDirectory(files, join, staging, stagingIdentity).createFile(name);
+          await staged.write(parts, checked);
           await checkDirectory(files, staging, stagingIdentity);
-          await files.rmdir(staging);
-        } catch { /* Only the private staging folder may remain after a cleanup failure. */ }
-      }
-    },
-    openOutput: shell?.openPath ? async target => {
-      await checkDirectory(files, root, identity);
-      if (target === "folder") return revealPublicationFile(shell, files, root, output);
-      return await files.realpath(output) === output && (await files.lstat(output)).isFile() && await shell.openPath?.(output) === "";
-    } : undefined,
-  };
+          await checkDirectory(files, root, identity);
+          const current = await entryIdentity(files, output);
+          if (before ? !current || !sameSnapshot(before, current) : current) throw new PublicationFolderError("changed");
+          checked();
+          if (before) await files.rename(stagedPath, output);
+          else await files.copyFile(stagedPath, output, files.constants.COPYFILE_EXCL);
+        } finally {
+          await staged?.remove().catch(() => undefined);
+          try {
+            await checkDirectory(files, staging, stagingIdentity);
+            await files.rmdir(staging);
+          } catch { /* Only the private staging folder may remain after a cleanup failure. */ }
+        }
+      },
+      openOutput: shell?.openPath ? async target => {
+        await checkDirectory(files, root, identity);
+        if (target === "folder") return revealPublicationFile(shell, files, root, output);
+        return await files.realpath(output) === output && (await files.lstat(output)).isFile() && await shell.openPath?.(output) === "";
+      } : undefined,
+    };
+  }
+  return choosePublicationFile(owner, suggestedName);
 }
 
 /** Use the supported desktop shell to reveal output, with scoped browser handles as a fallback. */
