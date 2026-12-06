@@ -50,21 +50,6 @@
   background: transparent; border: 0; color: var(--interactive-accent); font: inherit; cursor: pointer;
 }
 .kplex-publication-brand:is(:hover, [aria-expanded="true"]) { background: var(--background-primary); }
-.kplex-publication-license-dialog {
-  box-sizing: border-box; width: min(52rem, calc(100% - 2rem)); max-height: 85dvh;
-  padding: 1rem; border: 1px solid var(--background-modifier-border); border-radius: .65rem;
-  background: var(--kplex-publication-panel); color: var(--text-normal); box-shadow: var(--shadow-s);
-}
-.kplex-publication-license-dialog::backdrop { background: #0008; }
-.kplex-publication-license-heading {
-  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-}
-.kplex-publication-license-heading h2 { margin: 0; font-size: 1.25rem; }
-.kplex-publication-license-heading button {
-  padding: .35rem .65rem; border: 1px solid var(--background-modifier-border); border-radius: .45rem;
-  background: var(--background-primary); color: inherit; font: inherit; cursor: pointer;
-}
-.kplex-publication-license-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .kplex-publication-controls { display: flex; flex-wrap: wrap; gap: .25rem; }
 .kplex-publication .kplex-publication-icon-control {
   display: inline-grid; place-items: center; flex: none; box-sizing: border-box;

@@ -115,21 +115,34 @@ test('all four display combinations retain one React root, native insertion, liv
   try {
     const result=await host.evaluate(`(async()=>{
       const{createElement:h,useState,useEffect,useSyncExternalStore,createRoot,flushSync,KplexDisplayModes,DisplayControls,ActionManager,surfaceAction,createTranslator}=sourceModules;
-      document.body.style.margin='0';const parent=document.body.createDiv();parent.style.cssText='width:640px;height:420px;contain:strict;overflow:hidden';const before=parent.createDiv(),content=parent.createDiv({cls:'kplex-view-host'}),after=parent.createDiv();
+      document.body.style.margin='0';
+      const nativeStyles=document.head.appendChild(document.createElement('style'));
+      nativeStyles.textContent='.workspace-leaf-content .view-content{padding:12px 12px 32px;padding-bottom:max(0px,32px);overflow:auto}.status-bar{display:flex}';
+      const leaf=document.body.createDiv({cls:'workspace-leaf mod-active'});
+      const parent=leaf.createDiv({cls:'workspace-leaf-content'});parent.style.cssText='width:640px;height:420px;contain:strict;overflow:hidden';
+      const before=parent.createDiv(),content=parent.createDiv({cls:'view-content kplex-view-host'}),after=parent.createDiv();
+      const status=document.body.createDiv({cls:'status-bar'}),otherView=parent.createDiv({cls:'view-content'});
       const modes=new KplexDisplayModes(content,true),otherContent=document.body.createDiv(),other=new KplexDisplayModes(otherContent,true),translate=createTranslator('en');let mounts=0,unmounts=0,fit=0,prepared=0;
       modes.onBeforeResize(()=>prepared++);
       const manager=new ActionManager({readCommandContext:()=>({sharedCenter:null})});manager.registerSurface({id:'display',generation:1,readSnapshot:()=>({mounted:true,visible:true,windowId:'main',center:null,selected:null,focusRegion:'graph',interactionRevision:0,historyBack:false,historyForward:false,editorAvailable:false}),implementations:{'view.fullscreen.toggle':surfaceAction(()=>modes.toggleFullscreen()),'view.zen.toggle':surfaceAction(()=>modes.toggleZen()),'view.fit':surfaceAction(()=>fit++),'view.zoom-in':surfaceAction(()=>{}),'view.zoom-out':surfaceAction(()=>{})}});
       function App(){const state=useSyncExternalStore(modes.subscribe,modes.getSnapshot),[selection,setSelection]=useState('selected');useEffect(()=>{mounts++;return()=>unmounts++},[]);return h('div',{className:'kplex-app'+(state.zen?' is-zen':''),tabIndex:0},h('div',{className:'kplex-main-column'},h('div',{className:'kplex-top-stack'},'Toolbar and pins'),h('main',{},h('button',{id:'selection',onClick:()=>setSelection('retained')},selection),h(DisplayControls,{plugin:{actionManager:manager},translate,displayState:state,fullscreenAvailable:true,actionSurfaceId:'display'})),h('footer',{className:'kplex-history-bar'},'History')))}
       const root=createRoot(content);flushSync(()=>root.render(h(App)));const graph=content.firstChild;graph.querySelector('#selection').click();await new Promise(r=>setTimeout(r,0));graph.querySelector('#selection').focus();const selected=graph.querySelector('#selection');
       const click=async mode=>{content.querySelector('[data-kplex-display-control="'+mode+'"]').click();await new Promise(r=>setTimeout(r,0))};
-      await click('fullscreen');const overlay=document.querySelector('.kplex-fullscreen-overlay'),bounds=overlay.getBoundingClientRect();const covers=bounds.width===innerWidth&&bounds.height===innerHeight&&content.parentElement===overlay&&Number(getComputedStyle(overlay).zIndex)<30;
+      const nativeChrome=getComputedStyle(content).padding==='12px 12px 32px'&&getComputedStyle(status).display==='flex';
+      await click('fullscreen');const overlay=document.querySelector('.kplex-fullscreen-overlay'),bounds=overlay.getBoundingClientRect();const covers=bounds.width===innerWidth&&bounds.height===innerHeight&&content.parentElement===overlay&&Number(getComputedStyle(overlay).zIndex)<30&&getComputedStyle(status).display==='flex';
       await click('zen');const both=modes.getSnapshot().fullscreen&&modes.getSnapshot().zen&&getComputedStyle(graph.querySelector('.kplex-top-stack')).display==='none'&&getComputedStyle(graph.querySelector('.kplex-history-bar')).display==='none'&&graph.querySelector('[data-kplex-display-control=zen]').getAttribute('aria-pressed')==='true';
+      const fullscreenChrome=getComputedStyle(content).padding==='0px'&&getComputedStyle(status).display==='none';
       const icons=graph.querySelector('[data-kplex-display-control=fullscreen] [data-icon]').getAttribute('data-icon')==='minimize'&&graph.querySelector('[data-kplex-display-control=zen] [data-icon]').getAttribute('data-icon')==='shrink';
       await click('fullscreen');const zenOnly=!modes.getSnapshot().fullscreen&&modes.getSnapshot().zen&&content.parentElement===parent&&parent.children[0]===before&&parent.children[1]===content&&parent.children[2]===after;
-      await click('zen');const normal=getComputedStyle(graph.querySelector('.kplex-top-stack')).display!=='none'&&getComputedStyle(graph.querySelector('.kplex-history-bar')).display!=='none';
+      const zenChrome=getComputedStyle(content).padding==='0px'&&getComputedStyle(status).display==='none'&&getComputedStyle(otherView).padding==='12px 12px 32px';
+      leaf.classList.remove('mod-active');const inactiveChrome=getComputedStyle(status).display==='flex';
+      leaf.classList.add('mod-active');
+      await click('zen');const normal=getComputedStyle(graph.querySelector('.kplex-top-stack')).display!=='none'&&getComputedStyle(graph.querySelector('.kplex-history-bar')).display!=='none'
+        &&getComputedStyle(content).padding==='12px 12px 32px'&&getComputedStyle(status).display==='flex';
       const retained=content.firstChild===graph&&graph.querySelector('#selection')===selected&&selected.textContent==='retained'&&mounts===1&&unmounts===0&&other.getSnapshot().zen===false&&prepared===4;
       await manager.dispatch({id:'view.fit',source:'toolbar',surfaceId:'display'});const deliberateFit=fit===1;
-      modes.dispose();other.dispose();flushSync(()=>root.unmount());manager.dispose();parent.remove();otherContent.remove();return{covers,both,icons,zenOnly,normal,retained,deliberateFit,cleanup:!document.querySelector('.kplex-fullscreen-overlay,.kplex-fullscreen-anchor')&&unmounts===1};
+      modes.dispose();other.dispose();flushSync(()=>root.unmount());manager.dispose();leaf.remove();status.remove();nativeStyles.remove();otherContent.remove();
+      return{nativeChrome,covers,both,fullscreenChrome,icons,zenOnly,zenChrome,inactiveChrome,normal,retained,deliberateFit,cleanup:!document.querySelector('.kplex-fullscreen-overlay,.kplex-fullscreen-anchor')&&unmounts===1};
     })()`);
     assert.deepEqual(result,Object.fromEntries(Object.keys(result).map(key=>[key,true])));
   } finally {await host.cleanup();}

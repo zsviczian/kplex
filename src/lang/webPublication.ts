@@ -1,7 +1,6 @@
 /** Copy for the standalone English-language publication reader. */
 export const compassControls = {
   licenses: "Runtime licenses",
-  close: "Close",
   mindMap: "Mind Map", expandBranch: "Expand branch", collapseBranch: "Collapse branch",
   graphOptions: "Graph options", crossLinks: "Show crosslinks", linkOntology: "Show link ontology",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",
@@ -18,7 +17,7 @@ export const compassControls = {
   showSidecar: "Show Sidecar", hideSidecar: "Hide Sidecar", closeSidecar: "Close Sidecar",
   showSiblings: "Show siblings", hideSiblings: "Hide siblings", siblings: "Siblings",
   friends: "Friends / Previous", challengers: "Challengers / Next", lateral: "Friends, challengers, and sequence",
-  darkMode: "Dark mode", lightMode: "Light mode", systemTheme: "System theme",
+  theme: "Theme", about: "About",
   sidecar: "Sidecar", sidecarHide: "Hide", sidecarLeft: "Left", sidecarRight: "Right", sidecarBottom: "Bottom",
   openWebsite: "Open original in a new tab",
   webFrameHelp: "If the page is blank or blocked, open the original.",
@@ -34,7 +33,7 @@ export const compassControls = {
 } as const;
 
 export const readerThemeControls = {
-  label: "Color theme", light: "Light", dark: "Dark", auto: "Auto",
+  label: "Color theme", light: "Light", dark: "Dark", auto: "Auto", system: "System",
   trigger: (theme: string) => `Color theme (${theme})`,
 } as const;
 

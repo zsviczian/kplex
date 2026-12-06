@@ -1,14 +1,15 @@
+/** Render the toolbar mark and define project links shared by both reader menus. */
 import {useState} from "react";
 import {readerBrandControls} from "../lang/webPublication";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
 
-const links = [
+export const publicationResourceLinks = [
   {label: readerBrandControls.github, href: "https://github.com/zsviczian/kplex"},
   {label: readerBrandControls.npm, href: "https://www.npmjs.com/package/@zsviczian/kplex-web"},
   {label: readerBrandControls.community, href: "https://community.obsidian.md/plugins/k-plex"},
   {label: readerBrandControls.playlist, href: "https://www.youtube.com/playlist?list=PLH_fBE-KxyiM"},
   {label: readerBrandControls.book, href: "https://community.sketch-your-mind.com/sym"},
-];
+] as const;
 
 /** Project links are regular browser links so they work in hosted and offline publications. */
 export function PublicationBrand() {
@@ -24,6 +25,6 @@ export function PublicationBrand() {
         <circle cx="16" cy="13" r=".5" /><circle cx="18" cy="3" r=".5" /><circle cx="20" cy="21" r=".5" /><circle cx="20" cy="8" r=".5" />
       </svg>
     </button>
-    {anchor && <PublicationCanvasMenu anchor={anchor} variant="brand" choices={links} onDismiss={() => setAnchor(null)} />}
+    {anchor && <PublicationCanvasMenu anchor={anchor} variant="brand" choices={publicationResourceLinks} onDismiss={() => setAnchor(null)} />}
   </>;
 }

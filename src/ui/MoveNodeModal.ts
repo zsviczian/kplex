@@ -36,8 +36,13 @@ export class MoveNodeModal extends Modal {
     this.busy = true; this.button?.setDisabled(true); this.renderPicker?.();
     try {
       const result = await commitPhysicalMove(this.app, prepared.plan);
-      if (!this.opened || !this.current()) return;
-      if (result.ok) {if (result.warning) new Notice(this.t("moveNode.movedWarning")); this.close();} else this.feedback?.setText(this.t(`moveNode.${result.reason}`));
+      if (!this.opened) return;
+      // Success moves the source out of the captured menu path. That retires consent for a
+      // second move, but the original dialog still owns completion of the accepted operation.
+      if (result.ok) {
+        if (result.warning) new Notice(this.t("moveNode.movedWarning"));
+        this.close();
+      } else if (this.current()) this.feedback?.setText(this.t(`moveNode.${result.reason}`));
     } catch (error) {if (this.opened && this.current()) this.feedback?.setText(error instanceof Error ? error.message : this.t("folderActions.failed"));}
     finally {this.busy = false; if (this.opened) {this.button?.setDisabled(false); this.renderPicker?.();}}
   }

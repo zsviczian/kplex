@@ -1497,7 +1497,8 @@ button.kplex-sidecar-unfold-plex,
    lists opt back in to vertical touch scrolling below. */
 .kplex-plex,
 .kplex-camera,
-.kplex-nodes {
+.kplex-nodes,
+.kplex-plex :is(.kplex-thought, .kplex-expanded-mini-thought, .kplex-edge-hit) {
   touch-action: none;
 }
 .kplex-zone-scroll,
@@ -3537,6 +3538,28 @@ button.kplex-style-manager-row { height: fit-content; }
   border: 0;
 }
 
+.kplex-youtube-player {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+.kplex-youtube-player-surface {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 200px;
+  container-type: size;
+}
+.kplex-youtube-player-surface :is(iframe, webview) {
+  display: flex;
+  width: min(100%, max(200px, calc(100cqh * var(--kplex-youtube-ratio))));
+  height: auto;
+  min-height: 200px;
+  aspect-ratio: var(--kplex-youtube-ratio);
+  border: 0;
+  background: black;
+}
+
 /* A settled unavailable scope has no active work and must not suggest an endless spinner. */
 .kplex-index-status.is-incomplete,
 .kplex-topbar button.kplex-index-status.is-incomplete {
@@ -3745,6 +3768,10 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   right: calc(1px + var(--kplex-window-controls-inset, 0px));
 }
 .kplex-fullscreen-overlay > .kplex-view-host { padding: 0; }
+.workspace-leaf-content > .kplex-view-host:has(> .kplex-app.is-zen) { padding: 0; }
+/* Hide this window's status bar only while its active canvas or fullscreen overlay is in Zen. */
+body:has(.workspace-leaf.mod-active .kplex-view-host > .kplex-app.is-zen,
+  .kplex-fullscreen-overlay > .kplex-view-host > .kplex-app.is-zen) .status-bar { display: none; }
 .kplex-app.is-zen > .kplex-main-column { grid-template-rows: minmax(0, 1fr); }
 .kplex-app.is-zen > .kplex-main-column > .kplex-top-stack,
 .kplex-app.is-zen > .kplex-main-column > .kplex-history-bar { display: none; }

@@ -14,11 +14,10 @@ import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {defaultPublicationCanvas, type PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
-import {PublicationBrand} from "./PublicationBrand";
+import {PublicationBrand, publicationResourceLinks} from "./PublicationBrand";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
 import {PublicationControl} from "./PublicationControl";
 import {PublicationIcon} from "./PublicationIcon";
-import {PublicationLicenses, publicationHasLicenses} from "./PublicationLicenses";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
 import {PublicationTools} from "./PublicationTools";
@@ -29,12 +28,11 @@ import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 
 type Camera = ViewPoint & {scale: number};
-type Pointer = ViewPoint & {id: number};
+type Pointer = ViewPoint & {inStrip: boolean};
 type HoverTarget = {occurrence: string; port?: string};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
 const stripLabels = {left: compassControls.friends, right: compassControls.challengers, sibling: compassControls.siblings};
-const themeChoices = [["system", compassControls.systemTheme], ["light", compassControls.lightMode], ["dark", compassControls.darkMode]] as const;
 const toolbarThemes = [["light", readerThemeControls.light, "sun"], ["dark", readerThemeControls.dark, "moon"],
   ["system", readerThemeControls.auto, "sun-moon"]] as const;
 const dockChoices = [["right", compassControls.sidecarRight], ["left", compassControls.sidecarLeft], ["bottom", compassControls.sidecarBottom]] as const;
@@ -42,7 +40,7 @@ const dockIcons = {right: "panel-right", left: "panel-left", bottom: "panel-bott
 const narrowGraphWidth = 600;
 const emptyScroll: PublicationScrollOffsets = {};
 
-/** Give each clipped column native scrolling before the canvas can pan or zoom. */
+/** Keep wheel input and one-finger scrolling local to a clipped column. */
 function withinStrip(event: {target: EventTarget | null}, viewport: HTMLDivElement): boolean {
   const Element = viewport.ownerDocument.defaultView?.Element;
   return Boolean(Element && event.target instanceof Element && event.target.closest(stripScrollSelector));
@@ -82,11 +80,10 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const cameraActions = useRef<HTMLDivElement>(null);
   const camera = useRef<Camera>({x: 0, y: 0, scale: 1});
   const manuallyMoved = useRef(false);
-  const pointerState = useRef<{points: Map<number, Pointer>; origin: ViewPoint | null; moved: boolean}>({points: new Map(), origin: null, moved: false});
+  const pointerState = useRef<{points: Map<number, Pointer>; origin: Pointer | null; moved: boolean}>({points: new Map(), origin: null, moved: false});
   const focusCenter = useRef(false);
   const captionId = useId();
   const sidecarToggle = useRef<HTMLButtonElement>(null);
-  const licenses = useRef<HTMLDialogElement>(null);
   const [searchFocus, focusSearch] = useState(0);
   const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{anchor: HTMLElement; point?: ViewPoint} | null>(null);
@@ -270,11 +267,23 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1);
       adjust(anchor, anchor, Math.exp(-Math.max(-200, Math.min(200, delta)) / 350));
     };
+    /** A clipped column keeps native scroll until the reader claims the two-finger gesture. */
+    const onTouch = (event: TouchEvent) => {
+      const state = pointerState.current;
+      if (state.points.size > 0 && state.moved && event.cancelable) event.preventDefault();
+    };
     const owner = element.ownerDocument.defaultView;
     const observer = owner ? new owner.ResizeObserver(() => {if (!manuallyMoved.current) fit();}) : null;
     observer?.observe(element);
     element.addEventListener("wheel", onWheel, {passive: false});
-    return () => {observer?.disconnect(); element.removeEventListener("wheel", onWheel);};
+    element.addEventListener("touchstart", onTouch, {passive: false});
+    element.addEventListener("touchmove", onTouch, {passive: false});
+    return () => {
+      observer?.disconnect();
+      element.removeEventListener("wheel", onWheel);
+      element.removeEventListener("touchstart", onTouch);
+      element.removeEventListener("touchmove", onTouch);
+    };
   }, [publication, attention, view, showSiblings, mindMapState, childColumnLimit]);
 
   function activate(id: NodeId, fromKeyboard: boolean) {
@@ -385,33 +394,48 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     else hover.current?.clear();
   }
 
-  /** Start canvas drag gestures outside the independently scrolling columns. */
+  /** Take over from an independently scrolling column only when a second finger joins. */
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     if (canvasMenu) setCanvasMenu(null);
     if (addressMenu) setAddressMenu(null);
-    if (withinStrip(event, event.currentTarget)) return;
     const state = pointerState.current;
+    if (!state.points.size) state.moved = false;
+    const inStrip = withinStrip(event, event.currentTarget);
+    if (inStrip && event.pointerType !== "touch") return;
     if (state.points.size >= 2) return;
-    const point = {...position(event.currentTarget, event.clientX, event.clientY), id: event.pointerId};
-    if (state.points.size === 0) {state.origin = point; state.moved = false;}
+    const point = {...position(event.currentTarget, event.clientX, event.clientY), inStrip};
+    if (state.points.size === 0) state.origin = point;
     state.points.set(event.pointerId, point);
+    if (event.pointerType === "touch" && state.points.size === 2) {
+      state.moved = true;
+      event.preventDefault();
+      for (const id of state.points.keys()) capturePointer(event.currentTarget, id);
+    }
   }
 
+  /** Capture to the viewport so a clipped card can leave the scene during zoom. */
+  function capturePointer(element: HTMLDivElement, id: number) {
+    try {element.setPointerCapture(id);} catch { /* Continue with events delivered by native capture. */ }
+  }
+
+  /** Move the camera around the current contact midpoint while retaining native one-finger scroll. */
   function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
     const state = pointerState.current;
-    if (!state.points.has(event.pointerId)) return;
+    const current = state.points.get(event.pointerId);
+    if (!current) return;
     const [first, second] = state.points.values();
     const previous = gesture(first, second);
-    const point = {...position(event.currentTarget, event.clientX, event.clientY), id: event.pointerId};
+    const point = {...position(event.currentTarget, event.clientX, event.clientY), inStrip: current.inStrip};
     state.points.set(event.pointerId, point);
     const [nextFirst, nextSecond] = state.points.values();
     const next = gesture(nextFirst, nextSecond);
+    if (!nextSecond && current.inStrip && !state.moved) return;
     if (!state.moved && !nextSecond && state.origin && Math.hypot(point.x - state.origin.x, point.y - state.origin.y) < 5) return;
     if (!state.moved) {
       state.moved = true;
-      for (const id of state.points.keys()) event.currentTarget.setPointerCapture(id);
-    } else if (!event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.setPointerCapture(event.pointerId);
+      for (const id of state.points.keys()) capturePointer(event.currentTarget, id);
+    } else if (!event.currentTarget.hasPointerCapture(event.pointerId)) capturePointer(event.currentTarget, event.pointerId);
     adjust(previous, next, next.distance / previous.distance);
   }
 
@@ -471,15 +495,17 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
   const canvas = <div ref={viewport} className="kplex-publication-viewport" role="group" aria-label={viewLabel} tabIndex={0}
       onKeyDown={onKey} onPointerOver={onPointerOver} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
-      onLostPointerCapture={onPointerEnd}
+      onLostPointerCapture={/** Transferring a card's implicit capture to the viewport keeps that contact live. */ event => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);
+      }}
       onContextMenu={event => {
         if (event.defaultPrevented) return;
         event.preventDefault();
         showCanvasMenu(event.currentTarget, {x: event.clientX, y: event.clientY});
       }}
       onPointerLeave={event => {hover.current?.clear(); if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);}}
-      onClickCapture={/** A completed graph gesture cannot swallow a later click in a column. */ event => {
-        if (event.detail && pointerState.current.moved && !withinStrip(event, event.currentTarget)) {
+      onClickCapture={/** A completed graph gesture cannot activate a card under either finger. */ event => {
+        if (event.detail && pointerState.current.moved) {
           event.stopPropagation(); pointerState.current.moved = false;
         }
       }}>
@@ -563,7 +589,6 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </section>
     </>}
     {resources && navigation.visits.length > 1 && trail(navigation.visits, compassControls.history, true)}
-    <PublicationLicenses dialog={licenses} />
     {themeMenu && <PublicationCanvasMenu anchor={themeMenu} variant="theme" onDismiss={() => setThemeMenu(null)}
       choices={toolbarThemes.map(([theme, label, icon]) => ({label, icon, kind: "menuitemradio", checked: themeChoice === theme,
         select: () => navigation.changeCanvas({theme})}))} />}
@@ -581,10 +606,11 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
             label, kind: "menuitemradio" as const, checked: sidecarOpen && dock === choice,
             select: () => navigation.changeCanvas(canDockLaterally ? {dock: choice, sidecar: true} : {sidecar: true})})),
         ]}] : []),
-        ...(exportedMode === "both" ? themeChoices.map(([theme, label]) => ({label, kind: "menuitemradio" as const,
-          checked: themeChoice === theme, select: () => navigation.changeCanvas({theme})})) : []),
-        ...(publicationHasLicenses ? [{label: compassControls.licenses, kind: "menuitem" as const,
-          select: () => licenses.current?.showModal()}] : []),
+        ...(exportedMode === "both" ? [{label: compassControls.theme, choices: toolbarThemes.map(([theme, label, icon]) => ({
+          label: theme === "system" ? readerThemeControls.system : label, icon, kind: "menuitemradio" as const,
+          checked: themeChoice === theme, select: () => navigation.changeCanvas({theme}),
+        }))}] : []),
+        {label: compassControls.about, choices: publicationResourceLinks},
       ]} />}
     {resources && addressMenu && copyLocation && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
       address={publicationAddress(page(), copyLocation).href}

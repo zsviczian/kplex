@@ -1,19 +1,25 @@
-/** Bind a desktop export to a user-chosen native folder and open only its completed output. */
+/** Bind a desktop export to a user-chosen native path and open its completed output. */
 import {Platform, type App} from "obsidian";
 import type {PublicationResource} from "../../core/plex/publication";
-import {choosePublicationFolder, PublicationFolderError, type PublicationDestination, type PublicationOpenTarget,
+import {suggestedArtifactFilename} from "../../core/plex/export/artifactFilename";
+import {choosePublicationFile, choosePublicationFolder, PublicationFolderError, type PublicationDestination, type PublicationFileDestination, type PublicationOpenTarget,
   type PublicationOutputDirectory, type PublicationOutputLocation, type PublicationOccupiedFolder} from "./publishDestination";
 import type {PublicationSitePreview} from "./publishSitePreview";
 
+type DesktopShell = {openPath?: (path: string) => Promise<string>; openExternal?: (url: string) => Promise<void>;
+  showItemInFolder?: (path: string) => void};
 type DesktopWindow = Window & {electron?: {
   remote?: {
     getCurrentWindow?: () => object;
-    dialog?: {showOpenDialog?: (owner: object, options: {properties: ["openDirectory", "createDirectory"]; defaultPath?: string}) => Promise<{
+    dialog?: {
+      showOpenDialog?: (owner: object, options: {properties: ["openDirectory", "createDirectory"]; defaultPath?: string}) => Promise<{
       canceled: boolean; filePaths: string[];
-    }>};
+      }>;
+      showSaveDialog?: (owner: object, options: {defaultPath: string; filters: {name: string; extensions: string[]}[];
+        properties: ["createDirectory", "showOverwriteConfirmation"]}) => Promise<{canceled: boolean; filePath?: string}>;
+    };
   };
-  shell?: {openPath?: (path: string) => Promise<string>; openExternal?: (url: string) => Promise<void>;
-    showItemInFolder?: (path: string) => void};
+  shell?: DesktopShell;
 }};
 type NativeFiles = typeof import("node:fs/promises");
 type NativeJoin = typeof import("node:path").join;
@@ -241,6 +247,76 @@ async function defaultPublicationFolder(history: FolderHistory, files: NativeFil
   }
 }
 
+/** Reveal the saved file where the shell can do so, or open its containing folder. */
+async function revealPublicationFile(shell: DesktopShell, files: NativeFiles, directory: string, output: string): Promise<boolean> {
+  if (shell.showItemInFolder) try {
+    if (await files.realpath(output) === output && (await files.lstat(output)).isFile()) {
+      shell.showItemInFolder(output);
+      return true;
+    }
+  } catch { /* The folder can still be opened when the entry has been moved or reveal fails. */ }
+  return await shell.openPath?.(directory) === "";
+}
+
+/** Save exactly the filename accepted by the OS, which owns the file overwrite prompt. */
+export async function chooseDesktopPublicationFile(owner: Window, title: string, history: FolderHistory): Promise<PublicationFileDestination | null> {
+  const {remote, shell} = (owner as DesktopWindow).electron ?? {};
+  const dialog = remote?.dialog, suggestedName = suggestedArtifactFilename(title, "html");
+  if (Platform.isDesktop && remote?.getCurrentWindow && dialog?.showSaveDialog) {
+    const [files, paths] = await Promise.all([import("fs/promises"), import("path")]);
+    const defaultFolder = await defaultPublicationFolder(history, files, paths);
+    const selected = await dialog.showSaveDialog(remote.getCurrentWindow(), {
+      defaultPath: defaultFolder ? paths.join(defaultFolder, suggestedName) : suggestedName,
+      filters: [{name: "HTML", extensions: ["html", "htm"]}],
+      properties: ["createDirectory", "showOverwriteConfirmation"],
+    }).catch(() => {throw new PublicationFolderError("unavailable");});
+    if (selected.canceled) return null;
+    const path = selected.filePath;
+    if (!path || !paths.isAbsolute(path) || !/\.html?$/i.test(path)) throw new PublicationFolderError("write_failed");
+    const name = paths.basename(path), root = await files.realpath(paths.dirname(path));
+    const join: NativeJoin = (...segments) => paths.join(...segments);
+    const output = childPath(join, root, name);
+    const identity = await files.lstat(root, {bigint: true});
+    const before = await entryIdentity(files, output);
+    if (!identity.isDirectory() || before && (!before.isFile() || before.isSymbolicLink())) throw new PublicationFolderError("write_failed");
+    try {history.saveLocalStorage(LAST_PUBLISH_FOLDER, root);} catch { /* Export still works when local storage is unavailable. */ }
+    return {
+      name,
+      async write(parts, checked) {
+        checked();
+        await checkDirectory(files, root, identity);
+        const staging = await files.mkdtemp(paths.join(root, ".kplex-export-"));
+        const stagingIdentity = await files.lstat(staging, {bigint: true});
+        const stagedPath = paths.join(staging, name);
+        let staged: Awaited<ReturnType<PublicationOutputDirectory["createFile"]>> | undefined;
+        try {
+          staged = await desktopDirectory(files, join, staging, stagingIdentity).createFile(name);
+          await staged.write(parts, checked);
+          await checkDirectory(files, staging, stagingIdentity);
+          await checkDirectory(files, root, identity);
+          const current = await entryIdentity(files, output);
+          if (before ? !current || !sameSnapshot(before, current) : current) throw new PublicationFolderError("changed");
+          checked();
+          if (before) await files.rename(stagedPath, output);
+          else await files.copyFile(stagedPath, output, files.constants.COPYFILE_EXCL);
+        } finally {
+          await staged?.remove().catch(() => undefined);
+          try {
+            await checkDirectory(files, staging, stagingIdentity);
+            await files.rmdir(staging);
+          } catch { /* Only the private staging folder may remain after a cleanup failure. */ }
+        }
+      },
+      openOutput: shell?.openPath ? async target => {
+        await checkDirectory(files, root, identity);
+        if (target === "folder") return revealPublicationFile(shell, files, root, output);
+        return await files.realpath(output) === output && (await files.lstat(output)).isFile() && await shell.openPath?.(output) === "";
+      } : undefined,
+    };
+  }
+  return choosePublicationFile(owner, suggestedName);
+}
+
 /** Use the supported desktop shell to reveal output, with scoped browser handles as a fallback. */
 export async function chooseDesktopPublicationFolder(owner: Window, preview: PublicationSitePreview, history: FolderHistory): Promise<PublicationDestination | null> {
   const desktop = (owner as DesktopWindow).electron;
@@ -269,16 +345,7 @@ export async function chooseDesktopPublicationFolder(owner: Window, preview: Pub
         if (!sameEntry(identity, await lstat(root, {bigint: true})) || await realpath(directory) !== directory) return false;
         const directoryIdentity = await lstat(directory, {bigint: true});
         if (!directoryIdentity.isDirectory() || directoryIdentity.isSymbolicLink()) return false;
-        if (target === "folder") {
-          // Reveal the exported entry in Explorer or Finder. Opening a directory can reuse an existing background window.
-          if (shell.showItemInFolder) try {
-            if (await realpath(output) === output && (await lstat(output)).isFile()) {
-              shell.showItemInFolder(output);
-              return true;
-            }
-          } catch { /* The folder can still be opened when the entry has been moved or reveal fails. */ }
-          return await shell.openPath?.(directory) === "";
-        }
+        if (target === "folder") return revealPublicationFile(shell, files, directory, output);
         if (await realpath(output) !== output || !(await lstat(output)).isFile()) return false;
         if (site) {
           if (!shell.openExternal) return false;

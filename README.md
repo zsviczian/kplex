@@ -383,6 +383,8 @@ Expanded children are intentionally smaller and more subdued. Larger child group
 
 K-Plex can create a dedicated normal Obsidian note pane beside the graph as a **companion sidecar**. Existing neighboring tabs are never taken over or closed by Sidecar actions.
 
+When the Sidecar is open, selecting a YouTube video node loads the YouTube player there. Press play to start watching or use **Open in browser** if the video is unavailable in the player. Other web links use Obsidian’s Web Viewer.
+
 Each canvas has independent document-sync settings and can own its own Sidecar. Changing one canvas's **Off**, **Recent** or **Pinned** mode does not change another's pairing. **Recent** can follow ordinary document tabs, but does not take over another canvas's managed Sidecar. Obsidian's saved workspace restores each pairing; duplicating a canvas starts a separate session with a fresh Footprints trail.
 
 Unpinning the Sidecar or selecting **Off** or **Recent** releases its association and leaves
@@ -521,6 +523,8 @@ If classic ExcaliBrain is installed and running, K-Plex can import its ontology 
 K-Plex and classic ExcaliBrain can coexist while you migrate.
 
 Select **Views and lenses** (the funnel button) to choose **Compass**, **Mind Map** or **Facets** and manage filters. Facets also exposes the current canvas's preset there. Each canvas owns its view choice; saved lenses, filters and unsaved lens drafts remain separate.
+
+Right-click an empty area of the canvas and open **Visibility** to toggle content types, inferred nodes, siblings, and cross-links. **Enable all** and **Disable all** apply to that group of options.
 
 ## Settings
 

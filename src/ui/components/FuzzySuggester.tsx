@@ -73,7 +73,7 @@ export type FuzzySuggesterProps<T> = {
   className?: string;
   highlightMatches?: boolean;
   /** Explicitly reveal caller-supplied choices, including when the input is empty. */
-  disclosure?: { label: string; icon: ReactNode; onOpen: () => void };
+  disclosure?: { label: string; icon: ReactNode; onOpen: () => void; touchBrowseWithoutKeyboard?: boolean };
   /** Keep the input/results open after choosing an item. Useful for repeated in-place find. */
   closeOnChoose?: boolean;
   /** Committed-value pickers discard their separate search draft when native focus leaves the field. */
@@ -182,6 +182,7 @@ export function FuzzySuggester<T>({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const disclosurePointer = useRef("");
 
   const canShowResults = focused && !resultsDismissed && (
     explicitlyOpened || openResultsOnFocus || (editedSinceFocus && value.trim().length > 0)
@@ -206,11 +207,13 @@ export function FuzzySuggester<T>({
     onDismiss?.();
   };
 
-  /** Disclosure pointer and opt-in combobox keyboard opening share the caller's complete choices. */
-  const openDisclosure = () => {
+  /** Keyboard and desktop browsing keep input focus. An opted-in touch disclosure focuses its
+   * button so the complete list can open without an iPhone software keyboard. */
+  const openDisclosure = (touchTrigger?: HTMLButtonElement) => {
     if (!disclosure) return;
+    touchTrigger?.focus({ preventScroll: true });
     disclosure.onOpen();
-    inputRef.current?.focus({ preventScroll: true });
+    if (!touchTrigger) inputRef.current?.focus({ preventScroll: true });
     setFocused(true);
     setExplicitlyOpened(true);
     setResultsDismissed(false);
@@ -388,7 +391,7 @@ export function FuzzySuggester<T>({
   }, [clampedSelectedIndex, visibleResults.length]);
 
   /** Preserve IME/widget ownership; one Enter accepts a suggestion or submits, never both. */
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
     if (event.nativeEvent.isComposing || event.key === "Dead" || event.getModifierState("AltGraph")) return;
     if (event.key === "Tab") {
       // Leave normal browser focus order intact. Tab dismisses suggestions without choosing one;
@@ -519,13 +522,21 @@ export function FuzzySuggester<T>({
       aria-expanded={combobox ? popupVisible : focused && visibleResults.length > 0}
       aria-haspopup={combobox ? "listbox" : undefined}
       aria-controls={combobox && popupVisible ? popupId : undefined}
+      onPointerDown={/** WebKit can deliver a MouseEvent for the click that follows touch. */ event => {
+        disclosurePointer.current = event.pointerType;
+      }}
+      onPointerCancel={/** A scroll or cancelled touch never opens the keyboard-free list. */ () => {disclosurePointer.current = "";}}
       onMouseDown={/** Keep focus in the text field while operating its disclosure. */ (event) => event.preventDefault()}
-      onClick={/** Reveal the caller's complete choice collection without changing its text. */ () => {
+      onBlur={disclosure.touchBrowseWithoutKeyboard ? close : undefined}
+      onKeyDown={disclosure.touchBrowseWithoutKeyboard && popupVisible ? onKeyDown : undefined}
+      onClick={/** Reveal the caller's complete choice collection without changing its text. */ event => {
+        const touch = disclosure.touchBrowseWithoutKeyboard && disclosurePointer.current === "touch";
+        disclosurePointer.current = "";
         if (focused && explicitlyOpened && !resultsDismissed) {
           dismissResults();
           return;
         }
-        openDisclosure();
+        openDisclosure(touch ? event.currentTarget : undefined);
       }}
     >{disclosure.icon}</button> : null}
     {resultList}

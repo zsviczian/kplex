@@ -12,7 +12,7 @@ import {officialCdnRuntime, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MA
 import {assemblePublicationSite} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
-import {publicationNotePath, type PublicationResource} from "../../core/plex/publication";
+import {publicationNotePath} from "../../core/plex/publication";
 import {defaultPublicationCanvas, readPublicationCanvasDefaults, type PublicationCanvasSettings} from "../../core/plex/publicationCanvas";
 import type {GraphIndex} from "../../index/GraphIndex";
 import type {PlainTranslationKey, Translator} from "../../lang";
@@ -30,10 +30,11 @@ import {createPublishSelection, type NativePublishSelection, type PublishSelecti
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
 import {capturePublicationContent, inspectPublicationContent, PublicationContentError, type PublicationWarningCode} from "./publishContent";
 import {inspectPublicationFolder, PublicationFolderError, writePublicationFolder, type PublicationDestination, type PublicationExportFormat,
-  type PublicationOccupiedFolder, type PublicationOutputFile, type PublicationOutputLocation, type PublicationOverwriteMode} from "./publishDestination";
+  type PublicationFolderFormat, type PublicationOccupiedFolder, type PublicationOpenTarget, type PublicationOutputFile,
+  type PublicationOverwriteMode} from "./publishDestination";
 import {PublishDestinationModal, type PublicationDestinationChoice} from "./PublishDestinationModal";
 import type {PublicationDrawingDiagnostic} from "./publishDrawing";
-import {chooseDesktopPublicationFolder, openPublicationOutput, publicationOutputCanOpen} from "./publishNativeDestination";
+import {chooseDesktopPublicationFile, chooseDesktopPublicationFolder, openPublicationOutput, publicationOutputCanOpen} from "./publishNativeDestination";
 import {loadOfficialRuntimePack} from "./publishRuntimeDownload";
 import type {PublicationSitePreview} from "./publishSitePreview";
 import {publicationColorStyles} from "./publishTheme";
@@ -64,6 +65,8 @@ type PublishPorts = Readonly<{
 type PreviewContent = Awaited<ReturnType<typeof inspectPublicationContent>>;
 type PreviewGraph = Awaited<ReturnType<typeof capturePublishGraph>>;
 type Work = Readonly<{signal: AbortSignal; current: () => boolean}>;
+type FolderExportDestination = {folder: PublicationDestination; overwrite?: {folder: PublicationOccupiedFolder; mode: PublicationOverwriteMode}};
+type CompletedExport = Readonly<{name: string; format: PublicationExportFormat; open?: (target: PublicationOpenTarget) => Promise<boolean>}>;
 type DrawingWarning = Readonly<{source: string; target?: string; drawing?: PublicationDrawingDiagnostic}>;
 type FindingPart = string | Readonly<{link: string; source?: string}>;
 const referenceWarningHeadings: Partial<Record<PublicationWarningCode, PlainTranslationKey>> = {
@@ -138,8 +141,8 @@ export class PublishModal extends KplexModal {
   private propertyNames: readonly string[] | null = null;
   private preferences: PublicationExportPreferences;
   private readonly cdn: CdnRuntime;
-  private lastDestination: {parent: PublicationDestination; output: PublicationOutputLocation; format: PublicationExportFormat; site?: readonly PublicationResource[]} | null = null;
-  private conflictedExport: {folder: PublicationDestination; format: PublicationExportFormat} | null = null;
+  private lastDestination: CompletedExport | null = null;
+  private conflictedExport: {folder: PublicationDestination; format: PublicationFolderFormat} | null = null;
   private destinationPrompt: PublishDestinationModal | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
@@ -825,7 +828,23 @@ export class PublishModal extends KplexModal {
     });
   }
 
-  /** Write the reviewed publication. A retry uses a fresh child in the folder the author already chose. */
+  /** Folder exports may reuse an occupied root or create a subfolder. */
+  private async chooseFolderExport(owner: Window, work: Work, placement: PublicationExportPreferences["folderPlacement"],
+    retryFolder?: PublicationDestination): Promise<FolderExportDestination | null> {
+    while (work.current()) {
+      const folder = retryFolder ?? await chooseDesktopPublicationFolder(owner, this.ports.sitePreview, this.app);
+      if (!folder || !work.current()) return null;
+      const occupied = placement === "root" ? await inspectPublicationFolder(folder) : null;
+      if (!work.current()) return null;
+      if (!occupied) return {folder};
+      const choice = await this.confirmDestination(occupied);
+      if (!choice || !work.current()) return null;
+      if (choice !== "choose") return {folder, overwrite: {folder: occupied, mode: choice}};
+    }
+    return null;
+  }
+
+  /** Write the reviewed publication to the destination appropriate to its format. */
   private async exportSite(format: PublicationExportFormat, retryFolder?: PublicationDestination): Promise<void> {
     const {graph, review, preferences} = this;
     const runtime = this.runtimeFor(format);
@@ -839,25 +858,14 @@ export class PublishModal extends KplexModal {
     const drawingMode = !runtime.colorModes && preferences.drawingMode === "both" ? "current" : preferences.drawingMode;
     const pinned = preferences.includePins && runtime.pins ? this.ports.pinPaths() : [];
     const placement = retryFolder ? "subfolder" : preferences.folderPlacement;
+    const previousDestination = this.lastDestination;
     await this.run(async work => {
       const owner = this.owner();
-      let folder: PublicationDestination;
-      let overwrite: {folder: PublicationOccupiedFolder; mode: PublicationOverwriteMode} | undefined;
-      while (true) {
-        const selected = retryFolder ?? await chooseDesktopPublicationFolder(owner, this.ports.sitePreview, this.app);
-        if (!work.current()) return;
-        if (!selected) {this.status(t("publish.exportCancelled"));return;}
-        folder = selected;
-        const occupied = placement === "root" ? await inspectPublicationFolder(folder) : null;
-        if (!work.current()) return;
-        if (!occupied) break;
-        const choice = await this.confirmDestination(occupied);
-        if (!work.current()) return;
-        if (!choice) {this.status(t("publish.exportCancelled"));return;}
-        if (choice === "choose") continue;
-        overwrite = {folder: occupied, mode: choice};
-        break;
-      }
+      const selection = format === "offline"
+        ? {format, chosen: await chooseDesktopPublicationFile(owner, graph.title, this.app)}
+        : {format, chosen: await this.chooseFolderExport(owner, work, placement, retryFolder)};
+      if (!work.current()) return;
+      if (!selection.chosen) {this.status(t("publish.exportCancelled"));return;}
       this.exporting = true;
       this.drawingFailure = null;
       this.status(t("publish.exporting"));this.updateActions();
@@ -901,38 +909,55 @@ export class PublishModal extends KplexModal {
         this.status(t("publish.scopeLimit"));
         return;
       }
-      const manifestFile = format === "site" && publicationOutputCanOpen(folder)
-        ? site.files.find(file => file.path === "publication.json") : undefined;
+      if (!current()) {this.status(t("publish.stale"));return;}
+      const progress = (done: number, total: number): void => {
+        if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);
+      };
+      progress(0, outputs.length);
+      if (selection.format === "offline") {
+        const file = selection.chosen;
+        try {
+          await file.write(outputs[0].parts, () => {
+            work.signal.throwIfAborted();
+            if (!current()) throw new PublishGraphError("stale");
+          });
+        } catch (error) {
+          if (!work.current() || error instanceof PublishGraphError) throw error;
+          this.status(t(error instanceof PublicationFolderError && error.reason === "changed"
+            ? "publish.htmlDestinationChanged" : "publish.htmlSaveFailed"));
+          return;
+        }
+        if (!work.current()) return;
+        this.lastDestination = {name: file.name, format, open: file.openOutput};
+        this.status(t("publish.exportHtmlComplete", {filename: file.name}));
+        return;
+      }
+      const {folder, overwrite} = selection.chosen;
+      const canOpen = publicationOutputCanOpen(folder);
+      const manifestFile = selection.format === "site" && canOpen ? site.files.find(file => file.path === "publication.json") : undefined;
       const previewFiles = manifestFile ? [...site.manifest.resources,
         {path: manifestFile.path, bytes: manifestFile.bytes.byteLength, sha256: await digest(manifestFile.bytes)}] : undefined;
-      if (!current()) {this.status(t("publish.stale"));return;}
-      this.showProgress(t("publish.writingProgress", {done: 0, total: outputs.length}), 0, outputs.length);
-      const output = await writePublicationFolder(folder, graph.title, format, outputs, work.signal, current, {
-        placement,
-        overwrite,
-        committed: () => {
-          this.exporting = false;
-          this.updateActions();
-        },
-        progress: (done, total) => {if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);},
+      const output = await writePublicationFolder(folder, graph.title, selection.format, outputs, work.signal, current, {
+        placement, overwrite, progress,
+        committed: () => {this.exporting = false;this.updateActions();},
       }).catch(error => {
         if (placement === "root" && current() && error instanceof PublicationFolderError && error.reason === "conflict") {
-          this.conflictedExport = {folder, format};
+          this.conflictedExport = {folder, format: selection.format};
         }
         throw error;
       });
       if (work.current()) {
-        this.lastDestination = {parent: folder, output, format, site: previewFiles};
-        this.exporting = false;
-        this.clearProgress();this.updateActions();
+        this.lastDestination = {name: output.name, format,
+          open: canOpen ? target => openPublicationOutput(folder, output, target, previewFiles) : undefined};
         this.status(t(format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: output.name}));
         if (output.cleanupFolder) this.status(t("publish.destinationCleanup", {folder: output.cleanupFolder}));
-        if (publicationOutputCanOpen(folder)) {
-          if (preferences.revealFolder) await this.openOutput("folder");
-          if (preferences.openBrowser && work.current()) await this.openOutput("index");
-        }
       }
-    }, t(retryFolder ? "publish.exporting" : "publish.choosingFolder"));
+    }, t(retryFolder ? "publish.exporting" : format === "offline" ? "publish.choosingFile" : "publish.choosingFolder"));
+    const completed = this.lastDestination;
+    if (!completed?.open || completed === previousDestination || !this.opened) return;
+    // Render the completed actions before launching a separate OS window.
+    if (preferences.revealFolder) await this.openOutput("folder", completed);
+    if (preferences.openBrowser && this.opened && this.lastDestination === completed && !this.work) await this.openOutput("index", completed);
   }
 
   /** Keep native progress measurable and status readable even for assistive technology. */
@@ -1215,21 +1240,20 @@ export class PublishModal extends KplexModal {
     const destination = this.lastDestination, controls = this.outputActions;
     if (!controls) return;
     controls.controlEl.replaceChildren();
-    const canOpen = this.step === "export" && !this.work && !!destination && publicationOutputCanOpen(destination.parent);
+    const canOpen = this.step === "export" && !this.work && !!destination?.open;
     controls.settingEl.hidden = !canOpen;
     if (!canOpen) return;
     const t = this.ports.translate;
-    controls.setDesc(t("publish.lastExportFolder", {folder: destination.output.name}));
+    controls.setDesc(destination.format === "offline" ? destination.name : t("publish.lastExportFolder", {folder: destination.name}));
     controls.addButton(button => button.setButtonText(t("publish.showExportFolder")).onClick(() => {void this.openOutput("folder");}));
     controls.addButton(button => button.setButtonText(t(destination.format === "site" ? "publish.openSite" : "publish.openOffline"))
       .onClick(() => {void this.openOutput("index");}));
   }
 
   /** Send only the last successfully written destination to the local desktop reveal capability. */
-  private async openOutput(target: "folder" | "index"): Promise<void> {
-    const state = this.lastDestination;
-    if (!state) return;
-    const opened = await openPublicationOutput(state.parent, state.output, target, state.site);
+  private async openOutput(target: PublicationOpenTarget, state = this.lastDestination): Promise<void> {
+    if (!state?.open) return;
+    const opened = await state.open(target).catch(() => false);
     if (!opened && this.opened && this.lastDestination === state) new Notice(this.ports.translate("publish.outputOpenFailed"));
   }
 

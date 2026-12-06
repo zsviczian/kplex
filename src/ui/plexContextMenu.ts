@@ -6,7 +6,10 @@
 import { Menu } from "obsidian";
 import {addNativeSubmenu} from "../adapters/obsidian/nativeSubmenu";
 import type { ActionId } from "../core/plex/actions";
+import {captureAttachmentVisibility} from "../core/plex/attachmentVisibility";
+import {contentVisibilityPatch, type ContentVisibilityValues} from "../core/plex/contentVisibility";
 import type { Translator } from "../lang";
+import {nodeVisibilityControls, type CanvasVisibilityKey} from "./features/ContentVisibilityActions";
 import type {CapturedCanvasViewMenuItem} from "./plexViews/contributionContracts";
 import {appendCanvasViewMenu} from "./plexViews/contributionMenu";
 
@@ -25,11 +28,26 @@ export function createPlexContextMenu(options: {
   exportBreadcrumbs?: () => void;
   breadcrumbsAvailable?: boolean;
   openPublish?: () => void;
+  visibility?: {values: ContentVisibilityValues; toggle: (key: CanvasVisibilityKey) => void; setAll: (enabled: boolean) => void};
 }): Menu {
   const { translate, runAction } = options;
   const menu = new Menu();
   if (options.views?.length) addNativeSubmenu(menu, translate("view.menu"), "panels-top-left",
     /** The controller captures this canvas and all registered subview choices before opening. */ submenu => appendCanvasViewMenu(submenu, options.views ?? [], translate));
+  const visibility = options.visibility;
+  if (visibility) addNativeSubmenu(menu, translate("filter.visibility"), "eye", /** Present the same flags as Views and lenses. */ submenu => {
+    const values = {...visibility.values, ...captureAttachmentVisibility(visibility.values)};
+    for (const enabled of [true, false]) submenu.addItem(/** Reuse the section's atomic bulk operation. */ item => item
+      .setTitle(translate(enabled ? "visibility.enableAll" : "visibility.disableAll"))
+      .setDisabled(!Object.keys(contentVisibilityPatch(values, "lenses", enabled)).length)
+      .onClick(/** Apply the explicit bulk value. */ () => visibility.setAll(enabled)));
+    submenu.addSeparator();
+    for (const [key, label] of [...nodeVisibilityControls, ["renderSiblings", "filter.siblings"], ["showCrossLinks", "filter.crossLinks"]] as const) {
+      submenu.addItem(/** Checked state is the captured effective visibility. */ item => item
+        .setTitle(translate(label)).setChecked(Boolean(values[key]))
+        .onClick(/** Apply a single flag through the invoking view. */ () => visibility.toggle(key)));
+    }
+  });
   menu.addItem(/** Start/resume the same view session as commands and local shortcuts. */ item => item
     .setTitle(translate("actions.view.wander.start")).setIcon("shuffle")
     .onClick(/** Keep the surface captured by the composing caller. */ () => runAction("view.wander.start")));

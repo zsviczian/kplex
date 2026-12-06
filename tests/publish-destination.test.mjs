@@ -129,9 +129,10 @@ test("desktop exports write exclusively to the chosen native path, report progre
     assert.equal(await readFile(join(selectedPath, "added.txt"), "utf8"), "added while confirming");
 
     const replaceFolder = await native.inspectPublicationFolder(rootDestination);
-    assert.deepEqual(await native.writePublicationFolder(rootDestination, "Different title", "offline", [file("index.html", "clean replacement")],
+    assert.deepEqual(await native.writePublicationFolder(rootDestination, "Different title", "site",
+      [file("index.html", "clean replacement"), file("publication.json", "{}"), file(".nojekyll", "")],
       signal, () => true, {...rootOptions, overwrite: {folder: replaceFolder, mode: "replace"}}), rootOutput);
-    assert.deepEqual(await readdir(selectedPath), ["index.html"]);
+    assert.deepEqual((await readdir(selectedPath)).sort(), [".nojekyll", "index.html", "publication.json"]);
     assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "clean replacement");
     assert.equal(await readFile(join(outside, "publication.css"), "utf8"), "outside contents");
 
@@ -164,6 +165,45 @@ test("desktop exports write exclusively to the chosen native path, report progre
       {loadLocalStorage: denied, saveLocalStorage: denied})), true);
     assert.equal(pickerDefaults.at(-1), undefined);
 
+    // Saving one HTML file in an occupied directory never grants directory overwrite authority.
+    await native.chooseDesktopPublicationFolder(owner, undefined, history);
+    const savedHtml = join(parent, "Reader's copy.html");
+    const pickHtml = () => native.chooseDesktopPublicationFile(owner, "Public title", history);
+    let cancelSave = false;
+    owner.electron.remote.dialog.showSaveDialog = async (window, options) => {
+      assert.equal(window, owningWindow);
+      assert.equal(options.defaultPath, join(await realpath(parent), "Public title.html"));
+      assert.ok(options.properties.includes("showOverwriteConfirmation"));
+      assert.deepEqual(options.filters[0].extensions, ["html", "htm"]);
+      return cancelSave ? {canceled: true} : {canceled: false, filePath: savedHtml};
+    };
+    const beforeHtmlSave = (await readdir(parent)).sort();
+    const freshHtml = await pickHtml();
+    await freshHtml.write(file("index.html", "First HTML").parts, () => {});
+    assert.equal(freshHtml.name, "Reader's copy.html");
+    assert.deepEqual((await readdir(parent)).sort(), [...beforeHtmlSave, freshHtml.name].sort());
+    assert.equal(await freshHtml.openOutput("index"), true);
+    assert.equal(await freshHtml.openOutput("folder"), true);
+    assert.equal(shellPaths.at(-1), savedHtml);
+    assert.equal(revealedFiles.at(-1), savedHtml);
+    cancelSave = true;
+    assert.equal(await pickHtml(), null);
+    assert.equal(await readFile(savedHtml, "utf8"), "First HTML");
+    cancelSave = false;
+    const updateHtml = await pickHtml();
+    let checks = 0;
+    await assert.rejects(updateHtml.write(file("index.html", "Partial", " output").parts, () => {
+      if (++checks === 3) throw new DOMException("Canceled", "AbortError");
+    }), {name: "AbortError"});
+    assert.equal(await readFile(savedHtml, "utf8"), "First HTML");
+    await updateHtml.write(file("index.html", "Updated ", "HTML").parts, () => {});
+    assert.equal(await readFile(savedHtml, "utf8"), "Updated HTML");
+    const staleHtml = await pickHtml();
+    await writeFile(savedHtml, "External edit");
+    await assert.rejects(staleHtml.write(file("index.html", "Refuse to replace").parts, () => {}), {reason: "changed"});
+    assert.equal(await readFile(savedHtml, "utf8"), "External edit");
+    assert.deepEqual((await readdir(parent)).sort(), [...beforeHtmlSave, freshHtml.name].sort());
+
     const requests = [];
     const remote = {fetch: async (url, options) => {requests.push({url, options});return new Response('{"schema":1}');}};
     assert.deepEqual(await native.loadOfficialRuntimePack(remote, signal), {schema: 1});
@@ -177,7 +217,7 @@ test("folder exports keep previous publications and cancel without a partial sit
   const browser = await chromiumHarness(await browserBundle(["src/adapters/obsidian/publishDestination.ts"]));
   try {
     const result = await browser.evaluate(`(async()=>{
-      const {choosePublicationFolder,inspectPublicationFolder,writePublicationFolder} = window.sourceModules;
+      const {choosePublicationFile,choosePublicationFolder,inspectPublicationFolder,writePublicationFolder} = window.sourceModules;
       const root=await navigator.storage.getDirectory(), scope='publish-'+crypto.randomUUID();
       const parent=await root.getDirectoryHandle(scope,{create:true});
       const existing=await parent.getDirectoryHandle('Field guide',{create:true});
@@ -196,7 +236,7 @@ test("folder exports keep previous publications and cancel without a partial sit
         const {name:siteName}=await writePublicationFolder(parent,'Field guide','site',site,signal,current);
         const folder=await parent.getDirectoryHandle(siteName);
         const runtime=await folder.getDirectoryHandle('runtime');
-        const {name:offlineName}=await writePublicationFolder(parent,'Field guide','offline',[html],signal,current);
+        const {name:offlineName}=await writePublicationFolder(parent,'Field guide','offline-folder',site,signal,current);
         const offlineFolder=await parent.getDirectoryHandle(offlineName);
         let checks=0, cancelType, invalidType;
         const abort=new AbortController();
@@ -207,16 +247,28 @@ test("folder exports keep previous publications and cancel without a partial sit
         try {await writePublicationFolder(parent,'Invalid','site',[...site,file('../escaped.html','absent')],signal,current);}
         catch(error) {invalidType=error.reason;}
         const exact=await parent.getDirectoryHandle('Exact folder',{create:true});
-        const exactOutput=await writePublicationFolder(exact,'Ignored','offline',[html],signal,current,{placement:'root'});
+        const exactOutput=await writePublicationFolder(exact,'Ignored','site',site,signal,current,{placement:'root'});
         if(exactOutput.subfolder!==null||exactOutput.name!=='Exact folder'||await read(exact,'index.html')!=='<!doctype html><p>publication')throw Error('Root export did not use the exact folder');
         let conflict;
-        try {await writePublicationFolder(exact,'Ignored','offline',[file('index.html','replacement')],signal,current,{placement:'root'});}
+        try {await writePublicationFolder(exact,'Ignored','site',[file('index.html','replacement'),...site.slice(1)],signal,current,{placement:'root'});}
         catch(error) {conflict=error.reason;}
         if(conflict!=='conflict'||await read(exact,'index.html')!=='<!doctype html><p>publication')throw Error('Root export replaced a file');
         const occupied=await inspectPublicationFolder(existing);
         if(!occupied||occupied.canReplace||occupied.write)throw Error('Browser inspection granted native overwrite access');
-        await writePublicationFolder(existing,'Ignored','offline',[html],signal,current,{placement:'root',overwrite:{folder:occupied,mode:'keep'}});
+        await writePublicationFolder(existing,'Ignored','site',site,signal,current,{placement:'root',overwrite:{folder:occupied,mode:'keep'}});
         if(await read(existing,'index.html')!=='<!doctype html><p>publication')throw Error('Fallback picker could not keep a non-conflicting file');
+        const handle=await existing.getFileHandle('Named copy.htm',{create:true});
+        const chosenFile=await choosePublicationFile({showSaveFilePicker:async options=>{
+          if(options.suggestedName!=='Suggested.html'||!options.types[0].accept['text/html'].includes('.htm'))throw Error('Unexpected save picker options');
+          return handle;
+        }},'Suggested.html');
+        await chosenFile.write(html.parts,()=>{});
+        let writes=0, cancelledWrite;
+        try {await chosenFile.write(file('unused','Partial',' download').parts,()=>{
+          if(++writes===2)throw new DOMException('Canceled','AbortError');
+        });}catch(error){cancelledWrite=error.name;}
+        if(cancelledWrite!=='AbortError'||await read(existing,chosenFile.name)!=='<!doctype html><p>publication')
+          throw Error('Canceled browser save changed the original file');
         const fileNames=[];
         for await(const name of parent.keys())fileNames.push(name);
         return {pickerMode,cancelledPicker,siteName,offlineName,cancelType,invalidType,fileNames:fileNames.sort(),
@@ -225,8 +277,8 @@ test("folder exports keep previous publications and cancel without a partial sit
       }finally{await root.removeEntry(scope,{recursive:true});}
     })()`);
     assert.deepEqual(result, {
-      pickerMode: "readwrite", cancelledPicker: null, siteName: "Field guide (2)", offlineName: "Field guide (offline)",
-      cancelType: "AbortError", invalidType: "write_failed", fileNames: ["Exact folder", "Field guide", "Field guide (2)", "Field guide (offline)"],
+      pickerMode: "readwrite", cancelledPicker: null, siteName: "Field guide (2)", offlineName: "Field guide (offline folder)",
+      cancelType: "AbortError", invalidType: "write_failed", fileNames: ["Exact folder", "Field guide", "Field guide (2)", "Field guide (offline folder)"],
       manifest: "{}", nojekyll: "", runtime: "ready", offline: "<!doctype html><p>publication", sentinel: "unchanged",
     });
   } finally {

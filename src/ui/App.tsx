@@ -514,9 +514,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     }
     void plugin.saveSettings(false, false);
     if (syncDocuments) {
-      // Centering a neighbour must never also launch its URL. An opt-in second activation
-      // uses the native external-link owner; explicit Open/double-click remains independent.
       if (target.url && !isObsidianUri(target.url) && origin === "user") {
+        // The managed Sidecar follows focus without opening a browser or changing another tab.
+        void plugin.syncSidecarToPage(hostLeaf, target);
         if (alreadyCentral && plugin.settings.singleClickExternalNavigation === true)
           void plugin.openPage(target, hostLeaf.view.containerEl.ownerDocument, {hostLeaf});
         return true;
@@ -1821,6 +1821,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         <section className="kplex-graph-area" data-kplex-tooltip-boundary>
           {ViewLabels && <ViewLabels translate={translate} configuration={readViewConfiguration(plexViewDefinition, plugin.settings.canvasViewSettings)} />}
           <PlexGraph publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={filterLayoutMode} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest}
+          onToggleVisibility={/** Match the Views and lenses controls without changing the active filter. */ key =>
+            key === "renderSiblings" ? setSiblingVisibility(!plugin.settings.renderSiblings) : toggleToolbarSetting(key)}
             onEditStyleLens={/** A canvas source menu opens only this canvas's existing lens editor. */ id => setStyleLensRequest(previous => ({id, sequence: (previous?.sequence ?? 0) + 1}))}
             onExportBreadcrumbs={exportBreadcrumbs} hasBreadcrumbs={/** Read the native trail only when composing the menu. */ () => documentSession.footprints.length > 0}
             footprintsControl={<PlexFootprintsPanel trail={documentSession.footprints} translate={translate}

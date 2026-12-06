@@ -932,6 +932,7 @@ function startupSidecarFixture(boundary='candidate') {
   owner.waitForWorkspaceLayout=()=>{if(boundary==='layout'){admit();return gate}return Promise.resolve()};
   owner.waitForRestoredSidecarCandidate=()=>{f.candidateCalls++;if(boundary==='candidate'){admit();return gate}return Promise.resolve(f.sidecar)};
   f.saves=0;f.candidateCalls=0;owner.workspacePersist=()=>{f.saves++};owner.fileForLeaf=leaf=>leaf.file??null;
+  owner.webViewerUrlForLeaf=method('webViewerUrlForLeaf',{KPLEX_YOUTUBE_VIEW_TYPE:'kplex-youtube-player'});
   owner.isManagedSidecarLeaf=leaf=>Array.from(owner.sidecarLeaves.values()).includes(leaf);
   const restore=method('restorePersistedSidecar',{KplexView:f.KplexView,KPLEX_SIDEPANEL_VIEW_TYPE:'sidepanel'});
   return Object.assign(f,{admitted,finish:()=>finish(f.sidecar),start:()=>restore.call(owner,f.host)});
