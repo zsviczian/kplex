@@ -105,6 +105,96 @@ test('trusted Compass card input commits the clicked canonical destination', asy
   } finally { await host.cleanup(); }
 });
 
+test('a second touch on a node, connector or empty canvas takes over for pinch zoom', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  /** Use actual browser pointer capture, hit-testing and touch dispatch for both contacts. */
+  const touch = (type, touchPoints) => host.command('Input.dispatchTouchEvent', {type, touchPoints});
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride', {width:1240,height:940,deviceScaleFactor:1,mobile:false});
+    await host.command('Emulation.setTouchEmulationEnabled', {enabled:true,maxTouchPoints:2});
+    await host.evaluate(`(async()=>{${canvasSceneFixture}${register}
+      settings.trackpadPinchSensitivity=1;
+      window.pinchProbe={
+        async mount(){
+          for(const release of releases.splice(0))release();
+          this.ui?.close();
+          this.ui=attach(await mount(M.builtInPlexViews.resolve('classic')));
+          this.activations=[];
+          const activate=this.ui.props.onActivate;
+          this.ui.props.onActivate=(page,intent)=>{this.activations.push(page.path);return activate(page,intent);};
+          this.ui.render();
+          this.viewport=this.ui.container.querySelector('.kplex-plex');
+          await wait();
+        },
+        point(origin){
+          const v=this.viewport;
+          const node=v.querySelector('[data-kplex-path="'+origin+'"]');
+          if(node) {
+            const box=node.getBoundingClientRect(),x=box.left+box.width/2,y=box.top+box.height/2;
+            check(document.elementFromPoint(x,y)?.closest('[data-kplex-path]')===node,'Card is not hit-testable: '+origin);
+            return {x,y};
+          }
+          if(origin==='connector') {
+            for(const path of v.querySelectorAll('.kplex-edge-hit')) for(const fraction of [.35,.55,.72]) {
+              const {x,y}=path.getPointAtLength(path.getTotalLength()*fraction).matrixTransform(path.getScreenCTM());
+              if(document.elementFromPoint(x,y)?.closest('.kplex-edge-hit')===path)return{x,y};
+            }
+            throw Error('Connector is not hit-testable');
+          }
+          const rect=v.getBoundingClientRect(),x=rect.left+130,y=rect.top+185;
+          const hit=document.elementFromPoint(x,y);
+          check(hit?.closest('.kplex-plex')===v&&!hit.closest('[data-kplex-path], .kplex-edge-hit, button'),'Expected empty canvas');
+          return{x,y};
+        },
+        async read(){
+          await wait();
+          const matrix=new DOMMatrix(getComputedStyle(this.viewport.querySelector('.kplex-camera')).transform);
+          return {scale:matrix.a,x:matrix.e,pinch:this.viewport.classList.contains('is-pinch-gesturing'),
+            touch:this.viewport.classList.contains('is-touch-gesturing'),activations:this.activations};
+        },
+        close(){for(const release of releases.splice(0))release();this.ui?.close();plugin.actionManager.dispose();style.remove();}
+      };
+      return true;
+    })()`);
+    for (const [first, second] of [['B.md','C.md'], ['canvas','B.md'], ['connector','C.md'], ['B.md','connector']]) {
+      await host.evaluate('window.pinchProbe.mount()');
+      const {scale} = await host.evaluate('window.pinchProbe.read()');
+      const a = {...await host.evaluate(`window.pinchProbe.point(${JSON.stringify(first)})`),id:1};
+      const b = {...await host.evaluate(`window.pinchProbe.point(${JSON.stringify(second)})`),id:2};
+      await touch('touchStart',[a]);
+      await touch('touchStart',[a,b]);
+      const label = `${first} → ${second}`;
+      assert.equal((await host.evaluate('window.pinchProbe.read()')).pinch,true,label);
+      const dx = (b.x-a.x)*.18, dy = (b.y-a.y)*.18;
+      await touch('touchMove',[{...a,x:a.x-dx,y:a.y-dy},{...b,x:b.x+dx,y:b.y+dy}]);
+      const moved = await host.evaluate('window.pinchProbe.read()');
+      assert(moved.scale > scale*1.12,label+' must zoom the camera');
+      await touch('touchEnd',[]);
+      const done = await host.evaluate('window.pinchProbe.read()');
+      assert.equal(done.pinch,false,label);
+      assert.equal(done.touch,false,label);
+      assert.deepEqual(done.activations,[],label+' must not activate a node');
+    }
+    // Keep the same mounted canvas and let the existing pinch click-suppression window expire.
+    await host.evaluate('new Promise(resolve=>setTimeout(resolve,240))');
+    const panOrigin=await host.evaluate('window.pinchProbe.point("canvas")');
+    const beforePan=await host.evaluate('window.pinchProbe.read()');
+    await touch('touchStart',[{...panOrigin,id:1}]);
+    await touch('touchMove',[{...panOrigin,x:panOrigin.x+48,id:1}]);
+    await touch('touchEnd',[]);
+    const afterPan=await host.evaluate('window.pinchProbe.read()');
+    assert.equal(afterPan.scale,beforePan.scale);
+    assert(afterPan.x>beforePan.x+30,'One finger must still pan without zooming');
+    await host.evaluate('new Promise(resolve=>setTimeout(resolve,240))');
+    // A fresh one-finger tap still activates a card on that canvas.
+    const point = await host.evaluate('window.pinchProbe.point("B.md")');
+    await touch('touchStart',[{...point,id:1}]);
+    await touch('touchEnd',[]);
+    assert.deepEqual((await host.evaluate('window.pinchProbe.read()')).activations,['B.md']);
+    await host.evaluate('window.pinchProbe.close()');
+  } finally {await host.cleanup();}
+});
+
 test('a mounted canvas survives its center disappearing and accepts the replacement center',async()=>{
  const host=await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
  try{assert(await host.evaluate(`(async()=>{${canvasSceneFixture}

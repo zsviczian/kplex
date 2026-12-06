@@ -1497,7 +1497,8 @@ button.kplex-sidecar-unfold-plex,
    lists opt back in to vertical touch scrolling below. */
 .kplex-plex,
 .kplex-camera,
-.kplex-nodes {
+.kplex-nodes,
+.kplex-plex :is(.kplex-thought, .kplex-expanded-mini-thought, .kplex-edge-hit) {
   touch-action: none;
 }
 .kplex-zone-scroll,

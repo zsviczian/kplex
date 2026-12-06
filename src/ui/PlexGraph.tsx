@@ -2410,7 +2410,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       // Empty bounded relationship lists keep native one-finger scrolling. A touch that starts on
       // a thought/connector belongs to the Plex, so two-finger pinch works even when the Plex is
       // visually full of thoughts (important on iPad where there may be almost no bare canvas).
-      if (scrollSurface && !graphTarget) return;
+      if (scrollSurface && !graphTarget && !pinchGesture.current && panDrag.current?.pointerType !== "touch") return;
       if (event.cancelable) event.preventDefault();
     };
     el.addEventListener("touchstart", protectTouchGesture, { passive: false });
@@ -3373,7 +3373,6 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
     if (event.pointerType === "touch") {
       cancelTouchLongPress();
-      touchPointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
       viewport.current?.classList.add("is-touch-gesturing");
       const element = captureElement;
       const pointerId = event.pointerId;
@@ -3416,6 +3415,26 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         y: (midY - camera.current.y) / camera.current.scale,
       },
     };
+  };
+
+  /** Rebase on surviving contacts so a finger leaving a pinch cannot become a tap or jump the camera. */
+  const finishTouchContact = (pointerId: number): void => {
+    if (!touchPointers.current.delete(pointerId)) return;
+    const wasPinching = Boolean(pinchGesture.current);
+    if (wasPinching) suppressActivateUntil.current = Date.now() + 220;
+    pinchGesture.current = null;
+    panDrag.current = null;
+    if (touchPointers.current.size >= 2) {
+      beginPinch();
+      return;
+    }
+    const [remaining] = touchPointers.current;
+    viewport.current?.classList.remove("is-pinch-gesturing");
+    if (wasPinching && remaining) {
+      const [id, point] = remaining;
+      panDrag.current = {pointerId: id, button: 0, pointerType: "touch", x: point.x, y: point.y, cx: camera.current.x, cy: camera.current.y, moved: true};
+    }
+    if (!remaining) viewport.current?.classList.remove("is-touch-gesturing");
   };
 
   const mouseButtonCanPan = (button: number, overThought: boolean): boolean => {
@@ -3484,26 +3503,42 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
   };
 
-  /** Route canvas presses to pan, pinch, tap or context-menu gestures after resize capture. */
-  const down = (e: PointerEvent<HTMLDivElement>) => {
-    if (connectDrag) return;
-    if (nodeDrag) {
-      if (e.pointerType !== "touch" || e.pointerId === nodeDrag.pointerId) return;
-      if (touchLongPress.current?.pointerId === nodeDrag.pointerId) cancelTouchLongPress();
+  const graphControlSelector = ".kplex-central-editor-content, .kplex-zoom-controls, .kplex-zone-tools, .kplex-layout-controls, .kplex-filter-panel, input, select, textarea, button";
+
+  /** Observe both contacts before card/gate handlers can start a second drag or swallow the event.
+   * A lone contact can still belong to a descendant or to a native scroll surface. */
+  const captureGraphPointer = (e: PointerEvent<HTMLDivElement>): void => {
+    captureAreaResize(e);
+    if (e.pointerType !== "touch" || areaResizeDrag.current || connectDrag || centralEditorMaximized
+      || (e.target as Element).closest(graphControlSelector)) return;
+    touchPointers.current.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    if (touchPointers.current.size < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startingPinch = !pinchGesture.current;
+    if (startingPinch) {
+      cancelTouchLongPress();
+      cancelPendingGateLongPress();
+      clearHistoryDragHover();
+      areaSettingsDismissPointer.current = null;
+      panDrag.current = null;
       setNodeDrag(null);
-      touchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      viewport.current?.classList.add("is-touch-gesturing");
-      if (touchPointers.current.size >= 2) {
-        cancelPendingGateLongPress();
-        panDrag.current = null;
-        beginPinch();
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      return;
+      suppressActivateUntil.current = Date.now() + 220;
+      e.currentTarget.classList.add("is-touch-gesturing");
+      beginPinch();
     }
+    // Cards and connectors can be replaced when a drag is retired or a scroll row is clipped.
+    // Keep tracking on the stable viewport even if either contact's original hit target leaves.
+    for (const pointerId of startingPinch ? touchPointers.current.keys() : [e.pointerId]) {
+      try { e.currentTarget.setPointerCapture(pointerId); } catch { /* Keep processing touches delivered by the browser. */ }
+    }
+  };
+
+  /** Route a single canvas press to pan, tap or long-press after capture has claimed multi-touch. */
+  const down = (e: PointerEvent<HTMLDivElement>) => {
+    if (connectDrag || nodeDrag) return;
     const target = e.target as Element;
-    if (target.closest(".kplex-central-editor-content, .kplex-zoom-controls, .kplex-zone-tools, .kplex-layout-controls, .kplex-filter-panel, input, select, textarea, button")) return;
+    if (target.closest(graphControlSelector)) return;
     if (centralEditorMaximized) return;
 
 
@@ -3522,11 +3557,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (scrollSurface && !graphTarget) return;
       e.preventDefault();
       e.stopPropagation();
-      touchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       viewport.current?.classList.add("is-touch-gesturing");
-      // Touch/pen pointers receive implicit capture on direct-manipulation browsers. Explicitly
-      // capturing multiple touch pointers has historically been fragile in iOS WebViews and is
-      // unnecessary here; mouse capture remains explicit in the non-touch path below.
 
       // Obsidian Mobile/browser native long-press menus are unreliable once K-Plex owns the
       // touch stream (which it must do to prevent workspace edge/top swipe gestures). Provide an
@@ -3560,15 +3591,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         touchLongPress.current = { pointerId, startX: clientX, startY: clientY, timer, nodePath, edgeId };
       }
 
-      if (touchPointers.current.size >= 2) {
-        cancelTouchLongPress();
-        cancelPendingGateLongPress();
-        panDrag.current = null;
-        beginPinch();
-      } else {
-        pinchGesture.current = null;
-        panDrag.current = { pointerId: e.pointerId, button: 0, pointerType: "touch", x: e.clientX, y: e.clientY, cx: camera.current.x, cy: camera.current.y, moved: false };
-      }
+      panDrag.current = { pointerId: e.pointerId, button: 0, pointerType: "touch", x: e.clientX, y: e.clientY, cx: camera.current.x, cy: camera.current.y, moved: false };
       return;
     }
 
@@ -3627,9 +3650,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
 
     if (e.pointerType === "touch" && touchPointers.current.has(e.pointerId)) {
+      touchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointers.current.size === 1 && panDrag.current?.pointerId !== e.pointerId) return;
       e.preventDefault();
       e.stopPropagation();
-      touchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const pendingGate = pendingGateLongPress.current;
       if (pendingGate && pendingGate.pointerId === e.pointerId) {
         const gateDistance = Math.hypot(e.clientX - pendingGate.startX, e.clientY - pendingGate.startY);
@@ -4201,7 +4225,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       // Mobile Chromium/Obsidian does not reliably synthesize a click after K-Plex calls
       // preventDefault() to own pan/pinch gestures. Treat a stationary one-finger pointer-up as
       // the activation gesture explicitly. This also avoids waiting for a browser click delay.
-      if (!moved && wasOnlyTouch && !wasSuppressed) {
+      if (!moved && wasOnlyTouch && !wasSuppressed && activePan?.pointerId === e.pointerId) {
         const hit = e.currentTarget.ownerDocument.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
         const gate = hit?.closest<HTMLElement>("[data-kplex-gate]");
         const nodeEl = !gate ? hit?.closest<HTMLElement>("[data-kplex-path]") : null;
@@ -4218,17 +4242,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         touchDoubleTap.current.reset();
       }
 
-      touchPointers.current.delete(e.pointerId);
       if (moved) suppressActivateUntil.current = Date.now() + 220;
-      pinchGesture.current = null;
-      viewport.current?.classList.remove("is-pinch-gesturing");
-      if (touchPointers.current.size === 0) viewport.current?.classList.remove("is-touch-gesturing");
-      panDrag.current = null;
-      const remaining = [...touchPointers.current.entries()][0];
-      if (remaining) {
-        const [pointerId, point] = remaining;
-        panDrag.current = { pointerId, button: 0, pointerType: "touch", x: point.x, y: point.y, cx: camera.current.x, cy: camera.current.y, moved: true };
-      }
+      finishTouchContact(e.pointerId);
       return;
     }
     const finishedPan = panDrag.current;
@@ -4265,10 +4280,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
     if (e.pointerType === "touch") {
       if (touchLongPress.current?.pointerId === e.pointerId) cancelTouchLongPress();
-      touchPointers.current.delete(e.pointerId);
-      pinchGesture.current = null;
-      viewport.current?.classList.remove("is-pinch-gesturing");
-      if (touchPointers.current.size === 0) viewport.current?.classList.remove("is-touch-gesturing");
+      finishTouchContact(e.pointerId);
     }
     if (panDrag.current?.pointerId === e.pointerId) panDrag.current = null;
   };
@@ -4283,6 +4295,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       return;
     }
     if (event.target === event.currentTarget) {
+      if (event.pointerType === "touch" && touchPointers.current.has(event.pointerId)) {
+        cancel(event);
+        return;
+      }
       clearHistoryDragHover();
       if (finishAreaResize(event.pointerId)) setAreaHoverIfChanged(null);
     }
@@ -5992,7 +6008,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       "--kplex-motion-scale": String(Math.max(0, Math.min(2, settings.animationSpeed))),
       "--kplex-motion-ms": settings.animationSpeed <= 0 ? "0ms" : `${Math.max(140, Math.round(520 / Math.max(.25, settings.animationSpeed)))}ms`,
     } as CSSProperties}
-    onPointerDownCapture={captureAreaResize}
+    onPointerDownCapture={captureGraphPointer}
     onDragOver={dragExternalFileOver}
     onDragLeave={leaveExternalFile}
     onDrop={dropExternalFile}
