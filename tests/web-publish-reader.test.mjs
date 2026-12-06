@@ -854,7 +854,7 @@ test("the split publication double-clicks with isolated verified data, full text
     await host.command("Network.setCacheDisabled", {cacheDisabled: true});
     await host.command("Page.navigate", {url: `${pathToFileURL(index).href}#node=${home}`});
     await host.command("Page.reload", {ignoreCache: true});
-    await waitFor(host, "document.body.textContent.includes('Could not open this note')");
+    await waitFor(host, "document.body?.textContent.includes('Could not open this note')");
     assert.equal(await host.evaluate(`${find(selectors.content)}.textContent.length`), 0);
   } finally {
     await host?.cleanup();
