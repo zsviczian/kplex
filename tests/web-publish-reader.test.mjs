@@ -501,6 +501,36 @@ test("canvas menu changes view, crosslinks, published captions and palette indep
   } finally {await host?.cleanup(); await site.close();}
 });
 
+test("YouTube video nodes use the hosted player and offer a link in file exports", async () => {
+  const video = "https://www.youtube.com/watch?v=ii15UwpsvtU&t=30s&feature=share";
+  const player = "https://www.youtube.com/embed/ii15UwpsvtU?playsinline=1&start=30";
+  const site = await publicationSite("hosted", undefined, undefined, video);
+  const run = createValidationRun("publication-youtube");
+  let host;
+  try {
+    const file = join(run.directory, "index.html");
+    await writeFile(file, await publicationSite("offline", undefined, undefined, video));
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Network.enable");
+    await host.command("Network.setBlockedURLs", {urls: ["https://www.youtube.com/*"]});
+    const iframe = find(".kplex-publication-web-frame");
+    const original = find(".kplex-publication-web-source a");
+    for (const address of [site.url + prefix, pathToFileURL(file).href]) {
+      await host.command("Page.navigate", {url: address});
+      await waitFor(host, center(home));
+      await click(host, `[data-publication-node="${reference}"]`);
+      await waitFor(host, `${center(reference)} && ${original}?.href === ${JSON.stringify(video)}`);
+      const frame = await host.evaluate(`${iframe} && ({
+        src: ${iframe}.src, referrer: ${iframe}.referrerPolicy,
+        sandbox: ${iframe}.getAttribute("sandbox"), fullscreen: ${iframe}.allowFullscreen,
+      })`);
+      assert.deepEqual(frame, address.startsWith("file:") ? null : {
+        src: player, referrer: "strict-origin-when-cross-origin", sandbox: "allow-scripts allow-same-origin allow-presentation", fullscreen: true,
+      });
+    }
+  } finally {await host?.cleanup(); await site.close(); run.complete();}
+});
+
 test("published web nodes use an isolated Sidecar and pins and history retain node paint", async () => {
   const externalRequests = [];
   const external = createServer((request, response) => {

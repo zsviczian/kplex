@@ -53,7 +53,10 @@ Enable **Include web link nodes** to add the visible HTTP(S) nodes connected
 to selected notes and their indexed site parents. Review the destinations
 before exporting. A reader who selects one of these nodes can view the linked
 page in the Sidecar or open the original in a browser tab. Live pages need an
-internet connection and the destination's permission to be embedded.
+internet connection and the destination's permission to be embedded. YouTube
+video nodes use YouTube's player on web-hosted publications. The player
+receives the site's origin as its referrer. When you open an export directly
+from disk, the Sidecar links to the video.
 For recognized GitHub links, the Sidecar fetches a preview from GitHub's
 public API when the reader selects the node. It shows commit summaries for
 comparisons and descriptions for repositories, pull requests, issues, and
@@ -213,7 +216,7 @@ the public graph and search. Preview the actual authored content before sharing.
 The converter supports static Markdown and approved local assets, including
 sanitized static SVG images. Script-driven Markdown, arbitrary postprocessors,
 unapproved dependencies, and editable drawing scenes stay in the vault.
-YouTube embeds become links to the video. Other remote media is omitted.
+YouTube embeds in the note body become links to the video. Other remote media is omitted.
 Preview lists the source and target for both outcomes. Use an approved local
 attachment to include media directly.
 

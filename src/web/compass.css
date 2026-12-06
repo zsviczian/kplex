@@ -279,6 +279,7 @@
 .kplex-publication-web-source { margin-block-end: .6rem; }
 .kplex-publication-web-source a { color: var(--interactive-accent); }
 .kplex-publication-web-frame { flex: 1; width: 100%; min-height: 12rem; border: 1px solid var(--background-modifier-border); }
+.kplex-publication-video-frame { flex: none; box-sizing: border-box; min-height: 200px; border: 0; }
 .kplex-publication-github-preview { overflow-wrap: anywhere; }
 .kplex-publication-github-preview h3 { margin: .55rem 0; }
 .kplex-publication-github-preview .kplex-publication-github-description { white-space: pre-wrap; color: var(--text-normal); }

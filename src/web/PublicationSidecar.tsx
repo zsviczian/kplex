@@ -4,6 +4,7 @@ import {githubPage} from "../core/plex/githubPreview";
 import {publicationNotePath} from "../core/plex/publication";
 import {compassControls} from "../lang/webPublication";
 import {sanitizePublicationContent} from "../ui/features/publicationContent";
+import {youtubeEmbed} from "../ui/features/urlEmbed";
 import {documentDestination, type PublicationLocation} from "./navigation";
 import type {Publication} from "./publication";
 import type {PublicationResources} from "./resources";
@@ -40,6 +41,10 @@ export function PublicationSidecar({publication, resources, location, id, conten
   const node = publication.published.get(location.id)!;
   const webUrl = node.kind === "url" ? node.url : undefined;
   const github = useMemo(() => githubPage(webUrl), [webUrl]);
+  const youtube = useMemo(() => webUrl ? youtubeEmbed(new URL(webUrl)) : null, [webUrl]);
+  // The player requires a site referrer and its own origin. Direct file exports can still link to it.
+  const canEmbedYouTube = youtube && ["https:", "http:"].includes(resources.siteURL.protocol)
+    && new URL(youtube.url).origin !== resources.siteURL.origin;
 
   useEffect(() => {
     const slot = content.current;
@@ -148,9 +153,13 @@ export function PublicationSidecar({publication, resources, location, id, conten
     {webUrl ? <>
       <div className="kplex-publication-web-source">
         <a href={webUrl} target="_blank" rel="noopener noreferrer">{compassControls.openWebsite}</a>
-        {!github && <p>{compassControls.webFrameHelp}</p>}
+        {!github && !youtube && <p>{compassControls.webFrameHelp}</p>}
       </div>
       {github ? <PublicationGitHubPreview key={webUrl} page={github} />
+        : youtube ? canEmbedYouTube && <iframe key={youtube.url} className="kplex-publication-web-frame kplex-publication-video-frame"
+          title={node.title} src={youtube.url} style={{aspectRatio: youtube.aspectRatio ?? undefined}}
+          sandbox="allow-scripts allow-same-origin allow-presentation" referrerPolicy="strict-origin-when-cross-origin"
+          allow="encrypted-media; picture-in-picture" allowFullScreen />
         : <iframe key={webUrl} className="kplex-publication-web-frame" title={node.title} src={webUrl}
           sandbox="allow-scripts" referrerPolicy="no-referrer" />}
     </> : <>
