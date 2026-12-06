@@ -1,4 +1,4 @@
-import {build} from "esbuild";
+import {build, transform} from "esbuild";
 import {createHash} from "node:crypto";
 import {copyFile, mkdir, readFile, writeFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
@@ -41,7 +41,8 @@ const [shared, browser, appearance] = await Promise.all([
   readText("src/web/compass.css"),
   readText("src/web/publicationAppearance.css"),
 ]);
-const stylesheet = `@scope (.kplex-publication) {\n${shared}\n}\n${browser}\n${appearance}`;
+const {code: stylesheet} = await transform(`@scope (.kplex-publication) {\n${shared}\n}\n${browser}\n${appearance}`,
+  {loader: "css", minify: true, sourcefile: "compass.css"});
 const [result, offline, cdn] = await Promise.all([
   build({...sharedOptions, entryPoints: {demo: "src/web/demo.ts", compass: "src/web/mount.tsx"},
     outdir: fileURLToPath(output), splitting: true, chunkNames: "[name]", format: "esm", legalComments: "linked"}),
