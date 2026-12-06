@@ -2237,7 +2237,7 @@ button.kplex-sidecar-unfold-plex,
    it composes with FLIP positioning and never moves the thought itself. */
 @keyframes kplex-new-relationship-flair {
   0%, 100% { box-shadow: var(--kplex-node-shadow, var(--shadow-s)); filter: brightness(1); }
-  12%, 38%, 64% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--interactive-accent) 82%, white), 0 0 34px color-mix(in srgb, var(--interactive-accent) 58%, transparent), var(--shadow-s); filter: brightness(1.28); }
+  12%, 38%, 64% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--interactive-accent) 82%, #fff), 0 0 34px color-mix(in srgb, var(--interactive-accent) 58%, transparent), var(--shadow-s); filter: brightness(1.28); }
   25%, 51%, 77% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 50%, transparent), 0 0 16px color-mix(in srgb, var(--interactive-accent) 34%, transparent), var(--shadow-s); filter: brightness(1.08); }
 }
 .kplex-thought.is-new-flair {
@@ -2576,7 +2576,7 @@ body.kplex-filter-panel-open .tooltip { z-index: 100300; }
 }
 .kplex-filter-layout-toggle input:checked + .kplex-filter-switch::after {
   transform: translateX(14px);
-  background: var(--text-on-accent, white);
+  background: var(--text-on-accent, #fff);
 }
 .kplex-filter-layout-toggle:focus-within .kplex-filter-switch {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--interactive-accent) 28%, transparent);
@@ -3550,14 +3550,14 @@ button.kplex-style-manager-row { height: fit-content; }
   min-height: 200px;
   container-type: size;
 }
-.kplex-youtube-player-surface :is(iframe, webview) {
+.kplex-youtube-player-surface > .kplex-youtube-player-frame {
   display: flex;
   width: min(100%, max(200px, calc(100cqh * var(--kplex-youtube-ratio))));
   height: auto;
   min-height: 200px;
   aspect-ratio: var(--kplex-youtube-ratio);
   border: 0;
-  background: black;
+  background: #000;
 }
 
 /* A settled unavailable scope has no active work and must not suggest an endless spinner. */
@@ -3768,10 +3768,9 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   right: calc(1px + var(--kplex-window-controls-inset, 0px));
 }
 .kplex-fullscreen-overlay > .kplex-view-host { padding: 0; }
-.workspace-leaf-content > .kplex-view-host:has(> .kplex-app.is-zen) { padding: 0; }
+.workspace-leaf-content > .kplex-view-host.kplex-zen-host { padding: 0; }
 /* Hide this window's status bar only while its active canvas or fullscreen overlay is in Zen. */
-body:has(.workspace-leaf.mod-active .kplex-view-host > .kplex-app.is-zen,
-  .kplex-fullscreen-overlay > .kplex-view-host > .kplex-app.is-zen) .status-bar { display: none; }
+body.kplex-zen-active .status-bar { display: none; }
 .kplex-app.is-zen > .kplex-main-column { grid-template-rows: minmax(0, 1fr); }
 .kplex-app.is-zen > .kplex-main-column > .kplex-top-stack,
 .kplex-app.is-zen > .kplex-main-column > .kplex-history-bar { display: none; }

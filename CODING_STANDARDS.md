@@ -145,7 +145,7 @@ Follow the restart acceptance procedure in [CONTRIBUTING.md](CONTRIBUTING.md#ind
 
 Treat Obsidian's code scanner as part of the compatibility contract. New or touched code must avoid known scanner warnings rather than relying on suppressions.
 
-The repository installs the official `eslint-plugin-obsidianmd` in `eslint.config.mjs`. Run `npm run lint:obsidian`; `npm run verify` includes it. Existing sentence-case warnings are visible legacy work, not permission to add more. Fix touched code's scanner errors and review warnings instead of disabling the recommended rules.
+Run `npm run lint` for the official Obsidian ESLint rules and the scanner's CSS policy. Both checks require zero warnings. Pull-request verification and tagged releases use this same command. Resolve diagnostics in source and check both the Obsidian host and the standalone reader when changing shared UI. The standalone reader owns its elements in browser markup or React.
 
 - Prefer TypeScript's inferred/public API type when it is already correct. Do not add `as SomeType` assertions that do not narrow or change the expression type.
 - Do not union literal/string-enum types with the broad `string` primitive (for example `TokenKind | string`); `string` subsumes the narrower string members. Use `string`, a genuinely closed union, or separate parameters/overloads as appropriate.

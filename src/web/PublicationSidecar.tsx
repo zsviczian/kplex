@@ -38,6 +38,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
   const [attempt, retry] = useState(0);
   const [status, setStatus] = useState<"loading" | "ready" | "failed" | "unavailable">("loading");
   const [mediaFailures, setMediaFailures] = useState(0);
+  const [assetDownload, setAssetDownload] = useState<{id: string; url: string; name: string}>();
   const node = publication.published.get(location.id)!;
   const webUrl = node.kind === "url" ? node.url : undefined;
   const github = useMemo(() => githubPage(webUrl), [webUrl]);
@@ -53,6 +54,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
     const abort = new owner.AbortController();
     const signal = abort.signal, urls = new Map<string, string>();
     setMediaFailures(0);
+    setAssetDownload(undefined);
     slot.replaceChildren();
     const ownedURL = async (path: string) => {
       const prior = urls.get(path);
@@ -70,11 +72,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
         if (!node.asset) {setStatus("unavailable"); return;}
         const url = await ownedURL(node.asset);
         signal.throwIfAborted();
-        const link = slot.ownerDocument.createElement("a");
-        link.href = url;
-        link.download = node.asset.slice("assets/".length);
-        link.textContent = compassControls.downloadAsset;
-        slot.replaceChildren(link);
+        setAssetDownload({id: node.id, url, name: node.asset.slice("assets/".length)});
         setStatus("ready");
         return;
       }
@@ -167,6 +165,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
       {status === "failed" && <div role="alert"><p>{compassControls.noteUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}
       {status === "unavailable" && <p>{compassControls.noDocument}</p>}
       <div ref={content} className="kplex-publication-note-content" aria-busy={status === "loading"} onClick={follow} />
+      {status === "ready" && assetDownload?.id === node.id && <a href={assetDownload.url} download={assetDownload.name}>{compassControls.downloadAsset}</a>}
       {mediaFailures > 0 && <div role="status"><p>{compassControls.mediaUnavailable}</p><button type="button" onClick={() => retry(value => value + 1)}>{compassControls.retry}</button></div>}
     </>}
   </aside>;

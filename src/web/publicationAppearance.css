@@ -19,7 +19,7 @@
   --kplex-publication-center-text: var(--text-on-accent);
   --kplex-reader-font-interface: var(--kplex-published-author-font-interface, system-ui);
   --kplex-reader-font-text: var(--kplex-published-author-font-text, system-ui);
-  --kplex-reader-font-monospace: var(--kplex-published-author-font-monospace, ui-monospace);
+  --kplex-reader-font-monospace: var(--kplex-published-author-font-monospace, monospace);
   --kplex-reader-paragraph-spacing: var(--kplex-published-author-p-spacing, 1em);
   --kplex-reader-link: var(--kplex-published-author-link-color, var(--interactive-accent));
   --kplex-reader-code-bg: var(--kplex-published-author-code-background, var(--background-secondary));
@@ -132,7 +132,7 @@
   background: var(--kplex-reader-code-bg);
   color: var(--kplex-reader-code-color);
   border-radius: .25em;
-  font-family: var(--kplex-reader-font-monospace), ui-monospace, monospace;
+  font-family: var(--kplex-reader-font-monospace), monospace;
   font-size: .9em;
 }
 .kplex-publication-production .kplex-publication-note-content code { padding: .1em .25em; }

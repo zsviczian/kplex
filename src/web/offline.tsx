@@ -1,5 +1,6 @@
 /** Open double-clickable publications with inline or verified split-file resource transport. */
-import {isPublicationPath, offlineResourceChunkBytes, offlineResourcePath, PUBLICATION_MANIFEST_MAX_BYTES} from "../core/plex/publication";
+import {createRoot} from "react-dom/client";
+import {isPublicationPath, offlineResourceChunkBytes, offlineResourcePath, offlineResourceTemplate, PUBLICATION_MANIFEST_MAX_BYTES} from "../core/plex/publication";
 import {compassControls} from "../lang/webPublication";
 import {mountOfflineCompass} from "./mount";
 import {offlineNodeAddress} from "./navigation";
@@ -14,6 +15,12 @@ function openOfflinePublication(container: HTMLElement): void {
   if (!owner) return;
   try {
     const split = container.hasAttribute("data-kplex-local-folder");
+    // Earlier exporters can use a newer pack. Parse the same static markup in an inert document
+    // when the older shell lacks the template. Publication content never supplies this markup.
+    const templateSelector = "template[data-kplex-file-transport]";
+    const transport = split ? (document.querySelector<HTMLTemplateElement>(templateSelector)
+      ?? new owner.DOMParser().parseFromString(offlineResourceTemplate, "text/html").querySelector<HTMLTemplateElement>(templateSelector)) : null;
+    if (split && !transport) throw new Error("Offline publication transport is unavailable");
     const entries = new Map<string, HTMLScriptElement>();
     for (const script of Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="application/octet-stream"][data-kplex-resource]'))) {
       const path = script.dataset.kplexResource;
@@ -36,7 +43,7 @@ function openOfflinePublication(container: HTMLElement): void {
     const overlay = mountOfflineCompass(container, fixture, manifest => publicationResources(owner, new URL(owner.location.href), manifest,
       async (path, limit, signal) => {
         signal.throwIfAborted();
-        return split ? localFileBytes(document, path, limit, signal) : bytes(path, limit);
+        return transport ? localFileBytes(document, transport, path, limit, signal) : bytes(path, limit);
       },
       owner.location.protocol === "file:" ? offlineNodeAddress : undefined));
     owner.addEventListener("pagehide", function dispose(event) {
@@ -45,29 +52,29 @@ function openOfflinePublication(container: HTMLElement): void {
       overlay.dispose();
     });
   } catch {
-    const message = document.createElement("p");
-    message.className = "kplex-publication-opening";
-    message.setAttribute("role", "alert");
-    message.textContent = compassControls.loadFailed;
-    container.replaceChildren(message);
+    createRoot(container).render(<p className="kplex-publication-opening" role="alert">{compassControls.loadFailed}</p>);
   }
 }
 
 /** Read a strictly bounded local transport file without granting script execution or file fetch access.
  * A closed shadow root confines stylesheet rules to this disposable reader. The caller checks the
  * manifest digest before using any recovered note, search, theme or media bytes. */
-async function localFileBytes(document: Document, path: string, limit: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+async function localFileBytes(document: Document, transport: HTMLTemplateElement, path: string, limit: number,
+  signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   const owner = document.defaultView;
   if (!owner) throw new Error("Offline publication window is unavailable");
   signal.throwIfAborted();
-  const wrapper = document.createElement("div"), host = document.createElement("div"), probe = document.createElement("span");
-  wrapper.hidden = true;
-  const shadow = host.attachShadow({mode: "closed"}), link = document.createElement("link");
+  // Import markup from the offline document into its live realm before constructing the shadow root.
+  const markup = document.importNode(transport.content, true);
+  const wrapper = markup.querySelector<HTMLDivElement>("div[hidden]");
+  const host = wrapper?.querySelector("div");
+  const probe = host?.querySelector("span");
+  const link = host?.querySelector("link");
+  if (!wrapper || !host || !probe || !link) throw new Error("Invalid offline publication transport");
   probe.setAttribute("data-kplex-local-bytes", path);
-  link.rel = "stylesheet";
-  link.href = new URL(offlineResourcePath(path), owner.location.href).href;
+  const shadow = host.attachShadow({mode: "closed"});
   shadow.append(probe, link);
-  wrapper.append(host);
+  const href = new URL(offlineResourcePath(path), owner.location.href).href;
   /** Release a pending stylesheet load on either browser settlement or note retirement. */
   const settle = () => new Promise<void>((resolve, reject) => {
     /** Retire only this pending file load when it settles or its note is replaced. */
@@ -84,6 +91,7 @@ async function localFileBytes(document: Document, path: string, limit: number, s
     signal.addEventListener("abort", abort, {once: true});
     link.onload = /** Read computed data only after the scoped stylesheet applies. */ () => finish();
     link.onerror = /** Missing or blocked path results in a resource failure. */ () => finish(new Error("Offline resource unavailable"));
+    link.href = href;
     document.body.append(wrapper);
   });
   try {

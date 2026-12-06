@@ -34,6 +34,7 @@ jobs:
           KPLEX_RELEASE_TAG: ${{ github.ref_name }}
         run: |
           npm ci
+          npm run lint
           node --test tests/release-metadata.test.mjs tests/release-build.test.mjs
           npm run build 
           npm run build:web

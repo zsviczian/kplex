@@ -19,7 +19,8 @@
     "esModuleInterop": true,
     "jsx": "react-jsx",
     "skipLibCheck": true,
-    "lib": ["DOM", "ES2021"]
+    "lib": ["DOM", "ES2022"],
+    "types": ["node"]
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"]
 }

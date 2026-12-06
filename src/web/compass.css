@@ -27,7 +27,7 @@
   background: var(--background-primary);
   font: 1rem/1.5 system-ui, sans-serif;
 }
-.kplex-publication-demo .kplex-publication { min-height: 100vh; min-height: 100dvh; }
+.kplex-publication-demo .kplex-publication { min-height: 100dvh; }
 .kplex-publication-header, .kplex-publication-note {
   background: var(--kplex-publication-panel);
   padding: .8rem clamp(1rem, 4vw, 3rem);
@@ -128,7 +128,7 @@
   overflow-x: clip;
   grid-template-rows: auto minmax(24rem, 1fr) auto;
 }
-.kplex-publication-demo .kplex-publication-production { height: 100vh; height: 100dvh; grid-template-rows: auto minmax(0, 1fr) auto; }
+.kplex-publication-demo .kplex-publication-production { height: 100dvh; grid-template-rows: auto minmax(0, 1fr) auto; }
 .kplex-publication-production .kplex-publication-header {
   container-type: inline-size; justify-content: flex-start; gap: .375rem .625rem;
   padding: .4rem clamp(.5rem, 1.4vw, 1.25rem);
@@ -162,7 +162,7 @@
 .kplex-publication-address { position: relative; margin: 0; min-width: 0; }
 .kplex-publication-address .kplex-form-inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem; align-items: center; }
 .kplex-publication-address .kplex-form-inline label {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
 }
 .kplex-publication-address input { width: 100%; }
 .kplex-publication-address-matches {

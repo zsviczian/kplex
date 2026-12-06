@@ -73,7 +73,8 @@ export class KplexYouTubePlayerView extends ItemView {
       () => this.openBrowser(watch.href, open.ownerDocument));
     const surface = this.contentEl.createDiv("kplex-youtube-player-surface");
     surface.style.setProperty("--kplex-youtube-ratio", String(target.aspectRatio ?? 16 / 9));
-    const frame = Platform.isMobile ? surface.createEl("iframe") : surface.createEl("webview" as keyof HTMLElementTagNameMap);
+    const frameClass = {cls: "kplex-youtube-player-frame"};
+    const frame = Platform.isMobile ? surface.createEl("iframe", frameClass) : surface.createEl("webview", frameClass);
     frame.setAttribute("title", this.getDisplayText());
     if (Platform.isMobile) {
       frame.setAttribute("allow", "fullscreen; picture-in-picture; encrypted-media");

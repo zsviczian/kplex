@@ -48,11 +48,11 @@ const [shared, browser, appearance] = await Promise.all([
 const {code: stylesheet} = await transform(`@scope (.kplex-publication) {\n${shared}\n}\n${browser}\n${appearance}`,
   {loader: "css", minify: true, sourcefile: "compass.css"});
 const [result, offline, cdn] = await Promise.all([
-  build({...sharedOptions, entryPoints: {demo: "src/web/demo.ts", compass: "src/web/mount.tsx"},
+  build({...sharedOptions, entryPoints: {demo: "src/web/demo.tsx", compass: "src/web/mount.tsx"},
     outdir: fileURLToPath(output), splitting: true, chunkNames: "[name]", format: "esm", legalComments: "linked"}),
-  build({...sharedOptions, entryPoints: ["src/web/offline.ts"], outfile: fileURLToPath(new URL("offline.js", output)),
+  build({...sharedOptions, entryPoints: ["src/web/offline.tsx"], outfile: fileURLToPath(new URL("offline.js", output)),
     format: "iife", legalComments: "none", write: false, banner: {js: offlineNotices}}),
-  build({...sharedOptions, entryPoints: ["src/web/demo.ts"], outfile: fileURLToPath(new URL("cdn.js", output)),
+  build({...sharedOptions, entryPoints: ["src/web/demo.tsx"], outfile: fileURLToPath(new URL("cdn.js", output)),
     define: {...sharedOptions.define, __KPLEX_CDN_CSS__: JSON.stringify(stylesheet)}, format: "esm", legalComments: "eof", write: false,
     banner: {js: `/*! K-Plex Web ${webRuntimeVersion} | AGPL-3.0-only | Corresponding source: ${sourceUrl} */`}}),
 ]);
