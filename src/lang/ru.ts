@@ -112,6 +112,8 @@ const russianTranslations = {
   "publish.folderPlacementNew": "Создать подпапку",
   "publish.folderPlacementRoot": "Использовать выбранную папку",
   "publish.destinationConflict": "В этой папке уже есть файл или папка, необходимые для экспорта. Выберите другую папку или создайте подпапку.",
+  "publish.retrySubfolder": "Повторить экспорт в новую подпапку",
+  "publish.lastExportFolder": "Последний экспорт сохранён в {folder}",
   "publish.resolveBeforeExport": "Устраните проблемы с рисунками на этапе проверки или выберите пропуск этих рисунков.",
   "publish.packDownload": "Скачать веб-модуль",
   "publish.packFile": "Проверенный пакет: {filename}",

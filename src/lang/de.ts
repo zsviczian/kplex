@@ -112,6 +112,8 @@ const germanTranslations = {
   "publish.folderPlacementNew": "Unterordner erstellen",
   "publish.folderPlacementRoot": "Ausgewählten Ordner verwenden",
   "publish.destinationConflict": "Dieser Ordner enthält bereits eine für den Export benötigte Datei oder einen solchen Unterordner. Wähle einen anderen Ordner oder erstelle einen Unterordner.",
+  "publish.retrySubfolder": "Erneut in einen neuen Unterordner exportieren",
+  "publish.lastExportFolder": "Letzter Export gespeichert in {folder}",
   "publish.resolveBeforeExport": "Klär die Probleme mit den Zeichnungen bei der Überprüfung oder überspringe die betroffenen Zeichnungen.",
   "publish.packDownload": "Web-Laufzeit herunterladen",
   "publish.packFile": "Geprüftes Paket: {filename}",

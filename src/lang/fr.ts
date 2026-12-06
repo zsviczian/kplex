@@ -112,6 +112,8 @@ const frenchTranslations = {
   "publish.folderPlacementNew": "Créer un sous-dossier",
   "publish.folderPlacementRoot": "Utiliser le dossier sélectionné",
   "publish.destinationConflict": "Un fichier ou un dossier nécessaire à l’export existe déjà à cet emplacement. Choisissez un autre dossier ou créez un sous-dossier.",
+  "publish.retrySubfolder": "Réexporter dans un nouveau sous-dossier",
+  "publish.lastExportFolder": "Dernière exportation enregistrée dans {folder}",
   "publish.resolveBeforeExport": "Résolvez les problèmes de dessins dans la vérification ou choisissez d’ignorer ces dessins.",
   "publish.packDownload": "Télécharger le lecteur web",
   "publish.packFile": "Paquet vérifié : {filename}",

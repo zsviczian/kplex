@@ -344,6 +344,65 @@ async function scenario(app, c) {
     'The preview did not serve exactly the completed export');
     check(button('publish.openSite'), 'The completed site did not offer to reopen in the browser');
     cases.push('Export site worked without a runtime pack and opened a loopback preview of the saved files');
+    const publishedRoot = path.join(c.directory, 'help-cdn-publication', 'Owned publication');
+    const placement = setting('publish.folderPlacement').querySelector('select');
+    placement.value = 'root';
+    placement.dispatchEvent(new Event('change', {bubbles: true}));
+    let conflictingPickerCalls = 0;
+    selectDestination(async () => {
+      conflictingPickerCalls++;
+      return {canceled: false, filePaths: [publishedRoot]};
+    });
+    await click('publish.export');
+    await until(() => !plugin.publishModal.work && status() === translate('publish.destinationConflict'),
+      'Reusing a completed export as the root did not report the collision');
+    check(button('publish.showExportFolder') && button('publish.openSite'),
+      'A destination conflict erased the last completed export actions');
+    check(fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry),
+      'The failed export touched the previous entry page');
+    for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+      win.setSize(width, 760);
+      document.body.classList.toggle('theme-light', mode === 'light');
+      document.body.classList.toggle('theme-dark', mode === 'dark');
+      await wait(200);
+      const bounds = modal().getBoundingClientRect();
+      for (const key of ['publish.retrySubfolder', 'publish.showExportFolder', 'publish.openSite']) {
+        const rect = button(key)?.getBoundingClientRect();
+        check(rect?.height && rect.left >= bounds.left && rect.right <= bounds.right
+          && rect.top >= bounds.top && rect.bottom <= Math.min(bounds.bottom, innerHeight),
+        'Publication recovery action is clipped at ' + width + ' px: ' + key);
+      }
+      fs.writeFileSync(path.join(c.directory, `export-conflict-${mode}.png`), (await win.webContents.capturePage()).toPNG());
+    }
+    win.setBounds(bounds);
+    document.body.classList.toggle('theme-light', theme.light);
+    document.body.classList.toggle('theme-dark', theme.dark);
+    await click('publish.showExportFolder');
+    await until(() => openedOutputs.at(-1) === publishedRoot, 'The previous export folder could not be opened after the conflict');
+    await click('publish.openSite');
+    await until(() => openedSites.length === 2, 'The previous publication could not be opened after the conflict');
+    const retriedRoot = path.join(publishedRoot, 'Owned publication');
+    await click('publish.retrySubfolder');
+    await until(() => !plugin.publishModal.work && openedSites.length === 3 && button('publish.openSite'),
+      'The subfolder retry did not complete and auto-open the new site');
+    const retriedPage = await requestPreview(openedSites.at(-1));
+    check(conflictingPickerCalls === 1 && retriedPage.status === 200
+      && fs.readFileSync(path.join(retriedRoot, 'index.html')).equals(retriedPage.bytes)
+      && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry)
+      && setting('publish.folderPlacement').querySelector('select').value === 'root',
+    'Retry did not write only the new child under the selected folder and preserve the original placement preference');
+    await click('publish.showExportFolder');
+    await until(() => openedOutputs.at(-1) === retriedRoot, 'Folder action still pointed to the previous export');
+    selectDestination(async () => ({canceled: true, filePaths: []}));
+    await click('publish.export');
+    await until(() => !plugin.publishModal.work && status() === translate('publish.exportCancelled'),
+      'Canceling another export did not return to the completed export');
+    check(button('publish.showExportFolder') && button('publish.openSite'),
+      'Canceling another export erased the completion actions');
+    const restoredPlacement = setting('publish.folderPlacement').querySelector('select');
+    restoredPlacement.value = 'subfolder';
+    restoredPlacement.dispatchEvent(new Event('change', {bubbles: true}));
+    cases.push('A root collision kept the previous export accessible, and a one-click retry exported and opened a fresh child');
     await loadPack();
     c.progress = {phase: 'help-site', selected: exact.length};
     const {manifest, entries} = await saveSite('help-publication');

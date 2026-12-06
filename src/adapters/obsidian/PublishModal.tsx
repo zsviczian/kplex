@@ -1,4 +1,4 @@
-/** Native publication setup, review and folder export. */
+/** Native publication setup, review, folder export and recovery from destination conflicts. */
 import {getAllTags, Keymap, Menu, Notice, parseLinktext, type App, type HoverParent, type ToggleComponent} from "obsidian";
 import {useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
@@ -138,6 +138,7 @@ export class PublishModal extends KplexModal {
   private preferences: PublicationExportPreferences;
   private readonly cdn: CdnRuntime;
   private lastDestination: {parent: PublicationDestination; output: PublicationOutputLocation; format: PublicationExportFormat; site?: readonly PublicationResource[]} | null = null;
+  private conflictedExport: {folder: PublicationDestination; format: PublicationExportFormat} | null = null;
 
   /** Capture profile settings when invoked. Opening Publish never runs a graph or a vault scan. */
   constructor(app: App, private readonly ports: PublishPorts) {
@@ -184,6 +185,7 @@ export class PublishModal extends KplexModal {
     this.work?.abort();
     this.work = null;
     this.exporting = false;
+    this.lastDestination = this.conflictedExport = null;
     this.graphAudit = null;
     this.ports.indexActivity();
     this.#selection.dispose();
@@ -223,7 +225,7 @@ export class PublishModal extends KplexModal {
     this.approvedDrawingBacks.clear();
     this.omitDrawings = false;
     this.drawingFailure = null;
-    this.lastDestination = null;
+    this.conflictedExport = null;
     this.prepareAvailable = false;
     this.stepScroll.delete("review");
   }
@@ -325,6 +327,7 @@ export class PublishModal extends KplexModal {
     if (changed) {
       if (this.sectionsEl) this.stepScroll.set(this.step, this.sectionsEl.scrollTop);
       this.dismissFindingInteractions();
+      this.conflictedExport = null;
       this.step = step;
     }
     this.renderStep(refreshReview);
@@ -626,6 +629,7 @@ export class PublishModal extends KplexModal {
     if (!this.opened || this.work) return;
     const t = this.ports.translate, controller = new (this.owner().AbortController)(), generation = this.generation;
     this.work = controller;
+    this.conflictedExport = null;
     delete this.contentEl.dataset.publishDrawingDiagnostic;
     const current = (): boolean => this.opened && !controller.signal.aborted && generation === this.generation;
     this.status(initial ?? t("publish.working"));this.updateActions();
@@ -801,8 +805,8 @@ export class PublishModal extends KplexModal {
     });
   }
 
-  /** Ask for a destination from the click, then write only fully reviewed files. */
-  private async exportSite(format: PublicationExportFormat): Promise<void> {
+  /** Write the reviewed publication. A retry uses a fresh child in the folder the author already chose. */
+  private async exportSite(format: PublicationExportFormat, retryFolder?: PublicationDestination): Promise<void> {
     const {graph, review, preferences} = this;
     const runtime = this.runtimeFor(format);
     const t = this.ports.translate;
@@ -814,14 +818,14 @@ export class PublishModal extends KplexModal {
     const siteMode = runtime.colorModes ? preferences.siteMode : "current";
     const drawingMode = !runtime.colorModes && preferences.drawingMode === "both" ? "current" : preferences.drawingMode;
     const pinned = preferences.includePins && runtime.pins ? this.ports.pinPaths() : [];
+    const placement = retryFolder ? "subfolder" : preferences.folderPlacement;
     await this.run(async work => {
       const owner = this.owner();
-      const folder = await chooseDesktopPublicationFolder(owner, this.ports.sitePreview, this.app);
+      const folder = retryFolder ?? await chooseDesktopPublicationFolder(owner, this.ports.sitePreview, this.app);
       if (!work.current()) return;
       if (!folder) {this.status(t("publish.exportCancelled"));return;}
       this.exporting = true;
       this.drawingFailure = null;
-      this.lastDestination = null;
       this.status(t("publish.exporting"));this.updateActions();
       const live = (): boolean => work.current() && graph.isCurrent();
       if (!live()) {this.status(t("publish.stale"));return;}
@@ -870,8 +874,13 @@ export class PublishModal extends KplexModal {
       if (!current()) {this.status(t("publish.stale"));return;}
       this.showProgress(t("publish.writingProgress", {done: 0, total: outputs.length}), 0, outputs.length);
       const output = await writePublicationFolder(folder, graph.title, format, outputs, work.signal, current, {
-        placement: preferences.folderPlacement,
+        placement,
         progress: (done, total) => {if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);},
+      }).catch(error => {
+        if (placement === "root" && current() && error instanceof PublicationFolderError && error.reason === "conflict") {
+          this.conflictedExport = {folder, format};
+        }
+        throw error;
       });
       if (work.current()) {
         this.lastDestination = {parent: folder, output, format, site: previewFiles};
@@ -883,7 +892,7 @@ export class PublishModal extends KplexModal {
           if (preferences.openBrowser && work.current()) await this.openOutput("index");
         }
       }
-    }, t("publish.choosingFolder"));
+    }, t(retryFolder ? "publish.exporting" : "publish.choosingFolder"));
   }
 
   /** Keep native progress measurable and status readable even for assistive technology. */
@@ -1170,6 +1179,7 @@ export class PublishModal extends KplexModal {
     controls.settingEl.hidden = !canOpen;
     if (!canOpen) return;
     const t = this.ports.translate;
+    controls.setDesc(t("publish.lastExportFolder", {folder: destination.output.name}));
     controls.addButton(button => button.setButtonText(t("publish.showExportFolder")).onClick(() => {void this.openOutput("folder");}));
     controls.addButton(button => button.setButtonText(t(destination.format === "site" ? "publish.openSite" : "publish.openOffline"))
       .onClick(() => {void this.openOutput("index");}));
@@ -1180,11 +1190,7 @@ export class PublishModal extends KplexModal {
     const state = this.lastDestination;
     if (!state) return;
     const opened = await openPublicationOutput(state.parent, state.output, target, state.site);
-    if (!opened && this.lastDestination === state) {
-      const t = this.ports.translate;
-      const complete = t(state.format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: state.output.name});
-      this.status(complete + " " + t("publish.outputOpenFailed"));
-    }
+    if (!opened && this.opened && this.lastDestination === state) new Notice(this.ports.translate("publish.outputOpenFailed"));
   }
 
   /** Apply modal layering when Page preview creates its asynchronous native popover. */
@@ -1293,6 +1299,9 @@ export class PublishModal extends KplexModal {
     }));
     if (this.step === "export" && this.hasReadyPreview()) {
       const exportable = this.canExport();
+      const retry = this.conflictedExport;
+      if (retry && exportable && this.runtimeFor(retry.format)) actions.addButton(button =>
+        button.setButtonText(t("publish.retrySubfolder")).onClick(() => {void this.exportSite(retry.format, retry.folder);}));
       for (const [format, label] of [["site", "publish.export"], ["offline-folder", "publish.exportOfflineFolder"],
         ["offline", "publish.exportOffline"]] as const) actions.addButton(button => {
         button.setButtonText(t(label)).setDisabled(!exportable || !this.runtimeFor(format)).onClick(() => {void this.exportSite(format);});

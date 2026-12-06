@@ -112,6 +112,8 @@ const spanishTranslations = {
   "publish.folderPlacementNew": "Crear una subcarpeta",
   "publish.folderPlacementRoot": "Usar la carpeta seleccionada",
   "publish.destinationConflict": "Esta carpeta ya contiene un archivo o una carpeta que necesita la exportación. Elige otra carpeta o crea una subcarpeta.",
+  "publish.retrySubfolder": "Volver a exportar en una subcarpeta nueva",
+  "publish.lastExportFolder": "Última exportación guardada en {folder}",
   "publish.resolveBeforeExport": "Resuelve los problemas de los dibujos en la revisión o elige omitirlos.",
   "publish.packDownload": "Descargar el entorno web",
   "publish.packFile": "Paquete verificado: {filename}",

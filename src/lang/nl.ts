@@ -112,6 +112,8 @@ const dutchTranslations = {
   "publish.folderPlacementNew": "Submap maken",
   "publish.folderPlacementRoot": "Gekozen map gebruiken",
   "publish.destinationConflict": "Deze map bevat al een bestand of map die nodig is voor de export. Kies een andere map of maak een submap.",
+  "publish.retrySubfolder": "Opnieuw exporteren naar een nieuwe submap",
+  "publish.lastExportFolder": "Laatste export opgeslagen in {folder}",
   "publish.resolveBeforeExport": "Los de tekenproblemen op bij de controle of kies ervoor die tekeningen over te slaan.",
   "publish.packDownload": "Webruntime downloaden",
   "publish.packFile": "Geverifieerd pakket: {filename}",

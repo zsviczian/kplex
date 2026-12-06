@@ -112,6 +112,8 @@ const japaneseTranslations = {
   "publish.folderPlacementNew": "サブフォルダーを作成",
   "publish.folderPlacementRoot": "選択したフォルダーを使用",
   "publish.destinationConflict": "エクスポートで使うファイルまたはフォルダーがすでにあります。別のフォルダーを選ぶか、サブフォルダーを作成してください。",
+  "publish.retrySubfolder": "新しいサブフォルダーに再エクスポート",
+  "publish.lastExportFolder": "最後のエクスポートの保存先は {folder} です",
   "publish.resolveBeforeExport": "公開内容の確認で描画の問題を解決するか、問題のある描画を省略してください。",
   "publish.packDownload": "ウェブランタイムをダウンロード",
   "publish.packFile": "検証済みのパック: {filename}",

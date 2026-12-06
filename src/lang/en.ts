@@ -112,6 +112,8 @@ export const englishCatalog = {
   "publish.folderPlacementNew": {message: "Create a subfolder", context: "Publish destination placement or file-conflict feedback.", params: []},
   "publish.folderPlacementRoot": {message: "Use selected folder", context: "Publish destination placement or file-conflict feedback.", params: []},
   "publish.destinationConflict": {message: "This folder already contains a file or folder needed by the export. Choose another folder or create a subfolder.", context: "Publish destination placement or file-conflict feedback.", params: []},
+  "publish.retrySubfolder": {message: "Retry in a new subfolder", context: "Retry the same export within a new child of the selected folder after a conflict.", params: []},
+  "publish.lastExportFolder": {message: "Last export saved to {folder}", context: "Identifies the completed publication for the open actions.", params: ["folder"], referenceParams: ["folder"]},
   "publish.resolveBeforeExport": {message: "Resolve the drawing issues in Review publication or choose to skip those drawings.", context: "Explains the purpose of this Publish step or its pending review.", params: []},
   "publish.packDownload": {message: "Download web runtime", context: "Downloads and verifies the official runtime for this K-Plex version.", params: []},
   "publish.packFile": {message: "Verified pack: {filename}", context: "Shows the basename of the verified runtime package.", params: ["filename"], referenceParams: ["filename"]},

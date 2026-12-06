@@ -112,6 +112,8 @@ const traditionalChineseTranslations = {
   "publish.folderPlacementNew": "建立子資料夾",
   "publish.folderPlacementRoot": "使用選取的資料夾",
   "publish.destinationConflict": "此資料夾已包含匯出所需的檔案或資料夾。請選擇其他資料夾或建立子資料夾。",
+  "publish.retrySubfolder": "重試匯出至新子資料夾",
+  "publish.lastExportFolder": "上次匯出已儲存至 {folder}",
   "publish.resolveBeforeExport": "請在發佈審閱中解決繪圖問題，或選擇略過這些繪圖。",
   "publish.packDownload": "下載網頁執行套件",
   "publish.packFile": "已驗證套件：{filename}",
