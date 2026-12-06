@@ -104,11 +104,11 @@ async function scenario(app, c) {
     await chooseMode('publish.siteRuntime', 'bundle');
   };
   /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
-  const selectDestination = choose => {
+  const selectDestination = (choose, {save, openPath = async output => {openedOutputs.push(output);return '';}} = {}) => {
     check(originalElectron?.value?.remote && originalElectron?.value?.shell, 'Native destination APIs unavailable');
     Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
-      remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose}},
-      shell: {...originalElectron.value.shell, openPath: async output => {openedOutputs.push(output);return '';},
+      remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose, showSaveDialog: save}},
+      shell: {...originalElectron.value.shell, openPath,
         showItemInFolder: item => {openedOutputs.push(path.dirname(item));},
         openExternal: async url => {openedSites.push(url);}}}});
   };
@@ -123,9 +123,9 @@ async function scenario(app, c) {
       pickerCalls++;
       return {canceled: false, filePaths: [destination]};
     });
-    const child = format === 'site' ? 'Owned publication' : format === 'offline-folder' ? 'Owned publication (offline folder)' : 'Owned publication (offline)';
+    const child = format === 'site' ? 'Owned publication' : 'Owned publication (offline folder)';
     const success = translate(format === 'site' ? 'publish.exportSiteComplete' : 'publish.exportOfflineComplete', {folder: child});
-    const trigger = format === 'site' ? 'publish.export' : format === 'offline-folder' ? 'publish.exportOfflineFolder' : 'publish.exportOffline';
+    const trigger = format === 'site' ? 'publish.export' : 'publish.exportOfflineFolder';
     const publishing = plugin.publishModal, originalStatus = publishing.status, observed = [];
     let sawCancel = false;
     const observer = new MutationObserver(() => {sawCancel ||= !!button('publish.cancelWork');});
@@ -133,7 +133,6 @@ async function scenario(app, c) {
     publishing.status = function (message) {observed.push(message);return originalStatus.call(this, message);};
     try {
       await click(trigger);
-      // Success is announced before the optional native folder reveal releases work ownership.
       await until(() => !publishing.work && (status() === success || ['publish.drawing', 'publish.failed', 'publish.stale',
         'publish.destinationFailed', 'publish.destinationUnavailable'].some(key => status() === translate(key))), 'Folder export did not finish');
     } finally {publishing.status = originalStatus;observer.disconnect();}
@@ -912,10 +911,55 @@ async function scenario(app, c) {
     const autoReveal = setting('publish.revealOnExport')?.querySelector('.checkbox-container');
     check(autoReveal?.classList.contains('is-enabled'), 'Folder reveal did not default on');
     autoReveal.click();
+    const placement = value => {
+      const select = setting('publish.folderPlacement').querySelector('select');
+      select.value = value;
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    };
+    placement('root');
+    const htmlDirectory = path.join(c.directory, 'owned-publication-offline');
+    fs.mkdirSync(htmlDirectory);
+    const htmlName = 'My offline copy.html', htmlPath = path.join(htmlDirectory, htmlName), sibling = path.join(htmlDirectory, 'keep.txt');
+    fs.writeFileSync(htmlPath, 'Before overwrite');
+    fs.writeFileSync(sibling, 'Keep alongside publication');
+    let canceled = true, pickerCalls = 0, releaseOpen;
+    const opener = new Promise(resolve => {releaseOpen = resolve;});
+    selectDestination(async () => {throw Error('Offline HTML must use Save As');}, {
+      save: async (owner, options) => {
+        check(owner === win && options.defaultPath.endsWith('Owned publication.html')
+          && options.properties.includes('showOverwriteConfirmation'), 'Save As lost its owner, suggested name or overwrite policy');
+        pickerCalls++;
+        return canceled ? {canceled: true} : {canceled: false, filePath: htmlPath};
+      },
+      openPath: async output => {
+        openedOutputs.push(output);
+        await opener;
+        return '';
+      },
+    });
     const alreadyOpened = openedOutputs.length;
-    const offline = (await saveFolder('owned-publication-offline', 'offline')).get('index.html');
-    check(openedOutputs.length === alreadyOpened + 1 && path.basename(openedOutputs.at(-1)) === 'index.html',
-      'The author disabled automatic folder reveal while leaving the browser open action enabled');
+    try {
+      await click('publish.exportOffline');
+      await until(() => pickerCalls === 1 && status() === translate('publish.exportCancelled') && !plugin.publishModal.work,
+        'Canceled Save As did not return to export');
+      check(fs.readFileSync(htmlPath, 'utf8') === 'Before overwrite', 'Canceled Save As changed the existing HTML');
+      canceled = false;
+      await click('publish.exportOffline');
+      await until(() => pickerCalls === 2 && status() === translate('publish.exportHtmlComplete', {filename: htmlName})
+        && openedOutputs.length === alreadyOpened + 1, 'The single-file export did not save and invoke the browser opener');
+      check(openedOutputs.at(-1) === htmlPath, 'Automatic opening did not select the chosen filename');
+      const reveal = button('publish.showExportFolder'), open = button('publish.openOffline');
+      check(reveal && open && !open.closest('[hidden]') && !button('publish.cancelWork')
+        && (button('publish.exportOffline').compareDocumentPosition(reveal) & Node.DOCUMENT_POSITION_FOLLOWING),
+        'Completion actions must be visible below the footer while automatic opening is pending');
+      await click('publish.showExportFolder');
+      await until(() => openedOutputs.at(-1) === htmlDirectory, 'Show folder did not reveal the chosen HTML');
+      await click('publish.openOffline');
+      await until(() => openedOutputs.at(-1) === htmlPath, 'Open offline publication chose the wrong HTML file');
+      check(fs.readFileSync(sibling, 'utf8') === 'Keep alongside publication'
+        && fs.readdirSync(htmlDirectory).length === 2, 'Offline HTML touched other folder contents');
+    } finally {releaseOpen();placement('subfolder');}
+    const offline = fs.readFileSync(htmlPath);
     const embedded = new Map([...offline.toString('utf8').matchAll(/data-kplex-resource="([^"]+)">([A-Za-z0-9+/=]*)<\/script>/g)]
       .map(([, name, content]) => [name, Buffer.from(content, 'base64')]));
     const offlineManifest = JSON.parse(embedded.get('publication.json').toString('utf8'));
@@ -924,7 +968,7 @@ async function scenario(app, c) {
     check(offlineManifest.resources.every(row => crypto.createHash('sha256').update(embedded.get(row.path)).digest('hex') === row.sha256),
       'An offline resource does not match its reviewed digest');
     for (const bytes of embedded.values()) check(!bytes.includes(Buffer.from(sentinel)), 'Private content leaked through offline encoding');
-    cases.push('Native HTML handoff carried the same reviewed nodes and verified embedded resources');
+    cases.push('Native Save As kept the exact HTML name and unrelated files, showed both completion actions, and carried the reviewed resources');
     c.progress = {phase: 'offline-folder-export', cases};
     setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container')?.click();
     const offlineFolder = await saveFolder('owned-publication-offline-folder', 'offline-folder');
