@@ -38,7 +38,7 @@ export class CreatePeriodicNoteModal extends Modal {
 
   /** Reuse the shared completion selector with a preference independent from ordinary creation. */
   private renderControl(): void {
-    const control = this.plugin.createdNoteCompletionControl(this.hostLeaf, {operation: "periodic", another: false, follow: false});
+    const control = this.plugin.createdNoteCompletionControl(this.hostLeaf, {operation: "periodic", another: false});
     this.root?.render(createElement(CreationCompletionSelect, {...control, translate: this.plugin.translator, disabled: this.busy,
       labelForChoice: /** Missing-note confirmation explains the no-opening choice directly. */ choice => choice === "return" ? this.plugin.translator("pins.dontOpen") : this.plugin.translator(`creation.afterSaving.${choice}`),
       onChange: /** Persist an offered destination only, without creating anything. */ value => {control.onChange(value); this.renderControl();}}));
@@ -50,14 +50,19 @@ export class CreatePeriodicNoteModal extends Modal {
   private async confirm(): Promise<void> {
     if (!this.opened || this.busy || this.gapLoading || !this.current()) return;
     this.busy = true; this.renderControl();
-    const action = this.plugin.createdNoteCompletionControl(this.hostLeaf, {operation: "periodic", another: false, follow: false}).value;
+    const action = this.plugin.createdNoteCompletionControl(this.hostLeaf, {operation: "periodic", another: false}).value;
     try {
       const current = /** A canceled prompt cannot authorize a later file write. */ (): boolean => this.opened && this.current();
       const page = await (this.createNote ? this.createNote(current) : this.plugin.createPeriodicPinNote(this.pinId, this.path, current));
       if (!page || !this.opened || !this.current()) return;
       this.completing = true; this.close();
-      await this.plugin.finishNewRelatedNode(page, this.hostLeaf, "follow", /** A confirmed pin activation follows the new note even when no native editor is requested. */ () => this.completing && this.current());
-      if (action !== "return") await this.plugin.finishNewRelatedNode(page, this.hostLeaf, action, /** Native opening retains the captured canvas after intentional close. */ () => this.completing && this.current());
+      const completionCurrent = (): boolean => this.completing && this.current();
+      if (action !== "return") {
+        await this.plugin.finishNewRelatedNode(page, this.hostLeaf, "follow", completionCurrent);
+        if (action !== "follow") {
+          await this.plugin.finishNewRelatedNode(page, this.hostLeaf, action, completionCurrent);
+        }
+      }
       if (this.gapSelected && this.gap?.current() && this.completing && this.current()) await this.gapOffer?.open(page,
         /** Gap review survives intentional prompt close but never a retired canvas or changed day. */ () => this.current() && Boolean(this.gap?.current()));
     } catch (error) {if (this.opened && this.current()) this.feedback?.setText(error instanceof Error ? error.message : String(error));}

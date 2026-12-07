@@ -522,7 +522,7 @@ async function periodic(app,c){
   const trace=[],acquisition=p.index.sourceAcquisition;
   for(const name of ['durableHostInventory','markResolutionDependents']){const original=acquisition[name];acquisition[name]=async function(...args){trace.push({phase:'begin',name,source:typeof args[0]==='string'?args[0]:args[0]?.slice?.(0,3)});if(trace.length>40)trace.shift();try{return await original.apply(this,args)}finally{trace.push({phase:'end',name});if(trace.length>40)trace.shift()}};f.restores.push(()=>acquisition[name]=original)}
   const baseBuilds=p.index.getSemanticPreparationDiagnostics().fullBuilds;
-  const cases=[['day','return'],['week','sidecar'],['month','tab'],['day','window']];
+  const cases=[['day','return'],['day','follow'],['week','sidecar'],['month','tab'],['day','window']];
   for(let i=0;i<cases.length;i++){
    const [period,destination]=cases[i];p.settings.pinnedNodes=[];
    await p.updatePeriodicPin(period,{folder:f.folder+'/Periodic '+i,useDailyNotes:false,format:period==='day'?'YYYY-MM-DD':period==='week'?'GGGG-[W]WW':'YYYY-MM'},true);
@@ -533,10 +533,13 @@ async function periodic(app,c){
    modal=await open();await f.until(()=>modal.contentEl.querySelector('select'),'Periodic opening control');if(i===0&&c.visualPhase==='periodic'){c.progress={phase:'Visual review',until:Date.now()+45000,dialog:'Create periodic note'};await f.wait(45000)}const select=modal.contentEl.querySelector('select'),index=[...select.options].findIndex(option=>option.value===destination);f.check(index>=0,'Opening choice unavailable');
    await f.key(doc,'Home',[],select);for(let n=0;n<index;n++)await f.key(doc,'Down',[],select);await f.key(doc,'Tab',[],select);
    await f.until(()=>p.settings.periodicNoteAfterSaving===destination,'Remembered periodic opening choice');
-   const create=[...modal.contentEl.querySelectorAll('button')].find(button=>button.textContent===p.translator('pins.createAction'));create.scrollIntoView({block:'center'});await f.wait(230);await f.click(create);
+   const expectedCenter=p.documentSession(leaf)?.centerPath;
+   const create=modal.contentEl.querySelector('button[aria-label="'+p.translator('pins.createAction')+'"]');create.scrollIntoView({block:'center'});await f.wait(230);await f.click(create);
    await f.until(()=>app.vault.getFileByPath(row.path)&&!modal.opened&&!modal.busy&&!modal.completing,'Confirmed periodic file and completed native opening');const file=app.vault.getFileByPath(row.path);f.files.push(file);
-   if(destination==='return'){
-    await f.until(()=>p.documentSession(leaf)?.centerPath===file.path,'Do not open still follows the pin');f.check(!app.workspace.getLeavesOfType('markdown').some(item=>item.view.file===file),'Do not open created a native editor');
+   if(destination==='return'||destination==='follow'){
+    if(destination==='follow')await f.until(()=>p.documentSession(leaf)?.centerPath===file.path,'Follow node navigates to the pin');
+    else f.check(p.documentSession(leaf)?.centerPath===expectedCenter,'Do not open changed the active canvas center');
+    f.check(!app.workspace.getLeavesOfType('markdown').some(item=>item.view.file===file),'Non-editor completion opened a native editor');
    }else{
     const matching=()=>app.workspace.getLeavesOfType('markdown').filter(item=>item.view.file===file);
     const destinationLeaf=()=>destination==='sidecar'?matching().find(item=>item===p.documentSession(leaf)?.linkedDocumentLeaf)

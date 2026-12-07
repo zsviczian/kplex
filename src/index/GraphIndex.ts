@@ -2217,6 +2217,18 @@ export class GraphIndex {
         this.emit();
       }
     }
+    // A journal can publish through selected-body recovery before its first full-graph patch.
+    // Keep that exact displayed center through a later save even when preview work is paused.
+    const recovered = this.onDemandHostScopes.get(changedPath);
+    if (recovered && this.semanticDemandCounts.has(changedPath)
+      && this.visibleRecoveryCertificates.get(recovered)?.bodies.has(changedPath)) {
+      const observed = this.localScopeCertificates.get(recovered);
+      const file = recovered.pages.get(changedPath)?.file;
+      if (observed?.policyRevision === this.semanticPolicyRevision
+        && observed.demandRevision === (this.semanticDemandRevision.get(changedPath) ?? 0)
+        && file?.path === changedPath && this.app.vault.getFileByPath(changedPath) === file
+        && this.sourceAcquisition.needsBodyRead(file)) this.retainPendingBodyRead(recovered, file);
+    }
     if (this.workScheduler.diagnostics().paused) {
       // Retain the earliest observation. Several source revisions cannot renew an old read/write
       // certificate as one known event when focus returns; ordinary conservative guards apply.
@@ -2241,18 +2253,13 @@ export class GraphIndex {
       || this.state.pages.get(center)?.neighbours.has(changedPath) || this.onDemandHostScopes.get(center)?.pages.has(changedPath)
       || this.semanticScopes.get(center)?.pagesByPath.has(changedPath));
     if (demandedReadAffected && urlFile?.extension === "md" && this.semanticFingerprints.has(changedPath) && this.sourceAcquisition.needsBodyRead(urlFile)) {
-      const retain = (scope: object): void => {
-        const previous = this.pendingBodyReadOwners.get(scope);
-        const files = previous?.policyRevision === this.semanticPolicyRevision ? previous.files : new Map<string, TFile>();
-        files.set(changedPath, urlFile); this.pendingBodyReadOwners.set(scope, {policyRevision: this.semanticPolicyRevision, files});
-      };
       if (this.fullSemanticPolicyRevision === this.semanticPolicyRevision
         || this.fieldCache.get(changedPath)?.semanticPolicyRevision === this.semanticPolicyRevision
-        || this.onDemandIndexed.get(changedPath)?.policyRevision === this.semanticPolicyRevision) retain(this.state);
+        || this.onDemandIndexed.get(changedPath)?.policyRevision === this.semanticPolicyRevision) this.retainPendingBodyRead(this.state, urlFile);
       for (const [center, scope] of this.semanticScopes) if (this.semanticDemandCounts.has(center) && scope.policyRevision === this.semanticPolicyRevision
-        && scope.pagesByPath.has(changedPath)) retain(scope);
+        && scope.pagesByPath.has(changedPath)) this.retainPendingBodyRead(scope, urlFile);
       for (const [center, scope] of this.onDemandHostScopes) if (this.semanticDemandCounts.has(center) && this.localScopeCertificates.get(scope)?.policyRevision === this.semanticPolicyRevision
-        && scope.pages.has(changedPath)) retain(scope);
+        && scope.pages.has(changedPath)) this.retainPendingBodyRead(scope, urlFile);
     }
     const affectedTargets = this.hostPreview.refreshSource(changedPath);
     this.refreshHostTagSearchAvailability(affectedTargets);
@@ -3563,6 +3570,14 @@ export class GraphIndex {
     };
     this.noteSemanticPreparation("prepared", null);
     // No await below this line: the revisioned page/evidence/gate/search overlay becomes visible together.
+    const pendingBodies = this.pendingBodyReadOwners.get(this.state);
+    const pendingCenter = pendingBodies?.files.get(centerPath);
+    if (pendingCenter && pendingBodies?.policyRevision === policyRevision && sourceRevision > this.fullSemanticSourceRevision
+      && this.semanticDemandCounts.has(centerPath)) {
+      // The requested center can finish first. Its read stays eligible until that file publishes
+      // to the full graph, including when the file publication is a canonical no-op.
+      this.pendingBodyReadOwners.set(scope, {policyRevision, files: new Map([[centerPath, pendingCenter]])});
+    }
     this.releasedSemanticScopePaths.delete(centerPath);
     this.semanticScopes.set(centerPath, scope);
     if (this.retainedLocalScopes.delete(centerPath)) this.localHandoverCompletions++;
@@ -3762,6 +3777,14 @@ export class GraphIndex {
     return undefined;
   }
 
+  /** Keep an existing read while the native file's body is being assessed. */
+  private retainPendingBodyRead(scope: object, file: TFile): void {
+    const previous = this.pendingBodyReadOwners.get(scope);
+    const files = previous?.policyRevision === this.semanticPolicyRevision ? previous.files : new Map<string, TFile>();
+    files.set(file.path, file);
+    this.pendingBodyReadOwners.set(scope, {policyRevision: this.semanticPolicyRevision, files});
+  }
+
   /** A deletion, rename or same-path replacement cannot retain an obsolete read incarnation. */
   private pendingBodyReadOwnerIsPresent(scope: object): boolean {
     const owners = this.pendingBodyReadOwners.get(scope);
@@ -3843,7 +3866,20 @@ export class GraphIndex {
     const canonicalRead = this.state.pages.get(path), pendingRead = this.pendingBodyReadOwners.get(this.state);
     if (canonicalRead && pendingRead && this.semanticDemandCounts.has(path) && this.pendingBodyReadOwnerIsPresent(this.state)
       && [...pendingRead.files.keys()].some(owner => owner === path || canonicalRead.neighbours.has(owner))
-      && (!canonicalRead.file || canonicalRead.file.path === path && this.app.vault.getFileByPath(path) === canonicalRead.file)) return canonicalRead;
+      && (!canonicalRead.file || canonicalRead.file.path === path && this.app.vault.getFileByPath(path) === canonicalRead.file)) {
+      // Another save can invalidate a requested scope's proof before the full graph catches up.
+      // Keep that newer complete read for this demand while its body replacement is pending.
+      const requested = this.semanticScopes.get(path);
+      if (requested && requested.sourceRevision > this.fullSemanticSourceRevision
+        && requested.demandRevision === (this.semanticDemandRevision.get(path) ?? 0)
+        && requested.completePaths.has(path) && this.pendingBodyReadOwners.get(requested)?.files.has(path)
+        && this.pendingBodyReadOwnerIsPresent(requested)
+        && this.semanticScopeReadAllowed(requested)) {
+        const page = requested.pagesByPath.get(path);
+        if (page && page.file === canonicalRead.file) return page;
+      }
+      return canonicalRead;
+    }
     if (recovery) return recovery.pages.get(path);
     // A host-only replacement cannot reclassify existing body-defined incoming/outgoing roles
     // while their edited owner is still private. This is read presentation, never current proof.
