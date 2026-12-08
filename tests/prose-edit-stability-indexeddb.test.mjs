@@ -155,6 +155,101 @@ test('a partial incoming-body recovery cannot thin a complete warm neighborhood 
  }finally{await browser.cleanup();}
 });
 
+for(const mode of ['eager','on-demand'])test(mode+': repeated journal autosaves keep an already published new wiki link through paused indexing',async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(String.raw`(async()=>{
+   const M=sourceModules,name='journal-autosaves-${mode}',f=await fixture(name);
+   let index,releaseDemand,releasePatch,off,offPresentation;
+   try{
+    const journal=f.add('Journal.md','## Notes\n\nEntry.'),target=f.add('Linked.md','');
+    f.app.vault.getName=()=>name;
+    f.app.vault.getAbstractFileByPath=path=>f.files.get(path)??(path===''||path==='/'?f.app.vault.getRoot():null);
+    const settings={...(${centerGateSettings.toString()})({showFolderNodes:false,showTagNodes:false,renderSiblings:false}),
+     indexingMode:'${mode}',backgroundIndexingEffort:0,hierarchy:{hidden:[],parents:['Parent'],children:[],leftFriends:[],rightFriends:[],previous:[],next:[],exclusions:[]},
+     tagStyleList:[],showFullTagName:true,inferAllLinksAsFriends:true,inverseInfer:false,lastActivePath:journal.path,pinnedNodes:[]};
+    let revision=0,foreground=true;const plugin={app:f.app,settings,getIndexSourceRevision:()=>revision};
+    index=new M.GraphIndex(plugin,f.app,false,'${mode}',()=>foreground);index.scheduleOrphanCleanup=()=>{};
+    if('${mode}'==='eager'){
+     ok(await index.rebuild(),'Initial canonical graph');await index.sourceAcquisition.flush();
+    }else ok(await index.initializeOnDemandBaseline(),'Initial local baseline');
+    releaseDemand=index.acquireSemanticDemand(journal.path);
+    const prepare=async()=>{
+     await index.refreshVisibleMarkdownPath(journal.path);
+     if('${mode}'==='eager')await index.ensureVisibleSemanticRecovery(journal.path);
+     else await index.ensureOnDemandCenter(journal.path);
+    };
+    const linked=()=>{const n=index.getNeighborhood(journal.path);return Boolean(n&&[...n.parents,...n.children,...n.leftFriends,...n.rightFriends].some(row=>row.page.path===target.path));};
+    const resolve=()=>{
+     f.app.metadataCache.resolvedLinks[journal.path]={[target.path]:1};
+     f.app.metadataCache.trigger('resolve',journal);index.refreshVisibleHostMetadataPreviews(journal.path);
+    };
+    // Obsidian publishes parsed links on changed, then updates its aggregate counts before resolve.
+    const edit=(text,hasLink)=>{
+     f.texts.set(journal.path,text);journal.stat.mtime++;journal.stat.size=text.length;
+     f.app.vault.trigger('modify',journal);
+     const cache=f.metadata.get(journal.path);
+     f.metadata.set(journal.path,{...cache,links:hasLink?[{link:'Linked',position:{start:{line:2,col:0,offset:10},end:{line:2,col:10,offset:20}}}]:[]});
+     const previous=revision++;f.app.metadataCache.trigger('changed',journal);
+     index.refreshVisibleHostMetadataPreviews(journal.path,previous);void index.refreshVisiblePresentation(journal.path);
+    };
+    await prepare();ok(!linked(),'Fresh journal has no link');
+    await index.sourceAcquisition.flush();index.acknowledgeHostPresentation();
+    if('${mode}'==='eager'){
+     // Delay the whole-graph patch while the existing requested scope prepares from current sources.
+     const gate=new Promise(done=>releasePatch=done),patch=index.patchMarkdownPaths;
+     index.patchMarkdownPaths=async function(paths,options,...args){
+      if(options?.priority!==undefined&&paths.includes(journal.path))await gate;
+      return patch.call(this,paths,options,...args);
+     };
+    }
+    edit('## Notes\n\n[[Linked]]',true);resolve();
+    const requestedLink=()=>index.semanticScopes.get(journal.path)?.pagesByPath.get(journal.path)?.neighbours.has(target.path);
+    for(let n=0;n<200&&(!linked()||'${mode}'==='eager'&&!requestedLink());n++)await new Promise(done=>setTimeout(done,10));
+    ok(linked(),'The newly added link became visible');
+    if('${mode}'==='eager'){
+     ok(requestedLink(),'Requested scope published the new link');
+     ok(!index.state.pages.get(journal.path).neighbours.has(target.path),'Full graph is still awaiting its patch');
+    }
+    let phase='first save';const misses=[];
+    const snapshot=()=>({
+     phase,source:revision,graph:index.fullSemanticSourceRevision,maintenance:index.sourceAcquisition.getMaintenanceRevision(),
+     canonical:index.state.pages.get(journal.path)?.neighbours.has(target.path),
+     preview:index.hostPreviewScopes.get(journal.path)?.pages.get(journal.path)?.neighbours.has(target.path),
+     local:index.onDemandHostScopes.get(journal.path)?.pages.get(journal.path)?.neighbours.has(target.path),
+     scoped:index.semanticScopes.get(journal.path)?.pagesByPath.get(journal.path)?.neighbours.has(target.path),
+     selected:index.get(journal.path)?.neighbours.has(target.path),pendingBody:index.pendingBodyReadOwnerIsPresent(index.state),
+     proof:index.cachedSnapshotPages.has(index.state.pages.get(journal.path))
+    });
+    const first=snapshot();
+    const observe=()=>{if(!linked()&&misses.length<30)misses.push(snapshot())};
+    off=index.subscribe(observe);offPresentation=index.subscribePresentation(observe);
+    foreground=false;index.refreshHostActivity();ok(index.workScheduler.diagnostics().paused,'Inactive effort really paused');
+    phase='first paused save';edit('## Notes\n\n[[Linked]] plus prose.',true);observe();resolve();observe();
+    await new Promise(done=>setTimeout(done,60));
+    phase='second paused save';edit('## Notes\n\n[[Linked]] plus another sentence.',true);observe();
+    if('${mode}'==='eager')ok(!index.isSemanticWriteReady(journal.path,target.path),'Read continuity does not renew write authority');
+    phase='resumed before resolve';foreground=true;index.refreshHostActivity();observe();
+    if('${mode}'==='eager')await index.ensureVisibleSemanticRecovery(journal.path);else await prepare();
+    observe();
+    phase='resolved';resolve();observe();
+    equal(misses,[],'Every read and publication kept the published wiki link; initial '+JSON.stringify(first));
+    off();offPresentation();
+    edit('## Notes\n\nLink removed.',false);f.app.metadataCache.resolvedLinks[journal.path]={};
+    f.app.metadataCache.trigger('resolve',journal);index.refreshVisibleHostMetadataPreviews(journal.path);
+    if('${mode}'==='eager'){
+     ok(!index.state.pages.get(journal.path).neighbours.has(target.path),'Removal is a no-op for the still older full graph');
+    }else await prepare();
+    equal((await index.patchMarkdownPaths([journal.path])).outcome,'patched','Publish actual link removal');
+    ok(!linked(),'Current removal remains observable');
+    releasePatch?.();await index.sourceAcquisition.flush();index.acknowledgeHostPresentation();
+    ok(!linked(),'Settled graph preserves the actual removal');
+    return true;
+   }finally{releasePatch?.();off?.();offPresentation?.();releaseDemand?.();index?.destroy();f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
 for(const folders of [false,true])for(const contributor of [false,true])for(const [label,mode,prime] of [['eager','eager',false],['eager-after-edit','eager',true],['on-demand','on-demand',false]])test((folders?'with folders ':'')+label+(contributor?' incoming contributor':' center')+': prose saves retain body ontology throughout changed/resolve and current replacement',async()=>{
   const browser=await chromiumHarness(bundle);
   try{
