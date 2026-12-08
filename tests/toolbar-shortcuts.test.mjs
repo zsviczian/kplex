@@ -21,18 +21,24 @@ visit(tree);assert(button&&settings&&canvasControl&&settingsControl);
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
 import {canvasToolbarRequest,settingsToolbarChoice,toolbarShortcutHints} from './src/ui/toolbarShortcuts';
+import {ClipboardSession} from './src/application/ClipboardSession';
 import {createTranslator} from './src/lang';
 export {canvasToolbarRequest,settingsToolbarChoice,toolbarShortcutHints};
 const ObsidianIcon=()=>null;${button}
-export function mount(convention='windows',device='desktop',keyboard=true,locale='en'){
+export function mount(convention='windows',device='desktop',keyboard=true,locale='en',owner=document){
  const translate=createTranslator(locale),environment={device,keyConvention:convention,inputModes:{keyboard,pointer:true,touch:false},hostActions:{graphTab:true,sidepanel:true,popout:device==='desktop'}};
- const calls=[],rootRef={current:null},hostLeaf={},graphActionPorts={current:{canEditAreas:()=>true}},areaSettingsMode=false;
+ const calls=[],items=[],notices=[],rootRef={current:null},hostLeaf={},graphActionPorts={current:{canEditAreas:()=>true}},areaSettingsMode=false;
  const plugin={openSettings:()=>calls.push('plugin'),showKplexMenuAtMouseEvent:()=>calls.push('menu')};
- class Menu{addItem(run){const item={setTitle(){return item},setIcon(){return item},setChecked(){return item},onClick(){return item}};run(item)}}
+ class Notice{constructor(message){notices.push(message)}}
+ class Menu{
+  constructor(){items.length=0}
+  addItem(run){const item={setTitle(value){item.title=value;return item},setIcon(){return item},setChecked(){return item},onClick(action){item.action=action;return item}};run(item);items.push(item)}
+  addSeparator(){}
+ }
  const runAction=id=>calls.push({id}),actions={dispatch:request=>calls.push(request)},showSettingsMenu=${settings};
- const el=document.body.appendChild(document.createElement('main')),root=createRoot(el);
+ const el=owner.body.appendChild(owner.createElement('main')),root=createRoot(el);
  flushSync(()=>root.render(<>{${canvasControl}}{${settingsControl}}</>));
- return {calls,labels:[...el.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')),click:(index,flags={})=>el.querySelectorAll('button')[index].dispatchEvent(new MouseEvent('click',{bubbles:true,...flags})),close:()=>{flushSync(()=>root.unmount());el.remove()}};
+ return {calls,items,notices,labels:[...el.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')),click:(index,flags={})=>el.querySelectorAll('button')[index].dispatchEvent(new owner.defaultView.MouseEvent('click',{bubbles:true,...flags})),close:()=>{flushSync(()=>root.unmount());el.remove()}};
 }
 `},write:false,bundle:true,platform:'browser',format:'iife',globalName:'sourceModules'});
 
@@ -58,6 +64,38 @@ test('settings modified clicks bypass the menu, preserving ordinary menu and act
   assert.deepEqual(result.calls,['menu','plugin',{id:'view.areas.toggle'},'plugin']);
   assert.match(result.labels[1],/Plugin settings/);assert.match(result.labels[1],/Area settings/);
  }}finally{await host.cleanup()}
+});
+
+test('cog menu copies only a generic CLI handoff through its owning document and reports actual clipboard results',async()=>{
+ const host=await chromiumHarness(bundle.outputFiles[0].text);
+ try{
+  const result=await host.evaluate(`(async()=>{
+   const frame=document.body.appendChild(document.createElement('iframe')),owner=frame.contentDocument;
+   const payloads=[];let wrongWindow=0,resolveCopy,rejectCopy;
+   Object.defineProperty(navigator,'clipboard',{value:{writeText(){wrongWindow++;return Promise.resolve()}}});
+   Object.defineProperty(frame.contentWindow.navigator,'clipboard',{value:{writeText(text){
+    payloads.push(text);return new Promise((resolve,reject)=>{resolveCopy=resolve;rejectCopy=reject});
+   }}});
+   const view=sourceModules.mount('windows','desktop',true,'en',owner);
+   view.click(1);const labels=view.items.map(item=>item.title);
+   const copy=view.items.find(item=>item.title==='Copy K-Plex skill').action;
+   copy();const writesInGesture=payloads.length,noticesBeforeWrite=view.notices.length;
+   resolveCopy();await Promise.resolve();
+   copy();rejectCopy(Error('Denied'));await Promise.resolve();
+   view.close();copy();frame.remove();
+   return {labels,payloads,wrongWindow,writesInGesture,noticesBeforeWrite,notices:view.notices};
+  })()`);
+  assert.deepEqual(result.labels,['Plugin settings','Area settings','Copy K-Plex skill']);
+  assert.equal(result.writesInGesture,1);
+  assert.equal(result.noticesBeforeWrite,0);
+  assert.equal(result.wrongWindow,0);
+  assert.equal(result.payloads.length,2);
+  assert.equal(result.payloads[0],result.payloads[1]);
+  assert.match(result.payloads[0],/https:\/\/github\.com\/zsviczian\/kplex\/blob\/main\/skills\/kplex-obsidian-cli\/SKILL\.md/u);
+  assert.match(result.payloads[0],/obsidian vault=<name> vault info=path/u);
+  assert.match(result.payloads[0],/window\.kplexApi\.v1.*capabilities\(\).*K-Plex 0\.5\.0/u);
+  assert.deepEqual(result.notices,['K-Plex CLI instructions copied.','Could not copy the K-Plex CLI instructions.']);
+ }finally{await host.cleanup()}
 });
 
 test('mobile popout is neither executed nor advertised; keyboard and locale facts govern hints',async()=>{
