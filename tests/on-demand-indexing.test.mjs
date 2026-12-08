@@ -2000,6 +2000,64 @@ for(const inline of [false,true]) test('warm eager visible ontology refresh bypa
   }finally{later?.();visible?.();release?.();o.close();}
 })()`));
 
+test('warm Eager recovery keeps a new journal link through autosave before its first full-graph patch',async()=>scenario(`(async()=>{
+ const o=await onDemandFixture('eager-recovery-journal-autosave',{indexingMode:'eager',backgroundIndexingEffort:0});
+ const {f,index}=o;let release,releasePreview,foreground=true;
+ try{
+  delete index.sourceAcquisition.enableInventory;
+  index.plugin.startupDiagnostics.processed=()=>{};
+  index.workScheduler.pacing.isForeground=()=>foreground;
+  const target=f.add('B.md','');
+  ok(await index.rebuild(),'Initial full graph');index.acknowledgeHostPresentation();
+  index.sourceAcquisition.pauseInventory();
+  f.app.metadataCache.trigger('resolved');f.app.metadataCache.trigger('resolved');
+  ok(!index.sourceAcquisition.hasSemanticDependencies(),'Full source repair remains pending');
+  const file=f.add('A.md','## Notes\\n\\nOriginal prose.');
+  f.app.vault.trigger('create',file);index.insertCreatedFile(file);
+  o.bump();f.app.metadataCache.trigger('changed',file);index.refreshVisibleHostMetadataPreviews(file.path,0);
+  release=index.acquireSemanticDemand(file.path);
+  await index.ensureVisibleSemanticRecovery(file.path);
+  await index.publishHostMetadataPreview(file.path);
+  ok(index.hostPreviewScopes.get(file.path)?.pages.get(file.path),'A host preview with the original journal is available');
+  const hostGate=new Promise(done=>releasePreview=done),build=index.hostPreview.build;
+  index.hostPreview.build=async function(path,options){
+   if(path===file.path&&!options?.completeHostCover)await hostGate;
+   return build.call(this,path,options);
+  };
+  f.texts.set(file.path,'## Notes\\n\\n[[B]]');file.stat.mtime++;file.stat.size=f.texts.get(file.path).length;
+  f.app.metadataCache.resolvedLinks[file.path]={[target.path]:1};
+  f.app.vault.trigger('modify',file);o.bump();f.app.metadataCache.trigger('changed',file);
+  index.refreshVisibleHostMetadataPreviews(file.path,1);
+  f.app.metadataCache.trigger('resolve',file);index.refreshVisibleHostMetadataPreviews(file.path);
+  await index.ensureVisibleSemanticRecovery(file.path);
+  const recovered=index.visibleRecoveryScope(file.path);
+  ok(recovered&&index.visibleRecoveryCertificates.get(recovered)?.bodies.has(file.path),'Actual local recovery compiled the new journal body');
+  ok(index.get(file.path)?.neighbours.has(target.path),'Local recovery published the link');
+  ok(!index.semanticFingerprints.has(file.path)&&!index.state.pages.get(file.path).neighbours.has(target.path),'No full graph publication for the new journal');
+  foreground=false;index.refreshHostActivity();
+  ok(index.workScheduler.diagnostics().paused,'Background work is paused');
+  f.texts.set(file.path,'## Notes\\n\\n[[B]] More prose.');file.stat.mtime++;file.stat.size=f.texts.get(file.path).length;
+  f.app.vault.trigger('modify',file);o.bump();f.app.metadataCache.trigger('changed',file);
+  index.refreshVisibleHostMetadataPreviews(file.path,2);
+  f.app.metadataCache.trigger('resolve',file);index.refreshVisibleHostMetadataPreviews(file.path);
+  ok(!index.visibleRecoveryScope(file.path),'The original proof is superseded by the new autosave');
+  const pausedRead=index.get(file.path)?.neighbours.has(target.path);
+  foreground=true;index.refreshHostActivity();
+  equal([pausedRead,index.get(file.path)?.neighbours.has(target.path)],[true,true],'Pending replacement preserves the already displayed link');
+  ok(!index.isSemanticWriteReady(file.path,target.path),'Read continuity confers no write authority');
+  await index.ensureVisibleSemanticRecovery(file.path);
+  ok(index.get(file.path)?.neighbours.has(target.path),'The current local replacement keeps the link');
+  f.texts.set(file.path,'## Notes\\n\\nLink removed.');file.stat.mtime++;file.stat.size=f.texts.get(file.path).length;
+  f.app.metadataCache.resolvedLinks[file.path]={};
+  f.app.vault.trigger('modify',file);o.bump();f.app.metadataCache.trigger('changed',file);
+  index.refreshVisibleHostMetadataPreviews(file.path,3);
+  f.app.metadataCache.trigger('resolve',file);index.refreshVisibleHostMetadataPreviews(file.path);
+  await index.ensureVisibleSemanticRecovery(file.path);
+  ok(!index.get(file.path)?.neighbours.has(target.path),'A real removal replaces the retained recovery read');
+  return true;
+ }finally{releasePreview?.();release?.();o.close();}
+})()`));
+
 for(const variant of ['released','policy','same-stat','replaced','renamed','unavailable','guard']) test('warm eager finite recovery fences selected input ('+variant+')',async()=>scenario(`(async()=>{
   const variant=${JSON.stringify(variant)},o=await onDemandFixture('eager-recovery-fence-'+variant,{indexingMode:'eager'}),{f,index,settings}=o;
   let release,visible,unblock;const read=index.sourceAcquisition.readRequestedBody.bind(index.sourceAcquisition);

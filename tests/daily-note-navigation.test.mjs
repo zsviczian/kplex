@@ -17,6 +17,32 @@ const hostOutput=ts.transpileModule(`class JournalHost{${methods.join('\n')}}exp
 class CreationPrompt {constructor(...args){this.path=args[2];this.createNote=args[6]}open(){this.opened=true}}
 const loaded={};Function('exports','collectDailyNotes','dailyNoteDate','dailyEntryForDate','dailyNotesSettingsCurrent','readDailyPinSettings','adjacentJournalEntry','missingJournalDirections','Notice','calendarDay','dailyNotePath','CreatePeriodicNoteModal','calendarDayKey','todayJournalGap','shiftCalendarDay',hostOutput)(loaded,M.collectDailyNotes,M.dailyNoteDate,M.dailyEntryForDate,M.dailyNotesSettingsCurrent,app=>({folder:app.internalPlugins.getPluginById().instance.options.folder,format:app.internalPlugins.getPluginById().instance.options.format}),M.adjacentJournalEntry,M.missingJournalDirections,class{constructor(text){this.text=text}},M.calendarDay,M.dailyNotePath,CreationPrompt,M.calendarDayKey,M.todayJournalGap,M.shiftCalendarDay);
 
+test('periodic creation keeps the open editor on its note unless the selected action follows',async()=>{
+ const source=ts.createSourceFile('CreatePeriodicNoteModal.ts',readFileSync('src/ui/CreatePeriodicNoteModal.ts','utf8'),ts.ScriptTarget.Latest,true);
+ const declaration=source.statements.find(ts.isClassDeclaration);
+ const methods=['renderControl','confirm'].map(name=>declaration.members.find(node=>node.name?.getText(source)===name).getText(source));
+ const output=ts.transpileModule(`class Prompt{${methods.join('\n')}}return Prompt`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const Prompt=Function('createElement','CreationCompletionSelect',output)((_,props)=>props,()=>{});
+ const page={path:'Daily/2026/2026-11-29.md'},hostLeaf={};
+ for(const [action,expected] of [['return',[]],['follow',['follow']],['sidecar',['follow','sidecar']],['tab',['follow','tab']]]){
+  const calls=[];
+  let choices;
+  const plugin={
+   translator:key=>key,
+   createdNoteCompletionControl:(leaf,options)=>{
+    assert.equal(leaf,hostLeaf);assert.equal(options.operation,'periodic');assert.equal(options.another,false);
+    return {value:action,choices:options.follow===false?['return','sidecar','tab']:['return','follow','sidecar','tab']};
+   },
+   finishNewRelatedNode:async(created,leaf,destination,current)=>{assert.equal(created,page);assert.equal(leaf,hostLeaf);assert(current());calls.push(destination);}
+  };
+  const prompt=Object.assign(new Prompt(),{plugin,hostLeaf,opened:true,current:()=>true,
+   root:{render:control=>{choices=control.choices}},close(){this.opened=false;},createNote:async current=>{assert(current());return page;}});
+  await prompt.confirm();
+  assert.deepEqual(calls,expected,action);
+  assert(choices.includes('follow'),'Following without a separate editor is available');
+ }
+});
+
 test('today gap offers only the nearest past journal when today and yesterday are absent',()=>{
  const rows=[{date:'2026-11-09',path:'old'},{date:'2026-11-12',path:'nearest'},{date:'2026-11-17',path:'future'}];
  assert.equal(M.todayJournalGap(rows,'2026-11-15','2026-11-15').path,'nearest');
