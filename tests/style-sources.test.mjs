@@ -37,9 +37,13 @@ test('style-lens sources and paint agree for node, edge, evidence and filtering 
  const lenses=[{id:'one',scope:'node',mode:'style',predicate:{},style:{node:{strokeWidth:2}}},{id:'filter',scope:'node',mode:'include',predicate:{}},{id:'edge',scope:'edge',mode:'style',predicate:{},style:{edge:{strokeWidth:4}}},{id:'evidence',scope:'evidence',mode:'style',predicate:{},style:{edge:{strokeColor:'#abc'}}},{id:'last',scope:'node',mode:'style',predicate:{},style:{node:{strokeWidth:0}}}];
  const candidate={node:{path:'Target'},label:'Match',center:{path:'Source'},edge:{sourcePath:'Source',targetPath:'Target'}};
  assert.deepEqual(plain(m.matchingPortableStyleLenses(engine,evidence,lenses,candidate,'node').map(x=>x.id)),['one','last']);
- assert.deepEqual(plain(m.portableLensStyle(engine,evidence,lenses,candidate,'node')),{strokeWidth:0});
+ const applied=[];
+ assert.deepEqual(plain(m.portableLensStyle(engine,evidence,lenses,candidate,'node',lens=>applied.push(lens.id))),{strokeWidth:0});
+ assert.deepEqual(applied,['one','last']);
  assert.deepEqual(plain(m.matchingPortableStyleLenses(engine,evidence,lenses,candidate,'edge').map(x=>x.id)),['edge','evidence']);
- assert.deepEqual(plain(m.portableLensStyle(engine,evidence,lenses,candidate,'edge')),{strokeWidth:4,strokeColor:'#abc'});
+ applied.length=0;
+ assert.deepEqual(plain(m.portableLensStyle(engine,evidence,lenses,candidate,'edge',lens=>applied.push(lens.id))),{strokeWidth:4,strokeColor:'#abc'});
+ assert.deepEqual(applied,['edge','evidence']);
  assert.deepEqual(plain(m.matchingPortableStyleLenses(engine,{decisions:()=>[]},lenses,{...candidate,label:'Other'},'edge')),[]);
 });
 

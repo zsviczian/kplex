@@ -66,10 +66,14 @@ export function matchingPortableStyleLenses<L extends PortableCompiledLens>(engi
     && (target === "node" ? lens.scope === "node" : lens.scope !== "node") && matchesLens(engine, evidence, lens, candidate));
 }
 
-export function portableLensStyle(engine: GraphPredicateEngine, evidence: GraphEvidenceProvider, lenses: readonly PortableCompiledLens[], candidate: PortableLensCandidate, target: "node"): PortableLensNodeStyle;
-export function portableLensStyle(engine: GraphPredicateEngine, evidence: GraphEvidenceProvider, lenses: readonly PortableCompiledLens[], candidate: PortableLensCandidate, target: "edge"): PortableLensEdgeStyle;
-export function portableLensStyle(engine: GraphPredicateEngine, evidence: GraphEvidenceProvider, lenses: readonly PortableCompiledLens[], candidate: PortableLensCandidate, target: "node" | "edge"): PortableLensNodeStyle | PortableLensEdgeStyle {
+/** Optionally trace exactly the layers evaluated by the painter, without evaluating selectors again. */
+export function portableLensStyle<L extends PortableCompiledLens>(engine: GraphPredicateEngine, evidence: GraphEvidenceProvider, lenses: readonly L[], candidate: PortableLensCandidate, target: "node", applied?: (lens: L) => void): PortableLensNodeStyle;
+export function portableLensStyle<L extends PortableCompiledLens>(engine: GraphPredicateEngine, evidence: GraphEvidenceProvider, lenses: readonly L[], candidate: PortableLensCandidate, target: "edge", applied?: (lens: L) => void): PortableLensEdgeStyle;
+export function portableLensStyle<L extends PortableCompiledLens>(engine: GraphPredicateEngine, evidence: GraphEvidenceProvider, lenses: readonly L[], candidate: PortableLensCandidate, target: "node" | "edge", applied?: (lens: L) => void): PortableLensNodeStyle | PortableLensEdgeStyle {
   const style: PortableLensNodeStyle | PortableLensEdgeStyle = {};
-  for (const lens of matchingPortableStyleLenses(engine, evidence, lenses, candidate, target)) Object.assign(style, lens.style?.[target]);
+  for (const lens of matchingPortableStyleLenses(engine, evidence, lenses, candidate, target)) {
+    Object.assign(style, lens.style?.[target]);
+    applied?.(lens);
+  }
   return style;
 }

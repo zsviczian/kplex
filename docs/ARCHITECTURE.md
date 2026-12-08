@@ -167,6 +167,19 @@ saved receipt. Unload disposes configuration reviews and host ports, canvas regi
 ports and lazy GraphQL schema before index teardown; old public handles cannot retain the retired
 plugin/index/native surfaces.
 
+`application/PublicApiSettingsConfiguration` owns the bounded settings pages and expiring
+configuration reviews. `configurationEdits` prepares finite settings patches using the
+canonical ontology, palette, lens, theme and pin contracts. Mixed batches enter the existing
+appearance/settings writer once. The queued writer checks reviewed owners after incoming
+settings reconciliation and uses the existing policy classifier for invalidation. The public
+receipt verifies only reviewed values against native stored data and current live settings.
+
+Style inspection reads one committed node occurrence or connector through the same canvas
+registration. `ui/publicCanvasStyle` explains the standard, ontology, tag, note-type and lens
+layers used by that render. The renderer captures matching lens sources during its existing
+merge. Inspection projects the selected trace on demand and performs no additional predicate
+evaluation, source acquisition or indexing.
+
 Merged PR #237 supplies the shared `ui/export/captureMindMapMarkdown` and portable
 `core/plex/export/mindMapMarkdown` owners. Public `exportMarkdown` captures the exact committed
 Mind Map scene/filter lifetime and invokes those same services for whole-map or exact-occurrence

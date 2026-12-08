@@ -32,13 +32,13 @@ function graphFixture(){
 }
 
 /** Composition supplies no write/acquisition capability to passive graph and ontology reads. */
-function fixture(){
+function fixture(inspectStyle){
  const graph=graphFixture(),transport=M.createPublicApiGraphql(),revision={semantic:1,source:1,configuration:1};let complete=false,navigations=0;
  const coverage=()=>({scope:complete?'global':'unknown',complete,pending:!complete});
  const canvas=id=>({id,viewId:'classic',attention:'A.md',root:'A.md',surface:'main',visible:true,revision:1});
  const canvases=[canvas('one'),canvas('two')];
  const configuration={list:()=>({presets:[],lenses:[],palette:[]}),export:()=>null,validate:()=>({status:'invalid'}),preview:()=>null,apply:async()=>({state:'saved'}),revision:()=>revision.configuration,dispose(){}};
- const api=new M.PublicApi({revisions:()=>({...revision}),status:()=>({phase:'preparing',upToDate:false,indexedFiles:1,totalFiles:null,coverage:coverage(),searchComplete:false,hydrating:true,sourceReady:false,mode:'eager'}),ontology:()=>({fields:[{key:'contains',name:'Contains',role:'child',roles:['child'],partner:'Part of',partnerRole:'parent',description:'Physical containment',configured:true,discovered:false}],truncated:false,discoveryComplete:false}),graph:{...M.createPublicGraphRead(graph.index),coverage},canvas:{list:()=>canvases,snapshot:id=>canvases.find(canvas=>canvas.id===id)?{canvas:canvas(id),semanticRevision:1,scenePending:false,motionPending:false,state:null,preset:null,lenses:[],filters:{layoutMode:'keep',globalActive:false,find:'',areas:{}},folds:[],selection:null,occurrences:[],connections:[],decorations:[],areas:[],camera:{x:0,y:0,scale:1},viewport:{width:100,height:100},bounds:null,coverage:coverage(),truncated:false}:null,navigate:async(id)=>{navigations++;return{status:'completed',canvasId:id,revision:2};},selectView:async(id)=>({status:'completed',canvasId:id,revision:2}),selectPreset:async(id)=>({status:'completed',canvasId:id,revision:2})},configuration,now:()=>1,graphql:transport.execute});
+ const api=new M.PublicApi({revisions:()=>({...revision}),status:()=>({phase:'preparing',upToDate:false,indexedFiles:1,totalFiles:null,coverage:coverage(),searchComplete:false,hydrating:true,sourceReady:false,mode:'eager'}),ontology:()=>({fields:[{key:'contains',name:'Contains',role:'child',roles:['child'],partner:'Part of',partnerRole:'parent',description:'Physical containment',configured:true,discovered:false}],truncated:false,discoveryComplete:false}),graph:{...M.createPublicGraphRead(graph.index),coverage},canvas:{list:()=>canvases,inspectStyle,snapshot:id=>canvases.find(canvas=>canvas.id===id)?{canvas:canvas(id),semanticRevision:1,scenePending:false,motionPending:false,state:null,preset:null,lenses:[],filters:{layoutMode:'keep',globalActive:false,find:'',areas:{}},folds:[],selection:null,occurrences:[],connections:[],decorations:[],areas:[],camera:{x:0,y:0,scale:1},viewport:{width:100,height:100},bounds:null,coverage:coverage(),truncated:false}:null,navigate:async(id)=>{navigations++;return{status:'completed',canvasId:id,revision:2};},selectView:async(id)=>({status:'completed',canvasId:id,revision:2}),selectPreset:async(id)=>({status:'completed',canvasId:id,revision:2})},configuration,now:()=>1,graphql:transport.execute});
  return{...graph,api,transport,revision,configuration,setComplete:value=>{complete=value;},navigations:()=>navigations};
 }
 
@@ -83,6 +83,23 @@ test('canvas ambiguity and explicit actions stay isolated and outputs are detach
  const result=await f.api.navigate({canvasId:'two',path:'B.md'});assert(result.ok);assert.equal(result.value.canvasId,'two');assert.equal(f.navigations(),1);
  const node=f.api.node({id:'A.md'});assert(node.ok);node.value.aliases.push('external');assert.deepEqual(f.a.aliases,[]);
  const snapshot=f.api.canvas({canvasId:'one'});assert(snapshot.ok);assert.equal(snapshot.value.canvas.id,'one');
+});
+
+
+test('style inspection forwards exact canvas and target IDs, with a canvas revision and detached output',()=>{
+ const calls=[],style={strokeWidth:2},canvas={id:'two',viewId:'classic',revision:4};
+ const f=fixture((id,target,expectedRevision)=>{calls.push({id,target,expectedRevision});return{canvas,target,effective:style};});
+ assert.equal(f.api.inspectStyle({kind:'link',id:'Exact:Edge'}).error.code,'AMBIGUOUS_CANVAS');
+ assert.equal(f.api.inspectStyle({canvasId:'two',kind:'file',id:'X'}).error.code,'INVALID_ARGUMENT');
+ assert.equal(f.api.inspectStyle({canvasId:'two',kind:'node',id:'X',isCancelled:()=>true}).error.code,'CANCELLED');
+ assert.deepEqual(calls,[]);
+ const result=f.api.inspectStyle({canvasId:'two',kind:'link',id:'Exact:Edge',expectedRevision:{...f.revision,canvas:4}});
+ assert.equal(result.ok,true);
+ assert.equal(result.revision.canvas,4);
+ assert.equal(result.coverage.scope,'local');
+ assert.deepEqual(calls,[{id:'two',target:{kind:'link',id:'Exact:Edge'},expectedRevision:4}]);
+ result.value.effective.strokeWidth=10;assert.equal(style.strokeWidth,2);
+ assert.equal(fixture().api.inspectStyle({canvasId:'one',kind:'node',id:'x'}).error.code,'UNSUPPORTED');
 });
 
 test('canonical graph reads ignore canvas visibility and never disclose raw property values',()=>{

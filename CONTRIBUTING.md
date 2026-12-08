@@ -1885,6 +1885,14 @@ for ordinary snapshot persistence before real Eager and On-demand plugin reloads
 unchanged-note reads/parses and restoring its notes, settings, enablement and workspace.
 This is a functional desktop/cache lane, not physical mobile or paint-performance evidence.
 
+### Public configuration API acceptance
+
+After exact-build staging, run `npm run verify:obsidian:public-api-settings` in the
+explicitly selected disposable Small vault with a managed `KPLEX_HOST_REPORT_DIR`.
+The probe checks a mixed API transaction against stored data, exact inverse endpoint
+styles, native node and connector paint, lens activation and rollback, and real
+plugin reload. It owns its two Markdown fixtures and restores settings and workspace.
+
 ### Pins, Page Preview and Obsidian URI acceptance
 
 After exact-build staging in the existing disposable Small vault, run

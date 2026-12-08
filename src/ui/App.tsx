@@ -1487,6 +1487,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
           throw new PublicApiError('UNAVAILABLE','The committed canvas export is unavailable.');
         return frame.exportMarkdown(subtree);
       },
+      inspectStyle:/** The mounted scene owns the selected renderer input and its captured trace. */ target=>{
+        const frame=publicScene.current;if(!frame||!current()||documentSession.plexView.definition!==plexViewDefinition
+          ||documentSession.plexView.getSnapshot()!==viewRevision||activePathRef.current!==activePath)
+          throw new PublicApiError('UNAVAILABLE','The committed canvas appearance is unavailable.');
+        return frame.inspectStyle(target);
+      },
       navigate:/** Existing-file navigation joins the same save-before-reroot path as native File Explorer drops. */ async path=>{
         const file=plugin.app.vault.getFileByPath(path);
         if(!current()||!file)throw new PublicApiError('NOT_FOUND','The requested vault file is unavailable.');
@@ -1518,6 +1524,11 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     const release=plugin.publicCanvases.register(documentSession,{
       current:()=>Boolean(publicPorts.current?.current()),summary:()=>ports().summary(),snapshot:()=>ports().snapshot(),
       exportMarkdown:subtree=>{const exportMarkdown=ports().exportMarkdown;if(!exportMarkdown)throw new PublicApiError('UNSUPPORTED','Canvas Markdown export is unavailable.');return exportMarkdown(subtree);},
+      inspectStyle:/** Keep inspection on the latest committed registration, including after popout migration. */ target=>{
+        const inspectStyle=ports().inspectStyle;
+        if(!inspectStyle)throw new PublicApiError('UNSUPPORTED','Canvas style inspection is unavailable.');
+        return inspectStyle(target);
+      },
       navigate:path=>ports().navigate(path),selectView:id=>ports().selectView(id),selectPreset:id=>ports().selectPreset(id),
     });
     return /** Cleanup cannot remove a replacement mount's registration or preserve native closures. */ ()=>{release();publicPorts.current=null;publicScene.current=null;};

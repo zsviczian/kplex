@@ -5,6 +5,8 @@
 import type {GraphNodeView} from '../core/graph/model';
 import type {OntologyReadField} from '../core/contracts/ontologyReadModel';
 import type {Role} from '../core/graph/relations';
+import type {ColorValue} from '../core/contracts/colorValue';
+import type {ElementStyleSource} from '../core/contracts/styleSource';
 import type {MindMapMarkdownResult} from '../core/plex/export/mindMapMarkdown';
 import type {PublicApiConfiguration} from './PublicApiConfiguration';
 import type {PublicApi} from './PublicApi';
@@ -12,6 +14,7 @@ import type {OntologyCompletionCandidate,OntologyCompletionRole} from '../core/c
 import type {OntologyDocumentsRequest,OntologyDocumentsPage} from '../core/contracts/ontologyUsage';
 import type {OntologyOccurrenceRequest,OntologyOccurrenceInspection} from '../core/contracts/ontologyOccurrences';
 import type {PublicApiOntologyConfiguration} from './PublicApiOntologyConfiguration';
+import type {PublicApiSettingsConfiguration} from './PublicApiSettingsConfiguration';
 import {ONTOLOGY_OCCURRENCE_LIMITS} from '../core/contracts/ontologyOccurrences';
 import {ONTOLOGY_BATCH_LIMITS} from '../core/contracts/ontologyBatch';
 
@@ -44,7 +47,15 @@ export type PublicCanvasDecoration=Readonly<{id:string;kind:string;label?:string
 export type PublicCanvasSnapshot=Readonly<{canvas:PublicCanvasSummary;semanticRevision:number;sourceRevision:number;configurationRevision:number;scenePending:boolean;motionPending:boolean;state:JsonValue|null;preset:Readonly<{id:string;label:string}>|null;lenses:readonly Readonly<{id:string;name:string;mode:string;scope:string}>[];filters:Readonly<{layoutMode:string;globalActive:boolean;find:string;areas:Readonly<Record<string,string>>;quick?:Readonly<{field:string;operator:string;value:string}>}>;folds:readonly string[];foldState?:Readonly<{branches:readonly Readonly<{occurrenceId:string;expanded:boolean}>[];sections:Readonly<{expanded:boolean;expandedIds:readonly string[]}>;groups:Readonly<{unfoldedIds:readonly string[]}>}>;selection:string|null;occurrences:readonly PublicCanvasOccurrence[];connections:readonly PublicCanvasConnection[];decorations:readonly PublicCanvasDecoration[];areas:readonly Readonly<{id:string;bounds:PublicRect;viewport:PublicRect|null;scrollTop:number;contentHeight:number}>[];camera:Readonly<{x:number;y:number;scale:number}>;viewport:Readonly<{width:number;height:number}>;bounds:PublicRect|null;coverage:PublicCoverage;truncated:boolean}>;
 export type PublicActionReceipt=Readonly<{status:'completed'|'accepted';canvasId:string;revision:number}>;
 export type PublicMarkdownExport=MindMapMarkdownResult&Readonly<{canvasId:string;canvasRevision:number}>;
-export type PublicCanvasPort=Readonly<{list:()=>readonly PublicCanvasSummary[];snapshot:(id:string)=>PublicCanvasSnapshot|null;exportMarkdown:(id:string,subtreeOccurrenceId?:string)=>PublicMarkdownExport;navigate:(id:string,path:string)=>Promise<PublicActionReceipt>;selectView:(id:string,viewId:string)=>Promise<PublicActionReceipt>;selectPreset:(id:string,presetId:string)=>Promise<PublicActionReceipt>}>;
+export type PublicStyleTarget=Readonly<{kind:'node'|'link';id:string}>;
+export type PublicStyleInspectionRequest=PublicReadOptions&PublicStyleTarget&Readonly<{canvasId?:string}>;
+export type PublicStyleValues=Readonly<Record<string,ColorValue|number|boolean>>;
+export type PublicStyleLayer=Readonly<{sources:readonly ElementStyleSource[];values:PublicStyleValues}>;
+export type PublicCanvasStyle=Readonly<{target:PublicStyleTarget;effective:PublicStyleValues;withoutStyleLenses:PublicStyleValues;
+  layers:readonly PublicStyleLayer[];winners:Readonly<Record<string,number>>;paint:Readonly<Record<string,string>>}>;
+export type PublicStyleInspection=PublicCanvasStyle&Readonly<{canvas:PublicCanvasSummary}>;
+export const PUBLIC_STYLE_INSPECTION_LIMITS=Object.freeze({nodes:2048,links:4096,layers:512,sources:512});
+export type PublicCanvasPort=Readonly<{list:()=>readonly PublicCanvasSummary[];snapshot:(id:string)=>PublicCanvasSnapshot|null;exportMarkdown:(id:string,subtreeOccurrenceId?:string)=>PublicMarkdownExport;inspectStyle?:(id:string,target:PublicStyleTarget,expectedRevision?:number)=>PublicStyleInspection;navigate:(id:string,path:string)=>Promise<PublicActionReceipt>;selectView:(id:string,viewId:string)=>Promise<PublicActionReceipt>;selectPreset:(id:string,presetId:string)=>Promise<PublicActionReceipt>}>;
 export type PublicGraphPort=Readonly<{node:(id:string)=>PublicNode|null;search:(query:string,limit:number,cancelled:()=>boolean)=>PublicPage<PublicNode>;neighbors:(id:string,role:Exclude<Role,'sibling'>|undefined,limit:number,cancelled:()=>boolean)=>PublicPage<PublicRelationship>;evidence:(sourceId:string,targetId:string,limit:number,cancelled:()=>boolean)=>PublicEvidence|null;coverage:(id?:string)=>PublicCoverage}>;
 export type PublicGraphqlRequest=PublicReadOptions&Readonly<{query:string;variables?:Readonly<Record<string,unknown>>;operationName?:string}>;
 export type PublicGraphqlExecution=Readonly<{data?:unknown;errors?:readonly Readonly<{message:string;path?:readonly (string|number)[];extensions?:Readonly<Record<string,unknown>>}>[]}>;
@@ -52,9 +63,10 @@ export type PublicApiPorts=Readonly<{revisions:()=>PublicApiRevision;status:()=>
   ontologyDocuments?:(request:OntologyDocumentsRequest,current:()=>boolean)=>Promise<OntologyDocumentsPage>;
   inspectOntologyOccurrences?:(request:OntologyOccurrenceRequest,current:()=>boolean)=>Promise<OntologyOccurrenceInspection>;
   ontologyConfiguration?:PublicApiOntologyConfiguration;
+  settingsConfiguration?:PublicApiSettingsConfiguration;
   graph:PublicGraphPort;canvas:PublicCanvasPort;configuration:PublicApiConfiguration;now:()=>number;graphql:(reads:PublicApi,request:PublicGraphqlRequest)=>PublicGraphqlExecution}>;
 export const PUBLIC_API_VERSION=1;
 export const PUBLIC_API_LIMITS=Object.freeze({page:200,ontology:2048,ontologyCompletionInput:65536,ontologyCompletions:100,
   ontologyDocuments:100,ontologyUsageCursors:8,ontologyUsageMilliseconds:120000,ontologyUsageScan:512,ontologyUsageSelected:16,
-  ontologyInspection:ONTOLOGY_OCCURRENCE_LIMITS,ontologyConfiguration:ONTOLOGY_BATCH_LIMITS,
+  ontologyInspection:ONTOLOGY_OCCURRENCE_LIMITS,ontologyConfiguration:ONTOLOGY_BATCH_LIMITS,styleInspection:PUBLIC_STYLE_INSPECTION_LIMITS,
   queryCharacters:16384,queryTokens:4096,queryDepth:20,queryCost:65536,outputCharacters:1048576,scan:8192,evidence:512,text:4096});

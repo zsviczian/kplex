@@ -102,6 +102,8 @@ import { requireNamedColor } from "./core/plex/colorEditing";
 import * as appearanceThemes from "./core/plex/appearanceThemes";
 import {editOntologyDescriptions,type OntologyDescriptions} from './core/contracts/ontologyReadModel';
 import {createPublicApi, type KplexPublicApi, type PublicApiOwner} from './publicApi/createPublicApi';
+import {CONFIGURATION_ROOTS, matchesConfigurationPatch, type ConfigurationPlan} from './application/configurationEdits';
+import {PublicApiError} from './application/publicApiContracts';
 import {publishPublicApiWindows} from './adapters/obsidian/publicApiWindow';
 import type {PublicCanvasRegistry} from './application/PublicCanvasRegistry';
 import {ontologyConfiguration, assignOntologyField, applyOntologyEdit, ontologyEndpointState, editOntologyEntries, ONTOLOGY_GROUPS, ONTOLOGY_ROLE_GROUP, type OntologyConfiguration, type OntologyConfigurationInput, type OntologyEdit} from './core/contracts/ontologyConfiguration';
@@ -280,6 +282,8 @@ type StyleCommitOptions = Readonly<{themeAction?: appearanceThemes.AppearanceThe
   nodePropertiesEdit?: NodePropertiesEdit;
   /** Optional registered-view leaf joins the same atomic appearance/dependency snapshot. */
   canvasViewEdit?: Readonly<{id: string; address: ViewConfigurationAddress; value: unknown; expected: ViewConfigurationExpected; current: () => boolean}>;
+  /** Apply a reviewed finite set of settings domains through this same transaction. */
+  reviewedConfiguration?: Readonly<{plan: ConfigurationPlan; current: () => boolean}>;
   /** Imperative compatibility callers may replace a coherent root/library pair that still differs from disk. */
   persistExistingChanges?: boolean}>;
 
@@ -2931,13 +2935,16 @@ export default class KplexPlugin extends Plugin {
       if (options.initializeThemes && this.externalSettingsReceived) return;
       if (!this.isAppearanceOwnerCurrent(owner)) throw new Error("Appearance editor belongs to an earlier theme activation");
       const source = this.settingsForWrite();
+      const review = options.reviewedConfiguration;
+      if (review && (!review.current() || !matchesConfigurationPatch(source, review.plan.before)))
+        throw new PublicApiError("STALE_REVISION", "Reviewed configuration changed before storage");
       const viewEdit = options.canvasViewEdit, viewDefinition = viewEdit && (this.viewSettingsRegistry ?? builtInCanvasViewSettings).definition(viewEdit.id);
       const details = options.nodePropertiesEdit, detailsType = details && nodePropertyType(details.type), previousType = details && nodePropertyType(details.previousType ?? details.type);
       if (details && (!detailsType || !previousType || !validNodeProperties(details.rows) || details.rows.length > 0 && detailsType.length > 128
         || JSON.stringify(nodePropertyRows(source.noteTypeProperties, previousType)) !== JSON.stringify(details.opening)
         || previousType !== detailsType && nodePropertyRows(source.noteTypeProperties, detailsType).length > 0)) throw new Error(this.translator("nodeProperties.changed"));
       if (viewEdit && (!viewDefinition || !viewEdit.current())) throw new Error(this.translator("settingsSync.conflict"));
-      if (source.appearanceThemesFuture !== undefined && !options.initializeThemes) throw new Error("Newer appearance themes are read-only");
+      if (source.appearanceThemesFuture !== undefined && !options.initializeThemes && !review) throw new Error("Newer appearance themes are read-only");
       const importing = "legacyImport" in options && !(options.initializeThemes && this.externalSettingsReceived);
       const working = importing ? importExcaliBrainGraphSettings(options.legacyImport, source) : source;
       const before = captureSettingsPolicy(source);
@@ -2945,6 +2952,9 @@ export default class KplexPlugin extends Plugin {
         /** Preserve the full finite appearance inventory, including optional root absence. */ key => [key, working[key]],
       ))) as StyleSettingsDraft;
       edit(draft);
+      if (review) for (const key of STYLE_SETTINGS_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(review.plan.after, key)) Object.assign(draft, {[key]: review.plan.after[key]});
+      }
       let library = source.appearanceThemes;
       let initializedExistingAppearance = options.initializeThemes?.existing ?? false;
       let adoptedNativeBase = false;
@@ -2964,7 +2974,9 @@ export default class KplexPlugin extends Plugin {
           appearanceThemes.applyThemeAppearance(draft, selected.appearance);
         }
       }
-      if (options.themeAction) {
+      if (review) {
+        if (Object.prototype.hasOwnProperty.call(review.plan.after, "appearanceThemes")) library = review.plan.after.appearanceThemes;
+      } else if (options.themeAction) {
         if (!library) throw new Error("Appearance themes are unavailable");
         library = appearanceThemes.editAppearanceThemeLibrary(library, options.themeAction);
         if (library.selectedId !== source.appearanceThemes?.selectedId) {
@@ -2979,6 +2991,9 @@ export default class KplexPlugin extends Plugin {
       }
       const next = {...working};
       for (const key of STYLE_SETTINGS_KEYS) Object.assign(next, {[key]: draft[key]});
+      const reviewedRoots = review ? CONFIGURATION_ROOTS.filter(key => key !== "appearanceThemes" &&
+        !STYLE_SETTINGS_KEYS.some(style => style === key) && Object.prototype.hasOwnProperty.call(review.plan.after, key)) : [];
+      for (const key of reviewedRoots) Object.assign(next, {[key]: review?.plan.after[key]});
       if (details && detailsType && previousType) {
         const rows = details.rows.map(row => ({field: row.field.trim(), visible: row.visible}));
         // Opening and saving an unchanged appearance must not invent an empty defaults record.
@@ -3008,7 +3023,7 @@ export default class KplexPlugin extends Plugin {
         !STYLE_SETTINGS_KEYS.some(/** Appearance roots are published by their existing field-level fence. */ field => field === key)
         && key !== "appearanceThemes" && key !== "appearanceThemesFuture" && !appearanceThemes.themeValuesEqual(Reflect.get(source, key), Reflect.get(working, key)))
         .map(/** Detach only a changed imported root's comparison token. */ key => ({key, before: appearanceThemes.copyThemeValue(Reflect.get(source, key) as unknown), after: Reflect.get(working, key) as unknown})) : [];
-      if (!options.persistExistingChanges && (library || options.initializeThemes) && !effects.changedKeys.length && !libraryChanged && !importedFields.length && next.kplexInitialized === source.kplexInitialized) return;
+      if (!options.persistExistingChanges && (library || options.initializeThemes) && !effects.changedKeys.length && !libraryChanged && !importedFields.length && !reviewedRoots.length && next.kplexInitialized === source.kplexInitialized) return;
       await this.writeSettingsSnapshot(this.settingsSnapshotForPersistence(source.actionPreferencesFuture ?? source.actionPreferences, next));
       persisted = true;
       if (this.unloading) return;
@@ -3018,6 +3033,12 @@ export default class KplexPlugin extends Plugin {
         if (!effects.changedKeys.includes(key) || current.values[key] !== before.values[key]) continue;
         Object.assign(this.settings, {[key]: draft[key]});
       }
+      // Keep structural ontology roots together. Preserve unrelated later imperative edits
+      // without withholding an accepted change to a disjoint root.
+      const ontologyRoots = reviewedRoots.filter(key => key === "hierarchy" || key === "ontologyDescriptions" || key === "ontologyPairingVersion");
+      const ontologyCurrent = ontologyRoots.every(key => appearanceThemes.themeValuesEqual(this.settings[key], source[key]));
+      for (const key of reviewedRoots) if (ontologyRoots.some(field => field === key) ? ontologyCurrent
+        : appearanceThemes.themeValuesEqual(this.settings[key], source[key])) Object.assign(this.settings, {[key]: next[key]});
       if (viewEdit && viewDefinition) this.settings.canvasViewSettings = editViewConfigurationAt(viewDefinition, this.settings.canvasViewSettings,
         viewEdit.address, {kind: "set", value: viewEdit.value});
       for (const field of importedFields) if (appearanceThemes.themeValuesEqual(Reflect.get(this.settings, field.key), field.before)) Object.assign(this.settings, {[field.key]: field.after});
@@ -3026,19 +3047,24 @@ export default class KplexPlugin extends Plugin {
       // snapshot only after storage succeeds; a failed write must remain dirty for any next save.
       this.savedSettingsPolicy = options.persistExistingChanges ? policy : {values};
       if (options.initializeThemes) this.settings.kplexInitialized = true;
-      if (libraryChanged && library) {
+      if (libraryChanged && (library || review)) {
         const previous = source.appearanceThemes?.selectedId;
         this.settings.appearanceThemes = library;
-        if (previous !== library.selectedId) this.appearanceThemeActivation = (this.appearanceThemeActivation ?? 0) + 1;
+        if (previous !== library?.selectedId) this.appearanceThemeActivation = (this.appearanceThemeActivation ?? 0) + 1;
         // Snapshot listeners: native page replacement may synchronously release/re-register rows.
         for (const listener of [...(this.appearanceThemeListeners ?? [])]) try {listener();} catch (error) {console.error("K-Plex saved theme notification failed", error); refreshPending = true;}
-        if (previous === appearanceThemes.DEFAULT_THEME_ID && library.selectedId !== previous && !options.themeAction && !options.initializeThemes) {
+        if (library && previous === appearanceThemes.DEFAULT_THEME_ID && library.selectedId !== previous && !options.themeAction && !options.initializeThemes && !review) {
           const selected = library.themes.find(/** Name the new committed custom theme, never a stale editor label. */ theme => theme.id === library.selectedId);
           try {new Notice(this.translator("themes.customSaved", {name: selected?.name ?? this.appearanceThemeNames().custom}));}
           catch (error) {console.error("K-Plex custom theme notice failed", error); refreshPending = true;}
         }
       }
       if (effects.changedKeys.includes("graphLenses")) for (const listener of [...(this.graphLensListeners ?? [])]) try {listener(this.settings.graphLenses);} catch (error) {console.error("K-Plex saved lens notification failed", error); refreshPending = true;}
+      if (review) try {
+        this.settingsTab?.update();
+        if (reviewedRoots.includes("pinnedNodes")) this.refreshPeriodicPins();
+        if (!effects.render && (reviewedRoots.includes("pinnedNodes") || reviewedRoots.includes("ontologyDescriptions"))) this.index.notifyPresentation();
+      } catch (error) {console.error("K-Plex saved configuration notification failed", error);refreshPending = true;}
       semantic = effects.semanticInvalidation;
       if (semantic) this.index.invalidateSemanticPolicy();
       refresh = effects.changedKeys.length > 0 && !options.initializeThemes;
@@ -3054,6 +3080,17 @@ export default class KplexPlugin extends Plugin {
     if (this.unloading || !refresh) return {refreshPending};
     const completion = await this.refreshSavedSettings(semantic);
     return {refreshPending: refreshPending || completion.refreshPending};
+  }
+
+  /** Admit a reviewed configuration through the native writer and its incoming-settings fence. */
+  applyPublicConfiguration(plan: ConfigurationPlan, current: () => boolean): Promise<StyleCommitResult> {
+    const owner = this.captureAppearanceOwner();
+    return this.updateStyleSettings(() => {}, owner, {reviewedConfiguration: {plan, current}});
+  }
+
+  /** Use the installed appearance editor's factory-fork naming rule. */
+  publicConfigurationThemeFork(): {id: string; name: string} {
+    return {id: window.crypto.randomUUID(), name: this.appearanceThemeNames().custom};
   }
 
   /** Explain committed native-base adoption once, including an earlier undismissed brief notice.

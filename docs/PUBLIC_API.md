@@ -369,6 +369,109 @@ into a whole-vault export. A mismatched expected canvas coordinate or a changed 
 returns `STALE_REVISION`; a view without the shared Markdown export capability returns
 `UNSUPPORTED`. Version 1 exposes this as an explicit JavaScript read method, not a GraphQL field.
 
+## Vault configuration
+
+Use `capabilities().value.configuration` to discover the settings methods, sections, edit kinds,
+style fields, value ranges and limits. These methods extend `window.kplexApi.v1.configuration`.
+The existing Facets and lens package methods under [Portable configuration](#portable-configuration)
+also remain available.
+
+| Method | Result |
+| --- | --- |
+| `read({section, offset?, limit?, expectedRevision?})` | Saved themes, named palette pairs, node styles in matching order, relationship overrides, lens definitions in priority order, configured ontology, ordered pins or supported preferences |
+| `exportSettings({section, offset?, limit?, allowPrivate?})` | One versioned `kplex-configuration` page |
+| `previewEdits({edits})` | An expiring token and detached `before` / `after` values for the settings roots that would change |
+| `previewImport({document, replace})` | Review a portable page and explicitly accept or refuse collisions |
+| `previewRollback({rollbackId})` | Review the inverse of an earlier verified save while the changed settings still match |
+| `await applyEdits({previewId, confirm: true})` | Commit a reviewed transaction, including import or rollback |
+
+Read pages carry `total`, `offset`, `nextOffset` and `truncated`. Follow `nextOffset` until it is
+`null`. Pass the opening envelope's `revision` as `expectedRevision` to fence multi-page reads.
+A page covers only its requested configuration section. Reduce the limit if the response hits a size bound.
+Edits whose reviewed settings roots exceed the advertised transaction budget return `LIMIT_EXCEEDED`.
+
+### Edit a vault configuration
+
+Prepare the batch in one call. Review its before/after values and call apply in a separate invocation.
+
+```js
+const configuration = window.kplexApi.v1.configuration;
+configuration.previewEdits({edits: [
+  {kind: "ontology", edit: {
+    kind: "assign", field: "Explains", role: "parent",
+    partner: "Explained by", createPartner: true,
+  }},
+  {kind: "palette", action: "set", id: "ink",
+    value: {name: "Ink", light: "#294860", dark: "#8bbce0"}},
+  {kind: "node-style", action: "set", selector: "Article",
+    style: {icon: "book-open", borderColor: {kind: "palette", id: "ink"}, fontSize: 21}},
+  {kind: "relationship-style", action: "set", field: "Explains",
+    style: {strokeWidth: 3, endArrowHead: "arrow"},
+    inverse: {field: "Explained by", style: {strokeStyle: "dashed", showLabel: false}}},
+  {kind: "lens", action: "set", id: "drafts", enabled: false,
+    value: {name: "Drafts", scope: "node", mode: "style", expression: 'note.state == "draft"',
+      style: {node: {borderColor: {kind: "palette", id: "ink"}}}}},
+  {kind: "pin", action: "add", path: "Notes/Introduction.md"},
+  {kind: "preference", key: "showCrossLinks", value: true},
+]});
+```
+
+| Edit kind | Actions and arguments |
+| --- | --- |
+| `ontology` | Supply one canonical [ontology edit](#reviewed-configuration-batches) in `edit`. Declarations are prepared before style changes in the same batch. |
+| `node-style` | `set` with `selector` and a partial `style`, `remove` with `selector`, or `move` with `selector` and final zero-based `index`. Tag prefixes and values of the configured Style property use the same style dictionary. |
+| `relationship-style` | `set` with the configured `field` and `style`, or `remove` with `field`. Supply `inverse: {field, style?}` to edit the configured partner in the same operation. Each endpoint receives its own overrides. |
+| `palette` | `set` with `id` and `value: {name, light, dark}`, or `remove` with `id`. Active appearance and view dependencies are checked. |
+| `lens` | `set` with `id`, `value: {name, scope, mode, expression, style?}` and optional `enabled`. New lenses start disabled by default. Change activation with `enable` and `enabled`, reorder with `move` and final zero-based `index`, or `remove`, each with the lens `id`. Later matching style lenses win field by field. |
+| `pin` | `add` with an exact existing vault file `path`, `remove` with the returned occurrence `id`, or `move` with that `id` and `before` set to another occurrence ID or `null` for the end. Pin labels are derived from K-Plex's native presentation. |
+| `preference` | Supply an advertised `key` and its typed `value`. `noteTypeField` is the canonical Style property preference. |
+| `theme` | `select` with an installed theme `id`. Use a separate batch for a theme selection or installation. |
+
+Omit style fields to keep their saved overrides. Use `null` to clear an override and restore
+inheritance. A color can be a hex or RGB(A) literal, `"transparent"`, `{kind: "palette", id}`,
+or `{kind: "theme", variable}` for one CSS custom property. Theme and palette references retain
+their identities when the Obsidian color mode changes.
+
+Apply using `await configuration.applyEdits({previewId, confirm: true})`. A token is single-use
+and expires after five minutes. A reload or intervening configuration change can retire it earlier.
+A changed batch joins the native queued settings write. `state: "saved"` means storage accepted
+the batch. `verified: true` confirms the reviewed values were observed in both stored and live
+settings. `refreshPending` reports pending or failed display refresh independently. When storage
+was accepted but verification failed, inspect the current settings before taking another action.
+`WRITE_FAILED` or `STALE_REVISION` requires a fresh preview. An unchanged batch returns
+`state: "unchanged"`. Verified writes may return a session-local rollback ID valid for up to
+30 minutes. Use `previewRollback` and confirm its new token to restore the reviewed roots.
+
+### Export and import settings pages
+
+Use `exportSettings` to create a detached versioned JSON page. Preserve exact IDs and spellings.
+For portability across vaults, import palette and ontology pages before styles or lens definitions
+that reference them. The destination must already contain the paths of any fixed pins you import.
+Read returns periodic and unsupported pin rows. Select the fixed rows for portable pin import.
+Exporting paths or lens selectors requires `allowPrivate: true`. Review theme, ontology and style
+pages for private labels and identifiers before sharing.
+
+Pass the exported page as `document` to `previewImport`. `replace: true` permits collisions on
+the selected entries. Style imports merge the supplied fields. Existing entries outside the page
+are retained. Imported lenses start disabled. A theme import takes one exported theme per review.
+Choose a unique custom ID and name when importing factory appearance into another vault. Select an
+installed theme in a separate review. Existing-style precedence is preserved on imports, and newly
+added styles, lenses and fixed pins follow the source page order at the end of the destination list.
+Use move operations to adjust ordering relative to existing entries.
+
+### Inspect effective canvas styles
+
+Call `inspectStyle({canvasId, kind: "node" | "link", id, expectedRevision?})`. Use the exact
+occurrence or connection ID returned by `canvas({canvasId})` and pass that envelope's revision.
+Wait for a committed frame with `scenePending: false`.
+
+The result includes the effective style, the same element's `withoutStyleLenses` baseline, and
+`layers` ordered from first applied to last applied. `winners` maps each configured field to its
+winning layer index. `paint` contains CSS color inputs, including theme and palette references and
+fallbacks. The baseline uses the current committed element's geometry and membership. Inspection
+does not toggle lenses or acquire note content. A pending frame returns `UNAVAILABLE`, a retired
+revision returns `STALE_REVISION`, and unsupported structural connectors return `UNSUPPORTED`.
+
 ## Portable configuration
 
 Configuration methods use the same [portable package format, validator, privacy checks and import planner](PORTABLE_PRESETS.md) as the native Facets/lens UI. They do not edit `data.json` directly.

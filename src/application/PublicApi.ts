@@ -5,13 +5,15 @@ import {PublicApiError,PUBLIC_API_LIMITS as limits,PUBLIC_API_VERSION,type Publi
 import type {Role} from '../core/graph/relations';
 import type {PublicApiConfiguration} from './PublicApiConfiguration';
 import {publicApiMarkdownLiteral as literal} from './publicApiMarkdown';
-import type {PublicOntologyCompletionRequest} from './publicApiContracts';
+import type {PublicOntologyCompletionRequest,PublicStyleInspectionRequest} from './publicApiContracts';
 import type {OntologyDocumentsRequest} from '../core/contracts/ontologyUsage';
 import type {OntologyOccurrenceRequest} from '../core/contracts/ontologyOccurrences';
 import type {OntologyBatchEdit} from '../core/contracts/ontologyBatch';
 import type {OntologyConfigurationApplyRequest} from './PublicApiOntologyConfiguration';
+import {SETTINGS_CONFIGURATION_CAPABILITIES, type ConfigurationPageRequest, type PublicApiSettingsConfiguration} from './PublicApiSettingsConfiguration';
 
 const unknownCoverage:PublicCoverage={scope:'unknown',complete:false,pending:false};
+const configurationCoverage:PublicCoverage={scope:'configuration',complete:true,pending:false};
 /** JSON output is bounded before serialization or copying, preventing oversized host values
  * from turning small queries into accidental note/property exports or large allocations. */
 export function detachPublicApiValue<T>(value:T):T {
@@ -58,6 +60,12 @@ export class PublicApi {
       validate:(...args:Parameters<PublicApiConfiguration['validate']>)=>this.read({},()=>this.owner().configuration.validate(...args),{scope:'configuration',complete:true,pending:false}),
       preview:(...args:Parameters<PublicApiConfiguration['preview']>)=>this.read({},()=>this.owner().configuration.preview(...args),{scope:'configuration',complete:true,pending:false}),
       apply:(...args:Parameters<PublicApiConfiguration['apply']>)=>this.action(()=>this.owner().configuration.apply(...args)),
+      read:(request:ConfigurationPageRequest&PublicReadOptions)=>this.read(request??{},()=>this.settingsConfiguration().read(request),configurationCoverage),
+      exportSettings:(request:ConfigurationPageRequest&PublicReadOptions&{allowPrivate?:boolean})=>this.read(request??{},()=>this.settingsConfiguration().export(request),configurationCoverage),
+      previewEdits:(request:unknown)=>this.read({},()=>this.settingsConfiguration().preview(request),configurationCoverage),
+      previewImport:(request:unknown)=>this.read({},()=>this.settingsConfiguration().previewImport(request),configurationCoverage),
+      previewRollback:(request:unknown)=>this.read({},()=>this.settingsConfiguration().previewRollback(request),configurationCoverage),
+      applyEdits:(request:unknown)=>this.action(()=>this.settingsConfiguration().apply(request)),
     };
   }
   /** Read current passive indexing facts; an unknown total never becomes a whole-vault count. */
@@ -180,6 +188,16 @@ export class PublicApi {
     },()=>snapshot().coverage);
     return result.ok?{...result,revision:{...result.revision,canvas:result.value.canvasRevision},truncated:result.value.warnings.omitted>0||result.value.warnings.partial>0}:result;
   }
+  /** Inspect one exact occurrence or connector in a committed renderer publication. This does
+   * not request navigation, layout, graph hydration, note acquisition or lens activation. */
+  inspectStyle(request:PublicStyleInspectionRequest){
+    return this.read(request??{},()=>{
+      if(request?.kind!=='node'&&request?.kind!=='link')throw new PublicApiError('INVALID_ARGUMENT','Style target kind must be node or link.');
+      const canvas=this.owner().canvas;
+      if(!canvas.inspectStyle)throw new PublicApiError('UNSUPPORTED','Canvas style inspection is unavailable.');
+      return canvas.inspectStyle(this.canvasId(request.canvasId),{kind:request.kind,id:identity(request.id,'Style target ID')},request.expectedRevision?.canvas);
+    },{scope:'local',complete:true,pending:false});
+  }
   /** Existing-note navigation delegates to the captured canvas's native persistence preflight. */
   navigate(options:{canvasId?:string;path:string}){return this.action(()=>this.owner().canvas.navigate(this.canvasId(options.canvasId),identity(options.path,'Note path')),{scope:'local',complete:false,pending:false});}
   /** Session selection retains the existing view/editor lifecycle and affects only this canvas. */
@@ -189,13 +207,20 @@ export class PublicApi {
   /** Execute genuine read-only GraphQL through the injected lazy transport and the same read model. */
   query(request:PublicGraphqlRequest){return this.read({...request,requireComplete:false},()=>this.owner().graphql(this,request),()=>this.owner().graph.coverage());}
   /** Finite discovery advertises actual available operations and explicit deferred exporters. */
-  capabilities(){return this.read({},()=>({version:1,readOnlyGraphql:true,operations:['status','coverage','ontology','ontologyGuide',...(this.owner().completeOntology?['completeOntology']:[]),...(this.owner().ontologyDocuments?['ontologyDocuments']:[]),...(this.owner().inspectOntologyOccurrences?['inspectOntologyOccurrences']:[]),...(this.owner().ontologyConfiguration?['previewOntologyConfiguration','applyOntologyConfiguration']:[]),'node','search','neighbors','evidence','canvases','canvas','context','exportMarkdown','navigate','selectView','selectPreset','configuration','query'],
-    effects:{ontologyDocuments:'async-stored-fact-read',inspectOntologyOccurrences:'async-selected-source-read',previewOntologyConfiguration:'sync-configuration-preview',applyOntologyConfiguration:'async-confirmed-configuration-write'},
+  capabilities(){return this.read({},()=>({version:1,readOnlyGraphql:true,operations:['status','coverage','ontology','ontologyGuide',...(this.owner().completeOntology?['completeOntology']:[]),...(this.owner().ontologyDocuments?['ontologyDocuments']:[]),...(this.owner().inspectOntologyOccurrences?['inspectOntologyOccurrences']:[]),...(this.owner().ontologyConfiguration?['previewOntologyConfiguration','applyOntologyConfiguration']:[]),...(this.owner().canvas.inspectStyle?['inspectStyle']:[]),'node','search','neighbors','evidence','canvases','canvas','context','exportMarkdown','navigate','selectView','selectPreset','configuration','query'],
+    effects:{...(this.owner().canvas.inspectStyle?{inspectStyle:'sync-committed-canvas-read'}:{}),ontologyDocuments:'async-stored-fact-read',inspectOntologyOccurrences:'async-selected-source-read',previewOntologyConfiguration:'sync-configuration-preview',applyOntologyConfiguration:'async-confirmed-configuration-write'},
+    ...(this.owner().settingsConfiguration?{configuration:SETTINGS_CONFIGURATION_CAPABILITIES}:{}),
     exports:{image:false,mindmapMarkdown:true},limits}),{scope:'configuration',complete:true,pending:false});}
   /** Release all host references. Previously retained methods remain callable with closed errors. */
   dispose():void{this.ports=null;}
   /** Fail closed without retaining the plugin through an unloaded service handle. */
   private owner():PublicApiPorts{if(!this.ports)throw new PublicApiError('API_UNAVAILABLE','K-Plex API is unloaded');return this.ports;}
+  /** Existing independent compositions may omit the reviewed settings capability. */
+  private settingsConfiguration():PublicApiSettingsConfiguration {
+    const configuration=this.owner().settingsConfiguration;
+    if(!configuration)throw new PublicApiError('UNSUPPORTED','Reviewed settings configuration is unavailable');
+    return configuration;
+  }
   /** Capture the most recent scalar revision even after retirement; it retains no host references. */
   private revision():PublicApiRevision{if(this.ports)this.lastRevision={...this.ports.revisions()};return this.lastRevision;}
   /** Cancellation observes the caller and lifecycle without scheduling work or retaining an owner. */
