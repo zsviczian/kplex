@@ -43,9 +43,9 @@ application packages it as publication data, an HTML shell, and assets. The
 [K-Plex Web project](https://github.com/zsviczian/kplex-web) owns the separate
 browser entry points and interprets those files without Obsidian.
 
-The [shared source package](../packages/web-shared/README.md) lists the exact
-portable modules and styles published as `@zsviczian/kplex-web-shared`.
-Standalone reader releases pin the shared npm package version. The plugin
+The [shared source inventory](../packages/web-shared/README.md) lists the
+portable modules and styles the browser build stages from this repository.
+Standalone reader releases pin the K-Plex Git revision. The plugin
 pins a reader revision for integration and builds it against the current
 plugin source. Both builds retain the same publication format and public
 runtime-pack paths. Browser-only startup and Sidecar code live in the reader
