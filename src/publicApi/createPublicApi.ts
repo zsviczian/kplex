@@ -99,11 +99,11 @@ export function createPublicApi(plugin:KplexPlugin,current:()=>boolean,status:()
     const file=plugin.app.vault.getFileByPath(path);return file?.path===path?file:null;
   };
   const settingsConfiguration=new PublicApiSettingsConfiguration({sessionId:lifetime,current:alive,now:()=>Date.now(),revision,
-    read:()=>plugin.settings,
+    read:()=>plugin.readPublicConfiguration(),
     readDisk:/** Verify through the host's actual data location after the shared writer accepted the save. */ async()=>{
       const disk:unknown=await plugin.loadData();
       if(!disk||typeof disk!=='object'||Array.isArray(disk))throw new Error('Stored settings are unavailable');
-      return disk;
+      return Object.fromEntries(CONFIGURATION_ROOTS.map(key=>[key,Reflect.get(disk,key) as unknown]));
     },
     pins:/** Keep stable occurrence IDs while resolving only the requested page. */ (pins,offset,limit)=>{
       const ids=savedPinEntries(pins).slice(offset,offset+limit);
@@ -123,7 +123,7 @@ export function createPublicApi(plugin:KplexPlugin,current:()=>boolean,status:()
       },
     },
     capture:/** Fence external owner changes, theme activation and native-file replacement before storage. */ plan=>{
-      const settings=plugin.settings,appearance=plugin.captureAppearanceOwner(),opening=revision();
+      const settings=plugin.readPublicConfiguration(),appearance=plugin.captureAppearanceOwner(),opening=revision();
       const roots=CONFIGURATION_ROOTS.filter(key=>Object.prototype.hasOwnProperty.call(plan.after,key));
       requireWritableConfiguration(settings,roots);
       const owners=roots.map(key=>plugin.receivedSettingsOwner(key));

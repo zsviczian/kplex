@@ -102,7 +102,7 @@ import { requireNamedColor } from "./core/plex/colorEditing";
 import * as appearanceThemes from "./core/plex/appearanceThemes";
 import {editOntologyDescriptions,type OntologyDescriptions} from './core/contracts/ontologyReadModel';
 import {createPublicApi, type KplexPublicApi, type PublicApiOwner} from './publicApi/createPublicApi';
-import {CONFIGURATION_ROOTS, matchesConfigurationPatch, type ConfigurationPlan} from './application/configurationEdits';
+import {CONFIGURATION_ROOTS, matchesConfigurationPatch, type ConfigurationPlan, type ConfigurationState} from './application/configurationEdits';
 import {PublicApiError} from './application/publicApiContracts';
 import {publishPublicApiWindows} from './adapters/obsidian/publicApiWindow';
 import type {PublicCanvasRegistry} from './application/PublicCanvasRegistry';
@@ -2936,7 +2936,7 @@ export default class KplexPlugin extends Plugin {
       if (!this.isAppearanceOwnerCurrent(owner)) throw new Error("Appearance editor belongs to an earlier theme activation");
       const source = this.settingsForWrite();
       const review = options.reviewedConfiguration;
-      if (review && (!review.current() || !matchesConfigurationPatch(source, review.plan.before)))
+      if (review && (!review.current() || !matchesConfigurationPatch(this.readPublicConfiguration(source), review.plan.before)))
         throw new PublicApiError("STALE_REVISION", "Reviewed configuration changed before storage");
       const viewEdit = options.canvasViewEdit, viewDefinition = viewEdit && (this.viewSettingsRegistry ?? builtInCanvasViewSettings).definition(viewEdit.id);
       const details = options.nodePropertiesEdit, detailsType = details && nodePropertyType(details.type), previousType = details && nodePropertyType(details.previousType ?? details.type);
@@ -3086,6 +3086,13 @@ export default class KplexPlugin extends Plugin {
   applyPublicConfiguration(plan: ConfigurationPlan, current: () => boolean): Promise<StyleCommitResult> {
     const owner = this.captureAppearanceOwner();
     return this.updateStyleSettings(() => {}, owner, {reviewedConfiguration: {plan, current}});
+  }
+
+  /** Supply only the declared settings roots to the portable planner and compare-and-swap guard. */
+  readPublicConfiguration(source = this.settings): ConfigurationState {
+    const projection = Object.fromEntries(CONFIGURATION_ROOTS.map(key => [key, source[key]]));
+    const {appearanceThemesFuture, colorPreferencesFuture, graphLensesColorFuture} = source;
+    return {...projection, appearanceThemesFuture, colorPreferencesFuture, graphLensesColorFuture} as ConfigurationState;
   }
 
   /** Use the installed appearance editor's factory-fork naming rule. */
