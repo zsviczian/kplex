@@ -50,6 +50,8 @@ import { isNoteTypeTagConnection } from "../core/graph/presentation";
 import { DEFAULT_RENDERED_LINK_WIDTH, nodeStyleLayers, linkStyleLayers } from "../index/style";
 import {addElementStyleMenu, addElementStyleActions} from "./ElementStyleMenu";
 import type {ElementStyleSource} from "../core/contracts/styleSource";
+import type {PublicCanvasStyle, PublicStyleTarget} from "../application/publicApiContracts";
+import {captureStyleLenses, PublicNodeStyleFrame, publicStyleLink, summarizePublicStyle} from "./publicCanvasStyle";
 import { subscribeAppearanceSources } from "../adapters/obsidian/colorChanges";
 import {HoverHighlight, bindHoverHighlight} from "./components/hoverHighlight";
 import {HoverPreview, bindHoverPreview} from "./components/hoverPreview";
@@ -332,6 +334,7 @@ type ExpandedMiniThought = {
   relation: Neighbour;
   label: string;
   style: NodeStyle;
+  baseStyle: NodeStyle;
   localX: number;
   localY: number;
   width: number;
@@ -784,6 +787,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   // publications; mutating one temporary facade would discard slow slider changes mid-gesture.
   const flipEastWest = Boolean(classic) && classicFlipped(readViewConfiguration(viewDefinition, plugin.settings.canvasViewSettings));
   const settings = useMemo(() => Object.assign(withAreaHeightOverrides(viewSettings, areaHeightOverrides), layoutOverrides, {flipEastWest}), [viewSettings, areaHeightOverrides, layoutOverrides, flipEastWest]);
+  const publicStyleNodes = publicScene ? new PublicNodeStyleFrame() : undefined;
   const paintedNodeStyles = useMemo(/** Reuse resolved colors for stable scene occurrences across hover/count/scroll renders. */ () => new WeakMap<object, NodeStyle>(), [paintSettings]);
   const colorScope = useRef<ColorScope | null>(null);
   const compassRefresh = useRef<() => void>(/** Context can initialize before layout has captured a center. */ () => {});
@@ -2756,6 +2760,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           relation,
           label,
           style,
+          baseStyle,
           localX: (col + 0.5) * cellWidth,
           localY: row * rowHeight + rowHeight / 2,
           width: nodeWidth,
@@ -2831,8 +2836,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   }, [plugin, hostLeaf, index, presentationDemandPages, presentationDemandCenters, viewSession, viewLifetime]);
 
   const expandedConnectors = useMemo(/** Descendant captions retain their real definition tier, matching ordinary connector labels. */ () => {
-    if (settings.graphDepth !== 2) return [] as Array<{ key:string;sourcePath:string;targetPath:string;d:string;stroke:string;width:number;dash?:string;markerStart?:string;markerEnd?:string;definition?:string;caption?:string;relationType:RelationType;midpoint:Point;style:PositionedEdge['style'] }>;
-    const connectors: Array<{ key:string;sourcePath:string;targetPath:string;d:string;stroke:string;width:number;dash?:string;markerStart?:string;markerEnd?:string;definition?:string;caption?:string;relationType:RelationType;midpoint:Point;style:PositionedEdge['style'] }> = [];
+    if (settings.graphDepth !== 2) return [] as Array<{ key:string;sourcePath:string;targetPath:string;d:string;stroke:string;width:number;dash?:string;markerStart?:string;markerEnd?:string;definition?:string;caption?:string;relationType:RelationType;midpoint:Point;style:PositionedEdge['style'];inspectStyle?:()=>PublicCanvasStyle }>;
+    const connectors: Array<{ key:string;sourcePath:string;targetPath:string;d:string;stroke:string;width:number;dash?:string;markerStart?:string;markerEnd?:string;definition?:string;caption?:string;relationType:RelationType;midpoint:Point;style:PositionedEdge['style'];inspectStyle?:()=>PublicCanvasStyle }> = [];
     for (const cluster of expandedClusters) {
       const source = gatePoint(cluster.parent, "bottom");
       for (const child of cluster.children) {
@@ -2843,12 +2848,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         const target = { x: cluster.left + child.localX, y: childTop - 2 };
         const geometry = edgeGeometry(source, target, "bottom", "top", settings.connectorStyle);
         const baseStyle = resolveLinkStyle(child.relation, paintSettings, cluster.parent.page);
+        const trace = publicScene ? captureStyleLenses() : undefined;
         const lensStyle = neighborhood ? graphLensEdgeStyle(predicateEngine, index, paintLenses, {
           page: child.relation.page,
           label: child.label,
           center: neighborhood.center,
           edge: { role: child.relation.role, relationType: child.relation.relationType, definition: child.relation.typeDefinition, linkDirection: child.relation.linkDirection, sourcePath: cluster.parent.page.path, targetPath: child.relation.page.path },
-        }) : {};
+        }, trace?.applied) : {};
         const style = { ...baseStyle, ...lensStyle };
         const reverse = child.relation.linkDirection === (settings.inverseArrowDirection ? LinkDirection.TO : LinkDirection.FROM);
         connectors.push({
@@ -2859,6 +2865,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           midpoint: geometry.midpoint, style,
           d: geometry.d,
           stroke: alphaHexToCss(style.strokeColor, NATIVE_LINK_STROKE),
+          inspectStyle: trace ? /** Capture the descendant's live paint match and use the same resolved base layers. */ () =>
+            summarizePublicStyle({kind: "link", id: `expanded-edge:${child.key}`}, style, baseStyle,
+              linkStyleLayers(child.relation, paintSettings, cluster.parent.page, child.relation.page), trace.layers,
+              {stroke: alphaHexToCss(style.strokeColor, NATIVE_LINK_STROKE), text: alphaHexToCss(style.textColor, NATIVE_LINK_TEXT)}) : undefined,
           width: Math.max(0.65, (style.strokeWidth ?? DEFAULT_RENDERED_LINK_WIDTH) * 0.75),
           dash: style.strokeStyle === "dashed" ? "5 5" : style.strokeStyle === "dotted" ? "1.5 5" : undefined,
           markerStart: markerFor(reverse ? style.endArrowHead : style.startArrowHead),
@@ -2867,7 +2877,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       }
     }
     return connectors;
-  }, [expandedClusters, settings.graphDepth, settings.connectorStyle, settings.inverseArrowDirection, settings.baseLinkStyle, settings.hierarchyLinkStyles, neighborhood, predicateEngine, index, paintLenses, predicateRevision, connectionCaption]);
+  }, [expandedClusters, settings.graphDepth, settings.connectorStyle, settings.inverseArrowDirection, settings.baseLinkStyle, settings.hierarchyLinkStyles, neighborhood, predicateEngine, index, paintLenses, predicateRevision, connectionCaption, publicScene]);
 
   // Find uses this surface's projection, including overflow rows and expanded children.
   // Global lenses and area filters exclude candidates; camera clipping does not.
@@ -3171,8 +3181,29 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         throw new PublicApiError('NOT_FOUND','The subtree occurrence is absent from this Mind Map export.');
       return exportMindMapMarkdown(snapshot,subtree,"visible");
     };
+    /** A public read uses this render's actual painted layers rather than evaluating a lens
+     * against potentially newer metadata or rebuilding a candidate scene. */
+    const inspectStyle=(target:PublicStyleTarget):PublicCanvasStyle=>{
+      const revision=plugin.readPublicApiRevision();
+      if(!current()||scene.failed||viewFailed||sceneTransitioning||pathChangedThisRender
+        ||index.viewScopeCoverage(sceneScope).pending||semanticRevision!==revision.semantic
+        ||publicFrame?.source!==revision.source||publicFrame?.configuration!==revision.configuration)
+        throw new PublicApiError('UNAVAILABLE','The committed canvas appearance is pending.');
+      if(target.kind==='node'&&publicStyleNodes)return publicStyleNodes.read(target.id);
+      if(target.kind==='link'){
+        const edge=publicStyleLink(paintedEdges,target.id,/** Connector IDs belong to the public scene. */ row=>row.id);
+        if(edge){
+          if(!('inspectStyle' in edge)||typeof edge.inspectStyle!=='function')
+            throw new PublicApiError('UNSUPPORTED','This connector has no semantic style trace.');
+          return edge.inspectStyle();
+        }
+        const expanded=publicStyleLink(expandedConnectors,target.id,/** Descendant IDs match publicCanvasScene. */ row=>'expanded-edge:'+row.key);
+        if(expanded?.inspectStyle)return expanded.inspectStyle();
+      }
+      throw new PublicApiError('NOT_FOUND','The style target is not painted in this canvas.');
+    };
     /** Imperative camera flushes advance the same scene coordinate after their DOM transform commits. */
-    const publish=()=>{if(current()&&viewport.current?.isConnected)publicScene.current={revision:registry.nextRevision(),read,exportMarkdown};};
+    const publish=()=>{if(current()&&viewport.current?.isConnected)publicScene.current={revision:registry.nextRevision(),read,exportMarkdown,inspectStyle};};
     publishPublicScene.current=publish;publish();
     return /** Old camera/React generations cannot overwrite a migrated or replacement scene lease. */ ()=>{
       if(publicScene.current?.read===read)publicScene.current=null;
@@ -3189,14 +3220,20 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (!semanticSceneEdge(edge)) return edge;
     const current = resolveLinkStyle({page: target.page, role: edge.role, relationType: edge.relationType, typeDefinition: edge.typeDefinition, linkDirection: edge.direction}, paintSettings,
       renderedNodeMap.get(edgeOccurrence(edge, "source"))?.page);
+    const trace = publicScene ? captureStyleLenses() : undefined;
     const layered = graphLensEdgeStyle(predicateEngine, index, paintLenses, {page: target.page, label: target.label, center: predicateCenter,
       edge: {role: edge.role, relationType: edge.relationType, definition: edge.typeDefinition, linkDirection: edge.direction,
-        sourcePath: edge.explanationSourcePath ?? edge.sourcePath, targetPath: edge.explanationTargetPath ?? edge.targetPath}});
-    const style={...edge.style,strokeColor:current.strokeColor,textColor:current.textColor,...layered};
+        sourcePath: edge.explanationSourcePath ?? edge.sourcePath, targetPath: edge.explanationTargetPath ?? edge.targetPath}}, trace?.applied);
+    const baseline={...edge.style,strokeColor:current.strokeColor,textColor:current.textColor};
+    const style={...baseline,...layered};
     const sourcePath=edge.explanationSourcePath??edge.sourcePath,targetPath=edge.explanationTargetPath??edge.targetPath;
-    return {...edge,style,caption:connectionCaption(edge.typeDefinition,style.showLabel,sourcePath,targetPath,
+    const styled={...edge,style,caption:connectionCaption(edge.typeDefinition,style.showLabel,sourcePath,targetPath,
       (renderedNodeMap.get(sourcePath)??renderedNodeMap.get(edgeOccurrence(edge, "source")))?.page,(renderedNodeMap.get(targetPath)??renderedNodeMap.get(edgeOccurrence(edge, "target")))?.page)};
-  }), [visibleEdges, renderedNodeMap, neighborhood, paintSettings, predicateEngine, index, paintLenses, connectionCaption, renderRevision, semanticRevision, predicateCenter]);
+    return trace ? {...styled, inspectStyle: /** Read only the accumulated lens matches and the renderer layer resolver. */ () =>
+      summarizePublicStyle({kind: "link", id: edge.id}, style, baseline,
+        linkStyleLayers(edge, paintSettings, renderedNodeMap.get(edgeOccurrence(edge, "source"))?.page, target.page),
+        trace.layers, {stroke: alphaHexToCss(style.strokeColor, NATIVE_LINK_STROKE), text: alphaHexToCss(style.textColor, NATIVE_LINK_TEXT)})} : styled;
+  }), [visibleEdges, renderedNodeMap, neighborhood, paintSettings, predicateEngine, index, paintLenses, connectionCaption, renderRevision, semanticRevision, predicateCenter, publicScene]);
 
   const interaction = useMemo(() => {
     const edgeIds = new Set<string>();
@@ -5537,6 +5574,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
     if (connectDrag?.originPath === baseNode.page.path) highlightedGates.add(connectDrag.gate);
 
+    const trace = publicStyleNodes ? captureStyleLenses() : undefined;
     const lensNodeStyle = predicateCenter ? graphLensNodeStyle(predicateEngine, index, paintLenses, {
       page: baseNode.page,
       label: baseNode.label,
@@ -5545,11 +5583,18 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         role: baseNode.role, relationType: baseNode.relationType, definition: baseNode.typeDefinition, linkDirection: baseNode.linkDirection,
         sourcePath: baseNode.semanticSourceId ?? predicateCenter.path, targetPath: baseNode.page.path,
       },
-    }) : {};
+    }, trace?.applied) : {};
     const countedDisplayNode = hydrateCounts && (!displayNode.physicalPorts || Object.keys(displayNode.physicalPorts).length > 0) ? projectNodeCounts(displayNode, index) : displayNode;
     let colorStyle = paintedNodeStyles.get(baseNode);
     if (!colorStyle) {colorStyle = currentNodeColorStyle(baseNode, paintSettings); paintedNodeStyles.set(baseNode, colorStyle);}
-    const styledDisplayNode = { ...countedDisplayNode, style: { ...colorStyle, ...lensNodeStyle },
+    const style = { ...colorStyle, ...lensNodeStyle };
+    if (trace && publicStyleNodes) publicStyleNodes.add(occurrenceKey(baseNode), /** Retain the painted occurrence and its unstyled sibling/layout values. */ () => {
+      const relation = baseNode.role === "center" ? null : {page: baseNode.page, role: baseNode.role,
+        relationType: baseNode.relationType ?? RelationType.DEFINED, typeDefinition: baseNode.typeDefinition, linkDirection: baseNode.linkDirection ?? null};
+      return summarizePublicStyle({kind: "node", id: occurrenceKey(baseNode)}, style, colorStyle,
+        nodeStyleLayers(baseNode.page, relation, baseNode.role, paintSettings), trace.layers, nodePaint(style, nodePaintFallbacks(baseNode)));
+    });
+    const styledDisplayNode = { ...countedDisplayNode, style,
       ...(countedDisplayNode.peerPort ? {peerPort: {...countedDisplayNode.peerPort,
         shownCount: globalFiltering ? shownPeerCounts.get(occurrenceKey(baseNode)) ?? 0 : undefined}} : {}) };
     const gateCounts = filteredGateCounts?.isCurrent() ? filteredGateCounts.counts.get(baseNode.page.path) : undefined;
@@ -5805,10 +5850,17 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
                 typeDefinition: child.relation.typeDefinition, linkDirection: child.relation.linkDirection, style: child.style}, paintSettings);
               paintedNodeStyles.set(child, current);
             }
+            const trace = publicStyleNodes ? captureStyleLenses() : undefined;
             const lensStyle = neighborhood ? graphLensNodeStyle(predicateEngine, index, paintLenses, {page: child.relation.page, label: child.label,
               center: neighborhood.center, edge: {role: child.relation.role, relationType: child.relation.relationType, definition: child.relation.typeDefinition,
-                linkDirection: child.relation.linkDirection, sourcePath: cluster.parent.page.path, targetPath: child.relation.page.path}}) : {};
-            const paint = nodePaint({...current, ...lensStyle}, nodePaintFallbacks({page: child.relation.page, role: "child", relationType: child.relation.relationType}));
+                linkDirection: child.relation.linkDirection, sourcePath: cluster.parent.page.path, targetPath: child.relation.page.path}}, trace?.applied) : {};
+            const style = {...current, ...lensStyle};
+            const node = {page: child.relation.page, role: "child" as const, relationType: child.relation.relationType,
+              typeDefinition: child.relation.typeDefinition, linkDirection: child.relation.linkDirection};
+            const paint = nodePaint(style, nodePaintFallbacks(node));
+            if (trace && publicStyleNodes) publicStyleNodes.add(child.key, /** Descendant paint uses live color layers and its own occurrence context. */ () =>
+              summarizePublicStyle({kind: "node", id: child.key}, style, currentNodeColorStyle({...node, style: child.baseStyle}, paintSettings),
+                nodeStyleLayers(node.page, child.relation, node.role, paintSettings), trace.layers, paint));
             return <div
               key={child.key}
               className={`kplex-expanded-mini-thought${cluster.parent.role === "sibling" ? " is-sibling-descendant" : ""}${findNodePaths.has(child.relation.page.path) ? " is-find-match" : ""}${keyboardSelection === child.key ? " is-keyboard-selected" : ""}`}

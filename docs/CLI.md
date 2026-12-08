@@ -7,6 +7,9 @@ For agent workflows use the [K-Plex CLI skill](../skills/kplex-obsidian-cli/SKIL
 selected-file inspection and confirmed ontology batches. Reads do not grant migration authority.
 Keep the PR267 capabilities optional through discovery and reacquire after plugin reload.
 
+To configure a vault, discover `capabilities().value.configuration` and review the
+[vault configuration contract](PUBLIC_API.md#vault-configuration).
+
 The API introduced in PR #240 has complete repository verification and exact-build Windows CLI acceptance. The [validation record](validation/public-api-cli-240-2026-10-30.md) records the results and remaining macOS, minimum-host and physical-device limits.
 
 First verify the destination:
@@ -122,6 +125,28 @@ if (!result.ok) process.exitCode = 1;
 The CLI can print `Error:` with process exit code zero; check the payload as well as the status. Keep simple eval strings short and on one line. K-Plex repository drivers use [`spawnNativeSync()`](../scripts/testing/obsidian/processTools.mjs) for bounded long/multiline Windows eval transport through an owned temporary local script. A timeout does not prove a requested action failed before saving; reacquire the API and read back the relevant canvas/configuration before retrying.
 
 ## Explicit actions and configuration readback
+
+The CLI can read a saved configuration page and prepare a review without writing.
+These examples use POSIX shell quoting and an explicitly selected vault.
+
+```sh
+obsidian vault=kplex-test-small eval \
+  'code=JSON.stringify(window.kplexApi.v1.configuration.read({section:"nodeStyles",limit:20}))'
+obsidian vault=kplex-test-small eval \
+  'code=JSON.stringify(window.kplexApi.v1.configuration.previewEdits({edits:[{kind:"node-style",action:"set",selector:"Article",style:{icon:"book-open",fontSize:21}}]}))'
+```
+
+Inspect the preview's `before` and `after` values. Submit the returned token in a separate
+invocation after reviewing the settings. Substitute the actual `previewId` for `REVIEWED_TOKEN`.
+
+```sh
+obsidian vault=kplex-test-small eval \
+  'code=(async()=>JSON.stringify(await window.kplexApi.v1.configuration.applyEdits({previewId:"REVIEWED_TOKEN",confirm:true})))()'
+```
+
+Check `ok`, `value.state`, `verified`, `refreshPending` and the readback. If transport times out,
+read the relevant section again before opening another review. The [API contract](PUBLIC_API.md#vault-configuration)
+lists the edit families, portable settings format, separately reviewed rollback and style inspection.
 
 Navigation and selection are asynchronous. Await them before serializing the result:
 

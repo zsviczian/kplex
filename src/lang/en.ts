@@ -2494,6 +2494,10 @@ export const englishCatalog = {
     context: "Toolbar settings menu item that toggles direct resizing controls for all Plex relationship areas.",
     params: [],
   },
+  "app.copyKplexSkill": {"message":"Copy K-Plex skill","context":"Canvas settings menu action for copying an AI assistant handoff.","params":[]},
+  "app.kplexSkillClipboard": {"message":"Read and follow the K-Plex Obsidian CLI skill:\n{skillUrl}\n\nKeep the intended vault open in desktop Obsidian with the CLI and K-Plex enabled. If the vault is unclear, ask. Pass `vault=<name>` before each subcommand and verify the path with `obsidian vault=<name> vault info=path`. Use CLI `eval` to call `window.kplexApi.v1` and check `capabilities()` first. Configuration and style inspection require K-Plex 0.5.0 or later.","context":"Plain-text handoff copied for an AI assistant. Preserve the URL placeholder and literal command and API names.","params":["skillUrl"],"referenceParams":[]},
+  "app.kplexSkillCopied": {"message":"K-Plex CLI instructions copied.","context":"Success notice after the CLI skill handoff reaches the clipboard.","params":[]},
+  "app.kplexSkillCopyFailed": {"message":"Could not copy the K-Plex CLI instructions.","context":"Failure notice if the CLI skill handoff cannot be copied.","params":[]},
   "app.pinnedNodes": {
     message: "Pinned nodes",
     context: "K-Plex host shell, command, toolbar, and status copy.",

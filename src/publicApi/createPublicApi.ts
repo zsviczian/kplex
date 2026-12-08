@@ -22,6 +22,10 @@ import {createOntologyOccurrenceInspector} from '../adapters/obsidian/ontologyOc
 import {markdownBuffersMatchSaved} from '../adapters/obsidian/embeddedMarkdownLeaf';
 import {sourceRepositoryRuntime} from '../index/SourceRepository';
 import {PublicApiOntologyConfiguration} from '../application/PublicApiOntologyConfiguration';
+import {PublicApiSettingsConfiguration} from '../application/PublicApiSettingsConfiguration';
+import {CONFIGURATION_ROOTS, requireWritableConfiguration} from '../application/configurationEdits';
+import {savedPinEntries} from '../core/plex/savedPins';
+import {savedPinPresentation} from '../ui/savedPinPresentation';
 import type {OntologyUsagePager} from '../adapters/obsidian/ontologyUsagePager';
 
 export type KplexPublicApi=Readonly<{version:1;versions:readonly number[];v1:PublicApi}>;
@@ -37,7 +41,8 @@ function configurationRevision(plugin:KplexPlugin):(submitted?:boolean)=>number 
     const settings=plugin.settings,completion=ontologyCompletionConfiguration(settings),roots:readonly unknown[]=[settings,settings.hierarchy,...ONTOLOGY_GROUPS.map(
       /** Fixed-size role metadata captures compatibility writers that replace a list in its existing root. */ group=>settings.hierarchy[group]),
       settings.ontologyDescriptions,settings.graphLenses,settings.canvasViewSettings,settings.colorPreferences,settings.colorPreferences.palette,
-      completion.enabled,completion.midSentenceTrigger,...Object.values(completion.triggers),settings.primaryTagField,settings.ontologyPairingVersion];
+      completion.enabled,completion.midSentenceTrigger,...Object.values(completion.triggers),settings.primaryTagField,
+      ...CONFIGURATION_ROOTS.map(key=>settings[key]),settings.periodicPinSettings];
     if(submitted||roots.length!==previous.length||roots.some(/** Constant-size reference comparison performs no dictionary traversal. */ (value,index)=>value!==previous[index])){previous=roots;revision++;}
     return revision;
   };
@@ -89,7 +94,46 @@ export function createPublicApi(plugin:KplexPlugin,current:()=>boolean,status:()
       return facetPortablePackage(request.id,preset,{read:()=>state},plugin.translator,request.lensIds??[],request.allowPrivate===true);
     },
   });
-  const service=new PublicApi({configuration,canvas:canvases.port(),graph:createPublicGraphRead(plugin.index),now:()=>window.performance.now(),
+  /** Resolve one exact native file path without searching the vault or authorizing note writes. */
+  const fileAt=(path:string)=>{
+    const file=plugin.app.vault.getFileByPath(path);return file?.path===path?file:null;
+  };
+  const settingsConfiguration=new PublicApiSettingsConfiguration({sessionId:lifetime,current:alive,now:()=>Date.now(),revision,
+    read:()=>plugin.readPublicConfiguration(),
+    readDisk:/** Verify through the host's actual data location after the shared writer accepted the save. */ async()=>{
+      const disk:unknown=await plugin.loadData();
+      if(!disk||typeof disk!=='object'||Array.isArray(disk))throw new Error('Stored settings are unavailable');
+      return Object.fromEntries(CONFIGURATION_ROOTS.map(key=>[key,Reflect.get(disk,key) as unknown]));
+    },
+    pins:/** Keep stable occurrence IDs while resolving only the requested page. */ (pins,offset,limit)=>{
+      const ids=savedPinEntries(pins).slice(offset,offset+limit);
+      return plugin.readSavedPins(ids.map(row=>row.entry)).map((row,index)=>{
+        const page=row.path?plugin.index.get(row.path):undefined;
+        const label=savedPinPresentation(row,page,page?plugin.index.titleFor(page):undefined,plugin.settings,plugin.translator,'').label;
+        return {id:ids[index].id,path:row.path,label,state:row.state,period:row.period,
+          kind:row.period?'periodic':typeof row.entry==='string'?'fixed':'unsupported'};
+      });
+    },
+    facts:{
+      fork:()=>plugin.publicConfigurationThemeFork(),
+      pinExists:path=>fileAt(path)!==null,
+      paletteUsage:id=>{
+        const usage=plugin.viewSettingsRegistry.paletteUsage(plugin.settings.canvasViewSettings);
+        return !usage.available||usage.uses.has(id);
+      },
+    },
+    capture:/** Fence external owner changes, theme activation and native-file replacement before storage. */ plan=>{
+      const settings=plugin.readPublicConfiguration(),appearance=plugin.captureAppearanceOwner(),opening=revision();
+      const roots=CONFIGURATION_ROOTS.filter(key=>Object.prototype.hasOwnProperty.call(plan.after,key));
+      requireWritableConfiguration(settings,roots);
+      const owners=roots.map(key=>plugin.receivedSettingsOwner(key));
+      const files=plan.pinPaths.map(path=>({path,file:fileAt(path)}));
+      return ()=>alive()&&revision()===opening&&plugin.isAppearanceOwnerCurrent(appearance)&&owners.every(current=>current())
+        &&files.every(({path,file})=>file!==null&&fileAt(path)===file);
+    },
+    save:(plan,current)=>plugin.applyPublicConfiguration(plan,current),
+  });
+  const service=new PublicApi({configuration,settingsConfiguration,canvas:canvases.port(),graph:createPublicGraphRead(plugin.index),now:()=>window.performance.now(),
     revisions,
     status:/** Reuse the existing passive status path with its cached Markdown total. */ ()=>plugin.index.publicApiStatus(status()),
     completeOntology:/** Live configuration is sufficient; retirement rejects even before disposal. */ (text,cursor,limit)=>{
@@ -124,6 +168,6 @@ export function createPublicApi(plugin:KplexPlugin,current:()=>boolean,status:()
   return {api:Object.freeze({version:1,versions:Object.freeze([1]),v1:service}),canvases,revisions,
     configurationSubmitted:/** Retire captured configurations synchronously before an accepted settings write queues. */ ()=>{if(alive())revision(true);},
     dispose:/** Reject old handles and release all native/index closures before any index teardown. */ ()=>{
-      active=false;service.dispose();ontologyEdits.dispose();usage?.dispose();inspection?.dispose();configuration.dispose();canvases.dispose();transport.dispose();
+      active=false;service.dispose();ontologyEdits.dispose();usage?.dispose();inspection?.dispose();configuration.dispose();settingsConfiguration.dispose();canvases.dispose();transport.dispose();
     }};
 }

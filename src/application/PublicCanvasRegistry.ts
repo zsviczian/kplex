@@ -2,7 +2,7 @@
  * IDs, revisions and live callbacks: App/PlexGraph retain all scene, navigation and session state.
  * Migration replaces a registration without allowing an older cleanup or async action to revive it. */
 import {PublicApiError, type PublicActionReceipt, type PublicCanvasPort, type PublicCanvasSnapshot,
-  type PublicCanvasSummary,type PublicMarkdownExport} from './publicApiContracts';
+  type PublicCanvasSummary,type PublicMarkdownExport,type PublicCanvasStyle,type PublicStyleInspection,type PublicStyleTarget} from './publicApiContracts';
 import type {MindMapMarkdownResult} from '../core/plex/export/mindMapMarkdown';
 
 export type PublicCanvasRegistration=Readonly<{
@@ -10,6 +10,7 @@ export type PublicCanvasRegistration=Readonly<{
   summary:()=>Omit<PublicCanvasSummary,'id'>;
   snapshot:()=>Omit<PublicCanvasSnapshot,'canvas'>|null;
   exportMarkdown?:(subtreeOccurrenceId?:string)=>MindMapMarkdownResult;
+  inspectStyle?:(target:PublicStyleTarget)=>PublicCanvasStyle;
   navigate:(path:string)=>Promise<'completed'|'accepted'>;
   selectView:(id:string)=>Promise<'completed'|'accepted'>;
   selectPreset:(id:string)=>Promise<'completed'|'accepted'>;
@@ -85,6 +86,21 @@ export class PublicCanvasRegistry {
     return{...value,canvasId:id,canvasRevision:before};
   }
 
+  /** Read one renderer-owned style, fencing the same exact session coordinate as the public canvas. */
+  inspectStyle(id:string,target:PublicStyleTarget,expectedRevision?:number):PublicStyleInspection {
+    const slot=this.slot(id),canvas={...slot.ports.summary(),id};
+    if(this.slot(id)!==slot)throw new PublicApiError('API_UNAVAILABLE','The canvas changed before style inspection.');
+    if(expectedRevision!==undefined&&expectedRevision!==canvas.revision)
+      throw new PublicApiError('STALE_REVISION','Requested canvas revision is stale.');
+    if(!slot.ports.inspectStyle)throw new PublicApiError('UNSUPPORTED','This canvas does not support style inspection.');
+    const value=slot.ports.inspectStyle(target);
+    if(this.slot(id)!==slot)throw new PublicApiError('API_UNAVAILABLE','The canvas changed during style inspection.');
+    if(slot.ports.summary().revision!==canvas.revision)
+      throw new PublicApiError('STALE_REVISION','The committed canvas changed during style inspection.');
+    if(this.slot(id)!==slot)throw new PublicApiError('API_UNAVAILABLE','The canvas changed during style inspection.');
+    return {...value,canvas};
+  }
+
   /** Await the existing action owner, then fence its exact registration before reporting readback. */
   private async run(id:string,action:(ports:PublicCanvasRegistration)=>Promise<'completed'|'accepted'>):Promise<PublicActionReceipt> {
     const slot=this.slot(id),status=await action(slot.ports);
@@ -102,7 +118,7 @@ export class PublicCanvasRegistry {
 
   /** Supply the single public consumer with narrow callbacks, without exporting this registry's lifecycle. */
   port():PublicCanvasPort {return {list:()=>this.list(),snapshot:id=>this.snapshot(id),navigate:(id,path)=>this.navigate(id,path),
-    selectView:(id,view)=>this.selectView(id,view),selectPreset:(id,preset)=>this.selectPreset(id,preset),exportMarkdown:(id,subtree)=>this.exportMarkdown(id,subtree)};}
+    selectView:(id,view)=>this.selectView(id,view),selectPreset:(id,preset)=>this.selectPreset(id,preset),exportMarkdown:(id,subtree)=>this.exportMarkdown(id,subtree),inspectStyle:(id,target,revision)=>this.inspectStyle(id,target,revision)};}
 
   /** Release every host closure before index teardown; retained old API handles cannot retain native views. */
   dispose():void {this.closed=true;this.slots.clear();this.identities=new WeakMap();}

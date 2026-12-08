@@ -12,8 +12,8 @@ import {pathToFileURL} from 'node:url';
 const directory=mkdtempSync(join(tmpdir(),'kplex-public-canvas-'));
 process.once('exit',()=>rmSync(directory,{recursive:true,force:true}));
 const outfile=join(directory,'canvas.mjs');
-await build({stdin:{contents:`export * from './src/ui/publicCanvasScene';export * from './src/application/PublicCanvasRegistry';`,resolveDir:resolve('.')},outfile,bundle:true,format:'esm',platform:'node',target:'es2021'});
-const {readPublicCanvasScene,publicCanvasState,publicCanvasSelection,PublicCanvasRegistry}=await import(pathToFileURL(outfile).href);
+await build({stdin:{contents:`export * from './src/ui/publicCanvasScene';export * from './src/application/PublicCanvasRegistry';export * from './src/ui/publicCanvasStyle';`,resolveDir:resolve('.')},outfile,bundle:true,format:'esm',platform:'node',target:'es2021'});
+const {readPublicCanvasScene,publicCanvasState,publicCanvasSelection,PublicCanvasRegistry,PublicNodeStyleFrame,captureStyleLenses,publicStyleLink,summarizePublicStyle}=await import(pathToFileURL(outfile).href);
 
 /** A scalar page double deliberately has native/body traps which no projection may inspect. */
 function page(path,transient){return{path,...(transient?{transient}:{}),get file(){throw new Error('Native file access is forbidden');},get neighbours(){throw new Error('Graph traversal is forbidden');},get body(){throw new Error('Note body access is forbidden');}};}
@@ -123,4 +123,63 @@ test('Markdown registry delegates the exact subtree to the existing exporter and
  let revision=1;registry.register(owner,registration({summary:()=>({revision}),exportMarkdown:()=>{revision++;return raw;}}).ports);assert.throws(()=>registry.exportMarkdown(id),error=>error.code==='STALE_REVISION');
  registry.register(owner,registration({exportMarkdown:()=>{registry.register(owner,source.ports);return raw;}}).ports);assert.throws(()=>registry.exportMarkdown(id),error=>error.code==='API_UNAVAILABLE');
  registry.dispose();assert.throws(()=>registry.exportMarkdown(id),error=>error.code==='API_UNAVAILABLE');
+});
+
+
+test('style inspection reports resolved style, lens-off baseline, ordered winners and safe color identities',()=>{
+ const target={kind:'node',id:'Occurrence:Work'},trace=captureStyleLenses();
+ trace.applied({id:'first',name:'First',style:{node:{strokeWidth:3,borderColor:'#778899'}}});
+ trace.applied({id:'last',name:'Last',style:{node:{strokeWidth:0}}});
+ const palette={kind:'palette',id:'primary',unknown:{secret:'private'}};
+ const layers=[{sources:[{kind:'standard',key:'baseNodeStyle'}],style:{fontSize:20,strokeWidth:1}},
+  {sources:[{kind:'note-type',key:'#Work'}],style:{strokeWidth:2,textColor:palette}}];
+ const baseline={fontSize:10,strokeWidth:2,textColor:palette};
+ const result=summarizePublicStyle(target,{...baseline,strokeWidth:0,borderColor:'#778899'},baseline,layers,trace.layers,{border:'#778899'});
+ assert.deepEqual(result.effective,{fontSize:10,strokeWidth:0,borderColor:'#778899',textColor:{kind:'palette',id:'primary'}});
+ assert.deepEqual(result.withoutStyleLenses,{fontSize:10,strokeWidth:2,textColor:{kind:'palette',id:'primary'}});
+ assert.deepEqual(result.winners,{strokeWidth:3,borderColor:2,textColor:1});
+ assert.deepEqual(result.layers.map(layer=>layer.sources[0].key??layer.sources[0].id),['baseNodeStyle','#Work','first','last']);
+ assert.equal(result.paint.border,'#778899');
+ const link=summarizePublicStyle({kind:'link',id:'Exact:Edge'},{showLabel:false},{showLabel:true},
+   [{sources:[{kind:'ontology',key:'Contains'}],style:{showLabel:true}}],[{id:'labels',name:'Labels',style:{edge:{showLabel:false}}}],{stroke:'#000'});
+ assert.equal(link.effective.showLabel,false);
+ assert.equal(link.withoutStyleLenses.showLabel,true);
+ assert.equal(link.winners.showLabel,1);
+});
+
+test('style targets remain exact and bounded and do not materialize unrelated layers',()=>{
+ const frame=new PublicNodeStyleFrame(),capture=captureStyleLenses();
+ let reads=0;
+ for(let index=0;index<=2048;index++)frame.add('Occurrence'+index,()=>++reads);
+ assert.equal(frame.read('Occurrence0'),1);
+ assert.throws(()=>frame.read('occurrence0'),error=>error.code==='LIMIT_EXCEEDED');
+ assert.throws(()=>frame.read('Occurrence2048'),error=>error.code==='LIMIT_EXCEEDED');
+ assert.equal(reads,1);
+ const small=new PublicNodeStyleFrame();
+ small.add('Same',()=>{throw Error('Ambiguous target must not read');});small.add('Same',()=>null);
+ assert.throws(()=>small.read('Same'),error=>error.code==='UNAVAILABLE');
+ assert.throws(()=>small.read('same'),error=>error.code==='NOT_FOUND');
+ const many=Array.from({length:5000},(_,index)=>String(index));
+ let scanned=0;
+ assert.throws(()=>publicStyleLink(many,'4096',row=>{scanned++;return row;}),error=>error.code==='LIMIT_EXCEEDED');
+ assert.equal(scanned,4096);
+ for(let index=0;index<1000;index++)capture.applied({id:String(index)});
+ assert.equal(capture.layers.length,513);
+ assert.throws(()=>summarizePublicStyle({kind:'node',id:'x'},{},{},[],capture.layers,{}),error=>error.code==='LIMIT_EXCEEDED');
+});
+
+test('registry inspects one committed target and refuses stale revision before reading',()=>{
+ const registry=new PublicCanvasRegistry('style'),owner={},target={kind:'link',id:'Exact:Edge'},requested=[];
+ const content={target,effective:{strokeWidth:2},withoutStyleLenses:{strokeWidth:1},layers:[],winners:{},paint:{}};
+ let revision=1;
+ const summary=()=>({viewId:'classic',attention:'A.md',root:'A.md',surface:'main',visible:true,revision});
+ registry.register(owner,registration({summary,inspectStyle:value=>{requested.push(value);return content;}}).ports);
+ assert.throws(()=>registry.inspectStyle('style:1',target,0),error=>error.code==='STALE_REVISION');
+ assert.deepEqual(requested,[]);
+ assert.deepEqual(registry.port().inspectStyle('style:1',target,1),{...content,canvas:{...summary(),id:'style:1'}});
+ assert.deepEqual(requested,[target]);
+ registry.register(owner,registration({summary,inspectStyle:()=>{revision++;return content;}}).ports);
+ assert.throws(()=>registry.inspectStyle('style:1',target),error=>error.code==='STALE_REVISION');
+ registry.register(owner,registration({summary,inspectStyle:()=>{registry.dispose();return content;}}).ports);
+ assert.throws(()=>registry.inspectStyle('style:1',target),error=>error.code==='API_UNAVAILABLE');
 });

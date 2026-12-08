@@ -25,6 +25,7 @@
  * Pins keep the complete canonical saved collection and use handle-only reorder mechanics;
  * unavailable rows retain their slots, and native move menus share the guarded settings writer.
  * Index status animates passive host effort through CSS; a paused background has a steady red dot.
+ * The settings menu shares a vault-independent CLI handoff through its invoking window's clipboard.
  */
 import { subscribeAppearanceSources } from "../adapters/obsidian/colorChanges";
 import {CanvasViewContributionController} from "./plexViews/CanvasViewContributionController";
@@ -111,7 +112,7 @@ import { PlexGraph } from "./PlexGraph";
 import {plexViewContributionFor} from "./plexViews/contributions";
 import { PlexFootprintsPanel } from "./PlexFootprintsPanel";
 import {footprintsMarkdownSession} from "./footprintsMarkdown";
-import type {ClipboardSession} from "../application/ClipboardSession";
+import {ClipboardSession} from "../application/ClipboardSession";
 import { ObsidianIcon } from "./ObsidianIcon";
 import { VaultStatsModal } from "./VaultStatsModal";
 import { EMPTY_PLEX_FILTER, PlexFilter, type GraphFilterLayoutMode, type PlexFilterState, type PlexVisibilitySetting } from "./PlexFilter";
@@ -1139,11 +1140,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     forceRender((value) => value + 1);
   };
 
-  /** Open the owning-window native settings menu; area editing remains transient to this surface. */
+  /** Open the owning-window native settings menu, including a gesture-owned CLI skill copy. */
   const showSettingsMenu = (event?: MouseEvent<HTMLButtonElement>) => {
     const choice = event ? settingsToolbarChoice(event, environment) : "menu";
     if (choice === "plugin") { plugin.openSettings(); return; }
     if (choice === "areas") { runAction("view.areas.toggle"); return; }
+    const control = event?.currentTarget ?? rootRef.current;
     const menu = new Menu();
     menu.addItem((item) => item
       .setTitle(translate("app.pluginSettings"))
@@ -1154,6 +1156,24 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       .setIcon("move-vertical")
       .setChecked(areaSettingsMode)
       .onClick(() => runAction("view.areas.toggle")));
+    menu.addSeparator();
+    menu.addItem((item) => item
+      .setTitle(translate("app.copyKplexSkill"))
+      .setIcon("copy")
+      .onClick(/** Write a generic handoff using the window that opened this menu. */ () => {
+        if (!control?.isConnected) return;
+        const clipboard = control.ownerDocument.defaultView?.navigator.clipboard;
+        const text = translate("app.kplexSkillClipboard", {
+          skillUrl: "https://github.com/zsviczian/kplex/blob/main/skills/kplex-obsidian-cli/SKILL.md",
+        });
+        const copy = new ClipboardSession(text, typeof clipboard?.writeText === "function" ? value => clipboard.writeText(value) : null);
+        copy.listen(/** Report the actual result while the invoking canvas still exists. */ state => {
+          if (state !== "copied" && state !== "failed") return;
+          copy.dispose();
+          if (control.isConnected) new Notice(translate(state === "copied" ? "app.kplexSkillCopied" : "app.kplexSkillCopyFailed"));
+        });
+        copy.copy();
+      }));
     if (event) plugin.showKplexMenuAtMouseEvent(menu, event.nativeEvent, hostLeaf);
     else {
       const root = rootRef.current;
@@ -1487,6 +1507,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
           throw new PublicApiError('UNAVAILABLE','The committed canvas export is unavailable.');
         return frame.exportMarkdown(subtree);
       },
+      inspectStyle:/** The mounted scene owns the selected renderer input and its captured trace. */ target=>{
+        const frame=publicScene.current;if(!frame||!current()||documentSession.plexView.definition!==plexViewDefinition
+          ||documentSession.plexView.getSnapshot()!==viewRevision||activePathRef.current!==activePath)
+          throw new PublicApiError('UNAVAILABLE','The committed canvas appearance is unavailable.');
+        return frame.inspectStyle(target);
+      },
       navigate:/** Existing-file navigation joins the same save-before-reroot path as native File Explorer drops. */ async path=>{
         const file=plugin.app.vault.getFileByPath(path);
         if(!current()||!file)throw new PublicApiError('NOT_FOUND','The requested vault file is unavailable.');
@@ -1518,6 +1544,11 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     const release=plugin.publicCanvases.register(documentSession,{
       current:()=>Boolean(publicPorts.current?.current()),summary:()=>ports().summary(),snapshot:()=>ports().snapshot(),
       exportMarkdown:subtree=>{const exportMarkdown=ports().exportMarkdown;if(!exportMarkdown)throw new PublicApiError('UNSUPPORTED','Canvas Markdown export is unavailable.');return exportMarkdown(subtree);},
+      inspectStyle:/** Keep inspection on the latest committed registration, including after popout migration. */ target=>{
+        const inspectStyle=ports().inspectStyle;
+        if(!inspectStyle)throw new PublicApiError('UNSUPPORTED','Canvas style inspection is unavailable.');
+        return inspectStyle(target);
+      },
       navigate:path=>ports().navigate(path),selectView:id=>ports().selectView(id),selectPreset:id=>ports().selectPreset(id),
     });
     return /** Cleanup cannot remove a replacement mount's registration or preserve native closures. */ ()=>{release();publicPorts.current=null;publicScene.current=null;};

@@ -98,6 +98,60 @@ async function scenario(app,c){
     for(const key of Object.keys(work))check(work[key]===0,'Disabled configuration import caused '+key);
     cases.push('confirmed one-shot queued configuration import, disabled lens and durable readback');
     for(const restore of restores.splice(0).reverse())restore();
+    c.progress.phase='committed style inspection';
+    const nodeLensId='kplex-native-style-node',linkLensId='kplex-native-style-link',nodeColor='#127cc1',linkColor='#914f37';
+    check(!p.settings.graphLenses.some(lens=>lens.id===nodeLensId||lens.id===linkLensId),'Style lens fixture identity collision');
+    const center=()=>snapshot(first.id,paths[2])?.occurrences.find(row=>row.role==='center'&&row.nodeId===paths[2]);
+    /** Use exact committed IDs, while matching DOM through its independently rendered identity. */
+    const centerCard=()=>[...root.querySelectorAll('.kplex-thought.kplex-role-center')].find(row=>row.dataset.kplexPath===paths[2]);
+    const inspectNode=()=>center()&&api.inspectStyle({canvasId:first.id,kind:'node',id:center().id});
+    await until(()=>inspectNode()?.ok&&centerCard(),'Current center style is unavailable');
+    const initialStyle=inspectNode(),initialBorder=centerCard().style.borderColor;
+    check(initialStyle.value.layers.every(layer=>layer.sources.every(item=>item.id!==nodeLensId)),'Initial style reported an absent lens');
+    /** Find a painted semantic link from the existing fixture views without creating vault notes. */
+    const existingLink=()=>{
+      for(const [canvasId,path,host]of [[second.id,paths[1],b],[first.id,paths[2],a]]){
+        const scene=snapshot(canvasId,path);if(!scene||scene.scenePending)continue;
+        const hits=[...host.view.contentEl.querySelectorAll('.kplex-edge-hit')];
+        for(const connection of scene.connections){
+          if(connection.kind!=='semantic'||!connection.definition||connection.definition.includes(','))continue;
+          const painted=hits.find(row=>row.dataset.kplexEdgeId===connection.id)?.parentElement?.querySelector('.kplex-edge-visible');
+          const inspected=api.inspectStyle({canvasId,kind:'link',id:connection.id});
+          if(painted&&inspected.ok)return{canvasId,connection,host,inspected,stroke:painted.getAttribute('stroke')};
+        }
+      }
+      return null;
+    };
+    const link=existingLink();
+    const nodeLens={id:nodeLensId,name:'Native node style',scope:'node',mode:'style',expression:'node.path == '+JSON.stringify(paths[2]),style:{node:{borderColor:nodeColor}}};
+    const linkLens=link?{id:linkLensId,name:'Native link style',scope:'edge',mode:'style',expression:'edge.definition == '+JSON.stringify(link.connection.definition),
+      style:{edge:{strokeColor:linkColor}}}:null;
+    const lensDraft=linkLens?[nodeLens,linkLens]:[nodeLens];
+    const ownedLensIds=new Set(lensDraft.map(lens=>lens.id));
+    /** Use the same queued lens owner as the native lens toggle; await renderer admission separately. */
+    const setEnabled=async enabled=>{
+      const result=await p.setGraphLenses([...p.settings.graphLenses.filter(lens=>!ownedLensIds.has(lens.id)),...lensDraft.map(lens=>({...lens,enabled}))]);
+      check(!result.refreshPending,'Native lens settings refresh remained pending');
+    };
+    const inspectLink=()=>link&&api.inspectStyle({canvasId:link.canvasId,kind:'link',id:link.connection.id});
+    const linkStroke=()=>link&&[...link.host.view.contentEl.querySelectorAll('.kplex-edge-hit')].find(row=>row.dataset.kplexEdgeId===link.connection.id)
+      ?.parentElement?.querySelector('.kplex-edge-visible')?.getAttribute('stroke');
+    await setEnabled(true);
+    await until(()=>inspectNode()?.value?.effective.borderColor===nodeColor&&centerCard()?.style.borderColor==='rgb(18, 124, 193)','Enabled node lens did not match render style');
+    const styledNode=value(inspectNode()),nodeWinner=styledNode.layers[styledNode.winners.borderColor];
+    check(JSON.stringify(styledNode.withoutStyleLenses.borderColor)===JSON.stringify(initialStyle.value.withoutStyleLenses.borderColor)&&nodeWinner?.sources[0]?.id===nodeLensId,'Node baseline or winning layer differs');
+    check(api.inspectStyle({canvasId:first.id,kind:'node',id:center().id,expectedRevision:initialStyle.revision}).error?.code==='STALE_REVISION','Old style frame survived a saved lens change');
+    if(link){
+      await until(()=>inspectLink()?.value?.effective.strokeColor===linkColor&&linkStroke()===linkColor,'Enabled link lens did not match SVG style');
+      const styledLink=value(inspectLink()),winner=styledLink.layers[styledLink.winners.strokeColor];
+      check(winner?.sources[0]?.id===linkLensId&&JSON.stringify(styledLink.withoutStyleLenses.strokeColor)===JSON.stringify(link.inspected.value.withoutStyleLenses.strokeColor),'Connector baseline or winning layer differs');
+    }
+    await setEnabled(false);
+    /** Wait for both the published trace and native paint to return to the opening values. */
+    const lensAbsent=(result,id)=>result?.ok&&result.value.layers.every(layer=>layer.sources.every(item=>item.id!==id));
+    await until(()=>lensAbsent(inspectNode(),nodeLensId)&&centerCard()?.style.borderColor===initialBorder,'Disabled node lens did not restore paint');
+    if(link)await until(()=>lensAbsent(inspectLink(),linkLensId)&&linkStroke()===link.stroke,'Disabled link lens did not restore SVG paint');
+    cases.push(link?'node and connector style traces match native paint with lenses on and off':'node style trace matches native paint with lenses on and off; no existing painted ontology link in these fixture canvases');
     const popout=app.workspace.getLeaf('window');hosts.push(popout);await popout.setViewState({type:'k-plex-react-view',active:true});await popout.view.waitUntilReady();
     check(popout.getContainer().win.kplexApi===window.kplexApi,'Popout global API root differs');p.notifyNavigation(paths[0],popout);
     await until(()=>value(api.canvases()).some(row=>!previousCanvasIds.has(row.id)&&row.surface==='popout'&&row.root===paths[0]),'Popout public canvas absent');
@@ -130,5 +184,5 @@ if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit 
 const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
 await runControlledProbe('public-api-240',scenario,'c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';',[
   'src/main.ts','src/application/PublicApi.ts','src/application/PublicApiConfiguration.ts','src/application/PublicCanvasRegistry.ts',
-  'src/adapters/obsidian/publicApiGraphql.ts','src/adapters/obsidian/publicApiWindow.ts','src/publicApi/createPublicApi.ts','src/ui/App.tsx','src/ui/PlexGraph.tsx','src/ui/publicCanvasScene.ts',
+  'src/adapters/obsidian/publicApiGraphql.ts','src/adapters/obsidian/publicApiWindow.ts','src/publicApi/createPublicApi.ts','src/ui/App.tsx','src/ui/PlexGraph.tsx','src/ui/publicCanvasScene.ts','src/ui/publicCanvasStyle.ts','src/core/plex/lens.ts',
 ]);

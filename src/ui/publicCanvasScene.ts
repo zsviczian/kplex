@@ -3,7 +3,7 @@
  * sources or serializes native pages. Canonical note identities remain separate from occurrences. */
 import type {GraphPage, Neighbour, PositionedEdge, PositionedNode} from '../types';
 import type {PublicCanvasSnapshot, PublicCanvasOccurrence, PublicCanvasConnection, PublicCanvasDecoration,
-  PublicCoverage, PublicRect, JsonValue} from '../application/publicApiContracts';
+  PublicCoverage, PublicRect, JsonValue, PublicCanvasStyle, PublicStyleTarget} from '../application/publicApiContracts';
 import {PublicApiError} from '../application/publicApiContracts';
 import {boundedViewState} from '../core/plex/views/state';
 import type {HostPlexScene} from './plexViews/scene';
@@ -12,7 +12,7 @@ import {edgeOccurrence, occurrenceKey, semanticSceneEdge} from './plexViews/scen
 
 export type PublicCanvasScene=Pick<PublicCanvasSnapshot,'semanticRevision'|'sourceRevision'|'configurationRevision'|'scenePending'|'motionPending'|'occurrences'|
   'connections'|'decorations'|'areas'|'camera'|'viewport'|'bounds'|'coverage'|'truncated'|'folds'|'selection'|'filters'>;
-export type PublicScenePublication=Readonly<{revision:number;read:()=>PublicCanvasScene;exportMarkdown:(subtree?:string)=>MindMapMarkdownResult}>;
+export type PublicScenePublication=Readonly<{revision:number;read:()=>PublicCanvasScene;exportMarkdown:(subtree?:string)=>MindMapMarkdownResult;inspectStyle:(target:PublicStyleTarget)=>PublicCanvasStyle}>;
 
 /** The existing session codec returns detached JSON or null within its depth/size limits.
  * Narrow that already-validated result for the public contract; no second state codec is added. */
