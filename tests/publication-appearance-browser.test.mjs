@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
+import {join} from "node:path";
 import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
+import {readWebBuild} from "../scripts/webRuntimeCheckout.mjs";
 
-const bundle = await browserBundle(["src/adapters/obsidian/publishTheme.ts", "src/web/theme.ts", "src/core/plex/publicationTheme.ts"]);
-const shared = await readFile(new URL("../src/web/compass.css", import.meta.url), "utf8");
-const appearance = await readFile(new URL("../src/web/publicationAppearance.css", import.meta.url), "utf8");
+const web = await readWebBuild();
+const bundle = await browserBundle(["src/adapters/obsidian/publishTheme.ts", join(web.input, "src/web/theme.ts"), "src/core/plex/publicationTheme.ts"]);
+const shared = await readFile(join(web.input, "src/web/compass.css"), "utf8");
+const appearance = await readFile(join(web.input, "src/web/publicationAppearance.css"), "utf8");
 const nativeCSS = [
   ".theme-dark .kplex-app { --background-primary: oklch(24% 0 0); --background-secondary: #262436; --text-normal: #eeeef5;",
   "  --graph-line: #9385a2; --interactive-accent: #bc76ef; --_kplex-color-palette-test: #9056ad; --font-interface: Arial, sans-serif; }",

@@ -144,11 +144,11 @@ The npm package distributes JavaScript modules, CSS, and notices. It also
 contains `runtime-pack.json`, an export bundle holding those same files with
 their lengths and SHA-256 digests. K-Plex validates the bundle and writes its
 browser files into each publication. For a local build, `npm run build:web`
-creates `dist-web/kplex-web-runtime-<version>.json` for manual import, and
-`npm run pack:web` creates the npm tarball. The npm release number is
-`webRuntimeVersion` in `package.json`. Set `KPLEX_WEB_SOURCE_COMMIT` to the
-public source commit SHA when building an npm release. You can also import a matching
-runtime pack from the [release assets](https://github.com/zsviczian/kplex/releases).
+builds the reader revision in `web-runtime.lock.json` against the plugin checkout
+and creates `dist-web/kplex-web-runtime-<version>.json` for manual import.
+The [K-Plex Web project](https://github.com/zsviczian/kplex-web) owns the npm
+release and its version. You can also import a matching runtime pack from the
+[K-Plex release assets](https://github.com/zsviczian/kplex/releases).
 After publishing, check that jsDelivr's `@latest/cdn.js` and
 `@latest/runtime-pack.json` serve the new release. Refresh stale aliases
 with the [jsDelivr cache tool](https://www.jsdelivr.com/tools/purge).

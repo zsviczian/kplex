@@ -876,9 +876,17 @@ test("the split publication double-clicks with isolated verified data, full text
     await type(host, '[aria-label="Find note"]', "rareword");
     await waitFor(host, `${find(".kplex-search-result")}?.textContent.includes('rareword')`);
     assert.equal(await host.evaluate(`performance.getEntriesByType('resource').some(entry => /^https?:/.test(entry.name))`), false);
+    // An earlier exporter can embed the latest downloaded runtime pack in its old shell.
+    const indexMarkup = await readFile(index, "utf8");
+    assert.match(indexMarkup, /<template data-kplex-file-transport>/);
+    await writeFile(index, indexMarkup.replace(/<template data-kplex-file-transport>.*?<\/template>/, ""));
+    await host.command("Network.setCacheDisabled", {cacheDisabled: true});
+    await host.command("Page.navigate", {url: "about:blank"});
+    await waitFor(host, "location.href === 'about:blank'");
+    await host.command("Page.navigate", {url: pathToFileURL(index).href});
+    await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
     // Keep the base64 payload structurally valid while changing what the note digest verifies.
     await writeFile(dataPath, transport.replace(/(--kplex-file-0:")([A-Za-z])/, "$1Z"));
-    await host.command("Network.setCacheDisabled", {cacheDisabled: true});
     // Leave the previous document so the check observes a single fresh load from disk.
     await host.command("Page.navigate", {url: "about:blank"});
     await waitFor(host, "location.href === 'about:blank'");

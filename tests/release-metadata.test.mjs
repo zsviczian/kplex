@@ -255,6 +255,15 @@ test("actual preparation CLI changes only the five metadata files", async () => 
 test("release workflow delegates tag/channel preparation before existing attestation and publication", async () => {
   const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
   const prepare = workflow.indexOf("run: node scripts/check-release-metadata.mjs --prepare-dist");
+  const lint = workflow.indexOf("npm run lint");
+  assert(lint > workflow.indexOf("npm ci"));
+  assert(lint < workflow.indexOf("npm run build"));
+  assert.doesNotMatch(workflow, /continue-on-error|npm run lint.*\|\|/);
+  const {scripts} = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(scripts.lint, /^npm run lint:obsidian && npm run lint:css$/);
+  assert.match(scripts.verify, /&& npm run lint &&/);
+  assert.match(scripts["lint:obsidian"], /--max-warnings 0/);
+  assert.match(scripts["lint:css"], /--max-warnings 0/);
   assert(prepare > workflow.indexOf("npm run build"));
   assert(prepare < workflow.indexOf("uses: actions/attest-build-provenance@v2"));
   assert(prepare < workflow.indexOf("uses: softprops/action-gh-release@v2"));

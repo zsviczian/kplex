@@ -16,17 +16,4 @@ export default defineConfig([
       },
     },
   },
-  {
-    files: ["src/web/**/*.{ts,tsx}"],
-    // The standalone DOM uses the browser APIs directly and has no Obsidian globals.
-    rules: {
-      "no-restricted-globals": "off",
-      "obsidianmd/prefer-create-el": "off",
-    },
-  },
-  {
-    files: ["src/web/offline.ts"],
-    // The separately bundled file reader uses a shadow-root stylesheet to verify local data without executing it.
-    rules: { "obsidianmd/no-forbidden-elements": "off" },
-  },
 ]);

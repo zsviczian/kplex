@@ -12,6 +12,7 @@ import { leaseFullscreenChrome } from "../adapters/obsidian/fullscreenChrome";
 import { leaseMobileNavigationChrome, leaseMobileFullscreenDrawer } from "../adapters/obsidian/mobileNavigationChrome";
 export type KplexDisplayModeState = Readonly<{ fullscreen: boolean; zen: boolean; revision: number }>;
 const fullscreenOwners = new WeakMap<Document, KplexDisplayModes>();
+const zenOwners = new WeakMap<Document, Set<KplexDisplayModes>>();
 
 /** Register an isolated unload lease; closing a view clears its only captured controller reference. */
 export function registerDisplayModeUnload(plugin: Pick<Component, "register">, modes: KplexDisplayModes): () => void {
@@ -34,6 +35,7 @@ export class KplexDisplayModes {
   private disposed = false;
   private lifecycleCleanup = new Set<() => void>();
   private hostActive = false;
+  private zenDocument: Document | null = null;
   private mainWorkspace = true;
   private mobileNavigation: ReturnType<typeof leaseMobileNavigationChrome>;
 
@@ -46,13 +48,38 @@ export class KplexDisplayModes {
   setHostActive(active: boolean, mainWorkspace = true): void {
     if (this.disposed) return;
     this.hostActive = active; this.mainWorkspace = mainWorkspace;
-    this.syncMobileNavigation();
+    this.syncNativeChrome();
   }
 
-  /** A viewport overlay owns chrome until native deactivation exits it; normal docking is tab-only. */
-  private syncMobileNavigation(): void {
+  /** Apply per-pane padding and lease only the active view's owning window chrome. */
+  private syncNativeChrome(): void {
     const {fullscreen, zen} = this.state;
+    this.content.classList.toggle("kplex-zen-host", zen);
+    const next = zen && (fullscreen || this.hostActive) && this.content.isConnected ? this.content.ownerDocument : null;
+    if (this.zenDocument !== next) {
+      this.releaseZenWindow();
+      if (next) {
+        const owners = zenOwners.get(next) ?? new Set<KplexDisplayModes>();
+        owners.add(this);
+        zenOwners.set(next, owners);
+        next.body.classList.add("kplex-zen-active");
+        this.zenDocument = next;
+      }
+    }
     this.mobileNavigation.update(fullscreen || this.hostActive && (this.mainWorkspace || zen), fullscreen || zen);
+  }
+
+  /** Release the previous window even after the content has been adopted by a popout. */
+  private releaseZenWindow(): void {
+    const document = this.zenDocument;
+    if (!document) return;
+    this.zenDocument = null;
+    const owners = zenOwners.get(document);
+    owners?.delete(this);
+    if (!owners?.size) {
+      document.body.classList.remove("kplex-zen-active");
+      zenOwners.delete(document);
+    }
   }
 
   /** React receives a stable immutable snapshot until an actual mode changes. */
@@ -77,7 +104,7 @@ export class KplexDisplayModes {
   /** Publish independent mode facts without persisted settings or semantic notifications. */
   private publish(fullscreen: boolean, zen = this.state.zen): void {
     this.state = { fullscreen, zen, revision: this.state.revision + 1 };
-    this.syncMobileNavigation();
+    this.syncNativeChrome();
     for (const listener of this.listeners) listener();
   }
   /** Restore an owned HTML control after same-document movement; realm identity may differ in popouts. */
@@ -139,6 +166,8 @@ export class KplexDisplayModes {
     if (this.disposed) return;
     this.exitFullscreen(false); this.disposed = true;
     this.mobileNavigation.dispose();
+    this.content.classList.remove("kplex-zen-host");
+    this.releaseZenWindow();
     for (const release of this.lifecycleCleanup) release(); this.lifecycleCleanup.clear();
     this.listeners.clear(); this.transitions.clear();
   }

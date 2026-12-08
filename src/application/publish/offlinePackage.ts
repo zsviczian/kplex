@@ -1,5 +1,5 @@
 /** Package the same admitted publication as a local browser document. */
-import {isOfflineContentPath, offlineResourceChunkBytes, offlineResourcePath, PUBLICATION_MAX_BYTES} from "../../core/plex/publication";
+import {isOfflineContentPath, offlineResourceChunkBytes, offlineResourcePath, offlineResourceTemplate, PUBLICATION_MAX_BYTES} from "../../core/plex/publication";
 import {publicationWebPolicy} from "../../core/plex/githubPreview";
 import {offlineRuntimePath, publicationFaviconLink, publicationHtmlText, type PublicationDigest, type RuntimePack} from "./runtimePack";
 import type {PublicationSite, StaticFile} from "./sitePackage";
@@ -53,6 +53,7 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, nodes: P
   checkWork(options);
   // File URLs reject CORS reads. Split data is decoded through CSS, with no script permission for separate files.
   const localStyles = split ? " 'self'" : "";
+  const transport = split ? `${offlineResourceTemplate}\n` : "";
   const web = publicationWebPolicy(nodes);
   const frames = web.frames ? " frame-src https: http:;" : "";
   const githubConnect = web.github ? ` connect-src ${web.github};` : "";
@@ -65,7 +66,7 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, nodes: P
 ${publicationFaviconLink}
 <title>K-Plex</title>
 <style>${css}</style></head><body class="kplex-publication-demo">
-<div data-kplex-demo${split ? " data-kplex-local-folder" : ""}></div>\n`;
+<div data-kplex-demo${split ? " data-kplex-local-folder" : ""}></div>\n${transport}`;
   const notices = pack.files.filter(file => file.path.startsWith("LICENSES/"));
   const fallback = pack.licenseDialog ? "" : `<details class="kplex-publication-licenses"><summary>${publicationHtmlText(options.licensesLabel)}</summary>${
     notices.map(notice => `<h2>${publicationHtmlText(notice.path.slice(9, -4))}</h2><pre>${publicationHtmlText(notice.text)}</pre>`).join("")

@@ -12,6 +12,8 @@ export const publicationSearchPath = "data/search.json";
 export const publicationThemePath = "theme/publication.css";
 /** Complete base64 blocks make each generated local data property independently decodable. */
 export const offlineResourceChunkBytes = 48 * 1024;
+/** Inert markup for the standalone folder reader's shadow-root resource transport. */
+export const offlineResourceTemplate = '<template data-kplex-file-transport><div hidden><div><span></span><link rel="stylesheet"></div></div></template>';
 export const publicationRoles: readonly RelationshipRole[] = ["parent", "child", "left", "right", "previous", "next"];
 
 const kinds = ["document", "drawing", "attachment", "folder", "tag", "url"] as const;

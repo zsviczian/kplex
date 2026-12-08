@@ -44,7 +44,7 @@ export async function browserBundle(entries, stubs = {}, sourceOverrides = {}) {
     modules.set(key, text); return key;
   }
   const ids = [];
-  for (const entry of entries) ids.push(await visit(join(root, entry)));
+  for (const entry of entries) ids.push(await visit(resolve(root, entry)));
   return `(function(){const factories={${[...modules].map(([key, text]) => `${JSON.stringify(key)}:function(module,exports,require){\n${text}\n}`).join(",\n")}};
 const cache={}; function require(id){if(cache[id])return cache[id].exports; const m=cache[id]={exports:{}}; if(!factories[id])throw new Error(id); factories[id](m,m.exports,require);return m.exports;}
 window.sourceModules=Object.assign({},${ids.map(id => `require(${JSON.stringify(id)})`).join(",")});})();`;

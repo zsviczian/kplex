@@ -11,7 +11,7 @@ export function EmbeddedWebPage({ target, label }: { target: UrlEmbed; label: st
     if (!mount) return;
     const frame = Platform.isMobile
       ? mount.createEl("iframe")
-      : mount.createEl("webview" as keyof HTMLElementTagNameMap);
+      : mount.createEl("webview");
     frame.classList.add("kplex-embedded-web-frame");
     frame.setAttribute("aria-label", label);
     frame.setAttribute("title", label);

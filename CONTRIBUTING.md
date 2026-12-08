@@ -142,6 +142,13 @@ node scripts/check-release-metadata.mjs --tag 0.5.0-beta-1 --dist
 
 In PowerShell, set `$env:KPLEX_RELEASE_TAG = "0.5.0-beta-1"` before both build
 commands and clear it afterward. The beta check must report `0.5.0-beta-1 (prerelease)`.
+
+`npm run build:web` fetches the exact browser-reader revision in
+`web-runtime.lock.json` from [K-Plex Web](https://github.com/zsviczian/kplex-web)
+and builds it against this plugin revision's
+[shared sources](packages/web-shared/README.md).
+For joint development, set `KPLEX_WEB_CHECKOUT` to an explicit local checkout of
+the reader. The default pinned build is used for GitHub release assets.
 Inspect `dist/manifest.json` and confirm that it contains the full beta version.
 The beta web runtime asset filename includes that version. Its internal
 compatibility version stays numeric so existing readers can open its publications.
@@ -167,8 +174,10 @@ identifiers follow SemVer, including its numeric leading-zero rule.
 
 `versions.json` maps published numeric versions and the next intended release to their actual minimum Obsidian versions. Its nine initial entries (`0.0.1`–`0.0.5`, `0.1.0`–`0.1.3`) were checked against both public release assets and tagged manifests; all require `1.13.0`. The preparation command adds the next intended release; do not invent historical releases.
 
-Run `npm run check:release` for a read-only consistency check (included in
-`npm run verify`). Rebuild before checking another channel. The release workflow
+Run `npm run lint` and `npm run check:release` before tagging a release. Both are
+part of `npm run verify`. The tag workflow runs both linters after a clean install
+and before building assets. Any source or CSS warning fails the job. Rebuild
+before checking another channel. The release workflow
 checks the selected manifest and the built asset before attestation and
 publication. A tag or built manifest mismatch fails the release.
 
@@ -176,7 +185,7 @@ Production bundles identify themselves by the committed manifest version. Git co
 
 Do not consider a change complete until it builds against the real installed Obsidian typings. A local stub harness is useful for fast checks but is not authoritative.
 
-`npm run check:release` validates shared release metadata. `npm run check:architecture` checks migrated-layer imports and its negative fixtures. `npm run check:core` type-checks the host-free core with no DOM/Node ambient types and runs clean-process core contract tests. `npm run lint:obsidian` runs the official Obsidian ESLint plugin. `npm run verify` runs release metadata validation, the architecture and core lanes, Obsidian lint, all non-host tests, then the production build. No Obsidian installation is needed for these commands. Browser-bearing test lanes run with `--test-concurrency=1` so independent Chromium instances do not compete for startup resources on CI; assertion deadlines and test coverage remain unchanged. The C03 button DOM test needs a local Chrome/Chromium-family executable; set `KPLEX_TEST_BROWSER` to its absolute path if discovery fails. The full/incremental semantic engine is portable, while legacy host binding and much of the application/UI remain migration seams; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the checkpoint ledger in [Refactor plan.md](Refactor%20plan.md). Review every Obsidian lint warning and avoid introducing new ones. L00 established the English catalog; L01 migrates legacy copy and enforces known presentation sinks with negative fixtures.
+`npm run check:release` validates shared release metadata. `npm run check:architecture` checks migrated-layer imports and its negative fixtures. `npm run check:core` type-checks the host-free core with no DOM/Node ambient types and runs clean-process core contract tests. `npm run lint` runs the Obsidian ESLint and CSS policy checks with zero warnings allowed. `npm run verify` runs release metadata validation, the architecture and core lanes, Obsidian lint, all non-host tests, then the production build. No Obsidian installation is needed for these commands. Browser-bearing test lanes run with `--test-concurrency=1` so independent Chromium instances do not compete for startup resources on CI; assertion deadlines and test coverage remain unchanged. The C03 button DOM test needs a local Chrome/Chromium-family executable; set `KPLEX_TEST_BROWSER` to its absolute path if discovery fails. The full/incremental semantic engine is portable, while legacy host binding and much of the application/UI remain migration seams; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the checkpoint ledger in [Refactor plan.md](Refactor%20plan.md). L00 established the English catalog; L01 migrates legacy copy and enforces known presentation sinks with negative fixtures.
 
 SI3 source storage has two focused lanes: `npm run test:sources` exercises production codecs, storage-degraded facts, host acquisition and GraphBuilder integration; `npm run test:sources:browser` exercises real Chromium IndexedDB, including a fresh browser-process restart. Both are included in `npm test`. The same `KPLEX_TEST_BROWSER` setting selects Chromium (`KPLEX_CHROMIUM` is also accepted). Missing or administratively blocked browser access fails that lane, rather than substituting a mock. See [the source repository contract](docs/SOURCE_REPOSITORY.md) for current Review limitations.
 
