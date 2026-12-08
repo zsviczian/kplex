@@ -1,7 +1,12 @@
 {
   "name": "@zsviczian/kplex-web-shared",
   "version": "0.1.0",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zsviczian/kplex.git",
+    "directory": "packages/web-shared"
+  },
+  "publishConfig": {"access": "public"},
   "license": "AGPL-3.0-only",
   "description": "Portable source used by the K-Plex plugin and publication reader"
 }
