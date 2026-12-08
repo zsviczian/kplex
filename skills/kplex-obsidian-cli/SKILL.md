@@ -52,6 +52,8 @@ For GraphQL inspect both outer `ok` and `value.errors`. It remains synchronous/r
 
 ## Configure a vault
 
+The vault configuration methods in this section require **K-Plex 0.5.0 or later**.
+
 After `capabilities()` succeeds, look for the requested method in `value.configuration?.operations`. If it is absent, report what the loaded build supports. Read the relevant sections with `configuration.read({section, offset, limit})`. Follow `nextOffset` and pass the opening revision as `expectedRevision` when paging. When editing existing entries, use the field names, lens IDs and pin occurrence IDs returned by K-Plex.
 
 For an authorized change, call `configuration.previewEdits({edits})` and review `before` and `after`. Confirm the reviewed token with `await configuration.applyEdits({previewId, confirm:true})`. Use `configuration.exportSettings` and `configuration.previewImport` for portable settings pages. Ask for explicit intent before exporting private data or replacing destination entries. Imported lenses start disabled.
@@ -81,7 +83,7 @@ Keep canonical indexed relationships, constructed scene occurrences, and the vis
 
 For Markdown export require a committed Mind Map (`viewId:'mindmap'`), check `scenePending`, `warnings` and `truncated`, and pass `expectedRevision:snapshot.revision`. Select a branch using that frame's `subtreeOccurrenceId`, never a path. Filters/folds/construction constrain output; offscreen constructed rows may still export. API export returns bytes with no clipboard/file writes and defaults to visible ontology labels. PNG remains native-only (`exports.image:false`).
 
-When `capabilities().value.operations` includes `inspectStyle`, pass the exact node occurrence or connector ID and the revision from a committed `canvas({canvasId})` response. Use the ordered layers, field winners and lens-off baseline to diagnose appearance overrides.
+Effective style inspection requires **K-Plex 0.5.0 or later**. When `capabilities().value.operations` includes `inspectStyle`, pass the exact node occurrence or connector ID and the revision from a committed `canvas({canvasId})` response. Use the ordered layers, field winners and lens-off baseline to diagnose appearance overrides.
 
 ## Authorized actions and reliable retries
 
