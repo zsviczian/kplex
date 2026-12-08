@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import {build} from "esbuild";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
-import {fileURLToPath} from "node:url";
+import {join} from "node:path";
 import {chromiumHarness} from "./support/browserTypeScript.mjs";
+import {readWebBuild} from "../scripts/webRuntimeCheckout.mjs";
 
-const root = new URL("../", import.meta.url);
+const web = await readWebBuild();
 const sources = `
   import {createRoot} from "react-dom/client";
   import {Compass} from "./src/web/Compass";
@@ -82,9 +83,9 @@ async function dragTouch(host, point, offset) {
 }
 
 test("Sidecar resizes and moves below the graph without disturbing content or sibling mounts", async () => {
-  const bundle = await build({stdin: {contents: sources, resolveDir: fileURLToPath(root), loader: "tsx"}, jsx: "automatic",
+  const bundle = await build({stdin: {contents: sources, resolveDir: web.input, loader: "tsx"}, jsx: "automatic",
     bundle: true, write: false, format: "iife", platform: "browser", target: "es2021"});
-  const css = await readFile(new URL("src/web/compass.css", root), "utf8");
+  const css = await readFile(join(web.input, "src/web/compass.css"), "utf8");
   const host = await chromiumHarness(bundle.outputFiles[0].text);
   try {
     await host.command("Emulation.setDeviceMetricsOverride", {width: 1200, height: 1070, deviceScaleFactor: 1, mobile: false});

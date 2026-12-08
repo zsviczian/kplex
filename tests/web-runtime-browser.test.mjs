@@ -4,16 +4,19 @@ import {readFile, readdir} from "node:fs/promises";
 import {createServer} from "node:http";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
+import {join} from "node:path";
+import {readWebBuild} from "../scripts/webRuntimeCheckout.mjs";
 import {readBuildRelease} from "../scripts/releaseMetadata.mjs";
 import {browserBundle, chromiumHarness} from "./support/browserTypeScript.mjs";
 import {latestRuntimeReaderUrl, publicationShell, readRuntimePack, offlineRuntimePath, WEB_RUNTIME_PACKAGE_NAME} from "../src/application/publish/runtimePack.ts";
 
 const artifacts = new URL("../dist-web/", import.meta.url);
+const web = await readWebBuild();
 
 test("one synthetic publication has the same Compass roles, bounds and connector routes in both hosts", async () => {
-  const fixture = JSON.parse(await readFile(new URL("../src/web/publication.json", import.meta.url), "utf8"));
+  const fixture = JSON.parse(await readFile(join(web.input, "src/web/publication.json"), "utf8"));
   const window = {};
-  runInNewContext(await browserBundle(["src/web/publication.ts", "src/web/scene.ts", "src/ui/plexViews/classic/layout.ts",
+  runInNewContext(await browserBundle([join(web.input, "src/web/publication.ts"), join(web.input, "src/web/scene.ts"), "src/ui/plexViews/classic/layout.ts",
     "src/core/plex/views/classic/projection.ts", "src/core/plex/views/classic/definition.ts", "src/core/plex/nodeGeometry.ts",
     "src/core/plex/connectorGeometry.ts"]), {window});
   const {readPublication, publicationScene, buildScene, projectClassicNeighborhood, CLASSIC_NEIGHBOR_ROLES,
@@ -88,8 +91,7 @@ test("the versioned runtime pack yields a working local static site at root and 
   const npm = new URL("npm/", artifacts);
   const packageManifest = JSON.parse(await readFile(new URL("package.json", npm), "utf8"));
   assert.equal(packageManifest.name, WEB_RUNTIME_PACKAGE_NAME);
-  const {webRuntimeVersion} = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(packageManifest.version, webRuntimeVersion);
+  assert.equal(packageManifest.version, web.webRuntimeVersion);
   assert.equal(pack.version, baseVersion, "The publication format keeps a numeric runtime version");
   assert.equal(packageManifest.exports["."], "./compass.js");
   assert.equal(packageManifest.jsdelivr, packageManifest.unpkg);
@@ -131,6 +133,41 @@ test("the self-contained CDN entry opens an earlier publication and applies its 
     assert.deepEqual(await host.evaluate("performance.getEntriesByType('resource').map(e => new URL(e.name).pathname.split('/').pop()).filter(name => name !== 'favicon.ico').sort()"),
       ["cdn.js", "publication.json"]);
     assert.match(await host.evaluate("document.querySelector('head link[rel=icon]').href"), /^data:image\/svg\+xml,/);
+  } finally {
+    await host?.cleanup();
+    await site.close();
+  }
+});
+
+test("the CDN reader opens without constructable stylesheets and themes an attachment download", async () => {
+  const id = "39dd0b40-6990-41e1-b2e4-a4911cfe3d00";
+  const media = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAScY42YAAAAASUVORK5CYII=", "base64");
+  const sha256 = createHash("sha256").update(media).digest("hex");
+  const asset = `assets/${sha256}.png`;
+  const manifest = {version: 2, runtimeVersion: "0.4.5", id, title: "Earlier publication", entry: id,
+    fullText: false, nodes: [{id, title: "Map attachment", kind: "attachment", asset}], relations: [],
+    resources: [{path: asset, bytes: media.byteLength, sha256}]};
+  const shell = publicationShell("", true).replace(` ${latestRuntimeReaderUrl}`, "")
+    .replace(latestRuntimeReaderUrl, "./cdn.js")
+    .replace('<script type="module"', '<script src="./legacy.js"></script><script type="module"');
+  const site = await localPublication(new Map([
+    ["index.html", shell], ["publication.json", JSON.stringify(manifest)], [asset, media],
+    ["cdn.js", new URL("npm/cdn.js", artifacts)],
+    ["legacy.js", 'Object.defineProperty(window, "CSSStyleSheet", {value: undefined});'],
+  ]));
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Page.navigate", {url: site.url});
+    const selector = ".kplex-publication-note-content a[download]";
+    await waitFor(host, `document.querySelector(${JSON.stringify(selector)})?.href.startsWith("blob:")`);
+    assert.equal(await host.evaluate("typeof CSSStyleSheet"), "undefined");
+    const link = await host.evaluate(`(() => {
+      const link = document.querySelector(${JSON.stringify(selector)});
+      link.parentElement.style.setProperty("--kplex-reader-link", "rgb(50, 60, 70)");
+      return {color: getComputedStyle(link).color, name: link.download};
+    })()`);
+    assert.deepEqual(link, {color: "rgb(50, 60, 70)", name: asset.slice("assets/".length)});
   } finally {
     await host?.cleanup();
     await site.close();

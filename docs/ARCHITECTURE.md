@@ -36,6 +36,21 @@ Arrows mean **may import**, not call direction. A capability interface belongs i
 | `src/adapters/obsidian/` | Vault/source collection, writes, storage, native shells and lifecycle binding | Other layers, lang and Obsidian |
 | `src/main.ts` | Plugin lifecycle and composition | Other layers and Obsidian |
 
+## Publication reader
+
+The Obsidian adapter selects and renders material from the vault. The
+application packages it as publication data, an HTML shell, and assets. The
+[K-Plex Web project](https://github.com/zsviczian/kplex-web) owns the separate
+browser entry points and interprets those files without Obsidian.
+
+The [shared source package](../packages/web-shared/README.md) lists the exact
+portable modules and styles the browser build can stage from this repository.
+The reader pins a K-Plex revision for standalone production builds. The plugin
+pins a reader revision for integration and builds it against the current
+plugin source. Both builds retain the same publication format and public
+runtime-pack paths. Browser-only startup and Sidecar code live in the reader
+repository.
+
 ## Internal Plex view policies
 
 Ontology descriptions remain settings-owned vocabulary metadata. The pure

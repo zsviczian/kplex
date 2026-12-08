@@ -142,6 +142,13 @@ node scripts/check-release-metadata.mjs --tag 0.5.0-beta-1 --dist
 
 In PowerShell, set `$env:KPLEX_RELEASE_TAG = "0.5.0-beta-1"` before both build
 commands and clear it afterward. The beta check must report `0.5.0-beta-1 (prerelease)`.
+
+`npm run build:web` fetches the exact browser-reader revision in
+`web-runtime.lock.json` from [K-Plex Web](https://github.com/zsviczian/kplex-web)
+and builds it against this plugin revision's
+[shared source package](packages/web-shared/README.md).
+For joint development, set `KPLEX_WEB_CHECKOUT` to an explicit local checkout of
+the reader. The default pinned build is used for GitHub release assets.
 Inspect `dist/manifest.json` and confirm that it contains the full beta version.
 The beta web runtime asset filename includes that version. Its internal
 compatibility version stays numeric so existing readers can open its publications.
