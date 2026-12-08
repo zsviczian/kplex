@@ -67,6 +67,8 @@ test('public async reads advertise effects and preserve passive graph/GraphQL an
  const ports={revisions:()=>({semantic:1,source:revision,configuration:1}),ontologyDocuments:async()=>({documents:[],truncated:false}),inspectOntologyOccurrences:async()=>{inspections++;return {complete:true,truncated:false};},graph:{coverage:()=>({scope:'cached',complete:false,pending:false})},graphql:()=>({data:{passive:true}})};
  const api=new M.PublicApi(ports);
  assert(api.capabilities().value.operations.includes('ontologyDocuments'));assert(api.capabilities().value.operations.includes('inspectOntologyOccurrences'));
+ assert(!api.capabilities().value.operations.includes('inspectStyle'));
+ assert.equal(api.inspectStyle({kind:'node',id:'node'}).error.code,'UNSUPPORTED');
  assert(api.query({query:'{status{phase}}'}).ok);assert.equal(inspections,0);
  assert.equal((await api.ontologyDocuments({field:'Scalar',requireComplete:true})).error.code,'INDEX_INCOMPLETE');
  assert((await api.inspectOntologyOccurrences({path:'One.md',fields:['Scalar'],requireComplete:true})).ok);

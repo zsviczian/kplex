@@ -194,7 +194,7 @@ export class PublicApi {
     return this.read(request??{},()=>{
       if(request?.kind!=='node'&&request?.kind!=='link')throw new PublicApiError('INVALID_ARGUMENT','Style target kind must be node or link.');
       const canvas=this.owner().canvas;
-      if(!canvas.inspectStyle)throw new PublicApiError('UNSUPPORTED','Canvas style inspection is unavailable.');
+      if(!canvas?.inspectStyle)throw new PublicApiError('UNSUPPORTED','Canvas style inspection is unavailable.');
       return canvas.inspectStyle(this.canvasId(request.canvasId),{kind:request.kind,id:identity(request.id,'Style target ID')},request.expectedRevision?.canvas);
     },{scope:'local',complete:true,pending:false});
   }
@@ -207,8 +207,8 @@ export class PublicApi {
   /** Execute genuine read-only GraphQL through the injected lazy transport and the same read model. */
   query(request:PublicGraphqlRequest){return this.read({...request,requireComplete:false},()=>this.owner().graphql(this,request),()=>this.owner().graph.coverage());}
   /** Finite discovery advertises actual available operations and explicit deferred exporters. */
-  capabilities(){return this.read({},()=>({version:1,readOnlyGraphql:true,operations:['status','coverage','ontology','ontologyGuide',...(this.owner().completeOntology?['completeOntology']:[]),...(this.owner().ontologyDocuments?['ontologyDocuments']:[]),...(this.owner().inspectOntologyOccurrences?['inspectOntologyOccurrences']:[]),...(this.owner().ontologyConfiguration?['previewOntologyConfiguration','applyOntologyConfiguration']:[]),...(this.owner().canvas.inspectStyle?['inspectStyle']:[]),'node','search','neighbors','evidence','canvases','canvas','context','exportMarkdown','navigate','selectView','selectPreset','configuration','query'],
-    effects:{...(this.owner().canvas.inspectStyle?{inspectStyle:'sync-committed-canvas-read'}:{}),ontologyDocuments:'async-stored-fact-read',inspectOntologyOccurrences:'async-selected-source-read',previewOntologyConfiguration:'sync-configuration-preview',applyOntologyConfiguration:'async-confirmed-configuration-write'},
+  capabilities(){return this.read({},()=>({version:1,readOnlyGraphql:true,operations:['status','coverage','ontology','ontologyGuide',...(this.owner().completeOntology?['completeOntology']:[]),...(this.owner().ontologyDocuments?['ontologyDocuments']:[]),...(this.owner().inspectOntologyOccurrences?['inspectOntologyOccurrences']:[]),...(this.owner().ontologyConfiguration?['previewOntologyConfiguration','applyOntologyConfiguration']:[]),...(this.owner().canvas?.inspectStyle?['inspectStyle']:[]),'node','search','neighbors','evidence','canvases','canvas','context','exportMarkdown','navigate','selectView','selectPreset','configuration','query'],
+    effects:{...(this.owner().canvas?.inspectStyle?{inspectStyle:'sync-committed-canvas-read'}:{}),ontologyDocuments:'async-stored-fact-read',inspectOntologyOccurrences:'async-selected-source-read',previewOntologyConfiguration:'sync-configuration-preview',applyOntologyConfiguration:'async-confirmed-configuration-write'},
     ...(this.owner().settingsConfiguration?{configuration:SETTINGS_CONFIGURATION_CAPABILITIES}:{}),
     exports:{image:false,mindmapMarkdown:true},limits}),{scope:'configuration',complete:true,pending:false});}
   /** Release all host references. Previously retained methods remain callable with closed errors. */
