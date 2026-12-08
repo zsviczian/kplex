@@ -1,10 +1,10 @@
 ---
 name: kplex-obsidian-cli
-description: Use K-Plex in an explicitly selected Obsidian desktop vault through Obsidian CLI to read ontology and indexed knowledge, inspect evidence and canvases, export Mind Map Markdown, complete ontology fields, audit or consolidate ontology with reviewed configuration and bounded occurrence inspection, or perform requested canvas actions. Use window.kplexApi.v1.
+description: Use K-Plex in an explicitly selected Obsidian desktop vault through Obsidian CLI to read ontology and graph evidence, inspect or act on canvases, export Mind Maps, and review vault configuration or ontology changes.
 ---
 # K-Plex through Obsidian CLI
 
-Use this skill when an assistant works with K-Plex's ontology, indexed knowledge or open maps. The plugin ID is `k-plex`; the exact public entry point is **`window.kplexApi.v1`**. K-Plex has no HTTP/MCP server or parameterized `obsidian kplex:*` command family.
+Use this skill when an assistant works with K-Plex's ontology, indexed knowledge, vault settings or open maps. The plugin ID is `k-plex`; the exact public entry point is **`window.kplexApi.v1`**. K-Plex has no HTTP/MCP server or parameterized `obsidian kplex:*` command family.
 
 This repository's skill follows the API implementation. It adapts the earlier [Help-vault skill](https://github.com/zsviczian/kplex-help/blob/main/skill.md), retaining its access, authorization, coverage, canvas and retry safeguards. This skill uses the canonical online references linked below and works outside the repository.
 
@@ -46,9 +46,19 @@ Node IDs are opaque and case-sensitive; use separate `path`/`file.path` values f
 
 Ordinary graph reads use published facts only: no Markdown acquisition, hydration or indexing. Completion reads configured vocabulary and ranks physical name, partner name, then the candidate's own description. Selection always inserts the canonical physical name; descriptions are not parser aliases. Usage lookup reads existing source postings, not note bodies; explicit occurrence inspection reads only selected saved Markdown inputs. These have different effects and must not be presented as passive graph reads.
 
-Partial/cached/unknown coverage or truncation cannot prove a whole-vault negative. `requireComplete:true` rejects insufficient coverage instead of waiting or acquiring sources. Configured ontology completeness does not certify source coverage. Graph pages remain bounded (default 40/max 200); inspect capabilities/limits. Only explicitly advertised usage pagination has continuation cursors; do not invent cursors for other reads. Exhausting a usage posting still does not prove unindexed/stale/unknown notes lack the field. Respect cancellation, revision fences, cursor expiry/reload and fresh-source identities.
+Partial/cached/unknown coverage or truncation cannot prove a whole-vault negative. `requireComplete:true` rejects insufficient coverage instead of waiting or acquiring sources. Configured ontology completeness does not certify source coverage. Graph pages remain bounded (default 40/max 200); inspect capabilities/limits. Use continuation cursors only where the API advertises them. Exhausting a usage posting still does not prove unindexed/stale/unknown notes lack the field. Respect cancellation, revision fences, cursor expiry/reload and fresh-source identities.
 
 For GraphQL inspect both outer `ok` and `value.errors`. It remains synchronous/read-only, with no mutations, subscriptions or occurrence-inspection resolver. Use returned relationship IDs for evidence, not display captions.
+
+## Configure a vault
+
+After `capabilities()` succeeds, look for the requested method in `value.configuration?.operations`. If it is absent, report what the loaded build supports. Read the relevant sections with `configuration.read({section, offset, limit})`. Follow `nextOffset` and pass the opening revision as `expectedRevision` when paging. When editing existing entries, use the field names, lens IDs and pin occurrence IDs returned by K-Plex.
+
+For an authorized change, call `configuration.previewEdits({edits})` and review `before` and `after`. Confirm the reviewed token with `await configuration.applyEdits({previewId, confirm:true})`. Use `configuration.exportSettings` and `configuration.previewImport` for portable settings pages. Ask for explicit intent before exporting private data or replacing destination entries. Imported lenses start disabled.
+
+Record `state`, `refreshPending` and `verified` from the receipt. When a save is unverified or transport times out, reread the affected settings before retrying. An expired or stale token requires a fresh preview. To reverse a verified save, use its `rollbackId` with `configuration.previewRollback` and confirm the new review.
+
+See the [vault configuration contract](https://github.com/zsviczian/kplex/blob/main/docs/PUBLIC_API.md#vault-configuration) for supported fields, edit shapes and limits.
 
 ## Reviewed ontology consolidation
 
@@ -70,6 +80,8 @@ Choose a returned canvas ID using attention/root/view/surface and the user's req
 Keep canonical indexed relationships, constructed scene occurrences, and the visible viewport separate. Occurrence `id` differs from `nodeId`; a note can occur repeatedly. `included` denotes filtering and `inViewport` denotes placement. Facets decorations are not relationship evidence; context is not note-body export.
 
 For Markdown export require a committed Mind Map (`viewId:'mindmap'`), check `scenePending`, `warnings` and `truncated`, and pass `expectedRevision:snapshot.revision`. Select a branch using that frame's `subtreeOccurrenceId`, never a path. Filters/folds/construction constrain output; offscreen constructed rows may still export. API export returns bytes with no clipboard/file writes and defaults to visible ontology labels. PNG remains native-only (`exports.image:false`).
+
+When `capabilities().value.operations` includes `inspectStyle`, pass the exact node occurrence or connector ID and the revision from a committed `canvas({canvasId})` response. Use the ordered layers, field winners and lens-off baseline to diagnose appearance overrides.
 
 ## Authorized actions and reliable retries
 
