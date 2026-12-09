@@ -126,6 +126,7 @@ import { DEFAULT_SETTINGS, KplexSettingTab, migrateAndMergeSettings, importExcal
 import { STYLE_SETTINGS_KEYS } from "./core/contracts/appearance";
 import { cyclicSemanticColorSlots, migrateColorPreferences } from "./core/plex/colorPreferences";
 import { KPLEX_VIEW_TYPE, KPLEX_SIDEPANEL_VIEW_TYPE, KplexView, KplexSidepanelView } from "./ui/KplexView";
+import {ELASTIC_VIEW_ID} from "./core/plex/views/elastic/configuration";
 import {KPLEX_YOUTUBE_VIEW_TYPE, KplexYouTubePlayerView} from "./ui/KplexYouTubePlayerView";
 import {youtubeEmbed} from "./ui/features/urlEmbed";
 import { nativeLeafId, type KplexDocumentSession, type DocumentFollowIntent } from "./ui/KplexDocumentSession";
@@ -3336,7 +3337,17 @@ export default class KplexPlugin extends Plugin {
       /** Transient occurrences are revalidated by their owning surface, persisted pages by exact lookup. */
       validateNode: node => {
         if (node.kind === "section") return true;
-        const page = resolveActionPage(this.index, node);
+        const canonical = resolveActionPage(this.index, node);
+        if (canonical) return !canonical.file || this.app.vault.getFileByPath(canonical.file.path) === canonical.file;
+        if (node.kind !== "url" && (node.kind !== "file" || !node.fileIdentity)) return false;
+        const page = resolveActionPage({get: id => {
+          // Cold documents can render exact captured native files before graph hydration.
+          for (const leaf of this.app.workspace.getLeavesOfType(KPLEX_VIEW_TYPE).concat(this.app.workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE))) {
+            const session = this.documentSession(leaf);
+            if (session?.plexView.definition.id === ELASTIC_VIEW_ID && session.elastic?.hasMember(id)) return session.elastic.page(id);
+          }
+          return undefined;
+        }}, node);
         return Boolean(page && (!page.file || this.app.vault.getFileByPath(page.file.path) === page.file));
       },
       /** Existing services own expected notices; unexpected thrown failures have one localized owner. */
@@ -4481,6 +4492,24 @@ export default class KplexPlugin extends Plugin {
   private syncKplexToLeafEnabled(hostLeaf: WorkspaceLeaf): boolean {return this.getDocumentSyncMode(hostLeaf) !== "off";}
   /** Inward observations share this view's effective mode, never mutable global defaults. */
   private syncLeafToKplexEnabled(hostLeaf: WorkspaceLeaf): boolean {return this.getDocumentSyncMode(hostLeaf) !== "off";}
+
+  /** Flush the exact native Markdown destinations before Elastic updates attention or its history. */
+  async prepareElasticDocumentNavigation(host: WorkspaceLeaf, incoming: GraphPage, syncLinked: boolean): Promise<boolean> {
+    const owner = this.documentSession(host);
+    if (!owner || owner.disposed) return false;
+    const linked = syncLinked && this.syncKplexToLeafEnabled(host) ? this.documentSyncTargetLeaf(host) : null;
+    const sidecar = this.sidecarLeaves.get(host);
+    for (const leaf of new Set([linked, sidecar])) {
+      const view = leaf?.view;
+      if (!(view instanceof MarkdownView) || !view.file || view.file === incoming.file || view.getMode() !== "source") continue;
+      const file = view.file;
+      try {await view.save();}
+      catch {new Notice(this.translator("actions.editor-save-failed")); return false;}
+      if (this.documentSession(host) !== owner || owner.disposed || leaf?.view !== view || view.file !== file
+        || this.app.vault.getFileByPath(file.path) !== file) return false;
+    }
+    return this.documentSession(host) === owner && !owner.disposed;
+  }
 
   /** Follow an eligible native file, excluding a known superseded passive Sidecar echo; explicit opens retire that lease. */
   shouldFollowDocumentFile(file: TFile, hostLeaf: WorkspaceLeaf, sourceLeaf?: WorkspaceLeaf): boolean {
@@ -5812,6 +5841,27 @@ export default class KplexPlugin extends Plugin {
     if (leaf && leaf.view === view && current()) await this.focusInKplex(path, leaf);
   }
 
+  /** Native .canvas files still open normally; this explicit command opens an independent K-Plex document. */
+  async openElasticInKplex(file: TFile): Promise<void> {
+    if (!await this.whenInitialized() || this.unloading || file.extension.toLowerCase() !== "canvas"
+      || this.app.vault.getFileByPath(file.path) !== file) return;
+    if (readObsidianPresentationEnvironment().device === "phone") {
+      await this.activateSidepanel();
+      const leaf = this.app.workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE)[0];
+      if (leaf?.view instanceof KplexSidepanelView) await leaf.view.waitUntilReady();
+      if (leaf && !this.unloading && this.app.vault.getFileByPath(file.path) === file)
+        await this.documentSession(leaf)?.openElasticFile?.(file);
+      return;
+    }
+    await this.createPlexTab("tab", undefined, {plexSession: {version: 1, plexView: {version: 1, id: ELASTIC_VIEW_ID}, elastic: {path: file.path}}});
+  }
+
+  /** Open a separate exploration from this captured canonical node in the invoking tab group. */
+  async openNewElasticFrom(page: GraphPage, host: WorkspaceLeaf): Promise<void> {
+    if (page.transient || page.file && this.app.vault.getFileByPath(page.file.path) !== page.file) return;
+    await this.createPlexTab("tab", host, {plexSession: {version: 1, centerPath: page.path, plexView: {version: 1, id: ELASTIC_VIEW_ID}}});
+  }
+
   /** Generic opening follows device defaults; an explicit tab command reuses this native path. */
   async activateView(explicitSurface?: "leaf"): Promise<void> {
     if (!await this.whenInitialized() || this.unloading) return;
@@ -5974,14 +6024,14 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Create an additional Plex tab at the captured host; commands retain the adjacent-group default. */
-  async createPlexTab(placement: "split" | "tab" = "split", hostLeaf?: WorkspaceLeaf): Promise<void> {
+  async createPlexTab(placement: "split" | "tab" = "split", hostLeaf?: WorkspaceLeaf, state?: Record<string, unknown>): Promise<void> {
     const openingView = hostLeaf?.view, openingDocument = openingView?.containerEl.ownerDocument;
     if (!await this.whenInitialized() || this.unloading || hostLeaf && (!this.leafIsAttached(hostLeaf) || hostLeaf.view !== openingView || hostLeaf.view.containerEl.ownerDocument !== openingDocument)) return;
     this.rememberDocumentLeaf(this.app.workspace.getMostRecentLeaf());
     const leaf = placement === "tab" ? this.createTabInPlexGroup(hostLeaf)
       : hostLeaf && hostLeaf.view.getViewType() !== KPLEX_SIDEPANEL_VIEW_TYPE
         ? this.app.workspace.createLeafBySplit(hostLeaf, "vertical", false) : this.app.workspace.getLeaf("split");
-    await leaf.setViewState({ type: KPLEX_VIEW_TYPE, active: true });
+    await leaf.setViewState({ type: KPLEX_VIEW_TYPE, active: true, ...(state ? {state} : {}) });
     await this.app.workspace.revealLeaf(leaf);
   }
 
@@ -8835,22 +8885,23 @@ export default class KplexPlugin extends Plugin {
     this.actionDialogs.set(dialog, {surfaceId, generation}); dialog.open();
   }
 
-  openCreateInFolderModal(folder: GraphPage, hostLeaf?: WorkspaceLeaf): void {
+  /** Optionally hand a committed shared folder creation back to the captured exploration. */
+  openCreateInFolderModal(folder: GraphPage, hostLeaf?: WorkspaceLeaf, receipt?: {current?: () => boolean; onCreated?: (page: GraphPage) => void}): void {
     if (!folder.isFolder || this.unloading) return;
     const container = hostLeaf?.view.containerEl, doc = container?.ownerDocument;
     const entry = [...this.actionSurfaceHosts].find(/** Match the invoking native canvas, never an unrelated most-recent one. */ ([, host]) => host.leaf === hostLeaf);
     const dialog = new CreateFolderNoteModal(this, folder, hostLeaf, {
       current: /** Native close/migration/unload revokes all unaccepted folder creation. */ () => !this.unloading && (!container || container.isConnected && container.ownerDocument === doc)
-        && (!entry || this.isActionSurfaceCurrent(entry[0], entry[1].generation)),
+        && (!entry || this.isActionSurfaceCurrent(entry[0], entry[1].generation)) && receipt?.current?.() !== false,
       onClosed: /** Release this exact creation shell from plugin lifetime ownership. */ () => this.actionDialogs.delete(dialog),
-    }, true);
+    }, true, receipt?.onCreated);
     this.actionDialogs.set(dialog, entry ? {surfaceId: entry[0], generation: entry[1].generation} : {}); dialog.open();
   }
 
   /** Confirm a bounded external Files payload from one captured canvas. Directory trees require
    * a physical folder parent; oversized inventories are rejected before copying any entry. */
   openExternalFileImports(origin: GraphPage, payload: ExternalImportPayload, role: RelationshipRole,
-    hostLeaf: WorkspaceLeaf, surfaceId: string): void {
+    hostLeaf: WorkspaceLeaf, surfaceId: string, receipt?: {current?: () => boolean; onCopied?: (page: GraphPage) => void}): void {
     if (this.unloading) return;
     if (payload.directory && !origin.isFolder) {new Notice(this.translator("fileImport.folderTargetRequired")); return;}
     const {files} = payload;
@@ -8864,8 +8915,8 @@ export default class KplexPlugin extends Plugin {
     const generation = this.actionSurfaceHosts.get(surfaceId)?.generation;
     const dialog = new ExternalFileImportBatchModal(this, origin, payload, "child", hostLeaf,
       /** The originating canvas and native document, not the active editor, authorize later import acceptance. */ () => !this.unloading && container.isConnected && container.ownerDocument === doc
-        && (generation === undefined || this.isActionSurfaceCurrent(surfaceId, generation)),
-      /** Unload/migration releases the exact batch and all of its per-file child composers. */ () => this.actionDialogs.delete(dialog));
+        && (generation === undefined || this.isActionSurfaceCurrent(surfaceId, generation)) && receipt?.current?.() !== false,
+      /** Unload/migration releases the exact batch and all of its per-file child composers. */ () => this.actionDialogs.delete(dialog), receipt?.onCopied);
     this.actionDialogs.set(dialog, {surfaceId, generation}); dialog.open();
   }
 

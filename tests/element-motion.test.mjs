@@ -23,8 +23,8 @@ test('a stationary scene does not become a navigation transition when focus chan
  const compiled=ts.transpileModule('const effect='+expression,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const timers=new Map(),sceneTransitionTimer={current:null},sceneTransitionTimerWindow={current:null},lastTransitionScene={current:null};let serial=0,transitioning=false;
  const owner={setTimeout:callback=>{timers.set(++serial,callback);return serial;},clearTimeout:id=>timers.delete(id)};
- const run=(transitionScene,navigationOrigin,animationSpeed=1)=>new Function('transitionScene','navigationOrigin','settings','viewport','window','sceneTransitionTimer','sceneTransitionTimerWindow','lastTransitionScene','setSceneTransitioning',compiled+';effect();')(
-  transitionScene,navigationOrigin,{animationSpeed},{current:{ownerDocument:{defaultView:owner}}},owner,sceneTransitionTimer,sceneTransitionTimerWindow,lastTransitionScene,value=>{transitioning=value;});
+ const run=(transitionScene,navigationOrigin,animationSpeed=1)=>new Function('transitionScene','navigationOrigin','settings','viewport','window','sceneTransitionTimer','sceneTransitionTimerWindow','lastTransitionScene','setSceneTransitioning','viewDefinition',compiled+';effect();')(
+  transitionScene,navigationOrigin,{animationSpeed},{current:{ownerDocument:{defaultView:owner}}},owner,sceneTransitionTimer,sceneTransitionTimerWindow,lastTransitionScene,value=>{transitioning=value;},{capabilities:{}});
  run('root-A','user');assert.equal(transitioning,true);
  for(const [id,callback]of [...timers]){timers.delete(id);callback();}assert.equal(transitioning,false);
  run('root-A','follow');run('root-A','user');assert.equal(transitioning,false,'Origin-only changes must not fade an unchanged scene');assert.equal(timers.size,0);

@@ -10,6 +10,8 @@ import {builtInPlexViews} from "./plexViews/builtins";
 import type {PlexViewRegistry} from "../core/plex/views/registry";
 import { PlexFootprints } from "../application/PlexFootprints";
 import {nodeId} from "../core/graph/model";
+import type {ElasticWorkspaceSession} from "./plexViews/elastic/session";
+import {elasticWorkspaceIntent, type ElasticWorkspaceIntent} from "../core/plex/views/elastic/workspaceIntent";
 
 export type DocumentPreferences = Pick<KplexSettings, "documentSyncMode" | "sidecarOpen" | "sidecarPosition" | "sidecarLastFilePath" | "sidecarLastUrl" | "sidecarMarkdownMode">;
 export type DocumentFollowIntent = Readonly<{file: TFile; leaf: WorkspaceLeaf; revision: number}>;
@@ -24,6 +26,9 @@ export function nativeLeafId(workspace: {getLeafById(id: string): WorkspaceLeaf 
 export class KplexDocumentSession {
   readonly footprints = new PlexFootprints();
   readonly plexView: PlexViewSession;
+  elastic: ElasticWorkspaceSession | null = null;
+  elasticIntent: ElasticWorkspaceIntent = {};
+  openElasticFile?: (file: TFile) => Promise<boolean>;
   linkedDocumentLeaf: WorkspaceLeaf | null = null;
   lastDocumentLeaf: WorkspaceLeaf | null = null;
   centerPath: string | null = null;
@@ -51,12 +56,20 @@ export class KplexDocumentSession {
   /** Save only durable intent through Obsidian's workspace writer, without a settings write. */
   persist(): void { if (!this.disposed) this.changed(); }
 
+  /** One Elastic draft/file owner survives React remounts for this same native leaf. */
+  bindElastic(owner: ElasticWorkspaceSession): void {
+    this.elastic ??= owner;
+  }
+
   /** Initial native setState may arrive after React mounts; retain an exact completion subscription. */
   subscribeRestoration = (listener: () => void): (() => void) => {this.restoreListeners.add(listener);return () => this.restoreListeners.delete(listener);};
 
   /** Native serialization is an allowlist; ephemeral operations and trail values are excluded. */
   getState(): Record<string, unknown> {
-    return {version: 1, ownerId: this.ownerId, centerPath: this.centerPath, targetId: this.targetId, plexView: this.plexView.getState(), ...this.preferences};
+    const owned = this.elastic?.getIntent();
+    const elastic = owned?.path || owned?.draft ? owned : this.elasticIntent;
+    return {version: 1, ownerId: this.ownerId, centerPath: this.centerPath, targetId: this.targetId, plexView: this.plexView.getState(),
+      ...(elastic.path || elastic.draft ? {elastic} : {}), ...this.preferences};
   }
 
   /** Restore validated scalar intent. A duplicated native leaf may copy its center, never its claim. */
@@ -76,6 +89,8 @@ export class KplexDocumentSession {
     if (!value || typeof value !== "object" || Reflect.get(value, "version") !== 1) return;
     const center: unknown = Reflect.get(value, "centerPath");
     if (typeof center === "string" && center) this.centerPath = center;
+    const elastic = elasticWorkspaceIntent(Reflect.get(value, "elastic"));
+    this.elasticIntent = this.ownerId && Reflect.get(value, "ownerId") === this.ownerId ? elastic : {path: elastic.path};
     this.restored = true;
     if (!this.ownerId || Reflect.get(value, "ownerId") !== this.ownerId) return;
     const mode: unknown = Reflect.get(value, "documentSyncMode"), position: unknown = Reflect.get(value, "sidecarPosition");
@@ -95,5 +110,5 @@ export class KplexDocumentSession {
   retire(): void { this.revision++; this.pendingFollow = null; this.pendingUrl = null; }
 
   /** Actual view close ends this incarnation; same-view React/window remounts do not call this. */
-  dispose(): void { this.disposed = true; this.retire(); this.linkedDocumentLeaf = null; this.lastDocumentLeaf = null; this.footprints.dispose(); this.plexView.dispose(); this.restoreListeners.clear(); }
+  dispose(): void { this.disposed = true; this.retire(); this.linkedDocumentLeaf = null; this.lastDocumentLeaf = null; this.footprints.dispose(); this.plexView.dispose(); this.elastic?.dispose(); this.openElasticFile = undefined; this.restoreListeners.clear(); }
 }

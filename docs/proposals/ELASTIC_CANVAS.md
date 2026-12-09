@@ -19,6 +19,12 @@ Three independent models: canonical semantic graph (existing index); document ex
 
 ## 0. Feasibility gate before implementation
 
+### Native evidence and approved editing policy
+
+On Windows Obsidian 1.16.0 with K-Plex disabled, native moves, text editing, card deletion and Undo, file and folder renames, and duplication preserved custom fields at document, card, and edge level. An external write during a pending native save discarded the native move. Undo across an earlier external write also saved a stale document and removed newer custom fields. The public text-file save method flushed a pending native edit in this host. Closing the native tab saved the edit, and reopening reset its Undo history.
+
+The maintainer approved a per-vault **Ask**, **Always lock**, or **Allow parallel editing** setting. **Ask** locks document edits until the user chooses a policy for the overlap. The primary choice is **Lock K-Plex editing**. **Remember my choice** persists the selected policy. After the last native tab closes, K-Plex reloads a clean document or checks its dirty draft against the saved revision. Parallel editing is an explicit opt-in with the existing overwrite warning. A detected conflict still requires reload or a separately named copy. This decision supersedes the unconditional local write lock proposed in section 5.
+
 In an existing disposable vault, create standard file (including attachment and subpath), link, text (folder/tag/placeholder), group cards, parallel and directional edges; add namespaced root/node/edge fields and unrelated third-party fields. With K-Plex disabled, use real native Canvas to move/resize/add/remove/rename cards, create/delete edges, undo/redo, save, reopen and inspect bytes. Test file/folder rename, file duplication and native reopen. Check preservation at each level, not just parsing. Test current supported host and available mobile/emulation; separate actual device evidence. Check native Canvas live external change behavior using public APIs; do not assume live editor has flushed. If root or node/edge extensions are stripped, do not silently proceed with lossy persistence or invent an opaque metadata note; report exact host behavior and propose a non-lossy alternative for maintainer review. No claim of full round-trip until tested. Sync is file-level (last modified wins for Canvas by default); cannot promise cross-device conflict-free edits.
 
 ## 1. Navigation, attention, editors and Sidecar

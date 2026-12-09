@@ -2988,6 +2988,8 @@ export class KplexSettingTab extends PluginSettingTab {
       if (view) {
         const available = definition && readViewConfiguration(definition, this.kplexPlugin.settings.canvasViewSettings).status === "available";
         if (control.type === "slider") return this.numberControl(item, control, !available);
+        if (definition && control.type === "text" && this.viewSettings.contribution(definition)?.folderFields?.includes(view.field))
+          return this.folderPathControl(item, {...control, disabled: !available || control.disabled});
         return {...item, ...(!available ? {desc: this.kplexPlugin.translator("view.settingsUnavailable")} : {}),
           control: {...control, key: this.receivedControlKey(control.key) as DeclarativeSettingKey, disabled: !available || control.disabled}};
       }
@@ -3070,7 +3072,8 @@ export class KplexSettingTab extends PluginSettingTab {
         const render = (): void => {
           const mount = generation, owner = document;
           const current = (): boolean => active && mount === generation && setting.settingEl.isConnected && setting.settingEl.ownerDocument === owner && !owner.defaultView?.closed;
-          root?.render(createElement(FolderPathInput, {value, folders, translate: this.kplexPlugin.translator, preserveEmpty: true, ariaLabel: item.name,
+          root?.render(createElement(FolderPathInput, {value, folders, translate: this.kplexPlugin.translator, preserveEmpty: !canvasViewControl(control.key), ariaLabel: item.name,
+            disabled: typeof control.disabled === "function" ? control.disabled() : control.disabled,
             onChange: next => {
               if (!current() || !this.receivedControlCurrent(key)) return;
               value = next;render();

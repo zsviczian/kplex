@@ -70,7 +70,7 @@ import { ColorSourceModal } from "./ColorSourceModal";
 import { Keymap, Menu, Notice, Platform, type TFile, type WorkspaceLeaf } from "obsidian";
 import { addNativeSubmenu } from "../adapters/obsidian/nativeSubmenu";
 import { getDraggedFile, getDraggedFolder } from "../adapters/obsidian/fileExplorerDrag";
-import { canDragNodeLink, draggedGraphPage, finishNodeLinkDrag, isNodeLinkDragCurrent, nodeLinkDragSource, startNodeLinkDrag, type NodeLinkDragRelationship, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
+import { canDragNodeLink, draggedGraphPage, draggedHttpUrl, finishNodeLinkDrag, isNodeLinkDragCurrent, nodeLinkDragSource, startNodeLinkDrag, type NodeLinkDragRelationship, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
 import { urlEmbed } from "./features/urlEmbed";
 import {isObsidianUri} from "../adapters/obsidian/urlIdentity";
 import type KplexPlugin from "../main";
@@ -173,6 +173,9 @@ import {attachmentVisibilitySignature} from "../core/plex/attachmentVisibility";
 import {CanvasUsageTips} from "./components/CanvasUsageTips";
 import {formatShortcut} from "../core/plex/shortcutPresentation";
 import { hasClickModifier, matchesSourceModifier } from "./components/modifierClick";
+import type {ElasticGraphPort, PlexSpatialMove} from "./plexViews/elastic/graphPort";
+import {preparePlexSpatialPreview, type PlexSpatialPreview} from "./plexSpatialPreview";
+import type {ViewRect} from "../core/plex/views/contracts";
 
 type Point = { x: number; y: number };
 type HoverState =
@@ -191,6 +194,7 @@ type EdgeHoverTooltip = {
 type EdgeGates = { source: GateSide; target: GateSide };
 type ConnectDrag = {
   originPath: string;
+  originOccurrenceId?: string;
   sourceGateElement: HTMLSpanElement;
   gate: GateSide;
   semanticRole?: GateRole;
@@ -211,6 +215,23 @@ type NodeDrag = {
   x: number;
   y: number;
   moved: boolean;
+};
+
+/** Own the threshold, precomputed branch plan, and one temporary preview for a body press. */
+type SpatialPointer = {
+  node: PositionedNode;
+  root: HTMLDivElement;
+  owner: Window;
+  pointerId: number;
+  touch: boolean;
+  start: Point;
+  scale: number;
+  single: boolean;
+  documentKey: string;
+  hold: number | null;
+  moved: boolean;
+  plan: PlexSpatialMove | null;
+  preview: PlexSpatialPreview | null;
 };
 
 type AreaHoverState = { zone: ScrollZone; edgeActive: boolean; axis?: "height" | "width" } | null;
@@ -571,6 +592,7 @@ function Edge({
   inverseArrowDirection,
   connectorStyle,
   centerAnchored = false,
+  spatial = false,
   labelBackground,
   crossLinkOpacity,
   highlighted,
@@ -588,6 +610,7 @@ function Edge({
   inverseArrowDirection: boolean;
   connectorStyle: "bezier" | "straight";
   centerAnchored?: boolean;
+  spatial?: boolean;
   labelBackground: string;
   crossLinkOpacity: number;
   highlighted: boolean;
@@ -606,9 +629,11 @@ function Edge({
   const gates = gatesForEdge(edge);
   const centered = centerAnchored && edge.kind !== "decorative";
   const body = centered ? nodeCenterConnector(source, target) : undefined;
-  if (centered && !body) return null;
-  const a = body ? body.source : gatePoint(source, gates.source);
-  const b = body ? body.target : gatePoint(target, gates.target);
+  const overlapped = centered && !body;
+  // Spatial previews can separate initially overlapping cards without mounting a replacement edge.
+  if (overlapped && !spatial) return null;
+  const a = body ? body.source : overlapped ? source : gatePoint(source, gates.source);
+  const b = body ? body.target : overlapped ? target : gatePoint(target, gates.target);
   const sourceArea = viewportForNode(source), targetArea = viewportForNode(target);
   const endpoints = edgeViewportEndpoints(a, b, gates.source, gates.target, sourceArea, targetArea, {source, target, centerLine: centered,
     // Only the constructed tree proves ancestor context; arrow direction and ontology roles do not.
@@ -628,11 +653,13 @@ function Edge({
   const baseWidth = style.strokeWidth ?? DEFAULT_RENDERED_LINK_WIDTH;
   const strokeWidth = highlighted ? Math.max(baseWidth + 1.7, 2.8) : baseWidth;
   const stroke = alphaHexToCss(style.strokeColor, NATIVE_LINK_STROKE);
-  const label = style.showLabel && !endpoints.source.continued && !endpoints.target.continued ? relationLabel(edge.caption ?? edge.typeDefinition, edge.relationType === RelationType.DEFINED) : null;
+  const label = style.showLabel && !endpoints.source.continued && !endpoints.target.continued
+    ? spatial && !semanticSceneEdge(edge) ? edge.caption ?? null : relationLabel(edge.caption ?? edge.typeDefinition, edge.relationType === RelationType.DEFINED) : null;
 
   const resolvedCrossLinkOpacity = edge.isCrossLink && !highlighted ? crossLinkOpacity : undefined;
 
-  const content = <g className={`kplex-edge${edge.isCrossLink ? " is-cross-link" : ""}${passive ? " is-hover-peek" : ""}${highlighted ? " is-highlighted" : ""}${dimmed ? " is-dimmed" : ""}`}>
+  const content = <g data-kplex-spatial-edge-id={spatial && centered ? edge.id : undefined}
+    className={`kplex-edge${overlapped ? " is-spatial-overlapped" : ""}${edge.isCrossLink ? " is-cross-link" : ""}${passive ? " is-hover-peek" : ""}${highlighted ? " is-highlighted" : ""}${dimmed ? " is-dimmed" : ""}`}>
     <g className="kplex-edge-paint">
       <PlexConnectorStroke
         opacity={resolvedCrossLinkOpacity}
@@ -677,7 +704,7 @@ function EdgeLabel({label,midpoint,style,background,opacity}:{label:string|null;
 }
 
 /** Compose the deterministic Plex scene; native-follow layouts land immediately while explicit navigation retains motion and central Open uses a main tab. */
-export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession, viewContributions, viewRevision = 0, plugin, index, settings: viewSettings, paintSettings, paintLenses, surface, hostLeaf, predicate, lenses, filterLayoutMode, predicateRevision, showCrossLinks, activePath, navigationOrigin = "user", onSemanticDemandAcquired, renderRevision, semanticRevision, findFocusRequest, footprintsControl, onExportBreadcrumbs, onToggleVisibility, onEditStyleLens, hasBreadcrumbs, areaSettingsMode, onAreaSettingsModeChange, onApplyFindFilter, appliedFindFilterQuery, onClearFindFilter, onActivate, onWanderActivate, onOpen, onOpenInSidecar, onCentralNodeEditorChange, onCentralNodeModeChange, onPropertiesFileChange, actionPorts, actionSurfaceId, displayState, fullscreenAvailable, sidecarOpen, publicScene, publicFrame }: {
+export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession, viewContributions, viewRevision = 0, plugin, index, settings: viewSettings, paintSettings, paintLenses, surface, hostLeaf, predicate, lenses, filterLayoutMode, predicateRevision, showCrossLinks, activePath, navigationOrigin = "user", onSemanticDemandAcquired, renderRevision, semanticRevision, findFocusRequest, footprintsControl, onExportBreadcrumbs, onToggleVisibility, onEditStyleLens, hasBreadcrumbs, areaSettingsMode, onAreaSettingsModeChange, onApplyFindFilter, appliedFindFilterQuery, onClearFindFilter, onActivate, onWanderActivate, onOpen, onOpenInSidecar, onCentralNodeEditorChange, onCentralNodeModeChange, onPropertiesFileChange, actionPorts, actionSurfaceId, displayState, fullscreenAvailable, sidecarOpen, publicScene, publicFrame, elastic }: {
   viewDefinition?: PlexViewDefinition;
   viewSession?: PlexViewSession;
   viewContributions?: CanvasViewContributionController;
@@ -725,12 +752,23 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   /** Only the public adapter consumes this lazy, post-commit scene capability. */
   publicScene?: RefObject<PublicScenePublication|null>;
   publicFrame?: Readonly<{source:number;configuration:number}>;
+  elastic?: ElasticGraphPort;
 }) {
   const translate = plugin.translator;
   const classic = plexViewContributionFor(viewDefinition);
   const ClassicControls = classic?.Controls;
   const viewport = useRef<HTMLDivElement | null>(null);
   const viewLifetime = viewSession?.getLifetime() ?? 0;
+  const currentElastic = useRef(elastic);
+  currentElastic.current = elastic;
+  const [spatialWindow, setSpatialWindow] = useState<ViewRect>();
+  const spatialWindowCurrent = useRef<ViewRect | undefined>(undefined);
+  const [spatialSelection, setSpatialSelection] = useState<string>();
+  /** Recheck a captured document and latest native ownership before any editing effect. */
+  const canEditElastic = (documentKey = elastic?.documentKey): boolean => {
+    const owner = currentElastic.current;
+    return documentKey ? owner?.documentKey === documentKey && !owner.readOnly && (owner.isEditable?.() ?? true) : !owner;
+  };
   const subscribePropertyCss = useCallback(/** Native CSS settings invalidate only this viewport's font context. */ (changed: () => void) => {
     const ref = plugin.app.workspace.on("css-change", changed);return /** The same native workspace owns the exact registered callback. */ () => plugin.app.workspace.offref(ref);
   }, [plugin]);
@@ -999,15 +1037,30 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const propertyProvider = viewDefinition.capabilities.properties ? createLegacyPropertyProvider(plugin.app, current, node => index.get(node.id)?.file) : undefined;
     let viewDependencies;
     try {viewDependencies = viewDefinition.propertyDependencies?.(state, readViewConfiguration(viewDefinition, settings.canvasViewSettings));} catch { /* Invalid declarations retain the original finite read budget. */ }
-    const read = plexViewRead(index, current, settings.maxItemCount, activePath, viewDefinition.hierarchy ? 256 : 0,
+    const coldPages = new Map<string, GraphPage | undefined>();
+    /** A saved member's exact file may be rendered before the index prepares it. */
+    const get = (path: string): GraphPage | undefined => {
+      const current = index.get(path);
+      if (current || !elastic?.page) return current;
+      if (!coldPages.has(path)) coldPages.set(path, elastic.page(path));
+      return coldPages.get(path);
+    };
+    const source: Parameters<typeof plexViewRead>[0] = elastic?.page ? {get,
+      neighbours: (page, role) => index.neighbours(page, role), sortNeighbours: rows => index.sortNeighbours(rows),
+      titleFor: page => index.titleFor(page), captureSemanticGateRead: () => index.captureSemanticGateRead(),
+      isVisiblePage: page => index.isVisiblePage(page), explainRelationship: (source, target) => index.explainRelationship(source, target),
+      viewScopeCoverage: path => index.viewScopeCoverage(path), cachedViewRelation: (source, target, role) => index.cachedViewRelation(source, target, role),
+    } : index;
+    const read = plexViewRead(source, current, elastic ? Math.max(1024, settings.maxItemCount) : settings.maxItemCount, activePath, viewDefinition.hierarchy ? 256 : 0,
       propertyProvider ? {...propertyProvider, viewDependencies} : undefined);
     const sections = viewDefinition.capabilities.sections === true && sectionExpanded
       ? effectiveSectionExpansion && createPlexSectionViewContext(effectiveSectionExpansion, `section-${sectionRevision.current.value}`, expandedSectionIds, index, current) : undefined;
-    return prepareViewScene(viewDefinition, read, {get: path => index.get(path), titleFor: page => index.titleFor(page), detailsFor: readNodeProperties}, activePath, state, settings, current, centralEditorSize,
+    return prepareViewScene(viewDefinition, read, {get, titleFor: page => index.titleFor(page), detailsFor: readNodeProperties}, activePath, state, settings, current, centralEditorSize,
       node => !globalFiltering || filterLayoutMode === "keep" && !settings.groupRelations || (matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter)
         && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter)),
       {translate, unfolded: unfoldedGroups.center === sceneScope ? unfoldedGroups.keys : new Set(), areaHeights: viewSession?.getAreaHeights(), areaWidths: viewSession?.getAreaWidths(), layoutRoot: rooted ? nodeId(sceneScope) : undefined,
-        retainedScopes: hierarchyDemand.held, touchControls: touchBranchControls, ...(sections !== undefined ? {sections} : {})},
+        retainedScopes: hierarchyDemand.held, touchControls: touchBranchControls, ...(sections !== undefined ? {sections} : {}),
+        ...(elastic ? {document: elastic.projection(findQuery.trim() ? undefined : spatialWindow, spatialSelection)} : {})},
       occurrenceEditorPolicy ? {bindings, supports: supportsBoundEditor} : undefined);
   };
   const branchPreflight = useRef<(state: unknown) => boolean>(() => false);
@@ -1015,7 +1068,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   useLayoutEffect(/** Refuse a branch-state mutation before it can remove the exact live editor occurrence. */ () =>
     viewSession?.guardState(state => branchPreflight.current(state)), [viewSession, viewLifetime]);
   const preparedDefinitionScene = useMemo(() => classic ? null : prepareSelectedDefinition(viewSession?.state),
-    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties]);
+    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties, elastic, spatialWindow, spatialSelection, Boolean(findQuery.trim())]);
   useLayoutEffect(/** Only an actually admitted selected scene can request finite source frontiers or commit stable side/fold intent. */ () => {
     if (!viewDefinition.hierarchy || !viewSession) return;
     const current = viewSession.capture();
@@ -1056,7 +1109,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (preparedDefinitionScene) {
         if (preparedDefinitionScene.failure) return attentionFallbackScene(index, activePath, settings, centralEditorSize);
         const prepared = preparedDefinitionScene.scene;
-        if (!globalFiltering || !showCrossLinks) return prepared;
+        if (viewDefinition.capabilities.document || !globalFiltering || !showCrossLinks) return prepared;
         // Filtered gate numerators describe represented semantic pairs independently of viewport clipping,
         // just as in Compass. The same bounded cached connector pass supplies those real pairs once.
         const edges = [...prepared.edges], result = appendOccurrenceCrossLinks(prepared.nodes, edges, index, settings);
@@ -1076,6 +1129,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const viewFailed = Boolean(sceneGeometry.failed);
   const scene = useMemo(() => viewFailed || layoutSectionExpansion || !classic ? sceneGeometry : classic.bind(sceneGeometry, layoutNeighborhood),
     [classic, viewFailed, sceneGeometry, layoutNeighborhood, layoutSectionExpansion]);
+  useLayoutEffect(/** Local placement can reuse the last projected cards' measured envelopes. */ () => {
+    elastic?.measurements?.(new Map(scene.nodes.map(node => [occurrenceKey(node), {width: node.width, height: node.height}])));
+  }, [elastic?.documentKey, elastic?.measurements, scene.nodes]);
   const classicEditorCounts = useMemo(/** One linear pass rejects ambiguous section copies before native admission. */ () => {
     if (!classic) return null;
     const counts = new Map<string, number>();for (const node of scene.nodes) {const key = classic.editorKey(node, activePath);if (key) counts.set(key, (counts.get(key) ?? 0) + 1);}return counts;
@@ -1318,6 +1374,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const historyDragHover = useRef<HTMLElement | null>(null);
   const [connectDrag, setConnectDrag] = useState<ConnectDrag | null>(null);
   const [nodeDrag, setNodeDrag] = useState<NodeDrag | null>(null);
+  const spatialPointer = useRef<SpatialPointer | null>(null);
+  const previousSpatialDocument = useRef<string | undefined>(undefined);
+  const retainedSpatialDocument = useRef<string | null>(null);
   const nativeNodeDrag = useRef<NodeLinkDragSource | null>(null);
   useEffect(/** Navigation and owner-document teardown retire only this view's accepted native drag. */ () => () => {
     finishNodeLinkDrag(plugin.app, nativeNodeDrag.current);
@@ -1327,6 +1386,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const areaOutline = useRef<HoverHighlight<Exclude<AreaHoverState, null>> | null>(null);
   const [externalDropZone, setExternalDropZone] = useState<GateRole | "center" | null>(null);
   const [propertyDropArea, setPropertyDropArea] = useState<string | null>(null);
+  const [spatialDropReady, setSpatialDropReady] = useState(false);
   const externalDropPoint = useRef<Point | null>(null);
   const [resizingArea, setResizingArea] = useState<ScrollZone | null>(null);
   const areaResizeDrag = useRef<AreaResizeDrag | null>(null);
@@ -1349,6 +1409,33 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const displayResizeLayout = useRef(false);
   const measuredViewport = useRef({ width: 0, height: 0 });
   const suppressAutoFitUntil = useRef(0);
+  /** Body ownership ends at cancellation, release, pinch takeover, or view retirement. */
+  const retireSpatialPointer = (retainTouch = false): SpatialPointer | null => {
+    const pointer = spatialPointer.current;
+    if (!pointer) return null;
+    spatialPointer.current = null;
+    currentElastic.current?.setMovementPending?.(false);
+    if (pointer.hold !== null) pointer.owner.clearTimeout(pointer.hold);
+    pointer.preview?.dispose();
+    pointer.root.classList.remove("is-editing-spatial-document");
+    if (pointer.moved) {
+      suppressActivateUntil.current = Date.now() + 220;
+      suppressNativeDoubleClickUntil.current = Date.now() + 220;
+    }
+    if (!retainTouch && pointer.touch) {
+      touchPointers.current.delete(pointer.pointerId);
+      if (!touchPointers.current.size) pointer.root.classList.remove("is-touch-gesturing");
+    }
+    if (!retainTouch && pointer.root.hasPointerCapture(pointer.pointerId)) pointer.root.releasePointerCapture(pointer.pointerId);
+    return pointer;
+  };
+  useLayoutEffect(/** A locked or retired document cannot receive a late body edit. */ () => {
+    const root = viewport.current, owner = root?.ownerDocument.defaultView;
+    if (!root || !owner || !elastic) return;
+    const cancelOnBlur = /** Blur retires capture and preview in the actual owning window. */ (): void => { retireSpatialPointer(); };
+    owner.addEventListener("blur", cancelOnBlur);
+    return () => { owner.removeEventListener("blur", cancelOnBlur); retireSpatialPointer(); };
+  }, [elastic?.documentKey, elastic?.readOnly, viewLifetime, activePath]);
   /** Reflow the current source outline without changing camera, editor document or native command ownership. */
   const updateSectionFolds = (updater: (current: Set<string>) => Set<string>): void => {
     if (viewDefinition.capabilities.sections !== true || !sectionExpansion) return;
@@ -1535,7 +1622,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     sceneTransitionTimerWindow.current = null;
     // Returning focus can change an attention/follow origin without changing a rooted scene.
     // Only a new root/view owns arrival opacity; source catch-up retains its connectors.
-    const animate = enteringScene && navigationOrigin !== "follow" && settings.animationSpeed > 0;
+    const animate = !viewDefinition.capabilities.document && enteringScene && navigationOrigin !== "follow" && settings.animationSpeed > 0;
     setSceneTransitioning(animate);
     if (!animate) return;
     sceneTransitionTimerWindow.current = viewWindow;
@@ -1652,6 +1739,22 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
   };
 
+  /** Request a different scene slice only after the viewport leaves its overscanned interior. */
+  const updateSpatialWindow = (): void => {
+    if (!currentElastic.current || spatialPointer.current?.moved) return;
+    const root = viewport.current, pose = camera.current;
+    if (!root || !root.clientWidth || !root.clientHeight) return;
+    const width = root.clientWidth / pose.scale, height = root.clientHeight / pose.scale;
+    const left = -pose.x / pose.scale, top = -pose.y / pose.scale;
+    const marginX = width * .15, marginY = height * .15, previous = spatialWindowCurrent.current;
+    if (previous && left - marginX >= previous.x && top - marginY >= previous.y
+      && left + width + marginX <= previous.x + previous.width && top + height + marginY <= previous.y + previous.height) return;
+    const bufferX = width * .45, bufferY = height * .45;
+    const next = {x: left - bufferX, y: top - bufferY, width: width + 2 * bufferX, height: height + 2 * bufferY};
+    spatialWindowCurrent.current = next;
+    setSpatialWindow(next);
+  };
+
   /** Share the existing camera callback with finite center-motion paint; never poll an idle scene. */
   const requestCameraFrame = (): void => {
     if (cameraFrame.current !== null) return;
@@ -1664,6 +1767,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         const element = cameraElement.current, current = camera.current;
         if (element) element.style.transform = `translate(${current.x}px, ${current.y}px) scale(${current.scale})`;
         syncCentralEditorOverlay();
+        updateSpatialWindow();
       }
       if (compassSync.current()) requestCameraFrame();
     });
@@ -1732,6 +1836,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     publishPublicScene.current();
     cameraWritePending.current = false;
     syncCentralEditorOverlay();
+    updateSpatialWindow();
     if (compassSync.current()) requestCameraFrame();
   };
 
@@ -1910,13 +2015,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     // Initial native/CSS layout may shrink after reload's first placement in any view. Keep the
     // framing occurrence visible while automatic placement still owns the camera; manual/restored
     // cameras, live editors and ordinary scene reflow must retain their coordinates.
-    const followAutomaticFit = (!viewportChanged || !boundEditorBinding && !centralEditorAvailable)
+    const followAutomaticFit = !elastic && (!viewportChanged || !boundEditorBinding && !centralEditorAvailable)
       && (!rooted || viewportChanged && !boundEditorBinding) && !preserveCamera && !displayResizeLayout.current && !centralEditorMaximized
       && automaticFit.current?.path === sceneScope && sameFitCamera(automaticFit.current.camera, camera.current);
     const shouldRecenter = !preserveCamera && (!cameraIntentPlaced.current || pathChangedThisRender || viewportChanged && followAutomaticFit || !rooted && editorModeChanged
       || (settings.allowAutozoom && editorSizeChanged && followAutomaticFit));
-    if (shouldRecenter || (settings.allowAutozoom && followAutomaticFit)) {
-      if (settings.allowAutozoom) fit();
+    const newSpatialDocument = elastic && previousSpatialDocument.current !== elastic.documentKey;
+    previousSpatialDocument.current = elastic?.documentKey;
+    if (newSpatialDocument || shouldRecenter || (settings.allowAutozoom && followAutomaticFit)) {
+      if (!elastic && settings.allowAutozoom) fit();
       else {
         const el = viewport.current;
         // Retain zoom while centering the actual framing occurrence. Situated views do not place attention at the world origin.
@@ -1930,6 +2037,17 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
     compassCenter.current = null;
     flushCameraTransform();
+    if (elastic) {
+      // Spatial coordinates are stable across navigation and folds; the shared camera carries attention.
+      previousNodeRects.current.clear();
+      incomingCenter.current = null;
+      previousCameraViewport.current = {width: root.clientWidth, height: root.clientHeight};
+      centralEditorAvailabilityRef.current = centralEditorAvailable;
+      centralEditorSizeKeyRef.current = editorSizeKey;
+      preserveCameraOnNextLayout.current = false;
+      displayResizeLayout.current = false;
+      return;
+    }
     const rootRect = root.getBoundingClientRect();
     const nextRects = new Map<string, { left: number; top: number; width: number; height: number }>();
     const elements = root.querySelectorAll<HTMLElement>("[data-kplex-path]");
@@ -2015,7 +2133,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     displayResizeLayout.current = false;
     syncCentralEditorOverlay();
     if (compassSync.current()) requestCameraFrame();
-  }, [sceneLayoutKey, navigationOrigin, settings.animationSpeed, nodeDrag?.path, connectDrag?.originPath, sceneMotion, viewportSize.width, viewportSize.height, displayState.revision]);
+  }, [sceneLayoutKey, navigationOrigin, settings.animationSpeed, nodeDrag?.path, connectDrag?.originPath, sceneMotion, viewportSize.width, viewportSize.height, displayState.revision, elastic?.documentKey]);
 
   /** Toolbar/keyboard zoom shares the camera owner and preserves the world point at viewport center. */
   const zoomFromCenter = (scale: number): void => {
@@ -2042,6 +2160,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       maxX = Math.max(maxX, right);
       maxY = Math.max(maxY, bottom);
     };
+
+    const completeBounds = elastic?.contentBounds?.();
+    if (completeBounds) includeRect(completeBounds.x, completeBounds.y,
+      completeBounds.x + completeBounds.width, completeBounds.y + completeBounds.height);
 
     for (const node of scene.nodes) {
       const zone = areaForNode(node);
@@ -2094,7 +2216,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   reframeSidecarViewport.current = /** Reframe only a usable native viewport; ordinary disabled autozoom retains scale, while explicit maximization owns its full-size editor frame. */ () => {
     const el = viewport.current;
     if (!el || !el.isConnected || el.clientWidth <= 0 || el.clientHeight <= 0) return;
-    if (centralEditorMaximized || settings.allowAutozoom) fit();
+    if (centralEditorMaximized || !elastic && settings.allowAutozoom) fit();
     else {
       const center = framingOccurrence() ?? {x: 0, y: 0};
       applyCamera(/** Preserve zoom while translating the focal point into the new viewport center. */ current => ({...current, x: el.clientWidth / 2 - center.x * current.scale, y: el.clientHeight / 2 - center.y * current.scale}));
@@ -2350,10 +2472,11 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (compassSync.current()) requestCameraFrame();
       if (preserveDisplayCamera) { preserveCameraOnNextLayout.current = true; displayResizeLayout.current = true; }
       setViewportSize({ width, height });
+      updateSpatialWindow();
       // Context-only theme variables can appear/disappear at responsive pane breakpoints.
       colorScope.current?.invalidate();
       if (preserveDisplayCamera || centralEditorMaximized || Date.now() < suppressAutoFitUntil.current) return;
-      if (settings.allowAutozoom && automaticFit.current?.path === sceneScope
+      if (!currentElastic.current && settings.allowAutozoom && automaticFit.current?.path === sceneScope
         && sameFitCamera(automaticFit.current.camera, camera.current)) fitCurrentScene.current();
     };
     updateViewport();
@@ -2375,7 +2498,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (target?.closest?.(".kplex-central-editor-content, .modal-container")) return;
       if (!e.ctrlKey && !e.metaKey && target?.closest?.(".kplex-zone-scroll, .kplex-expanded-scroll")) return;
       e.preventDefault();
-      if (centralEditorMaximized) return;
+      if (centralEditorMaximized || spatialPointer.current?.moved) return;
       const rect = el.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
@@ -2944,7 +3067,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     return nodes;
   }, [scene.nodes, scene.zoneViewports, scene.zoneAreas, sceneNodeKeys, filterMatchedNodePaths, zoneDisplayLayouts, expandedClusters, renderedNodeMap]);
   const selection = usePlexKeyboardNavigation({
-    activePath, scopeKey: JSON.stringify([viewDefinition.id, viewLifetime, sceneScope]), normalMode: !viewFailed && !areaSettingsMode && !connectDrag && !nodeDrag && !resizingArea && !relationshipUpdating,
+    activePath, scopeKey: JSON.stringify([viewDefinition.id, viewLifetime, elastic?.documentKey ?? sceneScope]), normalMode: !viewFailed && !areaSettingsMode && !connectDrag && !nodeDrag && !resizingArea && !relationshipUpdating,
     nodes: keyboardNodes, entryId: scene.entryOccurrence,
     reveal: /** Reveal the exact occurrence through existing overflow scroll and camera policy. */ node => {
       clearHoverIntent(true); revealFindHit(node.path, node.id);
@@ -2954,7 +3077,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (!centralEditorMaximized && findPaths.length) {
       const hit = findOccurrences.get(findPaths[((findCursor % findPaths.length) + findPaths.length) % findPaths.length]);
       if (hit) {
-        if (viewDefinition.hierarchy && hit.occurrenceId) selection.select(hit.occurrenceId);
+        if ((viewDefinition.hierarchy || elastic) && hit.occurrenceId) selection.select(hit.occurrenceId);
         else revealFindHit(hit.path, hit.occurrenceId);
       }
     }
@@ -3023,6 +3146,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (wanderMotion.current) { sceneMotion.cancelAll(); incomingCenter.current = null; wanderMotion.current = false; }
   };
   const keyboardSelection = selection.selectedId;
+  useLayoutEffect(/** Keep the exact keyboard row admitted if the camera pans away. */ () => {
+    if (elastic) setSpatialSelection(keyboardSelection ?? undefined);
+  }, [elastic?.documentKey, keyboardSelection]);
   const outgoingViewState = useRef({selected: selection.readSelected, groups: unfoldedGroups, sectionExpanded, expandedSectionIds});
   outgoingViewState.current = {selected: selection.readSelected, groups: unfoldedGroups, sectionExpanded, expandedSectionIds};
   const [keyboardConnect, setKeyboardConnect] = useState<NodeRef | null>(null);
@@ -3049,7 +3175,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   /** Ordinary scenes acquire cross-links only for clipped visible rows; filtering retains the full-scene edge/count policy. */
   const visibleEdgeProjection = useMemo(() => {
     const edges = scene.edges.filter((edge) => admittedEdgeOccurrences.has(edgePhysicalOccurrence(edge, "source")) && admittedEdgeOccurrences.has(edgePhysicalOccurrence(edge, "target")));
-    const crossLinks = !classic && showCrossLinks && !globalFiltering ? appendOccurrenceCrossLinks(
+    const crossLinks = !elastic && !classic && showCrossLinks && !globalFiltering ? appendOccurrenceCrossLinks(
       scene.nodes.filter(node => visibleOccurrenceIds.has(occurrenceKey(node))).map(node => renderedNodeMap.get(occurrenceKey(node)) ?? node), edges, index, settings) : {limited: false};
     if (classic && showCrossLinks && !globalFiltering && !layoutSectionExpansion && neighborhood) {
       appendVisibleCrossLinks(scene.nodes.filter(node => visibleNodePaths.has(node.page.path)), edges,
@@ -3068,7 +3194,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         });
     }
     return {limited: Boolean(scene.crossLinksLimited || crossLinks.limited), edges: edges.map((edge) => {
-      const target = scene.nodes.find((node) => occurrenceKey(node) === edgeOccurrence(edge, "target"));
+      const target = renderedNodeMap.get(edgeOccurrence(edge, "target"));
       if (!target || !predicateCenter) return edge;
       const lensStyle = graphLensEdgeStyle(predicateEngine, index, lenses, {
         page: target.page,
@@ -3312,6 +3438,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Begin gate connection ownership; touch gate gestures cancel a pending node double-tap. */
   const startGateDrag = (node: PositionedNode, gate: GateSide, event: PointerEvent<HTMLSpanElement>) => {
+    if (elastic && !canEditElastic()) { event.stopPropagation(); return; }
     if (event.button !== 0 || node.page.transient) return;
     if (node.physicalPorts && !node.physicalPorts[gate]) return;
     areaOutline.current?.clear();
@@ -3336,6 +3463,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         setHover({ kind: "gate", path: pending.nodePath, gate: pending.gate });
         setConnectDrag({
           originPath: pending.nodePath,
+          originOccurrenceId: elastic ? occurrenceKey(node) : undefined,
           sourceGateElement: pending.element,
           gate: pending.gate,
           semanticRole: sourceGateRole(pending.gate, node.physicalPorts, flipEastWest) ?? undefined,
@@ -3357,6 +3485,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     setHover({ kind: "gate", path: node.page.path, gate });
     setConnectDrag({
       originPath: node.page.path,
+      originOccurrenceId: elastic ? occurrenceKey(node) : undefined,
       sourceGateElement: event.currentTarget,
       gate,
       semanticRole: sourceGateRole(gate, node.physicalPorts, flipEastWest) ?? undefined,
@@ -3369,11 +3498,33 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
-  /** Capture direct-neighbor moves or additive sibling drops in the stable viewport drag layer. */
+  /** Arm spatial movement when declared, or preserve the established direct-neighbor and native link gestures. */
   const startNodeDrag = (node: PositionedNode, event: PointerEvent<HTMLDivElement>) => {
     if (event.pointerType !== "touch") touchDoubleTap.current.reset();
     const target = event.target as Element;
     if (target.closest("[data-kplex-gate], button")) return;
+    if (elastic && event.button === 0) {
+      const root = viewport.current, owner = root?.ownerDocument.defaultView;
+      if (!root || !owner || spatialPointer.current) return;
+      event.stopPropagation();
+      const touch = event.pointerType === "touch";
+      const start = {x: event.clientX, y: event.clientY};
+      const pointer: SpatialPointer = {node, root, owner, pointerId: event.pointerId, touch, start,
+        scale: camera.current.scale, single: event.shiftKey, documentKey: elastic.documentKey, hold: null, moved: false, plan: null, preview: null};
+      spatialPointer.current = pointer;
+      elastic.setMovementPending?.(true);
+      if (touch) {
+        event.preventDefault();
+        root.classList.add("is-touch-gesturing");
+        pointer.hold = owner.setTimeout(/** A stationary touch opens the same captured context menu as mouse and keyboard. */ () => {
+          if (spatialPointer.current !== pointer || pointer.moved || touchPointers.current.size !== 1) return;
+          retireSpatialPointer();
+          suppressActivateUntil.current = Date.now() + 650;
+          showNodeContextMenuAt(node, start.x, start.y, sceneNodeKeys.get(node));
+        }, 520);
+      }
+      return;
+    }
     // HTML dragstart requires the default mouse gesture and its original DOM source. Moving an
     // overflow row through pointer capture would remove that source before native drag can begin.
     // Touch and pen retain their existing pointer owner; gates keep their connector gesture.
@@ -3428,6 +3579,35 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       }, 520);
       touchLongPress.current = { pointerId, startX: clientX, startY: clientY, timer, nodePath: node.page.path };
     }
+  };
+
+  /** Begin capture only beyond the threshold, so a mouse tap retains native click/double-click. */
+  const updateSpatialPointer = (event: PointerEvent<HTMLDivElement>): boolean => {
+    const pointer = spatialPointer.current;
+    if (!pointer || pointer.pointerId !== event.pointerId) return false;
+    const dx = event.clientX - pointer.start.x, dy = event.clientY - pointer.start.y;
+    if (!pointer.moved && Math.hypot(dx, dy) <= (pointer.touch ? 9 : 6)) return true;
+    if (!pointer.moved) {
+      pointer.moved = true;
+      if (pointer.hold !== null) pointer.owner.clearTimeout(pointer.hold);
+      pointer.hold = null;
+      touchDoubleTap.current.reset();
+      areaOutline.current?.clear();
+      clearHoverIntent(true);
+      if (canEditElastic(pointer.documentKey)) pointer.plan = currentElastic.current?.startMove(occurrenceKey(pointer.node), pointer.single) ?? null;
+      if (pointer.plan) {
+        pointer.root.classList.add("is-editing-spatial-document");
+        const editor = centralEditorOverlayElement.current && displayedEditorNode
+          ? {element: centralEditorOverlayElement.current, id: occurrenceKey(displayedEditorNode), scale: pointer.scale} : undefined;
+        pointer.preview = preparePlexSpatialPreview(pointer.root, renderedNodeMap, paintedEdges, pointer.plan.weights, editor);
+      }
+      if (event.type !== "pointerup" && !pointer.root.hasPointerCapture(pointer.pointerId)) pointer.root.setPointerCapture(pointer.pointerId);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (pointer.touch) touchPointers.current.set(pointer.pointerId, {x: event.clientX, y: event.clientY});
+    pointer.preview?.update({x: dx / pointer.scale, y: dy / pointer.scale});
+    return true;
   };
 
   /** Transfer multiple touch pointers to camera zoom and discard pending node tap pairs. */
@@ -3503,7 +3683,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       e.stopPropagation();
       return;
     }
-    if (connectDrag || nodeDrag || panDrag.current || touchPointers.current.size) return;
+    if (connectDrag || nodeDrag || spatialPointer.current || panDrag.current || touchPointers.current.size) return;
     const target = e.target as Element;
     if ((e.pointerType === "touch" || e.button === 0) && (e.pointerType !== "touch" || areaSettingsMode)) {
       const areaHit = e.pointerType !== "touch" && !areaSettingsMode && viewSettings.areaOutlineRequiresAlt && !e.altKey ? null : areaHoverAt(
@@ -3556,6 +3736,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (startingPinch) {
       cancelTouchLongPress();
       cancelPendingGateLongPress();
+      retireSpatialPointer(true);
       clearHistoryDragHover();
       areaSettingsDismissPointer.current = null;
       panDrag.current = null;
@@ -3573,7 +3754,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Route a single canvas press to pan, tap or long-press after capture has claimed multi-touch. */
   const down = (e: PointerEvent<HTMLDivElement>) => {
-    if (connectDrag || nodeDrag) return;
+    if (connectDrag || nodeDrag || spatialPointer.current) return;
     const target = e.target as Element;
     if (target.closest(graphControlSelector)) return;
     if (centralEditorMaximized) return;
@@ -3651,6 +3832,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Update the owning resize, node/link drag or camera gesture; resize deltas use the scale captured at press time. */
   const move = (e: PointerEvent<HTMLDivElement>) => {
+    if (updateSpatialPointer(e)) return;
     const resizeDrag = areaResizeDrag.current;
     if (resizeDrag) {
       if (e.pointerId !== resizeDrag.pointerId) return;
@@ -3813,13 +3995,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** A gate states its role directly; body drops on history or pinned chips offer the remaining eligible roles. */
   const openHistoryRelationshipMenu = (origin: GraphPage, clientX: number, clientY: number, ownerDocument: Document, semanticRole?: RelationshipRole, immediateMove = false, additiveOnly = false): boolean => {
+    if (elastic && !canEditElastic()) return false;
     const hit = historyRelationshipTarget(origin, clientX, clientY, ownerDocument, semanticRole);
     if (!hit) return false;
     const { target } = hit;
     if (plugin.openStructuralNodeDrop(origin, target, {immediateMove})) return true;
     const current = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId));
+    const invocation = elastic ? {additiveOnly, current: () => current() && canEditElastic(elastic.documentKey)} : additiveOnly ? {additiveOnly: true} : undefined;
     if (semanticRole) {
-      plugin.openRelationModal({ hostLeaf, mode: "create", origin, fixedTarget: target, semanticRole, ...(additiveOnly ? {invocation: {additiveOnly: true}} : {}),
+      plugin.openRelationModal({ hostLeaf, mode: "create", origin, fixedTarget: target, semanticRole, invocation,
         onCommitted: /** Retire hover only when this captured graph intent still owns the view. */ () => { if (current()) clearHoverIntent(true); } });
       return true;
     }
@@ -3841,7 +4025,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           origin,
           fixedTarget: target,
           semanticRole: relation.role,
-          ...(additiveOnly ? {invocation: {additiveOnly: true}} : {}),
+          invocation,
           onCommitted: /** Durable completion cannot alter a subsequently navigated/interacted graph. */ () => { if (current()) clearHoverIntent(true); },
         })));
     }
@@ -3941,11 +4125,69 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       relationType: edge.relationType, typeDefinition: edge.typeDefinition};
   };
 
+  /** One captured native payload and actual hit decide between admission and existing authoring. */
+  const routeSpatialDrop = (event: DragEvent<HTMLDivElement>, commit: boolean): boolean => {
+    if (!elastic) return false;
+    const root = event.currentTarget;
+    const hit = root.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    if (hit?.closest(".kplex-central-editor-overlay")) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const documentKey = elastic.documentKey, source = nodeLinkDragSource(plugin.app);
+    const file = getDraggedFile(plugin.app), folder = getDraggedFolder(plugin.app);
+    const files = event.dataTransfer.types.includes("Files") && !source && !file && !folder;
+    const copyFolder = files ? index.get("folder:/") ?? index.getVaultSearchPage("folder:/") : undefined;
+    const plain = !source && (event.dataTransfer.types.includes("text/plain") || event.dataTransfer.types.includes("text/uri-list"));
+    const folderPath = folder === plugin.app.vault.getRoot() ? "folder:/" : folder && `folder:${folder.path}`;
+    const payload = (folderPath ? index.get(folderPath) ?? index.getVaultSearchPage(folderPath) : draggedGraphPage(plugin.app, index, event)) ?? null;
+    const card = hit?.closest<HTMLElement>("[data-kplex-spatial-id]");
+    const target = card && renderedNodeMap.get(card.dataset.kplexSpatialId ?? "");
+    const gate = hit?.closest<HTMLElement>("[data-kplex-gate]");
+    const origin = target && !hit?.closest("button") && index.get(target.page.path) === target.page ? target.page : undefined;
+    const role = gate && target ? sourceGateRole(gate.dataset.kplexGate as GateSide, target.physicalPorts, false)
+      : origin?.isFolder || origin?.isTag ? "child" : payload?.isFolder || payload?.isTag ? "parent" : "child";
+    const blank = Boolean(hit && isEmptyAreaTarget(hit) && !hit.closest(graphControlSelector) && !hit.closest(".kplex-find"));
+    const url = commit && blank && elastic.admitUrl && !payload && !source && !file && !folder && !files ? draggedHttpUrl(event) : null;
+    const canAccept = canEditElastic(documentKey) && (!source || isNodeLinkDragCurrent(source)) && (blank
+      ? Boolean(payload || url || !commit && plain || copyFolder?.isFolder)
+      : Boolean(origin && role && payload && (structuralAreaDrop(origin, payload, role) || relationshipDropRoles(origin, payload, role).includes(role))));
+    setSpatialDropReady(!commit && canAccept && blank);
+    if (!commit) {
+      event.dataTransfer.dropEffect = canAccept ? "copy" : "none";
+      return true;
+    }
+    if (!canAccept) return true;
+    const point = toWorld(event.clientX, event.clientY);
+    if (blank) {
+      if (payload) elastic.admit(payload, point);
+      else if (url) elastic.admitUrl?.(url, point);
+      else if (copyFolder?.isFolder) {
+        const owner = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId), {checkInteraction: false});
+        const current = () => owner() && canEditElastic(documentKey);
+        let copies = 0;
+        plugin.openExternalFileImports(copyFolder, externalFilesPayload(event.dataTransfer), "child", hostLeaf, actionSurfaceId, {
+          current,
+          onCopied: /** Each accepted copy becomes an independent member without a relationship write. */ page => {
+            if (!current()) return;
+            const offset = copies++;
+            currentElastic.current?.admit(page, {x: point.x + offset % 4 * 220, y: point.y + Math.floor(offset / 4) * 92});
+          },
+        });
+      }
+    } else if (origin && payload && role && !plugin.openStructuralNodeDrop(origin, payload, {immediateMove: event.altKey})) {
+      const current = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId), {checkInteraction: false});
+      plugin.openRelationModal({hostLeaf, mode: "create", origin, fixedTarget: payload, semanticRole: gateCreationRole(role, event, plugin.settings.lateralCreationRoles),
+        invocation: {additiveOnly: true, current: () => current() && canEditElastic(documentKey)}});
+    }
+    return true;
+  };
+
   /** Accept native files or captured Plex links; same-view node drags retain relinking semantics. */
   const dragExternalFileOver = (event: DragEvent<HTMLDivElement>): void => {
     // A bound occurrence editor owns its native text drop; changing dropEffect here can suppress
     // the browser's drop before the corresponding drop handler has a chance to yield ownership.
     if ((event.target as Element | null)?.closest(".kplex-central-editor-overlay")) {setExternalDropZone(null);setPropertyDropArea(null); return;}
+    if (routeSpatialDrop(event, false)) return;
     externalDropPoint.current = toWorld(event.clientX, event.clientY);
     if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !getDraggedFolder(plugin.app) && !nodeLinkDragSource(plugin.app)) {
       const hit = externalFileDropTarget(event.clientX, event.clientY, event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY));
@@ -3980,7 +4222,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   /** Keep child-to-child dragleave events from blinking the preview; leaving the canvas retires it. */
   const leaveExternalFile = (event: DragEvent<HTMLDivElement>): void => {
     const bounds = event.currentTarget.getBoundingClientRect();
-    if (event.clientX < bounds.left || event.clientX >= bounds.right || event.clientY < bounds.top || event.clientY >= bounds.bottom) {setExternalDropZone(null);setPropertyDropArea(null);}
+    if (event.clientX < bounds.left || event.clientX >= bounds.right || event.clientY < bounds.top || event.clientY >= bounds.bottom) {setExternalDropZone(null);setPropertyDropArea(null);setSpatialDropReady(false);}
   };
 
   useEffect(/** Retire external previews when a drag ends outside this canvas, loses its window or navigates away. */ () => {
@@ -4014,7 +4256,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       suppressActivateUntil.current = Date.now() + 220;
     };
     /** Clear feedback on completion/cancellation without handling the drop itself. */
-    const finish = (): void => { setExternalDropZone(null);setPropertyDropArea(null); clearHistoryDragHover(); };
+    const finish = (): void => { setExternalDropZone(null);setPropertyDropArea(null);setSpatialDropReady(false); clearHistoryDragHover(); };
     ownerDocument.addEventListener("dragover", outside, true);
     ownerDocument.addEventListener("dragend", finish, true);
     ownerDocument.addEventListener("drop", finish, true);
@@ -4034,6 +4276,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     setExternalDropZone(null);
     setPropertyDropArea(null);
     if ((event.target as Element | null)?.closest(".kplex-central-editor-overlay")) return;
+    if (routeSpatialDrop(event, true)) return;
     if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !getDraggedFolder(plugin.app) && !nodeLinkDragSource(plugin.app)) {
       const element = event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY);
       const hit = externalFileDropTarget(event.clientX, event.clientY, element);
@@ -4145,6 +4388,18 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Finish resize, drag, pan or touch activation with one owner; movement cannot complete a tap pair. */
   const up = (e: PointerEvent<HTMLDivElement>) => {
+    if (spatialPointer.current?.pointerId === e.pointerId) {
+      updateSpatialPointer(e);
+      const pointer = retireSpatialPointer();
+      if (!pointer) return;
+      if (pointer.moved) {
+        if (pointer.plan && canEditElastic(pointer.documentKey)) {
+          preserveCameraOnNextLayout.current = true;
+          pointer.plan.commit({x: (e.clientX - pointer.start.x) / pointer.scale, y: (e.clientY - pointer.start.y) / pointer.scale});
+        }
+      } else if (pointer.touch) completeTouchTap(pointer.node.page, e, sceneNodeKeys.get(pointer.node));
+      return;
+    }
     clearHistoryDragHover();
     // A rejected history/pinned endpoint remains an explicit target, rather than empty canvas
     // that could open an unfixed composer or relink the dragged node to a different area.
@@ -4161,6 +4416,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (pendingGateLongPress.current?.pointerId === e.pointerId) cancelPendingGateLongPress();
     if (connectDrag && e.pointerId === connectDrag.pointerId) {
       const drag = connectDrag;
+      if (elastic && !canEditElastic()) {setConnectDrag(null);clearHoverIntent(true);return;}
       const origin = index.get(drag.originPath);
       const semanticRole = gateCreationRole(drag.semanticRole ?? semanticRoleForGate(drag.gate), e, plugin.settings.lateralCreationRoles);
       if (origin && drag.moved && (openHistoryRelationshipMenu(origin, e.clientX, e.clientY, e.currentTarget.ownerDocument, semanticRole, e.altKey) || relationshipChip)) {
@@ -4177,18 +4433,25 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const targetEl = hit?.closest<HTMLElement>("[data-kplex-path]") ?? null;
       const targetPath = targetEl?.dataset.kplexPath ?? null;
       const target = targetPath ? index.get(targetPath) : null;
+      const documentKey = elastic?.documentKey;
+      const point = elastic && drag.moved && !targetEl && hit && viewport.current?.contains(hit)
+        && isEmptyAreaTarget(hit) && !hit.closest(graphControlSelector) ? toWorld(e.clientX, e.clientY) : undefined;
       // A destination gate selects this target note; only the captured source gate owns intent.
       const fixedTarget = target && !target.isFolder && !target.isTag && target.path !== drag.originPath && !connectBlockedPaths.has(target.path) ? target : undefined;
       setConnectDrag(null);
       clearHoverIntent(true);
       suppressActivateUntil.current = Date.now() + 180;
+      if (elastic && drag.moved && !point && !target) return;
       if (origin && target && drag.moved && plugin.openStructuralNodeDrop(origin, target, {immediateMove: e.altKey})) return;
       if (origin && target?.isFolder) {
         if (drag.moved) plugin.openStructuralNodeDrop(origin, target);
         return;
       }
       if (origin?.isFolder) {
-        if (drag.moved && !target) plugin.openCreateInFolderModal(origin, hostLeaf);
+        if (drag.moved && !target) plugin.openCreateInFolderModal(origin, hostLeaf, point && documentKey ? {
+          current: () => canEditElastic(documentKey),
+          onCreated: page => {if (canEditElastic(documentKey)) currentElastic.current?.admit(page, point, drag.originOccurrenceId, semanticRole);},
+        } : undefined);
         return;
       }
       if (origin?.isTag) return;
@@ -4200,7 +4463,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           origin,
           semanticRole,
           fixedTarget,
-          onCommitted: /** Ignore late hover effects after interaction or owner-document replacement. */ () => { if (current()) clearHoverIntent(true); },
+          ...(documentKey ? {invocation: {current: () => current() && canEditElastic(documentKey)}} : {}),
+          onCommitted: /** Admit a successfully published native target using the captured empty-space position. */ result => {
+            if (!current()) return;
+            clearHoverIntent(true);
+            if (point && documentKey && canEditElastic(documentKey) && result.state === "saved-published")
+              currentElastic.current?.admit(result.page, point, drag.originOccurrenceId, semanticRole);
+          },
         });
       }
       return;
@@ -4297,6 +4566,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Release cancelled pointer ownership, persist area changes and discard pending touch taps. */
   const cancel = (e: PointerEvent<HTMLDivElement>) => {
+    if (spatialPointer.current?.pointerId === e.pointerId) retireSpatialPointer();
     areaOutline.current?.clear();
     clearHistoryDragHover();
     touchDoubleTap.current.reset();
@@ -4324,7 +4594,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Retire actual relationship capture loss; stale child loss cannot cancel a newer viewport-owned drag. */
   const lostPointerCapture = (event: PointerEvent<HTMLDivElement>): void => {
-    if (connectDrag?.pointerId === event.pointerId || nodeDrag?.pointerId === event.pointerId) {
+    if (connectDrag?.pointerId === event.pointerId || nodeDrag?.pointerId === event.pointerId || spatialPointer.current?.pointerId === event.pointerId) {
       // A touch/overflow row can surrender its implicit capture after the stable viewport has
       // claimed this same pointer. Its bubbling loss event does not end the viewport's gesture.
       if (event.currentTarget.hasPointerCapture(event.pointerId)) return;
@@ -4356,7 +4626,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         || plugin.app.vault.getFileByPath(source.path) !== source.file || plugin.app.metadataCache.getFileCache(source.file) !== source.cache)) return null;
       return !page.file || plugin.app.vault.getFileByPath(page.file.path) === page.file ? page : null;
     }
-    return resolveActionPage(index, target.node);
+    return resolveActionPage(elastic?.page ? {get: path => index.get(path) ?? elastic.page?.(path)} : index, target.node);
   };
   const graphAction = surfaceAction;
   /** Capture an explicit occurrence and optional maximize intent through the same dispatcher as menus/keys. */
@@ -4578,6 +4848,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   };
   /** Open the existing composer with captured endpoints and a surface-owned session lease. */
   const connectFrom = (context: ActionContext): ActionOutcome => {
+    if (elastic && !canEditElastic()) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
     const targetRequest = context.target;
     const originRef = targetRequest.kind === "edge" ? targetRequest.origin : targetRequest.kind === "node" ? targetRequest.node : null;
     const targetRef = targetRequest.kind === "edge" ? targetRequest.target : undefined;
@@ -4590,7 +4861,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const generation = context.generation;
     const dialog = plugin.openRelationModal({ hostLeaf, mode: "create", origin, fixedTarget: target ?? undefined, semanticRole: "child",
       invocation: {
-        current: /** Detached/migrated or deliberately interacted sources cannot authorize late composer UI effects. */ () => Boolean(current() && viewport.current?.ownerDocument === ownerDocument && generation !== undefined && plugin.isActionSurfaceCurrent(actionSurfaceId, generation)),
+        current: /** Detached or locked sources cannot authorize late composer effects. */ () => Boolean(current() && (!elastic || canEditElastic(elastic.documentKey))
+          && viewport.current?.ownerDocument === ownerDocument && generation !== undefined && plugin.isActionSurfaceCurrent(actionSurfaceId, generation)),
         focusGraph: /** Explicit continuation focuses only the originating live graph. */ () => viewport.current?.closest<HTMLElement>(".kplex-app")?.focus({ preventScroll: true }),
         onClosed: /** Release exactly this captured composer's callback and manager guard. */ () => { graphDialogs.current.delete(dialog); plugin.actionManager.closeSession(sessionId); },
       },
@@ -4778,6 +5050,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (!page) return;
       if (page.transient?.kind === "group") { unfoldGroup(page); return; }
       if (page.transient?.kind === "section") return plugin.openSection(page, hostLeaf);
+      if (elastic && page.path === activePath) {
+        const root = viewport.current;
+        const id = context.target.kind === "node" ? context.target.occurrenceId : undefined;
+        const position = id ? renderedNodeMap.get(id) : framingOccurrence();
+        if (root && position) applyCamera(current => ({...current, x: root.clientWidth / 2 - position.x * current.scale,
+          y: root.clientHeight / 2 - position.y * current.scale}));
+      }
       // Saved History/pin/picker targets identify a canonical destination, rather than a
       // displayed branch occurrence. Their root admission must not depend on branch-click policy.
       const savedDestination = context.request.target?.kind === "explicit" && context.target.kind === "node" && !context.target.occurrenceId;
@@ -4812,12 +5091,14 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     "view.property-assignment.undo": graphAction(/** Revert only this canvas's current guarded receipt. */ () => {
       const scope = viewport.current;return scope && plugin.undoCanvasPropertyAssignment(scope) ? undefined : {status: "unavailable", reasonKey: "actions.target-unavailable"};
     }, () => !!viewport.current && typeof plugin.canUndoCanvasPropertyAssignment === "function" && plugin.canUndoCanvasPropertyAssignment(viewport.current)),
-    "node.open": graphAction(/** Central files open beneath the sidebar; other content retains owned Sidecar and ghost materialization behavior. */ context => {
+    "node.open": graphAction(/** Elastic tabs open in their paired Sidecar independently of attention. */ context => {
       const page = graphActionPage(context);
       if (page?.transient?.kind === "group") { unfoldGroup(page); return; }
       if (page?.transient?.kind === "section") return plugin.openSection(page, hostLeaf);
       if (page?.url && isObsidianUri(page.url)) return onOpen(page);
-      if (page?.file && page.path === activePath) return plugin.openFileInMainTab(page.file);
+      if (page?.file && (elastic
+        ? surface === "sidepanel" || readObsidianPresentationEnvironment(viewport.current?.ownerDocument.defaultView ?? undefined).device === "phone"
+        : page.path === activePath)) return plugin.openFileInMainTab(page.file);
       if (page?.file || page?.url) {
         if (context.target.kind === "node" && context.target.occurrenceId) navigationOccurrence.current = { identity: page.path, id: context.target.occurrenceId };
         return onOpenInSidecar(page);
@@ -4831,7 +5112,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const page = graphActionPage(context);
       const folderPrompt = context.request.id === "node.open" && context.request.args?.chooseFolder
         && page && !page.file && !page.url && !page.isFolder && !page.isTag && !page.transient;
-      return Boolean(page) && (surface !== "sidepanel" || page?.transient?.kind === "section" || Boolean(page?.file && page.path === activePath) || Boolean(folderPrompt));
+      return Boolean(page) && (surface !== "sidepanel" || page?.transient?.kind === "section" || Boolean(page?.file && (elastic || page.path === activePath)) || Boolean(folderPrompt));
     }),
     "node.edit": graphAction(/** Explicit editing opens this accepted file through existing host policy. */ context => {
       const page = graphActionPage(context); if (page?.file) return onOpen(page);
@@ -4952,6 +5233,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
    * remain unavailable, and none of these controls acquires navigation or editor authority. */
   const foldOwner = (context: ActionContext): ActionImplementation | undefined => {
     const page = graphActionPage(context);
+    if (elastic && page && context.target.kind === "node") {
+      const id = context.target.occurrenceId;
+      const node = scene.nodes.find(candidate => id ? occurrenceKey(candidate) === id : candidate.page.path === page.path);
+      const disclosure = node && spatialDisclosures.get(occurrenceKey(node));
+      if (!node || !disclosure || !(disclosure.canExpand || disclosure.expanded)) return;
+      return graphAction(() => toggleSpatialFrontier(node), () => canEditElastic(elastic.documentKey));
+    }
     if (page?.transient?.kind === "section") return graphImplementations["section.toggle-level"];
     if (viewDefinition.hierarchy) return toggleBranch;
     return page?.path === sectionDocument && !page.transient ? graphImplementations["sections.toggle"] : undefined;
@@ -4963,6 +5251,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   for (const id of ["relationship.details", "relationship.relink", "relationship.unlink", "relationship.hide"] as const) {
     graphImplementations[id] = {
       availability: /** Structural actions use the same endpoint capability as menus and execution, without source acquisition. */ context => {
+        if (id !== "relationship.details" && elastic && !canEditElastic()) return {state: "disabled", reasonKey: "actions.target-unavailable"};
         if (context.target.kind === "edge") return Boolean(semanticEdgeForTarget(actionEdges, context.target.origin.identity, context.target.target.identity, context.target.evidenceId))
           && connectionActionAllowed(id, resolveActionPage(index, context.target.origin) ?? undefined, resolveActionPage(index, context.target.target) ?? undefined)
           ? { state: "enabled" } : { state: "disabled", reasonKey: "actions.target-unavailable" };
@@ -4970,7 +5259,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         return page && actionEdges.some(/** Only actually writable incident connections belong in the action picker. */ edge => semanticSceneEdge(edge) && (edge.sourcePath === page.path || edge.targetPath === page.path) && connectionActionAllowed(id, index.get(edge.sourcePath), index.get(edge.targetPath)))
           ? { state: "enabled" } : { state: "disabled", reasonKey: "actions.target-unavailable" };
       },
-      execute: /** A picker exposes every displayed incident edge; selected edge actions use current evidence. */ context => pickConnection(context, id),
+      execute: /** A picker exposes every displayed incident edge; selected edge actions use current evidence. */ context =>
+        id !== "relationship.details" && elastic && !canEditElastic() ? {status: "unavailable", reasonKey: "actions.target-unavailable"} : pickConnection(context, id),
     };
   }
   for (const [id, destination] of [["node.open.focus-tab", "focus-tab"], ["node.open.new-tab", "new-tab"], ["node.open.split", "split"], ["node.open.window", "window"], ["node.open.browser", "browser"], ["node.open.web-viewer", "web-viewer"], ["node.open.system", "system"], ["node.open.navigation", "navigation"]] as const) {
@@ -5072,7 +5362,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   useLayoutEffect(/** Retire the outgoing scene synchronously while keeping the native shell/editor/Sidecar alive. */ () => {
     if (!viewSession) return;
-    const restored = viewSession.readTransient(viewDefinition.id, nodeId(activePath));
+    const sameDocument = !elastic || retainedSpatialDocument.current === null || retainedSpatialDocument.current === elastic.documentKey;
+    if (elastic) retainedSpatialDocument.current = elastic.documentKey;
+    const restored = sameDocument ? viewSession.readTransient(viewDefinition.id, nodeId(activePath)) : undefined;
     if (restored) {
       const root = viewport.current;
       const camera = root ? restoredViewportCamera(restored.camera, restored.viewport, {width: root.clientWidth, height: root.clientHeight}) : restored.camera;
@@ -5085,7 +5377,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const resize = areaResizeDrag.current;
       areaResizeDrag.current = null;
       if (resize?.changed) persistAreaSize(resize.zone, resize.axis);
-      viewSession.retainTransient(viewDefinition.id, {attention: nodeId(recoveryCenter.current), scope: nodeId(sceneScope), camera: centralEditorRestoreCamera.current ?? camera.current,
+      viewSession.retainTransient(viewDefinition.id, {attention: nodeId(recoveryCenter.current), scope: nodeId(elastic ? recoveryCenter.current : sceneScope), camera: centralEditorRestoreCamera.current ?? camera.current,
         viewport: previousCameraViewport.current ?? undefined,
         selected: outgoingViewState.current.selected()?.id ?? null,
         unfolded: outgoingViewState.current.groups.center === sceneScope ? [...outgoingViewState.current.groups.keys] : [],
@@ -5111,7 +5403,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       sceneTransitionTimer.current = null; sceneTransitionTimerWindow.current = null;
       finishNodeLinkDrag(plugin.app, nativeNodeDrag.current); nativeNodeDrag.current = null;
     });
-  }, [viewSession, viewLifetime, sceneScope]);
+  }, [viewSession, viewLifetime, elastic?.documentKey ?? sceneScope]);
 
   const connectionStateFor = (node: PositionedNode): ConnectionDragState => {
     if (!connectDrag) return "normal";
@@ -5121,7 +5413,17 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   const persistentPageFor = (page: GraphPage): GraphPage | null => {
     const actualPath = page.transient?.actualPath ?? (page.transient?.kind === "section" ? page.transient.sourcePath : page.path);
-    return index.get(actualPath) ?? null;
+    return index.get(actualPath) ?? elastic?.page?.(actualPath) ?? null;
+  };
+
+  const spatialDisclosures = useMemo(/** Disclosure is presented by the existing node control and has no hierarchy authority. */ () => new Map(
+    (scene.projection?.occurrences ?? []).flatMap(row => row.disclosure ? [[row.id, row.disclosure] as const] : [])), [scene.projection]);
+
+  /** Shared pointer, keyboard, and native menus address the exact captured frontier. */
+  const toggleSpatialFrontier = (node: PositionedNode, role?: Role, loadMore = false): void => {
+    if (!elastic || !canEditElastic(elastic.documentKey)) return;
+    preserveCameraOnNextLayout.current = true;
+    elastic.toggle(occurrenceKey(node), role, {loadMore, prepareAttentionRemoval: () => selectionPreflight.current()});
   };
 
   /** Recognize explicit in-place placeholder creation without changing ordinary file modifiers. */
@@ -5133,6 +5435,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** The definition chooses primary branch toggling or activation. Shared branch guards refuse folds that would remove a live editor; root and attention remain unchanged. */
   const activateOccurrence = (page: GraphPage, occurrenceId: string | undefined, primary: boolean): void => {
+    if (elastic && page.file && !index.get(page.path)) {
+      runNodeAction("node.activate", page, occurrenceId, "destination");
+      return;
+    }
     if (primary && viewDefinition.hierarchy?.primary === "center") {
       runNodeAction("node.activate", page, occurrenceId, "destination");return;
     }
@@ -5261,6 +5567,37 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (canCopyLink) submenu.addItem(/** Retain the existing destination-aware clipboard action. */ item => item
         .setTitle(translate("actions.node.copy-link")).setIcon("copy").onClick(() => runCapturedNodeAction("node.copy-link", page)));
     });
+    if (persistent && !page.transient) menu.addItem(/** Explicitly seed a different exploration from this captured note. */ item => item
+      .setTitle(translate("actions.node.new-elastic")).setIcon("waypoints")
+      .onClick(() => { if (menuCurrent()) runCapturedNodeAction("node.new-elastic", persistent); }));
+
+    if (elastic) {
+      const id = occurrenceKey(node);
+      const current = () => menuCurrent() && canEditElastic(elastic.documentKey);
+      if (!elastic.readOnly && (elastic.canMove?.(id) ?? true)) addNativeSubmenu(menu, translate("elastic.moveOnly"), "move", submenu => {
+        const step = 24;
+        for (const [label, icon, delta] of [
+          ["facets.moveUp", "arrow-up", {x: 0, y: -step}], ["facets.moveDown", "arrow-down", {x: 0, y: step}],
+          ["pins.moveLeft", "arrow-left", {x: -step, y: 0}], ["pins.moveRight", "arrow-right", {x: step, y: 0}],
+        ] as const) submenu.addItem(item => item.setTitle(translate(label)).setIcon(icon).onClick(() => {
+          if (!current()) return;
+          const movement = currentElastic.current?.startMove(id, true);
+          if (!movement) return;
+          preserveCameraOnNextLayout.current = true;
+          movement.commit(delta);
+        }));
+      });
+      const disclosure = spatialDisclosures.get(id);
+      if (disclosure && (disclosure.canExpand || disclosure.expanded)) {
+        menu.addItem(item => item.setTitle(disclosure.expanded ? elastic.labels.collapse : elastic.labels.expand)
+          .setIcon(disclosure.expanded ? "minus" : "plus").setDisabled(elastic.readOnly).onClick(() => {if (current()) toggleSpatialFrontier(node);}));
+        if (!elastic.readOnly && disclosure.canExpand) addNativeSubmenu(menu, elastic.labels.expandRole, "git-branch", submenu => {
+          for (const role of ["parent", "child", "left", "right", "previous", "next"] as const)
+            submenu.addItem(item => item.setTitle(translate(EVIDENCE_ROLE_LABEL[role])).onClick(() => {if (current()) toggleSpatialFrontier(node, role);}));
+        });
+      }
+      elastic.nodeMenu?.(menu, node, () => menuCurrent() && currentElastic.current?.documentKey === elastic.documentKey);
+    }
 
     if (persistent && typeof plugin.canAssignCanvasProperty === "function"
       && scene.propertyAssignments?.some(assignment => plugin.canAssignCanvasProperty(persistent, assignment)))
@@ -5486,7 +5823,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Show connection actions; absent Hidden configuration opens explicit setup rather than disabling the action. */
   const showEdgeContextMenuAt = async (edge: PositionedEdge, clientX: number, clientY: number): Promise<void> => {
-    if (!semanticSceneEdge(edge)) return;
+    if (!semanticSceneEdge(edge)) {
+      if (!elastic?.edgeMenu) return;
+      const menu = new Menu(), doc = viewport.current?.ownerDocument;
+      if (!doc) return;
+      const captured = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId));
+      elastic.edgeMenu(menu, edge, () => captured() && canEditElastic(elastic.documentKey));
+      plugin.showKplexMenuAtPosition(menu, {x: clientX, y: clientY}, doc, hostLeaf);
+      return;
+    }
     touchDoubleTap.current.reset();
     const group = scene.nodes.find(node => (node.page.path === edge.sourcePath || node.page.path === edge.targetPath) && node.page.transient?.kind === "group");
     if (group) { showNodeContextMenuAt(group, clientX, clientY); return; }
@@ -5504,7 +5849,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       .onClick(() => void plugin.actionManager.dispatch({id: "relationship.details", args: {directSource: true}, source: "context-menu", surfaceId: actionSurfaceId,
         target: {kind: "edge", origin: actionNodeRef(origin), target: actionNodeRef(target), evidenceId: edge.id}})));
     const membership = tagMembershipPair(origin, target);
-    if (membership) {
+    if (membership && (!elastic || canEditElastic())) {
       const toNoteType = !isNoteTypeTagConnection(origin, target);
       const current = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId));
       menu.addItem(item => item.setTitle(translate(toNoteType ? "tagAssignment.toNoteType" : "tagAssignment.toTag")).setIcon(toNoteType ? "file-type" : "tags")
@@ -5513,7 +5858,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const canChange = connectionActionAllowed("relationship.relink", origin, target)
       && plugin.captureConnectionOntologyChange(edge.explanationSourcePath ?? edge.sourcePath, edge.explanationTargetPath ?? edge.targetPath);
     const canDefine = !canChange && canDefineConnection(origin, target, edge.relationType);
-    if (canChange || canDefine) {
+    if ((!elastic || canEditElastic()) && (canChange || canDefine)) {
       menu.addItem(/** Reacquire exact property approval on activation instead of trusting menu-time evidence. */ item => item
         .setTitle(translate(canDefine ? "explain.specifyOntology" : "actions.relationship.relink")).setIcon(canDefine ? "plus" : "replace").onClick(() => void plugin.actionManager.dispatch({
           id: "relationship.relink", source: "context-menu", surfaceId: actionSurfaceId,
@@ -5521,11 +5866,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         })));
     }
     for (const [id, key, icon] of [["relationship.details", "graph.connectionDetails", "list-tree"], ["relationship.unlink", "graph.unlinkConnection", "unlink"], ["relationship.hide", "hide.title", "eye-off"]] as const) {
-      if (!connectionActionAllowed(id, origin, target)) continue;
+      if (!connectionActionAllowed(id, origin, target) || id !== "relationship.details" && elastic && !canEditElastic()) continue;
       menu.addItem(/** Capture exact endpoints while native menus own arrow/Enter/Escape protocol. */ item => item
         .setTitle(translate(key)).setIcon(icon).onClick(() => void plugin.actionManager.dispatch({ id, source: "context-menu", surfaceId: actionSurfaceId,
           target: { kind: "edge", origin: actionNodeRef(origin), target: actionNodeRef(target), evidenceId: edge.id } })));
     }
+    if (elastic?.edgeMenu) elastic.edgeMenu(menu, edge, () => current() && canEditElastic(elastic.documentKey));
     const doc = viewport.current?.ownerDocument ?? document;
     plugin.showKplexMenuAtPosition(menu, { x: clientX, y: clientY }, doc, hostLeaf);
   };
@@ -5546,10 +5892,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const selector = id ? `[data-kplex-keyboard-id="${CSS.escape(id)}"]` : "";
     let source: NodeLinkDragSource | null = null;
     source = startNodeLinkDrag(plugin.app, page, event.nativeEvent, owner, role, label, navigationNode()?.page.file?.path ?? "", id ? {id,
-      relationship: candidates.length === 1 ? nativeDragRelationship(candidates[0], false) : undefined,
+      relationship: !elastic && candidates.length === 1 ? nativeDragRelationship(candidates[0], false) : undefined,
       current: /** A retired gesture, filtered/removed row, migrated document or replaced native file cannot regain source authority. */ () => Boolean(source && nativeNodeDrag.current === source
         && currentView() && currentSurface() && element.isConnected && owner.contains(element) && element.ownerDocument === document
-        && element.dataset.kplexKeyboardId === id && owner.querySelectorAll(selector).length === 1 && resolveActionPage(index, reference) === page
+        && element.dataset.kplexKeyboardId === id && owner.querySelectorAll(selector).length === 1
+        && (resolveActionPage(index, reference) === page || elastic && currentElastic.current?.documentKey === elastic.documentKey
+          && page.file && elastic.page?.(reference.identity)?.file === page.file)
         && page.path === reference.identity && page.path === reference.path
         && (!page.file || plugin.app.vault.getFileByPath(page.file.path) === page.file))} : undefined);
     nativeNodeDrag.current = source;
@@ -5568,6 +5916,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Render live counts only for viewport-intersecting regular rows with captured scene keys, retaining transient section gate ownership. */
   const renderNode = (baseNode: PositionedNode, displayNode: PositionedNode, hydrateCounts = true) => {
+    const spatialId = elastic ? occurrenceKey(baseNode) : undefined;
+    const disclosure = spatialId ? spatialDisclosures.get(spatialId) : undefined;
     const highlightedGates = new Set<GateSide>();
     for (const gate of ["top", "bottom", "left", "right"] as GateSide[]) {
       if (interaction.gates.has(gateKey(baseNode.page.path, gate))) highlightedGates.add(gate);
@@ -5620,7 +5970,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       node={nodeForDisplay}
       translate={translate}
       badgeColorRevision={badgeColorRevision}
-      branchStatus={visibleEdgeProjection.limited && baseNode === navigationNode() ? translate("mindmap.limited") : baseNode.branch?.reference ? translate("mindmap.reference") : baseNode.branch?.status === "loading" ? translate("mindmap.loading")
+      branchStatus={disclosure?.status === "loading" ? translate("mindmap.loading") : disclosure?.status === "partial" ? translate("mindmap.partial")
+        : disclosure?.status === "limited" ? translate("mindmap.limited") : disclosure?.status === "unavailable" ? translate("mindmap.unavailable")
+        : visibleEdgeProjection.limited && baseNode === navigationNode() ? translate("mindmap.limited") : baseNode.branch?.reference ? translate("mindmap.reference") : baseNode.branch?.status === "loading" ? translate("mindmap.loading")
         : baseNode.branch?.status === "limited" ? translate("mindmap.limited") : baseNode.branch?.status === "partial" ? translate("mindmap.partial")
         : baseNode.branch?.status === "unavailable" ? translate("mindmap.unavailable") : undefined}
       branchStatusHint={baseNode.branch?.reference ? translate("mindmap.cycleReference")
@@ -5644,31 +5996,43 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         || (finding ? findNodePaths.has(baseNode.page.path) : interaction.nodePaths.has(baseNode.page.path)))}
       dimmed={!connectDrag && !finding && hover !== null && !interaction.nodePaths.has(baseNode.page.path)}
       highlightedGates={highlightedGates}
-      hideGates={scene.projection?.connectionPresentation === "node-centers"}
+      hideGates={!elastic && scene.projection?.connectionPresentation === "node-centers"}
+      contextualGates={Boolean(elastic && !elastic.alwaysShowGates)}
+      spatialId={spatialId}
       dragging={isDraggedNode(baseNode)}
       flair={activeNodeFlair === baseNode.page.path}
       connectionState={connectionStateFor(baseNode)}
       onActivate={/** Capture the clicked occurrence; explicit placeholder folder gestures retain their target. */ (_node, event) => {if (!viewFailed) activateNode(baseNode.page, sceneNodeKeys.get(baseNode), event);}}
       onOpen={/** Explicit create/center gestures cannot also open a file on their double-click event. */ (_, event) => { if (!viewFailed && !isPlaceholderFolderGesture(baseNode.page, event) && !isCenterNodeGesture(event)) openNode(baseNode.page); }}
-      nativeDraggable={!viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor}
+      nativeDraggable={!elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor}
+      nativeExport={elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor ? {label: elastic.labels.exportHandle,
+        copy: () => runNodeAction("node.copy-link", baseNode.page, sceneNodeKeys.get(baseNode))} : undefined}
       onNativeDragStart={/** The actual displayed key and primary semantic context travel through the shared native payload. */ (_, event) => beginNativeNodeDrag(baseNode.page, baseNode.role, baseNode.label, event)}
       onNativeDragEnd={endNativeNodeDrag}
-      onHoverNode={(_, event) => { if (!connectDrag && !nodeDrag) scheduleHoverIntent({ kind: "node", path: baseNode.page.path }, event); }}
-      onHoverGate={(_, gate, event) => { if (!connectDrag && !nodeDrag) scheduleHoverIntent({ kind: "gate", path: baseNode.page.path, gate }, event); }}
-      onHoverEnd={() => { if (!connectDrag && !nodeDrag) clearHoverIntent(true); }}
+      onHoverNode={(_, event) => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) scheduleHoverIntent({ kind: "node", path: baseNode.page.path }, event); }}
+      onHoverGate={(_, gate, event) => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) scheduleHoverIntent({ kind: "gate", path: baseNode.page.path, gate }, event); }}
+      onHoverEnd={() => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) clearHoverIntent(true); }}
       onHoverPreview={(_, targetEl, event) => {
         if (baseNode.page.transient?.kind === "group") return;
-        if (!connectDrag && !nodeDrag) hoverPreview.current?.enter(targetEl, event,
+        if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) hoverPreview.current?.enter(targetEl, event,
           /** Keep native heading anchors and source-relative previews with their existing host owner. */ previewEvent => plugin.triggerHoverPreview(baseNode.page, targetEl, previewEvent, neighborhood.center.file?.path ?? ""));
       }}
       onGatePointerDown={(_, gate, event) => startGateDrag(baseNode, gate, event)}
       onNodePointerDown={(_, event) => startNodeDrag(baseNode, event)}
       onContextMenu={(_, event) => {if (!viewFailed) showNodeContextMenu(baseNode, event);}}
-      branchFold={baseNode.branch && (baseNode.branch.canExpand || baseNode.branch.expanded) && viewDefinition.hierarchy ? {
+      branchFold={elastic && disclosure && (disclosure.canExpand || disclosure.expanded) ? {
+        kind: "spatial", hasChildren: true, expanded: disclosure.expanded, hiddenDescendantCount: 0,
+        disabled: elastic.readOnly, expandedTitle: elastic.labels.collapse, foldedTitle: elastic.labels.expand,
+        onToggle: () => toggleSpatialFrontier(baseNode),
+      } : baseNode.branch && (baseNode.branch.canExpand || baseNode.branch.expanded) && viewDefinition.hierarchy ? {
         kind: "branch",
         hasChildren: true, expanded: baseNode.branch.expanded, hiddenDescendantCount: 0,
         expandedTitle: translate("mindmap.collapseBranch"), foldedTitle: translate("mindmap.expandBranch"),
         onToggle: /** Separate branch disclosure dispatches the same guarded action as menus and keys. */ () => runNodeAction("branch.toggle", baseNode.page, occurrenceKey(baseNode)),
+      } : undefined}
+      spatialLoadMore={elastic?.labels.loadMore && disclosure?.expanded && disclosure.canExpand && (disclosure.remaining ?? 0) > 0 ? {
+        kind: "more", hasChildren: true, expanded: false, hiddenDescendantCount: 0, disabled: elastic.readOnly,
+        foldedTitle: elastic.labels.loadMore(disclosure.remaining ?? 0), onToggle: () => toggleSpatialFrontier(baseNode, undefined, true),
       } : undefined}
       sectionFold={baseNode.page.transient?.kind === "section" ? (() => {
         const section = sectionExpansion?.sections.find((candidate) => candidate.id === baseNode.page.transient?.sectionId);
@@ -6054,7 +6418,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   return <div
     ref={viewport}
-    className={`kplex-plex${viewportSize.width >= 600 && viewportSize.height > 0 && viewportSize.height < 80 ? " is-short-canvas" : ""}${finding ? " is-finding" : ""}${navigationOrigin === "follow" ? " is-following-document" : settings.animationSpeed > 0 && (sceneTransitioning || pathChangedThisRender || enteringTransitionScene) ? " is-scene-transitioning" : ""}${sectionExpanded ? " is-section-expanded" : ""}${centralEditorMaximized ? " is-central-editor-maximized" : ""}${Platform.isIosApp ? " is-ios" : ""}${areaSettingsMode ? " is-area-settings-mode" : ""}${areaHover?.edgeActive ? " is-area-resize-ready" : ""}${resizingArea ? " is-area-resizing" : ""}${areaHover?.edgeActive && areaHover.axis === "width" || areaResizeDrag.current?.axis === "width" ? " is-area-width-resize" : ""}`}
+    className={`kplex-plex${viewportSize.width >= 600 && viewportSize.height > 0 && viewportSize.height < 80 ? " is-short-canvas" : ""}${finding ? " is-finding" : ""}${navigationOrigin === "follow" ? " is-following-document" : !elastic && settings.animationSpeed > 0 && (sceneTransitioning || pathChangedThisRender || enteringTransitionScene) ? " is-scene-transitioning" : ""}${sectionExpanded ? " is-section-expanded" : ""}${centralEditorMaximized ? " is-central-editor-maximized" : ""}${Platform.isIosApp ? " is-ios" : ""}${areaSettingsMode ? " is-area-settings-mode" : ""}${areaHover?.edgeActive ? " is-area-resize-ready" : ""}${resizingArea ? " is-area-resizing" : ""}${areaHover?.edgeActive && areaHover.axis === "width" || areaResizeDrag.current?.axis === "width" ? " is-area-width-resize" : ""}${spatialDropReady ? " is-spatial-drop-ready" : ""}${elastic?.readOnly ? " is-spatial-readonly" : ""}`}
     style={{
       background: alphaHexToCss(paintSettings.backgroundColor, NATIVE_CANVAS_FILL),
       "--kplex-motion-scale": String(Math.max(0, Math.min(2, settings.animationSpeed))),
@@ -6070,6 +6434,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     onPointerCancel={cancel}
     onLostPointerCapture={lostPointerCapture}
     onPointerLeave={(event: PointerEvent<HTMLDivElement>) => {
+      if (spatialPointer.current?.pointerId === event.pointerId && !event.currentTarget.hasPointerCapture(event.pointerId)) retireSpatialPointer();
       if (!areaResizeDrag.current && event.pointerType !== "touch") areaOutline.current?.clear();
     }}
     onContextMenu={/** Bare Plex context uses the existing native menu owner; node/edge menus stop propagation themselves. */ (event: MouseEvent<HTMLDivElement>) => {
@@ -6115,6 +6480,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         },
         reportBug: /** Start the existing clipboard-first support flow before any async dispatch. */ () => plugin.reportBug(viewport.current ?? undefined, actionSurfaceId),
       });
+      elastic?.canvasMenu?.(menu);
       plugin.showKplexMenuAtMouseEvent(menu, event.nativeEvent, hostLeaf);
     }}
   >
@@ -6197,15 +6563,16 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           inverseArrowDirection={settings.inverseArrowDirection}
           connectorStyle={settings.connectorStyle}
           centerAnchored={scene.projection?.connectionPresentation === "node-centers"}
+          spatial={Boolean(elastic)}
           labelBackground={NATIVE_LINK_LABEL_FILL}
           crossLinkOpacity={Math.max(0, Math.min(1, settings.crossLinkOpacity / 100))}
           highlighted={!connectDrag && (crossLinkPeek !== null && interaction.edgeIds.has(edge.id)
             || (finding ? matchesOntologyFind(findQuery, edge.style.showLabel ? relationLabel(edge.caption ?? edge.typeDefinition, edge.relationType === RelationType.DEFINED) ?? undefined : undefined) : interaction.edgeIds.has(edge.id)))}
           dimmed={connectDrag ? connectBlockedEdgeIds.has(edge.id) : !finding && hover !== null && !interaction.edgeIds.has(edge.id)}
           passive={Boolean(crossLinkPeek && !showCrossLinks && edge.isCrossLink)}
-          onHover={(event) => { if (!connectDrag && !nodeDrag) scheduleEdgeHover(edge, event); }}
-          onMove={(event) => { if (!connectDrag && !nodeDrag) moveEdgeHover(edge, event); }}
-          onLeave={() => { if (!connectDrag && !nodeDrag) clearHoverIntent(true); }}
+          onHover={(event) => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) scheduleEdgeHover(edge, event); }}
+          onMove={(event) => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) moveEdgeHover(edge, event); }}
+          onLeave={() => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) clearHoverIntent(true); }}
           onClick={/** Configured source navigation is explicit, never hover preparation or a drag continuation. */ event => {
             if (openConnectorSource(edge, event)) {event.preventDefault();event.stopPropagation();}
           }}

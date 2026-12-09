@@ -25,6 +25,8 @@ A view does not receive App, a plugin/index instance, file-writing access or a p
 
 Required definition members: `id`, `version`, `labelKey`, `icon`, `capabilities`, `defaultState`, `restoreState`, `project`, `layout`. Optional members are declared in `contracts.ts`: `configuration`, `reduceState`, `navigation`, `navigationEntry`, `editorHosting`, `hierarchy`, `colorReferences`, `propertyAssignments`, `propertyDependencies`, `badgeBudget`, `areaPreferenceBudget`.
 
+The optional `capabilities.document` policy admits a revision-scoped document projection input. Elastic Canvas uses it for previously committed coordinates and disclosure state. The definition receives plain data. Workspace state retains only bounded recovery and file pointers. Shared scene admission caps a single document scene at 2,048 occurrences and retains the existing cached semantic read budget. A document-local association can carry its own caption and direction as a derived connector. It has no canonical editing authority.
+
 `project(PlexViewInput)` receives attention, optional layout root/retained hierarchy scopes/editor identities, its own configuration/state and `PlexViewRead`. It returns a `PlexProjection` or null. `layout` receives the admitted projection, actual `PlexMeasurement[]`, state/editor information and context containing area heights/configuration. Layout has no source reader or scheduling port.
 
 | Payload | Meaning |

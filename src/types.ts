@@ -169,6 +169,7 @@ export type PositionedNode = {
   /** Canonical source of this occurrence's primary real relationship, independent of current attention. */
   semanticSourceId?: string;
   branch?: import("./core/plex/views/contracts").PlexBranch;
+  disclosure?: import("./core/plex/views/contracts").PlexDisclosure;
   /** Shared touch disclosure clearance, independent of the note body and canonical gates. */
   controlReserve?: Readonly<{right: number; bottom: number}>;
   page: GraphPage;

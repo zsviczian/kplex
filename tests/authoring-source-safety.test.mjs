@@ -32,6 +32,7 @@ const commandSource=commandNode.arguments[1].getText(main);
 const output=await build({stdin:{resolveDir:process.cwd(),loader:'ts',contents:`
 export {ActionManager} from './src/application/ActionManager';
 export {actionNodeRef,resolveActionPage} from './src/adapters/obsidian/actionNode';
+export {ELASTIC_VIEW_ID} from './src/core/plex/views/elastic/configuration';
 import {eligibleRelationshipOwner} from './src/adapters/obsidian/relationshipOwner';
 import {normalizeFieldName} from './src/core/contracts/fieldName';
 import {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';
@@ -66,7 +67,7 @@ function fixture(surface='sidepanel'){
   plexView:{definition:{navigation:'attention'},editors:{bindings:[]},layoutRoot:()=>a.path}};
  host.documentSession=owner=>owner===leaf?documentSession:null;
  const activePathRef={current:a.path},activePageRef={current:a},activeFileRef={current:a.file};
- const dependencies={plugin:host,hostLeaf:leaf,documentSession,activePathRef,activePageRef,activeFileRef,
+ const dependencies={plugin:host,hostLeaf:leaf,documentSession,activePathRef,activePageRef,activeFileRef,ELASTIC_VIEW_ID:M.ELASTIC_VIEW_ID,elastic:undefined,
   pendingDocumentFollowRef:{current:null},pendingDocumentDemandRef:{current:null},pendingFileExplorerDropRef:{current:null},pendingEditorNavigation:{current:null},
   graphActionPorts:{current:{prepareNavigation(){}}},wander:{pause(){}},releasePendingDocumentDemand(){},
   setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},actionNodeRef:M.actionNodeRef,isObsidianUri:()=>false};

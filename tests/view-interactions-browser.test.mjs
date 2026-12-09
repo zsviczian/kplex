@@ -105,6 +105,101 @@ test('trusted Compass card input commits the clicked canonical destination', asy
   } finally { await host.cleanup(); }
 });
 
+test('Elastic drags preview a branch and incident routes without navigating, then commit exactly once', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  const mouse = (type, point, extra = {}) => host.command('Input.dispatchMouseEvent',{type,...point,...extra});
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    await host.evaluate(`(async()=>{${canvasSceneFixture}${register}
+      const ui=attach(await mount(M.builtInPlexViews.resolve('elastic'))), moves=[], commits=[], folds=[], gateActions=[];
+      index.gateNeighbourPaths=()=>new Set();
+      plugin.openRelationModal=options=>gateActions.push({mode:options.mode,role:options.semanticRole,origin:options.origin.path,
+        valid:options.invocation.current(),fixed:options.fixedTarget?.path??null});
+      let exploration={members:new Map([['a',{id:'a',nodeId:'A.md',position:{x:-220,y:-40}}],
+        ['b',{id:'b',nodeId:'B.md',position:{x:10,y:145},parent:'a'}],['c',{id:'c',nodeId:'C.md',position:{x:260,y:-42}}]]),
+        seeds:new Set(['a','c']),frontiers:new Map([['a',{active:true,roles:new Map([['child',{children:['b'],cursor:1,complete:true}]])}]]),
+        suppressed:new Set(),localEdges:new Map(),suppressedEdges:new Set()};
+      const activate=ui.props.onActivate;
+      ui.props.onActivate=page=>{moves.push(page.path);return activate(page);};
+      ui.props.elastic={documentKey:'geometry-fixture',readOnly:false,alwaysShowGates:true,labels:{exportHandle:'Drag or copy link',expand:'Expand',collapse:'Fold',expandRole:'By relationship'},
+        projection:()=>({document:exploration}),admit:()=>{},toggle:id=>{folds.push(id);},startMove:(id,single)=>{
+          const weights=new Map(id==='a'&&!single?[['a',1],['b',.5]]:[[id,1]]);
+          return {weights,commit:delta=>{commits.push({id,delta});const members=new Map(exploration.members);
+            for(const [key,weight]of weights){const card=members.get(key);members.set(key,{...card,position:{x:card.position.x+delta.x*weight,y:card.position.y+delta.y*weight}});}
+            exploration={...exploration,members};ui.props.elastic={...ui.props.elastic};ui.render();}};
+        }};ui.render();await wait();
+      const card=id=>ui.container.querySelector('[data-kplex-spatial-id="'+id+'"]');
+      const center=element=>{const box=element.getBoundingClientRect();return {x:Math.round(box.left+box.width/2),y:Math.round(box.top+box.height/2)};};
+      const active=()=>ui.container.querySelector('.kplex-thought.is-selected')?.dataset.kplexSpatialId;
+      window.elasticProbe={
+        point:id=>{const target=card(id),point=center(target);check(target.contains(window.document.elementFromPoint(point.x,point.y)),'Spatial card cannot be hit');return point;},
+        foldPoint:()=>center(card('a').querySelector('.is-spatial-disclosure')),
+        gatePoints(){const gate=card('a').querySelector('[data-kplex-gate="bottom"]'),start=center(gate);
+          check(gate.contains(window.document.elementFromPoint(start.x,start.y)),'Bottom gate cannot be hit');
+          const end={x:start.x+24,y:start.y+105},hit=window.document.elementFromPoint(end.x,end.y);
+          check(hit?.closest('.kplex-plex')&&!hit.closest('.kplex-thought,.kplex-edge-hit,button'),'Expected empty gate release');
+          return {start,end};},
+        async state(){await wait();return {a:center(card('a')),b:center(card('b')),c:center(card('c')),active:active(),moves:[...moves],commits:[...commits],folds:[...folds],
+          route:ui.container.querySelector('.kplex-edge-hit').getAttribute('d'),displayed:card('a').classList.contains('is-spatial-moving'),
+          gatePreview:Boolean(ui.container.querySelector('.kplex-drag-connector')),gateActions:[...gateActions],
+          nativeHandle:card('a').querySelector('[data-kplex-link-export]').draggable,bodyDraggable:card('a').draggable,
+          acquisition:work.acquisitions,body:work.body,scans:work.scans};},
+        lock(){ui.props.elastic={...ui.props.elastic,readOnly:true};ui.render();},
+        close(){for(const release of releases)release();ui.close();},
+      };return true;
+    })()`);
+    const before = await host.evaluate('window.elasticProbe.state()');
+    const start = await host.evaluate('window.elasticProbe.point("a")');
+    const end = {x:start.x+119,y:start.y+33};
+    await mouse('mouseMoved',start);
+    await mouse('mousePressed',start,{button:'left',clickCount:1});
+    await mouse('mouseMoved',end,{button:'left',buttons:1});
+    const live = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(live.displayed,true);
+    assert.deepEqual(live.a,{x:before.a.x+119,y:before.a.y+33});
+    assert(Math.abs(live.b.x-before.b.x-59.5)<=1);
+    assert.deepEqual(live.c,before.c);
+    assert.notEqual(live.route,before.route);
+    assert.deepEqual(live.commits,[]);
+    assert.deepEqual([live.acquisition,live.body,live.scans],[before.acquisition,before.body,before.scans]);
+    await mouse('mouseReleased',end,{button:'left',clickCount:1});
+    const settled = await host.evaluate('window.elasticProbe.state()');
+    assert.deepEqual(settled.commits,[{id:'a',delta:{x:119,y:33}}]);
+    assert.deepEqual(settled.a,live.a);
+    assert.deepEqual(settled.b,live.b);
+    assert.deepEqual(settled.moves,[]);
+    assert.equal(settled.displayed,false);
+    assert.equal(settled.active,'a');
+    assert.equal(settled.nativeHandle,true);
+    assert.equal(settled.bodyDraggable,false);
+    const gate = await host.evaluate('window.elasticProbe.gatePoints()');
+    await mouse('mouseMoved',gate.start);
+    await mouse('mousePressed',gate.start,{button:'left',clickCount:1});
+    await mouse('mouseMoved',gate.end,{button:'left',buttons:1});
+    assert.equal((await host.evaluate('window.elasticProbe.state()')).gatePreview,true);
+    await mouse('mouseReleased',gate.end,{button:'left',clickCount:1});
+    const authored = await host.evaluate('window.elasticProbe.state()');
+    assert.deepEqual(authored.gateActions,[{mode:'create',role:'child',origin:'A.md',valid:true,fixed:null}]);
+    assert.deepEqual(authored.commits,settled.commits);
+    const fold = await host.evaluate('window.elasticProbe.foldPoint()');
+    await mouse('mouseMoved',fold);
+    await mouse('mousePressed',fold,{button:'left',clickCount:1});
+    await mouse('mouseReleased',fold,{button:'left',clickCount:1});
+    const disclosed=await host.evaluate('window.elasticProbe.state()');
+    assert.deepEqual(disclosed.folds,['a']);
+    assert.deepEqual(disclosed.moves,[]);
+    await host.evaluate('window.elasticProbe.lock()');
+    await mouse('mousePressed',end,{button:'left',clickCount:1});
+    await mouse('mouseMoved',{x:end.x+64,y:end.y-28},{button:'left',buttons:1});
+    await mouse('mouseReleased',{x:end.x+64,y:end.y-28},{button:'left',clickCount:1});
+    const locked=await host.evaluate('window.elasticProbe.state()');
+    assert.deepEqual(locked.commits,settled.commits);
+    assert.deepEqual(locked.a,settled.a);
+    assert.deepEqual(locked.moves,[]);
+    await host.evaluate('window.elasticProbe.close()');
+  } finally {await host.cleanup();}
+});
+
 test('a second touch on a node, connector or empty canvas takes over for pinch zoom', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
   /** Use actual browser pointer capture, hit-testing and touch dispatch for both contacts. */

@@ -22,7 +22,8 @@ const { gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelated
 
 /** Compile a production callback/method; class-field arrows capture the supplied owning instance. */
 function productionFunction(path, name, dependencies) {
-  dependencies={plugin:{settings:{}},settings:{},gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",...dependencies};
+  dependencies={plugin:{settings:{}},settings:{},gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",
+    elastic:undefined,currentElastic:{current:undefined},spatialPointer:{current:null},updateSpatialPointer:()=>false,...dependencies};
   if(dependencies.plugin)dependencies.plugin.settings??={};
   const source = ts.createSourceFile(path, readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let expression;
@@ -664,6 +665,7 @@ function cameraLayoutEffect(dependencies) {
 test("navigation with autofit disabled recenters without resetting manual scale", () => {
   const camera = { x: 63, y: -44, scale: 1.73 }, calls = [];
   const dependencies = {
+    elastic: undefined, previousSpatialDocument: {current: undefined},
     compassCenter: {current: null}, compassSync: {current: () => false}, requestCameraFrame: () => {},
     viewport: { current: { clientWidth: 800, clientHeight: 600, getBoundingClientRect: () => ({left: 0, top: 0}), querySelectorAll: () => [], ownerDocument: { defaultView: { matchMedia: () => ({ matches: false }) } } } },
     sceneMotion: { cancelAll: () => {} }, preserveCameraOnNextLayout: { current: false }, displayResizeLayout: { current: false },
