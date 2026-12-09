@@ -8,7 +8,7 @@ const window = {};
 runInNewContext(await browserBundle(["src/application/publish/sitePackage.ts", "src/core/plex/publication.ts",
   "src/application/publish/runtimePack.ts", "src/application/publish/exportPreferences.ts", "src/core/plex/githubPreview.ts"]),
   {window, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView});
-const {assemblePublicationSite, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences, publicationCanvasForExport,
+const {assemblePublicationSite, selectPublicationPins, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences, publicationCanvasForExport,
   githubPage, readGitHubPreview} = window.sourceModules;
 const a = "cc8d4052-1363-4ac8-834a-50bc688da1d8", b = "32bfa9f4-7162-4bbf-94e2-bfc810aed96b";
 const publication = {id: "39dd0b40-6990-41e1-b2e4-a4911cfe3d00", title: "Public notes", entry: a,
@@ -76,6 +76,21 @@ test("selected Elastic Canvases preserve public geometry and require a compatibl
   for (const invalid of [{...canvas, entry: "missing"}, {...canvas, cards: [{...canvas.cards[0], node: id}]},
     {...canvas, cards: [{...canvas.cards[0], x: Infinity}]}, {...canvas, edges: [{...canvas.edges[0], to: "missing"}]}]) {
     assert.throws(() => readPublicationManifest({...manifest, canvases: [invalid]}), /publication canvas/);
+  }
+});
+
+test("canvas pins retain their positions among reviewed publication pins and require a compatible pack", async () => {
+  const id = "4fff2e32-0587-4141-9018-04a6748ad632";
+  const pins = selectPublicationPins(["First.md", "Private.canvas", "Public.canvas", "Second.md", "Public.canvas", "First.md"],
+    new Map([["First.md", a], ["Second.md", b]]), new Map(), new Map([["Public.canvas", id]]));
+  assert.deepEqual(json(pins), {pins: [a, b], canvasPins: [{id, position: 1}]});
+  const canvas = {id, title: "Public layout", entry: "a", cards: [{id: "a", node: a, x: 0, y: 0}], edges: []};
+  const content = {...publication, ...pins, canvases: [canvas]};
+  await assert.rejects(assemblePublicationSite(content, notes, {...pack, elasticCanvases: true}, options), /supports canvas pins/);
+  const {manifest} = await assemblePublicationSite(content, notes, {...pack, elasticCanvases: true, canvasPins: true}, options);
+  assert.deepEqual(json(manifest.canvasPins), json(pins.canvasPins));
+  for (const canvasPins of [[{id: a, position: 1}], [{id, position: 3}], [{id, position: 1.5}], [{id, position: 0}, {id, position: 1}]]) {
+    assert.throws(() => readPublicationManifest({...manifest, canvasPins}), /publication canvas pin/);
   }
 });
 

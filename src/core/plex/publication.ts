@@ -50,12 +50,15 @@ export type PublishedElasticCard = Readonly<{id: string; node: string; x: number
 export type PublishedElasticEdge = Readonly<{id: string; from: string; to: string; label?: string; fromEnd?: "none" | "arrow"; toEnd?: "none" | "arrow"}>;
 export type PublishedElasticCanvas = Readonly<{id: string; title: string; entry: string;
   cards: readonly PublishedElasticCard[]; edges: readonly PublishedElasticEdge[]}>;
+/** An approved canvas occupies this slot among the reader's existing note and URL pins. */
+export type PublishedCanvasPin = Readonly<{id: string; position: number}>;
 export type PublicationManifest = Readonly<{
   version: 2; runtimeVersion: string; id: string; title: string; entry: string; nodes: readonly PublishedNode[];
   relations: readonly PublishedRelation[]; resources: readonly PublicationResource[]; appearance?: PublicationAppearance; fullText: boolean;
   colorMode?: "light" | "dark" | "both";
   canvasDefaults?: Readonly<Partial<PublicationCanvasSettings>>;
   pins?: readonly string[];
+  canvasPins?: readonly PublishedCanvasPin[];
   icons?: readonly PublishedIcon[];
   canvases?: readonly PublishedElasticCanvas[];
 }>;
@@ -157,6 +160,22 @@ function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): Publis
       return {id, from, to, ...(label === undefined ? {} : {label}), ...(fromEnd === undefined ? {} : {fromEnd}), ...(toEnd === undefined ? {} : {toEnd})};
     });
     return {id, title, entry, cards: publicCards, edges: publicEdges};
+  });
+}
+
+/** Wire pins can only point to included canvases and own distinct slots in the combined strip. */
+function readPublishedCanvasPins(raw: unknown, canvases: readonly PublishedElasticCanvas[], notePins: number): PublishedCanvasPin[] {
+  if (!Array.isArray(raw) || raw.length > canvases.length) throw new Error("Invalid publication canvas pins");
+  const allowed = new Set(canvases.map(canvas => canvas.id));
+  const positions = new Set<number>();
+  const last = notePins + raw.length - 1;
+  return (raw as unknown[]).map(value => {
+    const {id, position} = record(value);
+    if (typeof id !== "string" || !allowed.delete(id) || !numeric(position, 0, last) || !Number.isInteger(position) || positions.has(position)) {
+      throw new Error("Invalid publication canvas pin");
+    }
+    positions.add(position);
+    return {id, position};
   });
 }
 
@@ -337,11 +356,13 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
   });
   const canvasDefaults = readPublicationCanvasDefaults(input.canvasDefaults);
   const canvases = input.canvases === undefined ? undefined : readPublishedCanvases(input.canvases, ids);
+  const canvasPins = input.canvasPins === undefined ? undefined : readPublishedCanvasPins(input.canvasPins, canvases ?? [], pins?.length ?? 0);
   if ((canvasDefaults?.canvas !== undefined || canvasDefaults?.view === "elastic") && !canvases?.some(canvas => canvas.id === canvasDefaults.canvas)) {
     throw new Error("Missing publication default canvas");
   }
   return {version: 2, runtimeVersion: input.runtimeVersion, id: input.id, title: input.title, entry: input.entry, fullText: input.fullText,
     nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}), ...(pins === undefined ? {} : {pins}),
+    ...(canvasPins?.length ? {canvasPins} : {}),
     ...(canvasDefaults && {canvasDefaults}),
     ...(canvases?.length ? {canvases} : {}),
     ...(icons === undefined ? {} : {icons}),

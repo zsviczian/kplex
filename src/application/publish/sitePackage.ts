@@ -1,7 +1,7 @@
 /** Assemble a complete, deterministic site before handing reviewed files to the host. */
 import {
   isPublicationPath, publicationSearchPath, publicationThemePath, PUBLICATION_MAX_BYTES, PUBLICATION_MANIFEST_MAX_BYTES,
-  readPublicationManifest, type PublicationManifest, type PublicationResource,
+  readPublicationManifest, type PublishedCanvasPin, type PublicationManifest, type PublicationResource,
 } from "../../core/plex/publication";
 import {offlineRuntimePath, publicationShell, type PublicationDigest, type SiteRuntime} from "./runtimePack";
 import {buildPublicationSearch, type PublicationSearchRow} from "../../core/plex/publicationSearch";
@@ -10,6 +10,22 @@ import {publicationWebPolicy} from "../../core/plex/githubPreview";
 export type StaticFile = Readonly<{path: string; bytes: Uint8Array<ArrayBuffer>}>;
 export type PublicationSite = Readonly<{manifest: PublicationManifest; files: readonly StaticFile[]}>;
 type SiteContent = Omit<PublicationManifest, "version" | "runtimeVersion" | "resources" | "fullText">;
+
+/** Keep the author's pin order inside the independently reviewed note, URL and canvas scopes. */
+export function selectPublicationPins(paths: readonly string[], notes: ReadonlyMap<string, string>, web: ReadonlyMap<string, string>,
+  canvases?: ReadonlyMap<string, string>): Pick<PublicationManifest, "pins" | "canvasPins"> {
+  const pins = new Set<string>(), canvasPins = new Map<string, PublishedCanvasPin>();
+  for (const path of paths) {
+    const canvas = canvases?.get(path);
+    if (canvas) {
+      if (!canvasPins.has(canvas)) canvasPins.set(canvas, {id: canvas, position: pins.size + canvasPins.size});
+      continue;
+    }
+    const note = notes.get(path) ?? web.get(path);
+    if (note) pins.add(note);
+  }
+  return {...(pins.size ? {pins: [...pins]} : {}), ...(canvasPins.size ? {canvasPins: [...canvasPins.values()]} : {})};
+}
 
 /** Generate a complete fresh package with a verified manifest covering every output except itself. */
 export async function assemblePublicationSite(
@@ -35,6 +51,7 @@ export async function assemblePublicationSite(
   checked();
   const pack = "files" in runtime ? runtime : undefined;
   if (content.canvases?.length && pack?.elasticCanvases !== true) throw new Error("This publication requires an Elastic Canvas reader pack");
+  if (content.canvasPins?.length && pack?.canvasPins !== true) throw new Error("This publication requires a reader pack that supports canvas pins");
   put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, publicationWebPolicy(content.nodes))));
   put(".nojekyll", new Uint8Array());
   for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
