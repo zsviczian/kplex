@@ -770,6 +770,41 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const [spatialWindow, setSpatialWindow] = useState<ViewRect>();
   const spatialWindowCurrent = useRef<ViewRect | undefined>(undefined);
   const [spatialSelection, setSpatialSelection] = useState<string>();
+  const [spatialActionsCard, setSpatialActionsCard] = useState<string>();
+  const pendingSpatialActions = useRef<{card: string; owner: Window; timer: number} | null>(null);
+  const cancelSpatialActionsHover = useCallback((card?: string) => {
+    const pending = pendingSpatialActions.current;
+    if (!pending || (card !== undefined && card !== pending.card)) return;
+    pending.owner.clearTimeout(pending.timer);
+    pendingSpatialActions.current = null;
+  }, []);
+  useLayoutEffect(/** A different view or document must earn its own card menu. */ () => {
+    setSpatialActionsCard(undefined);
+    return () => cancelSpatialActionsHover();
+  }, [elastic?.documentKey, viewSession, viewLifetime, cancelSpatialActionsHover]);
+  useEffect(/** Background leaves cannot finish an incoming hover. */ () => {
+    const owner = viewport.current?.ownerDocument.defaultView;
+    if (!elastic?.documentKey || !owner) return;
+    const onBlur = () => cancelSpatialActionsHover();
+    owner.addEventListener("blur", onBlur);
+    const releaseVisibility = plugin.subscribeKplexVisibility(() => {
+      if (!plugin.isKplexLeafVisible(hostLeaf)) cancelSpatialActionsHover();
+    });
+    return () => {owner.removeEventListener("blur", onBlur);releaseVisibility();cancelSpatialActionsHover();};
+  }, [elastic?.documentKey, plugin, hostLeaf, viewLifetime, cancelSpatialActionsHover]);
+  /** Keep the last exposed menu while the pointer spends a full second over a new card. */
+  const scheduleSpatialActionsHover = (card: string, element: HTMLElement) => {
+    if (pendingSpatialActions.current?.card === card) return;
+    cancelSpatialActionsHover();
+    if (spatialActionsCard === card) return;
+    const owner = element.ownerDocument.defaultView;
+    if (!owner) return;
+    const timer = owner.setTimeout(() => {
+      pendingSpatialActions.current = null;
+      if (viewport.current?.contains(element) && element.matches(":hover")) setSpatialActionsCard(card);
+    }, 1000);
+    pendingSpatialActions.current = {card, owner, timer};
+  };
   /** Recheck a captured document and latest native ownership before any editing effect. */
   const canEditElastic = (documentKey = elastic?.documentKey): boolean => {
     const owner = currentElastic.current;
@@ -3467,6 +3502,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (elastic && !canEditElastic()) { event.stopPropagation(); return; }
     if (event.button !== 0 || node.page.transient) return;
     if (node.physicalPorts && !node.physicalPorts[gate]) return;
+    cancelSpatialActionsHover();
     areaOutline.current?.clear();
 
     if (event.pointerType === "touch") {
@@ -3541,6 +3577,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       spatialPointer.current = pointer;
       elastic.setMovementPending?.(true);
       if (touch) {
+        cancelSpatialActionsHover();
         event.preventDefault();
         root.classList.add("is-touch-gesturing");
         pointer.hold = owner.setTimeout(/** A stationary touch opens the same captured context menu as mouse and keyboard. */ () => {
@@ -3616,6 +3653,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (!pointer.moved && Math.hypot(dx, dy) <= (pointer.touch ? 9 : 6)) return true;
     if (!pointer.moved) {
       pointer.moved = true;
+      cancelSpatialActionsHover();
       if (pointer.hold !== null) pointer.owner.clearTimeout(pointer.hold);
       pointer.hold = null;
       touchDoubleTap.current.reset();
@@ -4431,7 +4469,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           preserveCameraOnNextLayout.current = true;
           pointer.plan.commit({x: (e.clientX - pointer.start.x) / pointer.scale, y: (e.clientY - pointer.start.y) / pointer.scale});
         }
-      } else if (pointer.touch) completeTouchTap(pointer.node.page, e, sceneNodeKeys.get(pointer.node));
+      } else if (pointer.touch) {
+        setSpatialActionsCard(occurrenceKey(pointer.node));
+        completeTouchTap(pointer.node.page, e, sceneNodeKeys.get(pointer.node));
+      }
       return;
     }
     clearHistoryDragHover();
@@ -5676,7 +5717,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         submenu.addItem(item => item.setTitle(disclosure.expanded ? elastic.labels.collapse : elastic.labels.expand)
           .setIcon(disclosure.expanded ? "minus" : "plus").setDisabled(elastic.readOnly).onClick(() => {if (current()) runCapturedNodeAction("branch.toggle", page);}));
         if (disclosure.expanded && disclosure.hasMore) submenu.addItem(item => item.setTitle(translate("actions.node.elastic.explore-more"))
-          .setIcon("plus").setDisabled(elastic.readOnly).onClick(() => {if (current()) runCapturedNodeAction("node.elastic.explore-more", page);}));
+          .setIcon("list-plus").setDisabled(elastic.readOnly).onClick(() => {if (current()) runCapturedNodeAction("node.elastic.explore-more", page);}));
         if (!elastic.readOnly && disclosure.canExpand) addNativeSubmenu(submenu, elastic.labels.expandRole, "git-branch", roles => {
           for (const role of ["parent", "child", "left", "right", "previous", "next"] as const)
             roles.addItem(item => item.setTitle(translate(EVIDENCE_ROLE_LABEL[role])).onClick(() => {if (current()) runCapturedNodeAction("branch.toggle", page, role);}));
@@ -6130,10 +6171,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       nativeDraggable={!elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor}
       nativeExport={elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor ? {label: elastic.labels.exportHandle,
         copy: () => runNodeAction("node.copy-link", baseNode.page, sceneNodeKeys.get(baseNode))} : undefined}
-      spatialActions={elastic && !viewFailed && !hasCentralEditor
-        && (baseNode.page.path === activePath || keyboardSelection === sceneNodeKeys.get(baseNode)) ? {
+      spatialActions={spatialId !== undefined && spatialId === spatialActionsCard && !viewFailed && !hasCentralEditor ? {
           label: translate("elastic.cardActions"),
-          open: /** Show the exact selected occurrence's Canvas actions from its own button. */ () => {
+          open: /** Show this card's Canvas actions from its own button. */ () => {
             void plugin.actionManager.dispatch({id: "node.context-menu", source: "toolbar", surfaceId: actionSurfaceId,
               target: {kind: "explicit", node: actionNodeRef(baseNode.page), occurrenceId: sceneNodeKeys.get(baseNode)}, args: {elasticOnly: true}});
           },
@@ -6142,10 +6182,16 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       onNativeDragEnd={endNativeNodeDrag}
       onHoverNode={(_, event) => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) scheduleHoverIntent({ kind: "node", path: baseNode.page.path }, event); }}
       onHoverGate={(_, gate, event) => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) scheduleHoverIntent({ kind: "gate", path: baseNode.page.path, gate }, event); }}
-      onHoverEnd={() => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) clearHoverIntent(true); }}
+      onHoverEnd={() => {
+        if (spatialId !== undefined) cancelSpatialActionsHover(spatialId);
+        if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) clearHoverIntent(true);
+      }}
       onHoverPreview={(_, targetEl, event) => {
         if (baseNode.page.transient?.kind === "group") return;
-        if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) hoverPreview.current?.enter(targetEl, event,
+        if (connectDrag || nodeDrag || spatialPointer.current?.moved) return;
+        if (spatialId !== undefined && event.pointerType !== "touch" && !event.buttons && !viewFailed && !hasCentralEditor)
+          scheduleSpatialActionsHover(spatialId, targetEl);
+        hoverPreview.current?.enter(targetEl, event,
           /** Reserve the modified Elastic drag chord while keeping the ordinary native preview. */ previewEvent => {
             if (!elastic || !previewEvent.shiftKey)
               plugin.triggerHoverPreview(baseNode.page, targetEl, previewEvent, neighborhood.center.file?.path ?? "");

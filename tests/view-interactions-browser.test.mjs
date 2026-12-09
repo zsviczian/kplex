@@ -276,6 +276,69 @@ test('Elastic layout controls switch independent connector geometry and preserve
   } finally {await host.cleanup();}
 });
 
+test('Elastic card actions follow a stationary hover independently of attention and stay available on touch', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
+  const state = () => host.evaluate('window.elasticCardMenu.state()');
+  const point = id => host.evaluate(`window.elasticCardMenu.point(${JSON.stringify(id)})`);
+  const hover = async id => host.command('Input.dispatchMouseEvent',{type:'mouseMoved',...await point(id)});
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    await host.evaluate(`(async()=>{${canvasSceneFixture}${register}
+      const ui=attach(await mount(M.builtInPlexViews.resolve('elastic')));
+      const exploration={members:new Map([['a',{id:'a',nodeId:'A.md',position:{x:-220,y:-40}}],
+        ['b',{id:'b',nodeId:'B.md',position:{x:10,y:145}}],['c',{id:'c',nodeId:'C.md',position:{x:260,y:-42}}]]),
+        seeds:new Set(['a','b','c']),frontiers:new Map(),suppressed:new Set(),localEdges:new Map(),suppressedEdges:new Set()};
+      ui.props.elastic={documentKey:'hover-first',readOnly:false,labels:{exportHandle:'Drag or copy link'},
+        projection:()=>({document:exploration}),admit:()=>{},toggle:()=>{},startMove:()=>null};
+      ui.render();await wait();
+      const card=id=>ui.container.querySelector('[data-kplex-spatial-id="'+id+'"]');
+      window.elasticCardMenu={
+        point(id){
+          if(!id)return {x:2,y:2};
+          const element=card(id),box=element.getBoundingClientRect();
+          const x=box.left+box.width/2,y=box.top+box.height/2;
+          check(element.contains(element.ownerDocument.elementFromPoint(x,y)),'Menu fixture card cannot be hit');
+          return {x,y};
+        },
+        state(){return {attention:ui.props.activePath,buttons:[...ui.container.querySelectorAll('[data-kplex-spatial-actions]')]
+          .map(button=>button.closest('[data-kplex-spatial-id]').dataset.kplexSpatialId)};},
+        changeDocument(){ui.props.elastic={...ui.props.elastic,documentKey:'hover-second'};ui.render();},
+        close(){for(const release of releases)release();ui.close();}
+      };
+    })()`);
+    assert.deepEqual(await state(),{attention:'A.md',buttons:[]});
+    await hover('b');
+    await pause(500);
+    assert.deepEqual(await state(),{attention:'A.md',buttons:[]});
+    await pause(620);
+    assert.deepEqual(await state(),{attention:'A.md',buttons:['b']});
+
+    await hover('c');
+    const c = await point('c');
+    await host.command('Input.dispatchMouseEvent',{type:'mousePressed',...c,button:'left',clickCount:1});
+    await host.command('Input.dispatchMouseEvent',{type:'mouseReleased',...c,button:'left',clickCount:1});
+    await hover(null);
+    await pause(1100);
+    assert.deepEqual(await state(),{attention:'C.md',buttons:['b']});
+
+    await hover('a');
+    await pause(1100);
+    assert.deepEqual(await state(),{attention:'C.md',buttons:['a']});
+    await hover('b');
+    await host.evaluate('window.elasticCardMenu.changeDocument()');
+    await hover(null);
+    await pause(1100);
+    assert.deepEqual(await state(),{attention:'C.md',buttons:[]});
+
+    await host.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+    await host.command('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await point('b')]});
+    await host.command('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    assert.deepEqual(await state(),{attention:'B.md',buttons:['b']});
+    await host.evaluate('window.elasticCardMenu.close()');
+  } finally {await host.cleanup();}
+});
+
 test('Elastic visibility restores saved cards in place and exposes a separate native-input expansion action', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
   try {
@@ -333,7 +396,7 @@ test('Elastic visibility restores saved cards in place and exposes a separate na
     assert.equal(pending.members,3);
     assert.equal(pending.folder,true);
     assert.equal(pending.tag,false);
-    assert.equal(pending.plus,'Explore more neighbors');
+    assert.equal(pending.plus,'Add more neighbors');
     assert.equal(pending.fold,true);
     assert.deepEqual(pending.effects,hidden.effects);
     await host.evaluate('window.elasticVisibility.savePosition()');

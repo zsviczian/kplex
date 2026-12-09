@@ -887,17 +887,18 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await motionControl(["shift"], [0, 1]);
     await motionControl([primary, "shift"], [0, 1, 2]);
     await wait(275);
-    await click(await revealCard(motionFiles[1].path));
-    await ready(() => host.view.documentSession.centerPath === motionFiles[1].path, "The quick-action card did not become the canvas attention");
+    mouse("mouseMove", point(await revealCard(motionFiles[1].path)));
     const quick = await ready(() => elasticNode(motionFiles[1].path)?.querySelector("[data-kplex-spatial-actions]"),
-      "The selected card has no quick actions button");
-    check(hitPoint(quick), "The selected card's quick actions button overlaps another control");
+      "Hovering over a card did not reveal its quick actions button");
+    check(host.view.documentSession.centerPath === origin.path, "Revealing card actions changed the canvas attention");
+    check(hitPoint(quick), "The hovered card's quick actions button overlaps another control");
     await click(quick);
     const menuControl = key => [...window.document.querySelectorAll(".menu-item")].find(item =>
       item.querySelector(".menu-item-title")?.textContent === translator(key) && hitPoint(item));
     await click(await ready(() => menuControl("elastic.anchor"), "The quick menu did not offer anchoring directly"));
     await ready(() => session().member(movementIds[1]).anchored && elasticNode(motionFiles[1].path)?.querySelector(".kplex-thought-anchor"),
-      "Quick-menu anchoring did not mark the exact selected card");
+      "Quick-menu anchoring did not mark the exact hovered card");
+    check(host.view.documentSession.centerPath === origin.path, "Using another card's quick actions changed the canvas attention");
     await click(await revealCard(origin.path));
     await ready(() => host.view.documentSession.centerPath === origin.path, "The drag origin could not be selected");
     await motionControl([primary, "shift"], [0]);
@@ -945,9 +946,9 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await setTags(true);
     check(session().visibleMembers().length === visibleBefore.length && await app.vault.read(movementFile) === fileBeforeVisibility,
       "Visibility toggling changed membership or saved Canvas bytes");
-    const more = await ready(() => selectorMore(elasticNode(filterFile.path)), "Newly eligible neighbors did not display a +");
+    const more = await ready(() => selectorMore(elasticNode(filterFile.path)), "Newly eligible neighbors did not display Add more neighbors");
     await click(more);
-    const tagMember = await ready(() => session().visibleMembers().find(row => row.nodeId === tagPath), "Explicit Explore more did not add the newly eligible tag");
+    const tagMember = await ready(() => session().visibleMembers().find(row => row.nodeId === tagPath), "Add more neighbors did not add the newly eligible tag");
     const tagPosition = tagMember.position;
     await setTags(false);
     await ready(() => !elasticNode(tagPath), "The already admitted tag remained visible with Tags off");

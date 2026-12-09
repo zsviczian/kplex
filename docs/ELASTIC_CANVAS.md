@@ -6,16 +6,16 @@ Choose **Elastic Canvas** under **Views and lenses → Canvas view** to start wi
 
 ## Explore and arrange
 
-- Select a node to bring it into focus. Double-click a file node to open the document through K-Plex's usual opening behavior. The **…** button on the selected card opens its Canvas actions with a click or tap.
+- Select a node to bring it into focus. Double-click a file node to open the document through K-Plex's usual opening behavior. Hover over any card for one second to reveal its **…** menu. The button stays on that card until you hover over another card for one second. On touchscreens, tap a card to reveal its menu.
 - The document icon opens an editor on the card. It also appears on recognized YouTube videos and, while Obsidian's Web Viewer is enabled, on other web links.
-- Use **Explore neighbors** to reveal connected nodes. Fold a branch to put it away. Nodes that another open branch still supports stay visible. A **+** on an expanded card adds more eligible neighbors.
+- Use **+ (Explore neighbors)** to reveal connected nodes and **−** to fold the branch. Nodes that another open branch still supports stay visible. The **Add more neighbors** button, shown as a list with a plus, adds more matching neighbors to an already open branch and keeps its current cards in place.
 - Drag a card to move it on its own. Shift-drag also moves directly connected cards. Ctrl+Shift-drag (Command+Shift-drag on Mac) moves cards up to two connections away. **Keep card fixed** anchors a card and stops movement through it. The anchor icon marks a fixed card.
 - Drag a relationship gate to use the usual relationship tools. The link handle copies a link when clicked. Drag it into a note to insert the link, onto blank space in another Elastic Canvas to add the card, or onto the center of another K-Plex view to navigate there.
 - **Connect cards on this canvas** draws a line between two cards and stores it in the canvas file. Use **Convert to relationship** to open the relationship composer when the connection belongs in your notes.
 
 Open **Canvas layout** to choose **Connect through gates** and **Curved connectors** independently. The same preferences are available in Elastic Canvas settings. With gates off, connectors leave the card at its edge along the center-to-center route.
 
-Under **Views and lenses**, **Cross-links** controls additional relationships between displayed cards. Discovery connections and links drawn on the canvas form its primary links. Filters hide and restore cards at their saved positions. Enabling a type can make more neighbors eligible for an expanded card. Use **+** to add them when you're ready. The current card stays visible while you work. Reflow, Siblings and Sort within zone are unavailable in this view.
+Under **Views and lenses**, **Cross-links** controls additional relationships between displayed cards. Discovery connections and links drawn on the canvas form its primary links. Filters hide and restore cards at their saved positions. Enabling a type can make more neighbors eligible for an expanded card. Use **Add more neighbors** to add them when you're ready. The current card stays visible while you work. Reflow, Siblings and Sort within zone are unavailable in this view.
 
 ## Save and reopen
 

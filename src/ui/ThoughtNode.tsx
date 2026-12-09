@@ -159,6 +159,11 @@ export function ThoughtNode({
   const prefix = style.prefix ?? "";
   const label = `${prefix}${node.label}`;
   const click = (e: MouseEvent<HTMLDivElement>) => { e.stopPropagation(); onActivate(node, e); };
+  const disclosureIcon = (fold: ThoughtDisclosure): string => {
+    if (fold.kind === "more") return "list-plus";
+    if (fold.kind === "spatial") return fold.expanded ? "minus" : "plus";
+    return fold.expanded ? "chevron-down" : "chevron-right";
+  };
   /** Both controls stop native-body gestures before dispatching their distinct shared action. */
   const disclosure = (fold: ThoughtDisclosure | undefined, branch = false): ReactNode => !fold?.hasChildren ? null : <button
     type="button"
@@ -170,7 +175,7 @@ export function ThoughtNode({
     onPointerDown={/** Disclosure input never starts node dragging. */ (e: ReactPointerEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); }}
     onClick={/** Exactly one caller action; note activation cannot receive this click. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation();fold.onToggle(); }}
     onDoubleClick={/** A disclosure cannot also open the document. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); }}
-  >{(branch || fold.kind === "branch") && <span className="kplex-branch-disclosure-symbol"><ObsidianIcon name={fold.kind === "more" || fold.kind === "spatial" ? fold.expanded ? "minus" : "plus" : fold.expanded ? "chevron-down" : "chevron-right"} size={12} /></span>}</button>;
+  >{(branch || fold.kind === "branch") && <span className="kplex-branch-disclosure-symbol"><ObsidianIcon name={disclosureIcon(fold)} size={12} /></span>}</button>;
   const paint = nodePaint(style, nodePaintFallbacks(node));
   const gateSize = gateDiameter(style);
   const nodeCss = {
