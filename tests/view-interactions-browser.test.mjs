@@ -370,6 +370,7 @@ test('Elastic visibility restores saved cards in place and exposes a separate na
         }};
       const card=id=>ui.container.querySelector('[data-kplex-spatial-id="'+id+'"]');
       const plus=()=>card('a')?.querySelector('.is-more-disclosure');
+      const pulse=()=>plus()?.querySelector('.kplex-branch-disclosure-symbol').getAnimations()??[];
       let savedPosition;
       window.elasticVisibility={
         async display(folders,tags){
@@ -378,11 +379,14 @@ test('Elastic visibility restores saved cards in place and exposes a separate na
           ui.render();await wait();
         },
         state(){return {members:exploration.members.size,folder:Boolean(card('folder')),tag:Boolean(card('tag')),
-          plus:plus()?.getAttribute('aria-label')??null,fold:Boolean(card('a')?.querySelector('.is-spatial-disclosure.is-expanded')),
+          plus:document.getElementById(plus()?.getAttribute('aria-labelledby'))?.textContent??null,
+          fold:Boolean(card('a')?.querySelector('.is-spatial-disclosure.is-expanded')),
           folderPosition:card('folder')? [card('folder').style.left,card('folder').style.top] : null,clicks:[...clicks],
           effects:{acquisitions:work.acquisitions,body:work.body,scans:work.scans}};},
         savePosition(){savedPosition=this.state().folderPosition;return savedPosition;},
         positionRetained(){return JSON.stringify(this.state().folderPosition)===JSON.stringify(savedPosition);},
+        pulse(){return pulse().map(animation=>animation.effect.getTiming().duration);},
+        finishPulse(){for(const animation of pulse())animation.finish();},
         point(){const bounds=plus().getBoundingClientRect();return {x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2};},
         close(){for(const release of releases.splice(0))release();ui.close();}
       };
@@ -396,13 +400,20 @@ test('Elastic visibility restores saved cards in place and exposes a separate na
     assert.equal(pending.members,3);
     assert.equal(pending.folder,true);
     assert.equal(pending.tag,false);
-    assert.equal(pending.plus,'Add more neighbors');
+    assert.equal(pending.plus,'Add more neighbors that match the filters and keep the cards already shown.');
     assert.equal(pending.fold,true);
     assert.deepEqual(pending.effects,hidden.effects);
+    assert.deepEqual(await host.evaluate('window.elasticVisibility.pulse()'),[1500]);
     await host.evaluate('window.elasticVisibility.savePosition()');
+    await host.evaluate('window.elasticVisibility.finishPulse()');
+    await host.evaluate('window.elasticVisibility.display(false,true)');
+    assert.deepEqual(await host.evaluate('window.elasticVisibility.pulse()'),[], 'An already available button should not pulse');
     await host.evaluate('window.elasticVisibility.display(false,false)');
     assert.equal((await state()).plus,null);
+    await host.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
     await host.evaluate('window.elasticVisibility.display(true,true)');
+    assert.equal((await state()).plus,pending.plus);
+    assert.deepEqual(await host.evaluate('window.elasticVisibility.pulse()'),[], 'The control appears without motion when requested');
     assert.equal(await host.evaluate('window.elasticVisibility.positionRetained()'),true);
     const point = await host.evaluate('window.elasticVisibility.point()');
     await host.command('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});

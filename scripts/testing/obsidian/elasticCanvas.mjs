@@ -940,14 +940,24 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       return member && session().projection().document.frontiers.get(member.id)?.active && session().visibleMembers();
     }, "The initial exploration never expanded", 30000);
     check(!visibleBefore.some(row => row.nodeId === tagPath), "A hidden tag was added to the exploration");
-    const selectorMore = card => [...(card?.querySelectorAll("button") ?? [])].find(button =>
-      button.getAttribute("aria-label") === translator("actions.node.elastic.explore-more"));
+    const selectorMore = card => card?.querySelector("button.is-more-disclosure");
     const fileBeforeVisibility = await app.vault.read(movementFile);
     await setTags(true);
     check(session().visibleMembers().length === visibleBefore.length && await app.vault.read(movementFile) === fileBeforeVisibility,
       "Visibility toggling changed membership or saved Canvas bytes");
     const more = await ready(() => selectorMore(elasticNode(filterFile.path)), "Newly eligible neighbors did not display Add more neighbors");
-    await click(more);
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      check(more.querySelector(".kplex-branch-disclosure-symbol").getAnimations().some(animation => animation.playState === "running"),
+        "The new Add more neighbors button did not light up after the filter change");
+    }
+    const expectedMoreHint = translator("actions.node.elastic.explore-more.description");
+    mouse("mouseMove", point(more));
+    await ready(() => [...window.document.querySelectorAll(".kplex-control-tooltip")].some(tip => tip.textContent === expectedMoreHint),
+      "Hovering over Add more neighbors did not explain what the button does");
+    await click(await ready(() => {
+      const current = selectorMore(elasticNode(filterFile.path));
+      return hitPoint(current) && current;
+    }, "The Add more neighbors button was no longer reachable after its tooltip"));
     const tagMember = await ready(() => session().visibleMembers().find(row => row.nodeId === tagPath), "Add more neighbors did not add the newly eligible tag");
     const tagPosition = tagMember.position;
     await setTags(false);

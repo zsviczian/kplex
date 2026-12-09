@@ -970,7 +970,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const [sectionExpanded, setSectionExpanded] = useState(false);
   const sectionRequestedDocument = useRef<string | null>(null);
   const [sectionExpansion, setSectionExpansion] = useState<CentralSectionExpansion | null>(null);
-  const sectionProjectionRevision = [
+  const contentVisibility = [
     settings.showFolderNodes ? "1" : "0",
     settings.showTagNodes ? "1" : "0",
     settings.showPageNodes ? "1" : "0",
@@ -978,6 +978,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     attachmentVisibilitySignature(settings),
     settings.showVirtualNodes ? "1" : "0",
     settings.showInferredNodes ? "1" : "0",
+  ].join("|");
+  const sectionProjectionRevision = [
+    contentVisibility,
     settings.inferAllLinksAsFriends ? "1" : "0",
     settings.renderSiblings ? "1" : "0",
     settings.maxItemCount,
@@ -5577,6 +5580,29 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   const spatialDisclosures = useMemo(/** Disclosure is presented by the existing node control and has no hierarchy authority. */ () => new Map(
     (scene.projection?.occurrences ?? []).flatMap(row => row.disclosure ? [[row.id, row.disclosure] as const] : [])), [scene.projection]);
+  const [disclosureMotion] = useState(() => new ElementMotion());
+  const previousDisclosures = useRef<{visibility: string; predicate: typeof predicate; lenses: typeof lenses; rows: typeof spatialDisclosures} | undefined>(undefined);
+  useLayoutEffect(/** A new document starts with no filter transition or pending emphasis. */ () => () => {
+    previousDisclosures.current = undefined;
+    disclosureMotion.cancelAll();
+  }, [elastic?.documentKey, viewLifetime, disclosureMotion]);
+  useLayoutEffect(/** Filter feedback is confined to the newly available controls already painted in this viewport. */ () => {
+    if (!elastic?.documentKey) return;
+    const previous = previousDisclosures.current;
+    previousDisclosures.current = {visibility: contentVisibility, predicate, lenses, rows: spatialDisclosures};
+    if (!previous || (previous.visibility === contentVisibility && previous.predicate === predicate && previous.lenses === lenses)) return;
+    const root = viewport.current;
+    if (!root || root.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    root.querySelectorAll<HTMLElement>(".is-more-disclosure:enabled .kplex-branch-disclosure-symbol").forEach(symbol => {
+      const card = symbol.closest<HTMLElement>("[data-kplex-spatial-id]")?.dataset.kplexSpatialId;
+      if (card === undefined || previous.rows.get(card)?.hasMore) return;
+      disclosureMotion.play(symbol, [
+        {boxShadow: "0 0 0 0 transparent"},
+        {boxShadow: "0 0 0 4px var(--interactive-accent)", offset: 0.18},
+        {boxShadow: "0 0 0 0 transparent"},
+      ], {duration: 1500, easing: "ease-out"});
+    });
+  }, [elastic?.documentKey, contentVisibility, predicate, lenses, spatialDisclosures, disclosureMotion]);
 
   /** Shared pointer, keyboard, and native menus address the exact captured frontier. */
   const toggleSpatialFrontier = (node: PositionedNode, role?: Role, loadMore = false): void => {
@@ -6212,7 +6238,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       } : undefined}
       spatialLoadMore={elastic && disclosure?.expanded && disclosure.hasMore ? {
         kind: "more", hasChildren: true, expanded: false, hiddenDescendantCount: 0, disabled: elastic.readOnly,
-        foldedTitle: translate("actions.node.elastic.explore-more"),
+        foldedTitle: translate("actions.node.elastic.explore-more.description"),
         onToggle: /** The extra disclosure and configurable shortcut use one exact action target. */ () =>
           runNodeAction("node.elastic.explore-more", baseNode.page, occurrenceKey(baseNode)),
       } : undefined}

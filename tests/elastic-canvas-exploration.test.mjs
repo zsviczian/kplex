@@ -94,6 +94,8 @@ test("folded coordinates, independent seeds, explicit removal, and associations 
   assert.equal(document.localEdges.size, 1, "The preceding revision can be restored by Undo");
   const expanded = expand(removed, "B", ["C"]);
   assert(!expanded.members.has("card-C"));
+  assert.deepEqual(elastic.elasticNeighbourCandidates(removed, removed.members.get("card-B"), "child",
+    [{page: {path: "node-C"}}], () => true, 1, 1).pages, [], "Removing a card also excludes it from Add more neighbors");
   const added = elastic.addElasticSeed(expanded, candidate("C"), {x: 410, y: -25}, undefined, true);
   assert.equal(added.members.get("card-C").parent, undefined);
   assert.deepEqual(added.members.get("card-C").position, {x: 410, y: -25});
@@ -271,6 +273,11 @@ test("visibility exposes an extra eligible neighbor before a completed cursor wi
     return folders.pages.length > 0;
   }}});
   assert.equal(shown.occurrences.find(row => row.id === "card-A").disclosure.hasMore, true);
+  const folded = elastic.projectElastic({...input, document: {document: elastic.setElasticFrontierOpen(document, "card-A", false),
+    hasMoreNeighbours: () => { throw Error("Folded branches must not probe for more neighbors"); }}});
+  const foldedControl = folded.occurrences.find(row => row.id === "card-A").disclosure;
+  assert(foldedControl.canExpand);
+  assert(!foldedControl.expanded && !foldedControl.hasMore);
   assert.equal(shown.occurrences.find(row => row.id === "card-B").position, before.position);
   assert(!shown.occurrences.some(row => row.id === "card-folder"), "Showing the affordance cannot populate the exploration");
   assert.equal(document.members.size, 2);
