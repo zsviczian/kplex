@@ -173,6 +173,8 @@ Every eligible note in an editor-capable view receives the shared corner action.
 
 For a rooted hierarchy with `primary: "center"`, selecting a new center saves and closes the outgoing editor before rerooting. An editor on the old root reopens at the new root with its mode and dimensions preserved after exact file/occurrence admission. Multiple selections during saving or while the next root is awaiting editor admission accept only the latest destination. An onward selection reuses the already-saved intent; it does not save the outgoing document again. A noncentral occurrence editor is saved without becoming the new center editor. Fold/unfold controls remain independent of centering and cannot hide a live editor.
 
+The shared corner action supports recognized YouTube video destinations. With Obsidian's Web Viewer enabled, it also supports other eligible HTTP(S) links. A URL editor targets the exact displayed URL occurrence and uses the existing inline player or web guest. It keeps the view's attention and uses the same capacity and cleanup policy as an occurrence file editor. Saved workspace intent contains only the exact URL identity, occurrence, and dimensions.
+
 ### Captured editor transitions and Compass occurrences
 
 `PlexViewSession.requestSelection(id)` awaits the captured host?s optional `guardSelection` preflight, then rechecks the canvas/view lifetime and direct `canSelect` safeguards. The native host saves/closes through its existing editor transaction and releases its lease only after success. Failed saves retain the old editor/view. The selector stays attached to its opening canvas while focus moves elsewhere; lens drafts, filters and per-view state retain their owners. Synchronous `select` cannot bypass a live-editor guard.

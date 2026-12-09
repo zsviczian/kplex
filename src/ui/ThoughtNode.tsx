@@ -74,6 +74,7 @@ export function ThoughtNode({
   onNodePointerDown,
   nativeDraggable = false,
   nativeExport,
+  spatialActions,
   onNativeDragStart,
   onNativeDragEnd,
   onContextMenu,
@@ -117,6 +118,7 @@ export function ThoughtNode({
   onNodePointerDown: (node: PositionedNode, event: ReactPointerEvent<HTMLDivElement>) => void;
   nativeDraggable?: boolean;
   nativeExport?: Readonly<{label: string; copy: () => void}>;
+  spatialActions?: Readonly<{label: string; open: () => void}>;
   onNativeDragStart?: (node: PositionedNode, event: ReactDragEvent<HTMLDivElement>) => void;
   onNativeDragEnd?: () => void;
   onContextMenu?: (node: PositionedNode, event: MouseEvent<HTMLDivElement>) => void;
@@ -162,13 +164,13 @@ export function ThoughtNode({
     type="button"
     className={`kplex-section-fold-handle${branch || fold.kind === "branch" ? " is-branch-disclosure" : ""}${fold.kind === "spatial" || fold.kind === "more" ? " is-spatial-disclosure" : ""}${fold.kind === "more" ? " is-more-disclosure" : ""}${branch && node.controlReserve ? " has-expanded-hit-target" : ""}${fold.expanded ? " is-expanded" : " is-folded"}`}
     disabled={fold.disabled}
-    aria-expanded={fold.expanded}
+    aria-expanded={fold.kind === "more" ? undefined : fold.expanded}
     aria-label={fold.expanded ? fold.expandedTitle ?? translate("node.foldSectionChildren")
       : `${fold.foldedTitle ?? translate("node.unfoldSectionChildren")}${fold.hiddenDescendantCount ? ` · ${translate("node.hiddenCount", {count: fold.hiddenDescendantCount})}` : ""}`}
     onPointerDown={/** Disclosure input never starts node dragging. */ (e: ReactPointerEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); }}
     onClick={/** Exactly one caller action; note activation cannot receive this click. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation();fold.onToggle(); }}
     onDoubleClick={/** A disclosure cannot also open the document. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); }}
-  >{(branch || fold.kind === "branch") && <span className="kplex-branch-disclosure-symbol"><ObsidianIcon name={fold.kind === "more" ? "ellipsis" : fold.kind === "spatial" ? fold.expanded ? "minus" : "plus" : fold.expanded ? "chevron-down" : "chevron-right"} size={12} /></span>}</button>;
+  >{(branch || fold.kind === "branch") && <span className="kplex-branch-disclosure-symbol"><ObsidianIcon name={fold.kind === "more" || fold.kind === "spatial" ? fold.expanded ? "minus" : "plus" : fold.expanded ? "chevron-down" : "chevron-right"} size={12} /></span>}</button>;
   const paint = nodePaint(style, nodePaintFallbacks(node));
   const gateSize = gateDiameter(style);
   const nodeCss = {
@@ -310,6 +312,15 @@ export function ThoughtNode({
     ><ObsidianIcon name="link-2" size={13} /></TooltipButton>}
     {spatialAnchored && <span className="kplex-thought-anchor" role="img" aria-label={translate("elastic.anchorHint")}
       data-kplex-control-tooltip><ObsidianIcon name="anchor" size={12} /></span>}
+    {spatialActions && <TooltipButton className="kplex-thought-spatial-actions" label={spatialActions.label}
+      data-kplex-spatial-actions aria-haspopup="menu"
+      onPointerDown={/** The utility control never starts a card or Canvas drag. */ event => event.stopPropagation()}
+      onClick={/** Open the card's explicit actions without activating the card a second time. */ event => {
+        event.stopPropagation();
+        spatialActions.open();
+      }}
+      onDoubleClick={/** Opening a menu is independent of native document opening. */ event => event.stopPropagation()}
+    ><ObsidianIcon name="ellipsis" size={15} /></TooltipButton>}
     {disclosure(sectionFold)}
     {disclosure(branchFold, true)}
     {disclosure(spatialLoadMore, true)}

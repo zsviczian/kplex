@@ -5,7 +5,9 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import {loadPortableModules} from './support/portableTypeScript.mjs';
-const {exports:{PlexEditorBindings,classicEditorKey,actionNodeRef,resolveActionPage}}=loadPortableModules(['src/application/PlexEditorBindings.ts','src/ui/plexViews/classic/occurrenceEditor.ts','src/adapters/obsidian/actionNode.ts']);
+const {exports:{PlexEditorBindings,classicEditorKey,actionNodeRef,resolveActionPage,occurrenceEditorTarget,youtubeEmbed,urlEmbed}}=loadPortableModules([
+ 'src/application/PlexEditorBindings.ts','src/ui/plexViews/classic/occurrenceEditor.ts','src/adapters/obsidian/actionNode.ts',
+ 'src/ui/plexViews/occurrenceEditors.ts','src/ui/features/urlEmbed.ts']);
 const source=ts.createSourceFile('PlexGraph.tsx',readFileSync(new URL('../src/ui/PlexGraph.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const appSource=ts.createSourceFile('App.tsx',readFileSync(new URL('../src/ui/App.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 /** Extract actual action/close code without initializing a synthetic native Obsidian editor. */
@@ -14,6 +16,18 @@ function production(name,deps,module=source){if(name==='activate') deps={ELASTIC
  const compiled=ts.transpileModule('const selected='+expression,{compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.None}}).outputText;
  return Function(...Object.keys(deps),compiled+';return selected')(...Object.values(deps));}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}};
+
+/** Bind the same view-routing and eligibility predicates that serve the rendered corner button. */
+function editorPolicies(deps){
+ const available=production('supportsVisibleUrlEditor',{youtubeEmbed,urlEmbed,webViewerAvailable:false,...deps});
+ const policies={elastic:undefined,occurrenceEditorCapable:deps.viewDefinition?.editorHosting!==undefined,supportsVisibleUrlEditor:available,urlEmbed,...deps};
+ policies.usesOccurrenceEditor=production('usesOccurrenceEditor',policies);
+ policies.canExpandEditorForNode=production('canExpandEditorForNode',policies);
+ return policies;
+}
+
+/** Reuse the exact production target shape rather than recreating file or URL tokens in the fixture. */
+function editorAction(deps){return production('editorExpandAction',{...editorPolicies(deps),occurrenceEditorTarget});}
 
 test('one native format policy serves root and occurrence admission without relaxing native file identity',()=>{
  const supportsCentralEditorFile=production('supportsCentralEditorFile',{
@@ -30,7 +44,7 @@ test('one native format policy serves root and occurrence admission without rela
 function fixture(occurrence=true){
  const events=[],notices=[],gate=deferred(),oldFile={path:'A.md'},file={path:'B.md'},node={occurrenceId:'B',page:{path:'B.md',file}},state={current:true,node};
  const editors=new PlexEditorBindings(()=>events.push('binding-change'));
- const old=editors.open({viewId:'mindmap',occurrenceId:'A',target:{nodeId:'A.md',path:'A.md',fileIdentity:'file-A'},dimensions:{width:660,height:410},mode:'source'}).binding;
+ const old=editors.open({viewId:'mindmap',occurrenceId:'A',target:occurrenceEditorTarget({path:'A.md',file:oldFile}),dimensions:{width:660,height:410},mode:'source'}).binding;
  if(!occurrence){const close=editors.beginClose(old.id);close.commit();}
  events.length=0;
  const viewSession={editors,capture:()=>()=>state.current},boundEditorClose={current:{id:old.id,close:async()=>{events.push('native-save');await gate.promise;events.push('native-close')}}};
@@ -39,9 +53,9 @@ function fixture(occurrence=true){
   editorExpansionCurrent:{current:()=>state.node},occurrenceEditorPolicy:occurrence,occurrenceEditorCapable:occurrence,classic:undefined,editorSwitch:{current:null},setEditorSwitching:value=>events.push('busy:'+value),
   activePath:'A.md',editorAttention:{current:'A.md'},centralEditorAvailable:true,centralEditorPage:{path:'A.md',file:oldFile},
   onCentralNodeEditorChange:value=>events.push('enabled:'+value),setCentralEditorMaximizedState:value=>events.push('maximized:'+value),onActivate:page=>{events.push('navigate:'+page.path);return true},
-  actionNodeRef:page=>({identity:page.path,path:page.path,fileIdentity:page.file===file?'file-B':'changed-file'}),occurrenceKey:row=>row.occurrenceId,
+  actionNodeRef,occurrenceKey:row=>row.occurrenceId,
   viewDefinition:{id:occurrence?'mindmap':'wuxing'},settings:{centerEmbedWidth:660,centerEmbedHeight:410,centralNodeMarkdownMode:'source'},nodeId:value=>value,viewport:{current:{isConnected:true}}};
- return{events,notices,gate,editors,old,oldFile,file,node,state,deps,action:production('editorExpandAction',deps)};
+ return{events,notices,gate,editors,old,oldFile,file,node,state,deps,action:editorAction(deps)};
 }
 
 test('another occurrence waits for native save/close before admitting one replacement editor',async()=>{
@@ -55,7 +69,7 @@ test('another occurrence waits for native save/close before admitting one replac
 
 test('Facets noncentral editor reuses binding save/close without attention navigation',async()=>{
  const f=fixture();f.deps.viewDefinition={id:'wuxing',editorHosting:'attention-and-occurrence'};
- const action=production('editorExpandAction',f.deps),pending=action.execute({request:{id:'editor.expand'}});f.gate.resolve();
+ const action=editorAction(f.deps),pending=action.execute({request:{id:'editor.expand'}});f.gate.resolve();
  assert.equal((await pending).status,'completed');assert.equal(f.editors.bindings[0].viewId,'wuxing');
  assert.equal(f.editors.bindings[0].occurrenceId,'B');assert.equal(f.editors.bindings[0].target.path,'B.md');
  assert(!f.events.some(event=>event.startsWith('navigate:')||event.startsWith('enabled:')));
@@ -63,7 +77,7 @@ test('Facets noncentral editor reuses binding save/close without attention navig
 
 test('Facets central editor retains existing attention-host activation after saving a bound neighbor',async()=>{
  const f=fixture();f.deps.viewDefinition={id:'wuxing',editorHosting:'attention-and-occurrence'};f.deps.activePath='B.md';f.deps.editorAttention.current='B.md';
- const action=production('editorExpandAction',f.deps),pending=action.execute({request:{id:'editor.expand'}});f.gate.resolve();
+ const action=editorAction(f.deps),pending=action.execute({request:{id:'editor.expand'}});f.gate.resolve();
  assert.equal((await pending).status,'completed');assert.equal(f.editors.bindings.length,0);
  assert(f.events.includes('navigate:B.md')&&f.events.includes('enabled:true'));
 });
@@ -71,8 +85,8 @@ test('Facets central editor retains existing attention-host activation after sav
 test('Facets corner buttons advertise supported noncentral native bindings and retain central representations',()=>{
  for(const [extension,central,expected]of [['md',false,true],['png',false,true],['mp4',false,true],['zip',false,false],['png',true,true]]){
   const page={path:central?'Focus':'Neighbor',file:{extension}},deps={classic:undefined,baseNode:{page,role:central?'center':'child'},editorTarget:page,hasCentralEditor:false,activePath:'Focus',
-   occurrenceEditorPolicy:false,viewDefinition:{editorHosting:'attention-and-occurrence',capabilities:{editor:true}},supportsBoundEditor:page=>['md','png','mp4'].includes(page.file.extension),supportsCentralEditorFile:()=>true,isEditorOccurrence:()=>central,urlEmbed:()=>null};
-  assert.equal(production('canOpenCentralEditor',deps),expected,extension+':'+central);
+   occurrenceEditorPolicy:false,viewDefinition:{editorHosting:'attention-and-occurrence',capabilities:{editor:true}},supportsBoundEditor:page=>['md','png','mp4'].includes(page.file.extension),isEditorOccurrence:()=>central,urlEmbed:()=>null};
+  assert.equal(Boolean(production('canOpenCentralEditor',editorPolicies(deps))),expected,extension+':'+central);
  }
 });
 test('failed native save keeps the original buffer binding and refuses replacement',async()=>{
@@ -99,8 +113,8 @@ for(const invalid of ['view','attention','hidden','incarnation'])test('save comp
  f.gate.resolve();assert.notEqual((await result).status,'completed');assert.equal(f.editors.bindings.length,0);assert(!f.events.some(event=>event.startsWith('navigate:')));
 });
 test('same occurrence reuses the existing binding without saving or replacing its host',async()=>{
- const f=fixture();f.state.node={occurrenceId:'A',page:{path:'A.md',file:f.oldFile}};f.deps.actionNodeRef=page=>({identity:page.path,fileIdentity:'file-A'});
- f.action=production('editorExpandAction',f.deps);assert.equal((await f.action.execute({request:{id:'editor.expand'}})).status,'completed');
+ const f=fixture();f.state.node={occurrenceId:'A',page:{path:'A.md',file:f.oldFile}};
+ f.action=editorAction(f.deps);assert.equal((await f.action.execute({request:{id:'editor.expand'}})).status,'completed');
  assert.equal(f.editors.bindings[0].id,f.old.id);assert(!f.events.includes('native-save'));
 });
 test('attention-following views save the old document then use accepted navigation and the existing central editor',async()=>{
@@ -124,8 +138,9 @@ function admissionFixture(){
   graphActionPage:()=>page,scene:{nodes:[node],zoneViewports:{phase:{}}},occurrenceKey:node=>node.occurrenceId,isEditorOccurrence:()=>false,urlEmbed:()=>null,
   supportsCentralEditorFile:page=>page.file.extension==='md',plugin:{app:{vault:{getFileByPath:()=>file}}},index:{isVisiblePage:()=>true},
   actionNodeRef:page=>({path:page.path}),nodeMatchesCurrentFilter:()=>true,areaForNode:()=> 'phase',zoneDisplayLayouts:{phase:{localPositions:new Map([['B',{}]])}}};
+ deps.supportsBoundEditor=target=>Boolean(target.file?.extension==='md'&&deps.plugin.app.vault.getFileByPath(target.file.path)===target.file);
  const context={target:{kind:'node',occurrenceId:'B',node:{path:'B.md'}}};
- return{file,page,node,deps,context,read:()=>production('editorExpansion',deps)(context)};
+ return{file,page,node,deps,context,read:()=>production('editorExpansion',editorPolicies(deps))(context)};
 }
 test('editor admission reacquires a newer metadata facade for the exact displayed native file',()=>{
  const f=admissionFixture(),admitted=f.read();assert(admitted);assert.equal(admitted.page,f.page);assert.equal(admitted.occurrenceId,'B');
@@ -133,10 +148,38 @@ test('editor admission reacquires a newer metadata facade for the exact displaye
 });
 test('the shared action preserves legacy central URL editor admission without admitting arbitrary noncentral URLs',()=>{
  const f=admissionFixture();delete f.page.file;delete f.node.page.file;f.page.url=f.node.page.url='https://example.com';
- f.deps.supportsCentralEditorFile=()=>false;f.deps.isEditorOccurrence=()=>true;f.deps.urlEmbed=()=>({url:f.page.url});
+ f.deps.isEditorOccurrence=()=>true;f.deps.urlEmbed=()=>({url:f.page.url});
  assert(f.read(),'Existing central web guests retain their editor route');
  f.deps.isEditorOccurrence=()=>false;assert.equal(f.read(),null);
 });
+
+test('off-attention URL editor visibility follows Web Viewer and recognized video eligibility',()=>{
+ const video='https://youtu.be/dQw4w9WgXcQ',site='https://example.com/a?x=3',unsupported='obsidian://open?vault=Example';
+ for(const [webViewerAvailable,url,expected] of [[false,video,true],[false,site,false],[true,site,true],[true,unsupported,false]]){
+  const deps=editorPolicies({webViewerAvailable});
+  const page={path:url,url,file:null};
+  assert.equal(deps.supportsVisibleUrlEditor(page),expected);
+  assert.equal(deps.supportsVisibleUrlEditor({...page,transient:{kind:'group'}}),false);
+ }
+});
+
+test('Elastic opens an exact off-attention web guest in place and rejects a URL changed while saving',async()=>{
+ for(const changesUrl of [false,true]){
+  const f=fixture(false),url='https://example.com/first';
+  f.node.page={path:url,url,file:null};
+  Object.assign(f.deps,{elastic:{documentKey:'named'},occurrenceEditorCapable:true,webViewerAvailable:true,
+    viewDefinition:{id:'elastic',editorHosting:'attention-and-occurrence'}});
+  const pending=editorAction(f.deps).execute({request:{id:'editor.expand'}});
+  if(changesUrl)f.node.page.url='https://example.com/second';
+  f.gate.resolve();
+  assert.equal((await pending).status,changesUrl?'unavailable':'completed');
+  assert.equal(f.editors.bindings.length,changesUrl?0:1);
+  if(!changesUrl)assert.deepEqual(f.editors.bindings[0].target,{kind:'url',nodeId:url,path:url});
+  assert.equal(f.deps.editorAttention.current,'A.md');
+  assert(!f.events.some(event=>event.startsWith('navigate:')));
+ }
+});
+
 test('metadata facade admission still refuses a replaced file, renamed occurrence or retired canonical target',()=>{
  for(const kind of ['file','path','physical-rename','canonical','native']){const f=admissionFixture();
   if(kind==='file')f.node.page={path:'B.md',file:{path:'B.md',extension:'md'}};
@@ -160,7 +203,7 @@ test('metadata facade admission retains current visibility, filter and exact are
 
 test('Compass noncentral editor saves its legacy central host then binds in place without attention navigation',async()=>{
  const f=fixture(false);f.deps.classic={editorKey:classicEditorKey};f.deps.occurrenceEditorCapable=true;f.deps.viewDefinition={id:'classic'};f.node.role='child';
- f.action=production('editorExpandAction',f.deps);const pending=f.action.execute({request:{id:'editor.expand'}});f.gate.resolve();assert.equal((await pending).status,'completed');
+ f.action=editorAction(f.deps);const pending=f.action.execute({request:{id:'editor.expand'}});f.gate.resolve();assert.equal((await pending).status,'completed');
  const binding=f.editors.bindings[0];assert.equal(binding.viewId,'classic');assert.equal(binding.occurrenceId,classicEditorKey(f.node,'A.md'));assert.equal(binding.target.path,'B.md');
  assert(!f.events.some(event=>event.startsWith('navigate:')));assert(f.events.includes('enabled:false'));
 });
@@ -185,7 +228,7 @@ test('Mind Map navigation saves its center then restores mode and dimensions at 
  f.state.root='B.md';f.complete(f.node.page);f.scene.nodes=[];f.restore();assert.equal(f.editors.bindings.length,0,'Wait for the new root occurrence to be displayed');
  f.scene.nodes=[{...f.node,occurrenceId:'new-root',branch:{depth:0}}];f.restore();
  const next=f.editors.bindings[0];assert(next);assert.notEqual(next.id,f.old.id);assert.equal(next.occurrenceId,'new-root');assert.equal(next.target.path,'B.md');
- assert.equal(next.mode,f.old.mode);assert.deepEqual(next.dimensions,f.old.dimensions);assert.equal(next.target.fileIdentity,'file-B');assert.equal(f.pending.current,null);assert.deepEqual(f.notices,[]);
+ assert.equal(next.mode,f.old.mode);assert.deepEqual(next.dimensions,f.old.dimensions);assert.equal(next.target.fileIdentity,actionNodeRef(f.node.page).fileIdentity);assert.equal(f.pending.current,null);assert.deepEqual(f.notices,[]);
 });
 
 for(const invalid of ['save','view','root','unsupported','hidden','missing'])test('center editor handoff rejects '+invalid,async()=>{

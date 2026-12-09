@@ -31,6 +31,7 @@ const fixtureName = "__kplex_elastic_349_" + randomUUID().slice(0, 10);
 const artifacts = ["main.js", "manifest.json", "styles.css"];
 const scale = process.argv.includes("--scale");
 const handoffOnly = process.argv.includes("--handoff-only");
+const webEditorOnly = process.argv.includes("--web-editor");
 const source = resolve(process.env.KPLEX_ELASTIC_ARTIFACTS ?? join(projectRoot, "dist"));
 const lock = acquireHostLock({userDataPath: userData});
 let run;
@@ -41,7 +42,7 @@ let beforeHashes;
 let stageBackup;
 const snapshots = {settings: join(target.pluginDir, "data.json"), enablement: join(target.config, "community-plugins.json")};
 const report = {status: "running", node: process.version, os: process.platform, fixture: fixtureName,
-  mode: scale ? "scale" : handoffOnly ? "handoff-only" : "handoff-and-gestures"};
+  mode: scale ? "scale" : webEditorOnly ? "web-editor" : handoffOnly ? "handoff-only" : "handoff-and-gestures"};
 
 /** Execute only against the verified selected vault and report native transport errors. */
 function cli(command, ...args) {
@@ -79,7 +80,7 @@ async function until(get, message, timeout = 120000) {
 }
 
 /** Run only against the installed production view and fixture-owned native leaves/files. */
-async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly) {
+async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly, runWebEditor) {
   const controller = {phase: "preflight", cases: [], done: false, cancelled: false, draftOwners: new Map()};
   window[key] = controller;
   const p = app.plugins.plugins["k-plex"];
@@ -89,7 +90,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
   const win = require("@electron/remote").getCurrentWindow();
   const root = () => host?.view.contentEl.querySelector(".kplex-app");
   const session = () => host?.view.documentSession.elastic;
-  const translator = id => p.translator(id);
+  const translator = (id, values) => p.translator(id, values);
   const wait = ms => new Promise(resolve => window.setTimeout(resolve, ms));
   const owned = [];
   const rendererErrors = [];
@@ -166,7 +167,8 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
   }
 
   /** Send a real mouse event through the owning renderer, rather than calling an interaction handler. */
-  const mouse = (type, where, clickCount = 1) => win.webContents.sendInputEvent({type, ...where, button: "left", clickCount});
+  const mouse = (type, where, clickCount = 1, modifiers = []) =>
+    win.webContents.sendInputEvent({type, ...where, button: "left", clickCount, modifiers});
   /** Verify trusted click delivery on the selected control. */
   async function click(element) {
     const where = point(element);
@@ -175,9 +177,11 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     element.addEventListener("click", listen, {once: true, capture: true});
     try {
       mouse("mouseMove", where);
-      mouse("mouseDown", where);
+      await wait(35);
+      const settled = point(element);
+      mouse("mouseDown", settled);
       await wait(20);
-      mouse("mouseUp", where);
+      mouse("mouseUp", settled);
       await ready(() => trusted, "No trusted click delivered");
     } finally { element.removeEventListener("click", listen, true); }
   }
@@ -201,7 +205,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
   }
 
   /** Sample several actual release positions without simulating a React pointer event. */
-  async function drag(element, dx, dy, beforeRelease) {
+  async function drag(element, dx, dy, beforeRelease, modifiers = []) {
     const at = point(element);
     const gateName = element.getAttribute("data-kplex-gate");
     const cardPath = element.closest("[data-kplex-path]")?.getAttribute("data-kplex-path");
@@ -218,15 +222,15 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     try {
       mouse("mouseMove", at);
       await wait(35);
-      mouse("mouseDown", at);
+      mouse("mouseDown", at, 1, modifiers);
       await wait(35);
       for (let step = 1; step <= 7; step++) {
         win.webContents.sendInputEvent({type: "mouseMove", x: at.x + Math.round(dx * step / 7),
-          y: at.y + Math.round(dy * step / 7), modifiers: ["leftbuttondown"]});
+          y: at.y + Math.round(dy * step / 7), modifiers: ["leftbuttondown", ...modifiers]});
         await wait(15);
       }
       const observed = beforeRelease?.(at);
-      mouse("mouseUp", {x: at.x + dx, y: at.y + dy});
+      mouse("mouseUp", {x: at.x + dx, y: at.y + dy}, 1, modifiers);
       await ready(() => pointerDown && pointerUp, "Trusted Canvas drag did not reach the expected target (down="
         + pointerDown + ", up=" + pointerUp + ")");
       return observed;
@@ -275,6 +279,65 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     "Shared Fit button missing or covered in the main workspace");
     await click(fit);
     return await ready(() => hittableCard(path), "K-Plex card missing or covered after Fit");
+  }
+
+  /** Ordinary acceptance only observes the existing core capability. The isolated web-editor
+   * lane can change it temporarily and records the last step even if the native CLI stalls. */
+  async function verifyWebEditors(toggleCore) {
+    const video = "https://www.youtube.com/watch?v=QH2-TGUlwu4", web = "http://127.0.0.1:9/elastic-smoke";
+    const viewer = app.internalPlugins.plugins.webviewer, viewerWasEnabled = viewer.enabled;
+    const stages = [];
+    /** Leave one bounded diagnostic receipt outside the vault when probing an application transition. */
+    const stage = name => {
+      controller.phase = name;
+      if (toggleCore) {
+        stages.push(name);
+        require("node:fs").writeFileSync(require("node:path").join(captureDir, "web-editor-steps.json"), JSON.stringify(stages));
+      }
+    };
+    const editorButton = url => elasticNode(url)?.querySelector(".kplex-thought-corner-action");
+    const attention = host.view.documentSession.centerPath;
+    try {
+      stage("add off-attention web cards");
+      const position = session().visibleMembers().find(member => member.nodeId === attention)?.position ?? {x: 0, y: 0};
+      session().admitUrl(video, {x: position.x - 170, y: position.y + 105});
+      session().admitUrl(web, {x: position.x + 185, y: position.y + 105});
+      if (toggleCore && viewer.enabled) await viewer.disable(false);
+      if (toggleCore) p.index.notifyPresentation();
+      await ready(() => elasticNode(video) && elasticNode(web), "Elastic Canvas did not display both web cards");
+      check(editorButton(video) && !editorButton(video).disabled && !elasticNode(video).classList.contains("is-selected"),
+        "The YouTube editor icon is unavailable off attention");
+      check(Boolean(editorButton(web) && !editorButton(web).disabled) === p.canOpenUrlInWebViewer(web),
+        "The generic editor icon disagrees with Web Viewer availability");
+      if (toggleCore) {
+        stage("enable the native Web Viewer");
+        await viewer.enable(false);
+        stage("refresh web editor availability");
+        p.index.notifyPresentation();
+        await ready(() => p.canOpenUrlInWebViewer(web) && editorButton(web) && !editorButton(web).disabled,
+          "Enabling the native Web Viewer did not make the generic URL editor available");
+        await revealCard(web);
+        stage("open the inline generic URL guest");
+        await click(await ready(() => hitPoint(editorButton(web)) && editorButton(web), "Web editor icon is obscured"));
+        await ready(() => host.view.documentSession.plexView.editors.bindings.some(binding => binding.target.path === web)
+          && root().querySelector(".kplex-central-editor-overlay webview")?.getAttribute("src") === web,
+          "The off-attention web card did not open its inline guest");
+        check(host.view.documentSession.centerPath === attention, "Opening the URL editor stole the canvas attention");
+        stage("close the inline generic URL guest");
+        const close = await ready(() => [...root().querySelectorAll(".kplex-central-editor-overlay button")].find(button =>
+          button.textContent.trim() === translator("app.useNormalCentralNode") && hitPoint(button)), "No reachable inline-editor Close control");
+        await click(close);
+        await ready(() => !host.view.documentSession.plexView.editors.bindings.length, "Closing the URL editor did not retire its binding");
+      }
+    } finally {
+      if (toggleCore) {
+        stage("restore Web Viewer enablement");
+        if (viewerWasEnabled && !viewer.enabled) await viewer.enable(false);
+        if (!viewerWasEnabled && viewer.enabled) await viewer.disable(false);
+        p.index.notifyPresentation();
+      }
+    }
+    controller.cases.push({id: "off-attention-url-editors", youtubeButton: true, nativeWebViewerToggled: toggleCore, nativeWebGuestOpened: toggleCore});
   }
   /** Select the real native file card by its fixture heading. */
   const nativeNode = title => [...(native?.view.containerEl.querySelectorAll(".canvas-node") ?? [])]
@@ -451,7 +514,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     }
     frameId = window.requestAnimationFrame(sampleFrame);
     const dragStart = performance.now();
-    try { await drag(card, 25, 16); }
+    try { await drag(card, 25, 16, undefined, ["shift"]); }
     finally { window.cancelAnimationFrame(frameId); }
     await ready(() => session().dirty, "Trusted spatial movement did not publish " + prefix);
     const dragMs = performance.now() - dragStart;
@@ -640,6 +703,14 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await focus(host);
     await ready(() => root() && host.view.documentSession.centerPath === origin.path,
       "The fixture note did not become the Compass attention", 30000);
+    if (runWebEditor) {
+      check(await host.view.documentSession.plexView.requestSelection("elastic"), "Cannot select Elastic Canvas for the web editor probe");
+      await ready(() => elasticNode(origin.path), "Elastic Canvas did not mount the isolated web editor seed");
+      retainDraft();
+      await verifyWebEditors(true);
+      controller.status = "passed";
+      return;
+    }
     const trigger = await ready(() => root().querySelector(".kplex-filter-trigger"), "Shared view selector trigger missing");
     await click(trigger);
     const select = await ready(() => window.document.querySelector(".kplex-view-selector select"), "Shared Canvas View selector missing");
@@ -647,6 +718,13 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     select.value = "elastic";
     select.dispatchEvent(new select.ownerDocument.defaultView.Event("change", {bubbles: true}));
     await ready(() => root()?.querySelector(".kplex-elastic-document") && elasticNode(origin.path), "Elastic toolbar or initial seed missing", 30000);
+    if (!window.document.querySelector(".kplex-view-selector select")) await click(trigger);
+    const reflow = await ready(() => window.document.querySelector("[data-kplex-tooltip-disabled-reason]"), "Disabled Reflow has no explanation");
+    check(reflow.querySelector("input").disabled, "Elastic Reflow became available");
+    reflow.scrollIntoView({block: "nearest"});
+    mouse("mouseMove", point(reflow));
+    await ready(() => window.document.querySelector(".kplex-control-tooltip")?.textContent.includes(translator("elastic.reflowUnavailable")),
+      "The disabled Reflow option did not show its explanatory tooltip");
     if (window.document.querySelector(".kplex-view-selector select")) await click(trigger);
     retainDraft();
     /** Capture only visible field identities owned by the active Save dialog. */
@@ -684,7 +762,9 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     check(session().dirty && !session().file && !app.vault.getFolderByPath(chosenFolder)
       && p.settings.canvasViewSettings?.elastic?.values?.folder === undefined, "Cancelling first Save changed the draft, vault or folder preference");
 
-    check(command("kplex-save-canvas") !== false, "Named Save command refused an editable draft");
+    const toolbarSave = () => [...(root()?.querySelectorAll(".kplex-elastic-document button") ?? [])].find(button =>
+      button.getAttribute("aria-label") === translator("actions.view.elastic.save") && !button.disabled);
+    await click(await ready(toolbarSave, "The toolbar Save shortcut is unavailable for an editable draft"));
     const input = await ready(() => field("elastic.name"), "Canvas name modal missing");
     check(input.value === originTitle, "Default Canvas name did not come from the captured seed");
     const destination = await ready(() => field("elastic.folder"), "First Save did not ask again after cancel");
@@ -700,7 +780,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await ready(() => field("elastic.name"), "Repeat Canvas Save name missing");
     check(!field("elastic.folder"), "Repeat Canvas Save asked again for the remembered destination");
     await cancelSave();
-    controller.cases.push({id: "first-save-folder", cancelledWithoutWrite: true, invalidFolderRejected: true, folderRemembered: true});
+    controller.cases.push({id: "first-save-folder", cancelledWithoutWrite: true, invalidFolderRejected: true, folderRemembered: true, toolbarSave: true});
     const initialBytes = await app.vault.read(saved);
     const initial = JSON.parse(initialBytes);
     check(initial.kplex?.view === "elastic" && initial.nodes.length === 1 && initial.nodes[0].file === origin.path,
@@ -733,8 +813,19 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     check(destinations[currentEntry - 1]?.path === alternate.path, "Explicit Canvas selection did not update history order");
     const historyBack = await ready(() => [...root().querySelectorAll(".kplex-topbar button")].find(button =>
       button.getAttribute("aria-label") === translator("toolbar.navigateBack") && !button.disabled), "History back is unavailable for another saved Canvas");
-    await click(historyBack);
-    await ready(() => session().file === alternate, "History back did not open the alternate Canvas");
+    const dispatchBack = p.actionManager.dispatch;
+    let backResult;
+    p.actionManager.dispatch = function captureHistoryBack(request) {
+      const action = dispatchBack.call(this, request);
+      if (request.id === "history.back") void action.then(result => {backResult = result;});
+      return action;
+    };
+    try {
+      await click(historyBack);
+      await ready(() => backResult, "History back did not deliver the catalog action");
+      check(backResult.status === "completed" && session().file === alternate, "History back did not open the alternate Canvas: "
+        + JSON.stringify({result: backResult, current: session().file?.path, center: host.view.documentSession.centerPath, dirty: session().dirty}));
+    } finally {p.actionManager.dispatch = dispatchBack;}
     await click(await ready(() => canvasChip("pinned", saved.path), "The Canvas bookmark disappeared after navigating"));
     await ready(() => session().file === saved, "Pinned Canvas activation did not reopen its saved document");
     controller.cases.push({id: "canvas-bookmarks-and-history", toolbar: true, reopenedFromPin: true, reopenedFromHistory: true});
@@ -761,6 +852,139 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await ready(() => !session().dirty && !session().busy, "The shortcut fixture could not save");
     check(await host.view.documentSession.openElasticFile(saved), "Cannot reopen the original native-handoff fixture");
     controller.cases.push({id: "configured-remove-from-canvas", trustedInput: true, noteUnchanged: true});
+
+    controller.phase = "modifier movement and quick card menu";
+    const motionFiles = [origin];
+    for (let index = 1; index < 4; index++) {
+      const file = await app.vault.create(folder.path + "/Movement " + index + ".md", "# Movement " + index + "\n");
+      motionFiles.push(file);
+      owned.push(file);
+    }
+    const movementIds = motionFiles.map((_, index) => "movement-" + index);
+    const movementNodes = motionFiles.map((file, index) => ({id: movementIds[index], type: "file", file: file.path,
+      x: index * 480, y: index % 2 * 220, width: 400, height: 300}));
+    const movementEdges = movementIds.slice(1).map((id, index) => ({id: "motion-edge-" + index,
+      fromNode: movementIds[index], toNode: id, fromSide: "right", toSide: "left"}));
+    const movementFile = await app.vault.create(chosenFolder + "/Movement canvas.canvas", JSON.stringify({
+      nodes: movementNodes, edges: movementEdges, kplex: {...initial.kplex, id: window.crypto.randomUUID(),
+        seeds: movementIds, attention: movementIds[0], frontiers: [], hiddenCards: [], hiddenEdges: [], projectedEdges: []},
+    }));
+    owned.push(movementFile);
+    check(await host.view.documentSession.openElasticFile(movementFile), "The movement probe Canvas did not open");
+    const snapshotMotion = () => movementIds.map(id => session().member(id).position);
+    const actualChanges = before => snapshotMotion().flatMap((point, index) => point.x !== before[index].x || point.y !== before[index].y ? [index] : []);
+    const primary = require("node:process").platform === "darwin" ? "meta" : "control";
+    const motionControl = async (modifiers, expected) => {
+      const before = snapshotMotion();
+      const card = await revealCard(origin.path);
+      await drag(card, 27, -16, undefined, modifiers);
+      await ready(() => actualChanges(before).length > 0, "Drag did not settle with " + modifiers.join("+"));
+      check(JSON.stringify(actualChanges(before)) === JSON.stringify(expected),
+        "Unexpected moved cards for " + modifiers.join("+") + " " + JSON.stringify(actualChanges(before)));
+      check(host.view.documentSession.centerPath === origin.path, "A body drag changed the focused card");
+    };
+    await motionControl([], [0]);
+    await motionControl(["shift"], [0, 1]);
+    await motionControl([primary, "shift"], [0, 1, 2]);
+    await wait(275);
+    await click(await revealCard(motionFiles[1].path));
+    await ready(() => host.view.documentSession.centerPath === motionFiles[1].path, "The quick-action card did not become the canvas attention");
+    const quick = await ready(() => elasticNode(motionFiles[1].path)?.querySelector("[data-kplex-spatial-actions]"),
+      "The selected card has no quick actions button");
+    check(hitPoint(quick), "The selected card's quick actions button overlaps another control");
+    await click(quick);
+    const menuControl = key => [...window.document.querySelectorAll(".menu-item")].find(item =>
+      item.querySelector(".menu-item-title")?.textContent === translator(key) && hitPoint(item));
+    await click(await ready(() => menuControl("elastic.anchor"), "The quick menu did not offer anchoring directly"));
+    await ready(() => session().member(movementIds[1]).anchored && elasticNode(motionFiles[1].path)?.querySelector(".kplex-thought-anchor"),
+      "Quick-menu anchoring did not mark the exact selected card");
+    await click(await revealCard(origin.path));
+    await ready(() => host.view.documentSession.centerPath === origin.path, "The drag origin could not be selected");
+    await motionControl([primary, "shift"], [0]);
+    await click(await ready(toolbarSave, "Quick Save did not remain available for the moved Canvas"));
+    await ready(() => !session().dirty && !session().busy, "Quick Save did not settle the moved Canvas");
+    controller.cases.push({id: "modifier-movement-and-card-menu", modes: ["single", "one-hop", "two-hop"], anchorStopsMovement: true});
+
+    controller.phase = "content filters and native card labels";
+    const tagName = "kplex-elastic-native-" + name.slice(-8);
+    const tagPath = "tag:" + tagName;
+    const ghostName = "Missing neighbor " + name.slice(-8);
+    const filterFile = await app.vault.create(folder.path + "/Filter and label fixture.md",
+      "# Filter and label fixture\n\n#" + tagName + "\n\n[[" + ghostName + "]]\n");
+    owned.push(filterFile);
+    const filterPage = await ready(() => p.index.getVaultSearchPage(filterFile.path, filterFile), "The filter fixture did not enter the file inventory");
+    const filterTrigger = () => root()?.querySelector(".kplex-filter-trigger");
+    const tagToggle = () => [...window.document.querySelectorAll(".kplex-filter-visibility-grid input")].find(input =>
+      input.getAttribute("aria-label") === translator("filter.showLabel", {label: translator("filter.visibilityTags").toLocaleLowerCase()}));
+    /** Change only Tags through the live shared visibility control for this exact view. */
+    const setTags = async value => {
+      await click(await ready(filterTrigger, "Views and lenses trigger missing"));
+      const input = await ready(tagToggle, "Tags visibility input missing");
+      if (input.checked !== value) {
+        const label = input.closest("label");
+        label.scrollIntoView({block: "nearest"});
+        await click(label);
+        await ready(() => tagToggle()?.checked === value, "Tags did not toggle");
+      }
+      await click(filterTrigger());
+    };
+    await setTags(false);
+    session().admit(filterPage, {x: 40, y: -145});
+    await click(await revealCard(filterFile.path));
+    await ready(() => host.view.documentSession.centerPath === filterFile.path, "The filter fixture did not become the canvas attention");
+    const disclosure = await ready(() => elasticNode(filterFile.path)?.querySelector(".is-spatial-disclosure"), "The initial Explore affordance is missing");
+    await click(disclosure);
+    const visibleBefore = await ready(() => {
+      const member = session().visibleMembers().find(row => row.nodeId === filterFile.path);
+      return member && session().projection().document.frontiers.get(member.id)?.active && session().visibleMembers();
+    }, "The initial exploration never expanded", 30000);
+    check(!visibleBefore.some(row => row.nodeId === tagPath), "A hidden tag was added to the exploration");
+    const selectorMore = card => [...(card?.querySelectorAll("button") ?? [])].find(button =>
+      button.getAttribute("aria-label") === translator("actions.node.elastic.explore-more"));
+    const fileBeforeVisibility = await app.vault.read(movementFile);
+    await setTags(true);
+    check(session().visibleMembers().length === visibleBefore.length && await app.vault.read(movementFile) === fileBeforeVisibility,
+      "Visibility toggling changed membership or saved Canvas bytes");
+    const more = await ready(() => selectorMore(elasticNode(filterFile.path)), "Newly eligible neighbors did not display a +");
+    await click(more);
+    const tagMember = await ready(() => session().visibleMembers().find(row => row.nodeId === tagPath), "Explicit Explore more did not add the newly eligible tag");
+    const tagPosition = tagMember.position;
+    await setTags(false);
+    await ready(() => !elasticNode(tagPath), "The already admitted tag remained visible with Tags off");
+    check(session().member(tagMember.id)?.position === tagPosition, "Hiding the tag changed its position or membership");
+    await setTags(true);
+    await ready(() => elasticNode(tagPath), "Re-enabling Tags did not restore the already admitted card");
+    check(session().member(tagMember.id)?.position === tagPosition, "Restoring the tag changed its position");
+    const folderPage = await ready(() => p.index.getVaultSearchPage("folder:" + folder.path), "The folder has no canonical graph page");
+    const ghostPage = await ready(() => session().visibleMembers().map(row => session().page(row.nodeId)).find(page =>
+      page && !page.file && !page.isFolder && !page.isTag && page.name === ghostName), "The explicit exploration did not admit its placeholder");
+    session().admit(folderPage, {x: -85, y: 170});
+    await click(await ready(toolbarSave, "Cannot save the native label fixture"));
+    await ready(() => !session().dirty && !session().busy, "The label fixture did not save");
+    const labels = [
+      translator("elastic.nativeTagLabel", {name: "#" + tagName}), translator("elastic.nativeFolderLabel", {name: folderPage.name}),
+      translator("elastic.nativePlaceholderLabel", {name: ghostPage.name}),
+    ];
+    const savedTextCards = JSON.parse(await app.vault.read(movementFile)).nodes.filter(card => card.type === "text");
+    check(labels.every(label => savedTextCards.some(card => card.text === label)), "Special cards did not save their types as native Canvas text");
+    // Keep the actual saved card records but place them in one column for the native viewport probe.
+    const display = await app.vault.create(chosenFolder + "/Native label display.canvas", JSON.stringify({
+      nodes: savedTextCards.map((card, index) => ({...card, x: -180, y: index * 120 - 180})), edges: [],
+    }));
+    owned.push(display);
+    await openNative(display);
+    const displayText = value => value.replace(/[“”„]/g, '"').trim();
+    const renderedCards = () => [...native.view.containerEl.querySelectorAll(".canvas-node")].map(card => displayText(card.textContent));
+    try {await ready(() => labels.every(label => renderedCards().some(text => text.includes(displayText(label)))),
+      "Obsidian Canvas did not render all three type labels");}
+    catch (error) {throw Error(error.message + ": " + JSON.stringify(renderedCards()));}
+    await closeNative();
+    controller.cases.push({id: "content-filters-and-native-labels", explicitExploreMore: true, stablePosition: true, standardText: labels.length});
+
+    await verifyWebEditors(false);
+    await click(await ready(toolbarSave, "Cannot settle the owned URL fixture"));
+    await ready(() => !session().dirty && !session().busy, "The URL fixture did not save");
+    check(await host.view.documentSession.openElasticFile(saved), "Cannot reopen the original native-handoff fixture after new interaction validation");
 
     controller.phase = "ask and remember safe lock";
     await openNative(saved);
@@ -1022,9 +1246,10 @@ try {
   assert.deepEqual(hashes(target.pluginDir), beforeHashes, "Stage and reload the exact build:local artifacts before this lane");
   settingsBefore = readFileSync(snapshots.settings);
   enablementBefore = readFileSync(snapshots.enablement);
+  writeFileSync(join(run.directory, "previous-settings.json"), settingsBefore);
   report.artifacts = beforeHashes;
   report.host = cli("version");
-  evaluate("void (" + nativeAcceptance.toString() + ")(" + [controllerKey, fixtureName, run.directory, scale, handoffOnly].map(value => JSON.stringify(value)).join(",")
+  evaluate("void (" + nativeAcceptance.toString() + ")(" + [controllerKey, fixtureName, run.directory, scale, handoffOnly, webEditorOnly].map(value => JSON.stringify(value)).join(",")
     + "); JSON.stringify(true)");
   started = true;
   const status = await until(() => {

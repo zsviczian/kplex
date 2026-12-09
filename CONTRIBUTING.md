@@ -1716,6 +1716,8 @@ The [canvas-view API reference](docs/CANVAS_VIEW_API.md) and [developer guide](d
 
 Run `npm run test:elastic` for the Elastic exploration, document codec, save conflict, and trusted browser movement checks. For desktop acceptance, build with `npm run build:local` and set all three Small vault variables. Run `npm run verify:obsidian:elastic -- --stage-local --reload` for native handoff, Sidecar, and recovery across a reload of that vault's renderer. Run the same driver with `--stage-local --scale` for sparse and dense canvases, including the 5,000-member mixed file and URL fixture. The driver restores the installed plugin and removes its fixtures. Keep its reports in managed validation storage.
 
+Run `npm run verify:obsidian:elastic -- --stage-local --web-editor` to verify off-attention web cards in native Obsidian. This isolated check temporarily enables Web Viewer in Small, opens and closes an inline URL guest, and restores the core plugin's original state.
+
 Compass, Mind Map and Wu Xing are registered production views. Their validation reports retain exact source/runtime attribution and host limits. `wuxing` and `wuxing-browser` cover classification, property lifetime, measured regions and production rendering; `plex-view-classic` protects the
 pre-extraction membership/caps and 16-case exact geometry golden; contract/session
 checks exercise bounded cached reads, malformed output, unknown state, independent

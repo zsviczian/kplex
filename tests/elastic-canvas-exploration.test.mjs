@@ -8,6 +8,7 @@ const {exports: elastic} = loadPortableModules([
   "src/core/plex/views/elastic/document.ts",
   "src/core/plex/views/elastic/definition.ts",
   "src/core/plex/views/elastic/spatial.ts",
+  "src/ui/plexViews/elastic/frontier.ts",
 ]);
 
 /** Use card IDs unrelated to their opaque canonical identities. */
@@ -119,16 +120,28 @@ test("all semantic directions can discover members and measured clearance keeps 
   assert.equal(elastic.elasticRoleFrontier(doc, "card-A", "child").complete, false);
 });
 
-test("movement weights use pointer-down geometry and anchored branches stop propagation", () => {
-  let document = expand(seed("A"), "A", ["B", "X"]);
+test("movement uses the requested connection depth, current visibility, and captured geometry", () => {
+  let document = expand(seed("A"), "A", ["B", "X", "Y"]);
   document = expand(document, "B", ["C"]);
   document = expand(document, "C", ["D"]);
-  document = elastic.setElasticAnchor(document, "card-C", true);
-  document = elastic.setElasticFrontierOpen(document, "card-A", false);
-  const plan = elastic.planElasticMovement(document, "card-A", 0.5);
-  assert.deepEqual(plan.map(({id, weight}) => [id, weight]), [["card-A", 1], ["card-B", 0.5], ["card-X", 0.5]]);
-  assert.deepEqual(elastic.planElasticMovement(document, "card-C", 1), []);
-  assert.equal(elastic.planElasticMovement(document, "card-A", 0).length, 1);
+  document = elastic.addElasticLocalEdge(document, {id: "local", from: "card-X", to: "card-C"});
+  const weights = plan => plan.map(({id, weight}) => [id, weight]);
+  const connections = {
+    projected: [{source: "card-B", target: "card-D"}],
+    presents: path => path !== "node-Y",
+  };
+  assert.deepEqual(weights(elastic.planElasticMovement(document, "card-A", 0, 0.5, connections)), [["card-A", 1]]);
+  assert.deepEqual(weights(elastic.planElasticMovement(document, "card-A", 1, 0.5, connections)),
+    [["card-A", 1], ["card-B", 0.5], ["card-X", 0.5]]);
+  assert.deepEqual(weights(elastic.planElasticMovement(document, "card-A", 2, 0.5, connections)),
+    [["card-A", 1], ["card-B", 0.5], ["card-X", 0.5], ["card-C", 0.25], ["card-D", 0.25]]);
+  assert(weights(elastic.planElasticMovement(document, "card-C", 1, 1)).some(([id]) => id === "card-X"), "Local links work in both directions");
+  document = elastic.setElasticAnchor(document, "card-B", true);
+  document = elastic.setElasticAnchor(document, "card-X", true);
+  assert.deepEqual(elastic.planElasticMovement(document, "card-B", 2, 1), []);
+  assert.deepEqual(weights(elastic.planElasticMovement(document, "card-A", 2, 1, connections)), [["card-A", 1]]);
+  document = elastic.setElasticAnchor(document, "card-B", false);
+  const plan = elastic.planElasticMovement(document, "card-A", 1, 0.5, connections);
   const firstFrame = elastic.elasticMovementPositions(plan, {x: 60, y: 10});
   const releaseFrame = elastic.elasticMovementPositions(plan, {x: 20, y: -4});
   const moved = elastic.moveElasticMembers(document, releaseFrame);
@@ -211,7 +224,7 @@ test("logical membership reaches 5,000 cards without widening shared scene or vi
     assert(data.reads.roles <= 2400);
     assert(data.reads.pairs <= 2048);
     assert.equal(elastic.elasticVisibleMembers(document).size, count);
-    assert.equal(elastic.planElasticMovement(document, "card-0", 1).length, count);
+    assert.equal(elastic.planElasticMovement(document, "card-0", 2, 1).length, 3);
     const viewport = {x: (count - 5) * 190, y: -80, width: 500, height: 200};
     const frame = elastic.projectElastic({attention: "node-0", read: data.reader, maximum,
       document: {document, viewport, retained: ["card-1"]}});
@@ -237,6 +250,35 @@ test("frontier status distinguishes empty, partial, unavailable, and limited wit
     assert.equal(result.occurrences.length, 1);
     assert.deepEqual(result.occurrences[0].disclosure, {expanded: true, canExpand: true, status, remaining: 12});
   }
+});
+
+test("visibility exposes an extra eligible neighbor before a completed cursor without moving saved cards", () => {
+  const document = elastic.expandElasticFrontier(seed("A"), "card-A", elastic.ELASTIC_RELATION_ROLES.map(
+    /** A search with folders hidden saw a note and exhausted all admitted visible role rows. */ role =>
+      ({role, candidates: role === "child" ? [candidate("B")] : [], cursor: role === "child" ? 1 : 0, complete: true})));
+  const before = document.members.get("card-B"), rows = [{page: {path: "node-folder", isFolder: true}}, {page: {path: "node-B"}}];
+  /** Reuse one matching rule for conservative look-ahead and the separately accepted click. */
+  const probe = (accepts, budget = rows.length) => elastic.elasticNeighbourCandidates(document, document.members.get("card-A"), "child", rows, accepts, 1, budget);
+  const noFolders = probe(/** Simulate current node-category visibility. */ page => !page.isFolder);
+  assert.deepEqual(noFolders, {pages: [], examined: 2, exhausted: true});
+  const folders = probe(/** A newly enabled folder can sort before the saved completed cursor. */ () => true);
+  assert.deepEqual(folders, {pages: [rows[0].page], examined: 1, exhausted: false});
+  assert.deepEqual(probe(/** An exhausted budget proves nothing about additional candidates. */ () => true, 0), {pages: [], examined: 0, exhausted: false});
+
+  const input = {attention: "node-A", read: cache().reader, maximum: 2048};
+  const shown = elastic.projectElastic({...input, document: {document, hasMoreNeighbours: /** Only expanded cards ask for cache proof. */ id => {
+    assert.equal(id, "card-A");
+    return folders.pages.length > 0;
+  }}});
+  assert.equal(shown.occurrences.find(row => row.id === "card-A").disclosure.hasMore, true);
+  assert.equal(shown.occurrences.find(row => row.id === "card-B").position, before.position);
+  assert(!shown.occurrences.some(row => row.id === "card-folder"), "Showing the affordance cannot populate the exploration");
+  assert.equal(document.members.size, 2);
+
+  const after = elastic.expandElasticFrontier(document, "card-A", [{role: "child", candidates: [candidate("folder")], cursor: 1, complete: false}]);
+  assert.equal(after.members.size, 3);
+  assert.equal(after.members.get("card-B"), before);
+  assert.deepEqual(elastic.elasticRoleFrontier(after, "card-A", "child").children, ["card-B", "card-folder"]);
 });
 
 test("bounded dense crosslink reads reserve final identity validation for every admitted card", () => {

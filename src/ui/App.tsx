@@ -1569,7 +1569,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     });
     if (!rows.length) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
     const sessionId = `${actions.surfaceId}:elastic-local:${++dialogSerial.current}`;
-    const picker: ActionTargetPicker<string> = new ActionTargetPicker(plugin.app, rows, translate("elastic.localConnection"), to => {
+    const picker: ActionTargetPicker<string> = new ActionTargetPicker(plugin.app, rows, translate("elastic.connectionTarget"), to => {
       if (current() && elastic.key === model) elastic.connect(from, to);
     }, () => {
       actionDialogs.current.delete(picker); plugin.actionManager.closeSession(sessionId);
@@ -1633,10 +1633,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     startMove: elastic.startMove, setMovementPending: elastic.setMovementPending, readOnly: !elastic.isEditable(), isEditable: elastic.isEditable,
     alwaysShowGates: elastic.alwaysShowGates, admit: elastic.admit, admitUrl: elastic.admitUrl, measurements: rows => elastic.setMeasurements(rows), labels: {
       exportHandle: translate("elastic.exportHandle"), expand: translate("elastic.expand"), collapse: translate("elastic.collapse"),
-      expandRole: translate("elastic.expandRole"), loadMore: remaining => translate("elastic.moreCount", {remaining}),
+      expandRole: translate("elastic.expandRole"),
     },
     toggle: (id, role, options) => {void elastic.toggle(id, role,
-      path => activateElasticSurvivor(path, options?.prepareAttentionRemoval), options?.loadMore);},
+      path => activateElasticSurvivor(path, options?.prepareAttentionRemoval), options?.loadMore, options?.accepts);},
     canvasMenu: appendElasticFileMenu,
     nodeMenu: (menu, node, current) => {
       const id = node.occurrenceId, member = id && elastic.member(id);
@@ -1645,7 +1645,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       const target = {kind: "explicit", node: actionNodeRef(node.page), occurrenceId: id} as const;
       for (const [actionId, label, icon] of [
         ["node.elastic.anchor.toggle", member.anchored ? "elastic.unanchor" : "elastic.anchor", "anchor"],
-        ["node.elastic.connect-local", "elastic.localConnection", "link-2"],
+        ["node.elastic.connect-local", "actions.node.elastic.connect-local", "link-2"],
         ["node.elastic.remove", "elastic.remove", "minus-circle"],
       ] as const) {
         const request = {id: actionId, source: "context-menu", surfaceId: actions.surfaceId, target} as const;
@@ -1656,6 +1656,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     },
     edgeMenu: appendElasticEdgeMenu,
   } : undefined;
+  /** Save is shared by the toolbar, the canvas menu and configurable shortcuts. */
+  const canSaveElastic = (): boolean => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy && !elastic.locked && !elastic.readOnly);
   const appImplementations: SurfaceActionImplementations = {
     "node.activate": savedDestinationAction,
     "node.new-elastic": uiAction(/** Use the captured node and the current device's supported destination. */ async context => {
@@ -1685,8 +1687,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     }, () => Boolean(elasticActive && elastic?.isEditable() && elastic.hasUndo)),
     "view.elastic.new": uiAction(/** The command and canvas menu open the same explicit seed choice. */ () => promptNewElastic(), () => Boolean(page && elastic)),
     "view.elastic.open": uiAction(/** Choose a saved file in the invoking tab. */ () => pickElasticFile(), () => Boolean(elastic && !elastic.busy)),
-    "view.elastic.save": uiAction(/** Graph-focus shortcuts share the explicit file save and conflict guards. */ async () => {await elastic?.save();},
-      () => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy && !elastic.locked && !elastic.readOnly)),
+    "view.elastic.save": uiAction(/** Graph-focus shortcuts share the explicit file save and conflict guards. */ async () => {await elastic?.save();}, canSaveElastic),
     "view.elastic.save-as": uiAction(/** A separate copy remains available while a native editor owns the original. */ async () => {await elastic?.save(true);},
       () => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy)),
     "view.elastic.native": uiAction(/** Surrender the document's writer lease before handing it to native Canvas. */ () => elastic?.openNative(),
@@ -2174,6 +2175,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
                 const anchor = toolbarMenuAnchor(rootRef.current, event.currentTarget);
                 if (anchor) menu.showAtPosition(anchor.position, anchor.ownerDocument);
               }} />
+            <ActionButton label={translate("actions.view.elastic.save")} icon={<ObsidianIcon name="save" size={16} />}
+              disabled={!canSaveElastic()}
+              onClick={/** The quick save keeps the same document, folder and conflict guards as the menu. */ () => runAction("view.elastic.save")} />
             <strong>{elastic.file?.basename ?? translate("elastic.untitled")}</strong>
             {elastic.dirty && <span>{translate("elastic.dirty")}</span>}
             {elastic.busy && <span role="status">{translate("elastic.loading")}</span>}

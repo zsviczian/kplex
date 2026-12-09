@@ -46,6 +46,13 @@ export type ElasticExpansionPage = Readonly<{
   complete: boolean;
 }>;
 export type ElasticMovementItem = Readonly<{id: string; position: ViewPoint; weight: number}>;
+export type ElasticMovementDepth = 0 | 1 | 2;
+export type ElasticMovementConnections = Readonly<{
+  /** Genuine semantic connections already admitted by the current scene. */
+  projected: readonly Readonly<{source: string; target: string}>[];
+  /** Share the current view filters for endpoints outside the mounted viewport. */
+  presents: (node: NodeId) => boolean;
+}>;
 
 /** Optional measurements are reused from the shared node/editor measurement pipeline. */
 export type ElasticMeasurements = ReadonlyMap<string, ElasticSize>;
@@ -412,30 +419,47 @@ export function setElasticEdgeSuppressed(exploration: ElasticDocument, edgeId: s
 }
 
 /**
- * Capture affected geometry once at pointer-down. Weight is attenuation raised to depth.
- * Anchors stop traversal through their branches, and a corrupt imported cycle cannot loop.
- * Folded descendants keep relative geometry, so reopening reflects a move of their owner.
+ * Capture one or two steps along visible canvas connections when a modified drag starts.
+ * Discovery support and local links also cover offscreen cards. The current scene supplies
+ * additional semantic links. An anchor blocks traversal and each card uses its nearest step.
  */
-export function planElasticMovement(exploration: ElasticDocument, origin: string, attenuation: number): readonly ElasticMovementItem[] {
+export function planElasticMovement(exploration: ElasticDocument, origin: string, depth: ElasticMovementDepth,
+  attenuation: number, connections?: ElasticMovementConnections): readonly ElasticMovementItem[] {
   const start = exploration.members.get(origin);
-  if (!start || start.anchored || !elasticVisibleMembers(exploration).has(origin)) return [];
+  const visible = elasticVisibleMembers(exploration);
+  if (!start || start.anchored || !visible.has(origin)) return [];
   const originItem = {id: origin, position: start.position, weight: 1};
   const factor = Number.isFinite(attenuation) ? Math.min(1, Math.max(0, attenuation)) : 1;
-  if (factor === 0) return [originItem];
-  const children = new Map<string, ElasticMember[]>();
-  for (const member of exploration.members.values()) if (member.parent && !member.anchored) {
-    const row = children.get(member.parent);
-    if (row) row.push(member);
-    else children.set(member.parent, [member]);
+  if (depth === 0 || factor === 0) return [originItem];
+  const adjacent = new Map<string, Set<string>>();
+  /** Record an undirected connection without admitting a folded or missing endpoint. */
+  const connect = (from: string, to: string): void => {
+    if (from === to || !visible.has(from) || !visible.has(to)) return;
+    if (!adjacent.has(from)) adjacent.set(from, new Set());
+    if (!adjacent.has(to)) adjacent.set(to, new Set());
+    adjacent.get(from)?.add(to);
+    adjacent.get(to)?.add(from);
+  };
+  for (const [source, frontier] of exploration.frontiers) if (frontier.active && visible.has(source)) {
+    appendSupport(frontier, child => connect(source, child));
   }
-  const planned: ElasticMovementItem[] = [originItem], visited = new Set([origin]);
-  for (let cursor = 0; cursor < planned.length; cursor++) {
-    const current = planned[cursor], weight = current.weight * factor;
-    if (weight === 0) continue;
-    for (const child of children.get(current.id) ?? []) if (!visited.has(child.id)) {
-      visited.add(child.id);
-      planned.push({id: child.id, position: child.position, weight});
+  for (const edge of exploration.localEdges.values()) connect(edge.from, edge.to);
+  for (const edge of connections?.projected ?? []) connect(edge.source, edge.target);
+
+  const planned: ElasticMovementItem[] = [originItem];
+  const visited = new Set([origin]);
+  let frontier: readonly string[] = [origin];
+  for (let step = 1; step <= depth && frontier.length; step++) {
+    const next: string[] = [];
+    for (const id of frontier) for (const neighbour of adjacent.get(id) ?? []) {
+      if (visited.has(neighbour)) continue;
+      visited.add(neighbour);
+      const card = exploration.members.get(neighbour);
+      if (!card || card.anchored || connections && (!card.nodeId || !connections.presents(card.nodeId))) continue;
+      planned.push({id: card.id, position: card.position, weight: factor ** step});
+      next.push(card.id);
     }
+    frontier = next;
   }
   return planned;
 }

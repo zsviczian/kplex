@@ -152,7 +152,8 @@ function validateProjection(projection: PlexProjection, maximum: number, definit
     if (occurrence.position && (!definition.capabilities.document || !Number.isFinite(occurrence.position.x) || !Number.isFinite(occurrence.position.y))
       || disclosure && (!definition.capabilities.document || typeof disclosure.expanded !== "boolean" || typeof disclosure.canExpand !== "boolean"
         || !["ready", "loading", "partial", "unavailable", "limited"].includes(disclosure.status)
-        || disclosure.remaining !== undefined && (!Number.isSafeInteger(disclosure.remaining) || disclosure.remaining < 0))) throw new Error("Invalid document occurrence");
+        || disclosure.remaining !== undefined && (!Number.isSafeInteger(disclosure.remaining) || disclosure.remaining < 0)
+        || disclosure.hasMore !== undefined && typeof disclosure.hasMore !== "boolean")) throw new Error("Invalid document occurrence");
     const peer = occurrence.peerPort;
     if (peer && (definition.hierarchy?.relations !== "child-and-peer" || !occurrence.ports?.[peer.side]
       || !Number.isInteger(peer.count) || peer.count < 0 || peer.count > 1024 || typeof peer.complete !== "boolean")) throw new Error("Invalid bounded peer port");

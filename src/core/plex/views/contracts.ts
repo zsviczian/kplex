@@ -36,7 +36,9 @@ export type PlexViewScopeRead = Readonly<{coverage: ViewCoverage; prepared: bool
 export type PlexBranch = Readonly<{parent?: OccurrenceId; depth: number; side: -1 | 1; expanded: boolean;
   canExpand: boolean; reference: boolean; status: "ready" | "loading" | "partial" | "unavailable" | "limited"}>;
 /** Disclosure for a persistent exploration; support and movement ancestry live in its document. */
-export type PlexDisclosure = Readonly<{expanded: boolean; canExpand: boolean; status: PlexBranch["status"]; remaining?: number}>;
+export type PlexDisclosure = Readonly<{expanded: boolean; canExpand: boolean; status: PlexBranch["status"]; remaining?: number;
+  /** Current bounded reads proved an additional eligible neighbor without determining a total. */
+  hasMore?: boolean}>;
 export type PlexBranchAction = Readonly<{kind: "toggle"; occurrenceId: OccurrenceId} | {kind: "expand-generation" | "collapse-generation"}>;
 export type PlexViewRelation = Readonly<{
   node: GraphNodeView; role: Role; relationType: RelationType; definition?: string; direction: LinkDirection | null;

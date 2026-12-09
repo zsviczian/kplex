@@ -101,6 +101,16 @@ test('additional canvas placement is a finite invocation choice; existing comman
  for(const value of [{placement:'window'},{placement:'sidepanel'},{placement:()=>{}},{placement:'tab',host:{}},[]])assert.equal(api.validActionArguments('surface.new-tab',value),false);
 });
 
+test('the Elastic quick menu preserves the shared action and Explore more is configurable for the selected card',()=>{
+ for(const args of [undefined,{}, {elasticOnly:true}])assert.equal(api.validActionArguments('node.context-menu',args),true);
+ for(const args of [{elasticOnly:false},{elasticOnly:'true'},{elasticOnly:true,open:()=>{}},[]])
+  assert.equal(api.validActionArguments('node.context-menu',args),false);
+ const explore=api.ACTION_BY_ID.get('node.elastic.explore-more');
+ assert.equal(explore.target,'selected');
+ assert.deepEqual(explore.localContexts,['graph']);
+ assert.equal(explore.command.defaultPublished,false);
+});
+
 test('All, Previous and Next publish distinct default commands with center targeting',()=>{
   for(const [role,id]of [['all','kplex-add-relationship'],['previous','kplex-add-previous'],['next','kplex-add-next']]){
     const action=api.ACTION_BY_ID.get(`relationship.create-center.${role}`);

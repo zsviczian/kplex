@@ -1,10 +1,12 @@
 /** Bind standard Canvas records to exact current canonical identities without reading note
- * bodies or deriving ontology. This adapter carries native records even when their cards or
- * edges are folded or cannot be represented in the shared graph scene. */
+ * bodies or deriving ontology. New special cards receive localized standard Canvas text.
+ * The adapter carries existing native records even when their cards or edges are folded or
+ * cannot be represented in the shared graph scene. */
 import type {App, TFile} from "obsidian";
 import {nodeId, type NodeId} from "../../../core/graph/model";
 import {LinkDirection, type Role} from "../../../core/graph/relations";
-import {ElasticCanvasFormatError, type ElasticCanvasCard, type ElasticCanvasDecoded, type ElasticCanvasDocument,
+import {tagDisplayName} from "../../../core/graph/presentation";
+import {ELASTIC_CANVAS_LIMITS, ElasticCanvasFormatError, type ElasticCanvasCard, type ElasticCanvasDecoded, type ElasticCanvasDocument,
   type ElasticCanvasEdge, type ElasticCanvasReference} from "../../../core/plex/views/elastic/canvasCodec";
 import {createElasticDocument, ELASTIC_SUPPORT_ROLES, elasticVisibleMembers, type ElasticAnnotation, type ElasticDocument,
   type ElasticFrontier, type ElasticLocalEdge, type ElasticMember,
@@ -12,11 +14,25 @@ import {createElasticDocument, ELASTIC_SUPPORT_ROLES, elasticVisibleMembers, typ
 import {collectElasticEdges} from "../../../core/plex/views/elastic/definition";
 import {graphFolder} from "../../../adapters/obsidian/graphFolder";
 import {canonicalWebUrl, isObsidianUri, webUrlOrigin} from "../../../adapters/obsidian/urlIdentity";
+import type {Translator} from "../../../lang";
 import type {GraphPage} from "../../../types";
 import type {PlexViewRead} from "../../../core/plex/views/contracts";
 
-type Binding = Readonly<{reference: ElasticCanvasReference; file?: TFile}>;
+type Binding = Readonly<{reference: ElasticCanvasReference; file?: TFile; localPage?: GraphPage}>;
 type PageLookup = (path: string) => GraphPage | undefined;
+type NativeLabel = "elastic.nativeFolderLabel" | "elastic.nativeTagLabel" | "elastic.nativePlaceholderLabel";
+
+/** Leave space for the type prefix when a new label reaches the codec's reference limit.
+ * The stored target path always keeps its full identity. */
+function nativeCardLabel(translate: Translator, key: NativeLabel, name: string): string {
+  const label = translate(key, {name});
+  const limit = ELASTIC_CANVAS_LIMITS.reference;
+  if (label.length <= limit) return label;
+  const budget = limit - translate(key, {name: "…"}).length;
+  const last = name.charCodeAt(budget - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? budget - 1 : budget;
+  return translate(key, {name: name.slice(0, end) + "…"});
+}
 
 /** Create a document-local HTTP(S) page using the existing canonical and eligibility rules.
  * It carries no semantic incidence, native identity or authority to materialize an index page. */
@@ -28,21 +44,29 @@ export function elasticWebPage(raw: string): GraphPage | undefined {
     neighbours: new Map(), aliases: [], tags: [], noteType: null, primaryStyleTag: null, styleTags: [], maxLabelLength: 0};
 }
 
-/** A current admitted graph page supplies its real type and exact native identity. */
-export function elasticReference(app: App, page: GraphPage): Binding | null {
+/** A new graph binding supplies its exact identity and a readable native text fallback for
+ * types outside JSON Canvas. Existing card records retain their original native text. */
+export function elasticReference(app: App, page: GraphPage, translate: Translator): Binding | null {
   if (page.transient) return null;
   if (page.file) {
     return app.vault.getFileByPath(page.file.path) === page.file
       ? {reference: {kind: "file", path: page.file.path}, file: page.file}
       : null;
   }
-  if (page.url) return {reference: {kind: "link", url: page.url}};
-  if (page.isTag) return {reference: {kind: "tag", path: page.path, label: page.name}};
+  if (page.url) return {reference: {kind: "link", url: page.url}, localPage: elasticWebPage(page.url)};
+  // The graph can shorten tag labels. Native Canvas needs the full name to distinguish nested tags.
+  if (page.isTag) {
+    const tag = tagDisplayName(page.path, true);
+    return {reference: {kind: "tag", path: page.path,
+      label: nativeCardLabel(translate, "elastic.nativeTagLabel", tag.startsWith("#") ? tag : "#" + tag)}};
+  }
   if (page.isFolder) {
     const folder = graphFolder(app, page);
-    return folder ? {reference: {kind: "folder", path: folder.path || "/", label: page.name}} : null;
+    return folder ? {reference: {kind: "folder", path: folder.path || "/",
+      label: nativeCardLabel(translate, "elastic.nativeFolderLabel", page.name)}} : null;
   }
-  return {reference: {kind: "placeholder", path: page.path, label: page.name}};
+  return {reference: {kind: "placeholder", path: page.path,
+    label: nativeCardLabel(translate, "elastic.nativePlaceholderLabel", page.name)}};
 }
 
 /** Resolve documented standard paths and individually typed special references. A file can
@@ -90,6 +114,13 @@ function nativeAnnotation(card: ElasticCanvasCard, scale: number): ElasticAnnota
     width: (card.width ?? 260) / scale, height: (card.height ?? 100) / scale};
 }
 
+/** Keep a stable document-local URL facade until that exact binding is replaced or discarded. */
+function admittedCanvasBinding(app: App, reference: ElasticCanvasReference): Binding {
+  const file = reference.kind === "file" ? app.vault.getFileByPath(reference.path) ?? undefined : undefined;
+  const localPage = reference.kind === "link" ? elasticWebPage(reference.url) : undefined;
+  return {reference, file, localPage};
+}
+
 /** Preserve native standard card order and unresolved cards, including duplicate file cards. */
 export function readElasticDocument(app: App, lookup: PageLookup, saved: ElasticCanvasDecoded): {
   document: ElasticDocument; byNode: Map<NodeId, Binding>; records: Map<string, ElasticCanvasCard>;
@@ -103,10 +134,7 @@ export function readElasticDocument(app: App, lookup: PageLookup, saved: Elastic
     members.set(card.id, {id: card.id, nodeId: canonical, position: {x: card.x, y: card.y}, parent: card.parent,
       anchored: card.anchored, ...(annotation ? {annotation} : {})});
     records.set(card.id, card);
-    if (canonical !== null && !byNode.has(canonical)) {
-      const file = card.reference.kind === "file" ? app.vault.getFileByPath(card.reference.path) ?? undefined : undefined;
-      byNode.set(canonical, {reference: card.reference, file});
-    }
+    if (canonical !== null && !byNode.has(canonical)) byNode.set(canonical, admittedCanvasBinding(app, card.reference));
   }
   for (const frontier of savedDocument.frontiers) {
     const roles = new Map<Role, ElasticRoleFrontier>();
@@ -124,8 +152,7 @@ export function readElasticDocument(app: App, lookup: PageLookup, saved: Elastic
     const id = resolveReference(app, lookup, ref);
     if (id !== null) {
       suppressed.add(id);
-      if (!byNode.has(id)) byNode.set(id, {reference: ref,
-        file: ref.kind === "file" ? app.vault.getFileByPath(ref.path) ?? undefined : undefined});
+      if (!byNode.has(id)) byNode.set(id, admittedCanvasBinding(app, ref));
     }
   }
   const document = {...createElasticDocument(), members, frontiers, localEdges, suppressed,

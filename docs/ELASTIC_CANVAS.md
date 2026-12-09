@@ -6,21 +6,22 @@ Choose **Elastic Canvas** under **Views and lenses → Canvas view** to start wi
 
 ## Explore and arrange
 
-- Select a node to bring it into focus. Double-click a file node to open the document through K-Plex's usual opening behavior.
-- Use **Explore neighbors** to reveal connected nodes. Fold a branch to put it away. Nodes that another open branch still supports stay visible.
-- Drag a card's body to move it and the cards discovered through that branch. Other links can connect cards without making them move together. Hold Shift to move just the grabbed card. **Keep card fixed** anchors the card and stops branch movement there. The anchor icon marks a fixed card. A navigation pin bookmarks the card's destination.
-- Drag a relationship gate to use the usual relationship tools. To export a link into an editor or another view, drag from the node's link handle.
-- **Add local connection** joins two nodes in this canvas. The link lives in the canvas file. **Convert to relationship** opens the relationship composer when the connection belongs in your notes.
+- Select a node to bring it into focus. Double-click a file node to open the document through K-Plex's usual opening behavior. The **…** button on the selected card opens its Canvas actions with a click or tap.
+- The document icon opens an editor on the card. It also appears on recognized YouTube videos and, while Obsidian's Web Viewer is enabled, on other web links.
+- Use **Explore neighbors** to reveal connected nodes. Fold a branch to put it away. Nodes that another open branch still supports stay visible. A **+** on an expanded card adds more eligible neighbors.
+- Drag a card to move it on its own. Shift-drag also moves directly connected cards. Ctrl+Shift-drag (Command+Shift-drag on Mac) moves cards up to two connections away. **Keep card fixed** anchors a card and stops movement through it. The anchor icon marks a fixed card.
+- Drag a relationship gate to use the usual relationship tools. The link handle copies a link when clicked. Drag it into a note to insert the link, onto blank space in another Elastic Canvas to add the card, or onto the center of another K-Plex view to navigate there.
+- **Connect cards on this canvas** draws a line between two cards and stores it in the canvas file. Use **Convert to relationship** to open the relationship composer when the connection belongs in your notes.
 
 Open **Canvas layout** to choose **Connect through gates** and **Curved connectors** independently. The same preferences are available in Elastic Canvas settings. With gates off, connectors leave the card at its edge along the center-to-center route.
 
-Under **Views and lenses**, **Cross-links** controls additional relationships between displayed cards. Discovery connections and local connections form the canvas's primary links. Quick filters, named lenses, inferred relationships and content visibility apply to Elastic Canvas. Saved card positions determine the layout, so Reflow, Siblings and Sort within zone are unavailable in this view.
+Under **Views and lenses**, **Cross-links** controls additional relationships between displayed cards. Discovery connections and links drawn on the canvas form its primary links. Filters hide and restore cards at their saved positions. Enabling a type can make more neighbors eligible for an expanded card. Use **+** to add them when you're ready. The current card stays visible while you work. Reflow, Siblings and Sort within zone are unavailable in this view.
 
 ## Save and reopen
 
-The canvas file menu sits in the top toolbar when space allows. It contains **Save canvas**, **Save canvas as**, **Open saved canvas**, and **Open in Obsidian Canvas**. Your first save asks for a name and a folder. You can choose an existing folder or type a new path. K-Plex remembers the folder after saving and uses it for future canvases. You can set or change it under **Settings → K-Plex → Canvas behavior → Views → Elastic Canvas**. Each named exploration is a standard Obsidian Canvas file. In Files, use **Open as Elastic Canvas** to open one in K-Plex. Ordinary Canvas files can also be opened this way. **Save As** adopts them into a new Elastic Canvas file.
+Use **Save canvas** next to the canvas name for quick access. The canvas file menu also offers **Save canvas as**, **Open saved canvas**, and **Open in Obsidian Canvas**. Your first save asks for a name and a folder. You can choose an existing folder or type a new path. K-Plex remembers the folder after saving and uses it for future canvases. You can set or change it under **Settings → K-Plex → Canvas behavior → Views → Elastic Canvas**. Each named exploration is a standard Obsidian Canvas file. In Files, use **Open as Elastic Canvas** to open one in K-Plex. Ordinary Canvas files can also be opened this way. **Save As** adopts them into a new Elastic Canvas file.
 
-The file keeps your visible arrangement, folded branches, anchors, and local connections. Native annotations, groups, and additional copies of a file card stay in the document. K-Plex shows a message when some of those cards have no representation in its current view.
+The file keeps your visible arrangement, folded branches, anchors, and canvas connections. Newly saved folder, tag, and unresolved-note cards have type labels in Obsidian Canvas. Native annotations, groups, and additional copies of a file card stay in the document. K-Plex shows a message when some of those cards have no representation in its current view.
 
 Enable **Automatically save named canvases** to save settled edits after the first manual save. Autosave pauses while the file is open in Obsidian Canvas. K-Plex keeps unsaved changes in this vault's local recovery storage.
 

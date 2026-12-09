@@ -97,12 +97,13 @@ export const ELASTIC_CANVAS_LIMITS = {
   depth: 24,
   coordinate: 1_000_000_000,
   dimension: 65536,
+  reference: 2048,
   support: 65536,
 } as const;
 
 const schemaVersion = 1;
 const maximumIdentifier = 128;
-const maximumReference = 2048;
+const maximumReference = ELASTIC_CANVAS_LIMITS.reference;
 const roles: readonly Role[] = ["parent", "child", "left", "right", "previous", "next", "sibling"];
 const edgeEnds: readonly CanvasEdgeEnd[] = ["none", "arrow"];
 const unsafeKeys = new Set(["__proto__", "prototype", "constructor"]);

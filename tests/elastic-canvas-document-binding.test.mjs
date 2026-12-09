@@ -8,7 +8,9 @@ const {exports: elastic} = loadPortableModules([
   "src/core/plex/views/elastic/definition.ts",
   "src/core/plex/views/elastic/document.ts",
   "src/ui/plexViews/elastic/documentBinding.ts",
+  "src/lang/index.ts",
 ]);
+const translate = elastic.createTranslator("en");
 const UUID = "4e4eb588-4b6a-4a2d-b0da-c83a011cd492";
 const COPY_UUID = "89e73a95-4961-4589-b7ce-ba68fc524de0";
 const A = "A.md", B = "B.md", TAG = "#old", MISSING = "Not in this vault.md";
@@ -109,9 +111,58 @@ test("saved canonical projection uses one current native duplicate and never gra
   assert.equal(saved.edges[0].kind, "projected");
   const retired = {...env.read, isCurrent: () => false};
   assert.equal(elastic.writeElasticDocument(binding.document, UUID, binding.records, binding.byNode, base, retired).edges.length, 0);
-  assert.equal(elastic.elasticReference(env.app, {file: {path: A}, path: A, name: "Stale A"}), null);
+  assert.equal(elastic.elasticReference(env.app, {file: {path: A}, path: A, name: "Stale A"}, translate), null);
   const pendingIndexFile = env.files.get(A);
   assert.equal(binding.byNode.get(A).file, pendingIndexFile);
+});
+
+test("New special cards use recognizable native text and preserve edits across canvas saves", () => {
+  const env = host();
+  const folder = {path: "02 Navigate and explore"};
+  const arrivals = [
+    {path: "folder:" + folder.path, name: folder.path, isFolder: true},
+    {path: "tag:topic/tag-name", name: "tag-name", isTag: true},
+    {path: "Draft idea.md", name: "Draft idea"},
+  ];
+  const pages = new Map(arrivals.map(page => [page.path, page]));
+  const app = {vault: {...env.app.vault, getFolderByPath: path => path === folder.path ? folder : null}};
+  const read = {...env.read, node: id => pages.has(id) ? {id} : null};
+  const bindings = new Map(arrivals.map(page => [page.path, elastic.elasticReference(app, page, translate)]));
+  assert.equal(elastic.elasticReference(app, arrivals[0], elastic.createTranslator("de")).reference.label,
+    'Ordner: "02 Navigate and explore"');
+  const longTag = "#" + "x".repeat(elastic.ELASTIC_CANVAS_LIMITS.reference - 10) + "🚀" + "tailend";
+  const {reference: longTagReference} = elastic.elasticReference(app, {path: longTag, isTag: true}, translate);
+  assert.equal(longTagReference.path, longTag);
+  assert(longTagReference.label.length <= elastic.ELASTIC_CANVAS_LIMITS.reference);
+  assert(longTagReference.label.isWellFormed());
+  assert(longTagReference.label.endsWith('…"'));
+  let graph = elastic.createElasticDocument();
+  arrivals.forEach((page, index) => {
+    graph = elastic.addElasticSeed(graph, {id: "special-" + index, nodeId: page.path}, {x: 400 * index, y: 0}, undefined, true);
+  });
+  const encoded = elastic.writeElasticDocument(graph, UUID, new Map(), bindings, undefined, read);
+  const bytes = elastic.encodeElasticCanvas(encoded);
+  const nodes = JSON.parse(bytes).nodes;
+  assert.deepEqual(nodes.map(({type, text, kplex}) => [type, text, kplex.reference.kind, kplex.reference.path]), [
+    ["text", 'Folder: "02 Navigate and explore"', "folder", folder.path],
+    ["text", 'Tag: "#topic/tag-name"', "tag", "tag:topic/tag-name"],
+    ["text", 'Placeholder: "Draft idea"', "placeholder", "Draft idea.md"],
+  ]);
+  const edited = JSON.parse(bytes);
+  Object.assign(edited.nodes[0], {text: "# Native folder label\n\nSee [[A]]", vendor: {exact: true}});
+  const nativeBytes = JSON.stringify(edited);
+  const baseline = elastic.decodeElasticCanvas(nativeBytes);
+  assert.equal(elastic.encodeElasticCanvas(baseline.document, baseline), nativeBytes);
+  const reopened = elastic.readElasticDocument(app, path => pages.get(path), baseline);
+  assert.deepEqual([...reopened.document.members.values()].map(member => member.nodeId), arrivals.map(page => page.path));
+  const moved = elastic.moveElasticMembers(reopened.document, new Map([["special-0", {x: -400, y: 90}]]));
+  const saved = elastic.writeElasticDocument(moved, UUID, reopened.records, reopened.byNode, baseline, read);
+  const changes = JSON.parse(elastic.encodeElasticCanvas(saved, baseline));
+  assert.notEqual(changes.nodes[0].x, edited.nodes[0].x);
+  assert.equal(changes.nodes[0].text, edited.nodes[0].text);
+  assert.deepEqual(changes.nodes[0].vendor, {exact: true});
+  assert.equal(changes.nodes[0].kplex.reference.path, folder.path);
+  assert.deepEqual(changes.nodes.slice(1), edited.nodes.slice(1));
 });
 
 
@@ -133,6 +184,7 @@ test("saved HTTP links bind canonical document-local identities before discovery
   assert.equal(binding.document.members.get("malformed").nodeId, null);
   assert.equal(binding.byNode.get(canonicalUrl).reference.url, rawUrl);
   assert.equal(binding.byNode.get(canonicalUrl).file, undefined);
+  assert.equal(binding.byNode.get(canonicalUrl).localPage?.path, canonicalUrl);
   const local = elastic.elasticWebPage(rawUrl);
   assert.equal(local.path, canonicalUrl);
   assert.equal(local.url, canonicalUrl);

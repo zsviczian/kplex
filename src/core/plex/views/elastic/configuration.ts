@@ -33,7 +33,7 @@ export const elasticConfigurationSchema: PlexViewConfigurationSchema = {version:
     value => typeof value === "boolean"},
   parallelEditing: {defaultValue: "ask", validate: /** Remember exactly the selected overlap behavior. */
     value => value === "ask" || value === "lock" || value === "allow"},
-  attenuation: {defaultValue: 1, validate: /** Zero moves only the grabbed card. One keeps the branch rigid. */
+  attenuation: {defaultValue: 1, validate: /** Zero moves only the grabbed card. One moves connected cards by the same amount. */
     value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1},
   alwaysShowGates: {defaultValue: false, validate: /** The shared canvas owns presentation until a user opts into permanent gates. */
     value => typeof value === "boolean"},

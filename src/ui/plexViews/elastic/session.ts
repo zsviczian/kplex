@@ -13,7 +13,8 @@ import {createElasticDocument, elasticMemberByNodeId, elasticFrontier, elasticRo
   elasticSpatialIndex, setElasticFrontierOpen, revealElasticMember, addElasticSeed, expandElasticFrontier, removeElasticMember,
   moveElasticMembers, planElasticMovement, elasticMovementPositions, setElasticAnchor, addElasticLocalEdge, nearestElasticSurvivor,
   admitElasticGateTarget, ELASTIC_RELATION_ROLES, ELASTIC_LIMITS, type ElasticDocument, type ElasticRole,
-  type ElasticMember, type ElasticExpansionPage, type ElasticMeasurements, removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode}
+  type ElasticMember, type ElasticExpansionPage, type ElasticMeasurements, type ElasticMovementConnections, type ElasticMovementDepth,
+  removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode}
   from "../../../core/plex/views/elastic/document";
 import {PlexHierarchyDemand} from "../../../application/PlexHierarchyDemand";
 import {elasticCanvasFolderPath, ElasticCanvasFileSession, type ElasticCanvasFileChange, type ElasticCanvasSave} from "../../../adapters/obsidian/elasticCanvasFiles";
@@ -22,11 +23,15 @@ import {plexViewRead} from "../prepareScene";
 import {elasticReference, elasticWebPage, readElasticDocument, writeElasticDocument} from "./documentBinding";
 import {ElasticChoiceModal, ElasticFilenameModal, type ElasticSaveDestination} from "./modals";
 import type {PlexSpatialMove} from "./graphPort";
+import {elasticNeighbourCandidates} from "./frontier";
 import type {ElasticWorkspaceIntent} from "../../../core/plex/views/elastic/workspaceIntent";
 
 type EditChoice = "lock" | "allow";
 type CardBinding = NonNullable<ReturnType<typeof elasticReference>>;
-type PendingExpansion = {role?: ElasticRole; path: NodeId; timer?: number};
+type PendingExpansion = {role?: ElasticRole; path: NodeId; accepts?: (page: GraphPage) => boolean; timer?: number};
+const FRONTIER_PREVIEW_SOURCES = 96;
+const FRONTIER_PREVIEW_ROWS = 4_096;
+const FRONTIER_CLICK_ROWS = ELASTIC_LIMITS.supportLinks + ELASTIC_LIMITS.expansionBatch;
 
 /** Run stable document mutations only through this owner; render and hover do not write data. */
 export class ElasticWorkspaceSession {
@@ -197,7 +202,9 @@ export class ElasticWorkspaceSession {
     const indexed = this.plugin.index.get(identity);
     if (indexed) return indexed;
     if (binding?.file) return this.plugin.index.getVaultSearchPage(identity, binding.file);
-    const local = binding?.reference.kind === "link" ? elasticWebPage(binding.reference.url) : undefined;
+    // Occurrence editors and their geometry subscribe to page identity. Reuse the fallback
+    // facade from the exact Canvas binding until a canonical indexed page takes over.
+    const local = binding?.localPage;
     return local?.path === identity ? local : undefined;
   };
 
@@ -276,11 +283,36 @@ export class ElasticWorkspaceSession {
   }
 
   /** Collect spatial input without persisting camera, focus or selected-only state. */
-  projection = (bounds?: ViewRect, selected?: string): ElasticProjectionInput => {
+  projection = (bounds?: ViewRect, selected?: string, accepts?: (page: GraphPage) => boolean): ElasticProjectionInput => {
     if (bounds) this.viewCenter = {x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2};
-    return {document: this.model, viewport: bounds, retained: selected ? [selected] : undefined, frontierStatus: this.frontierStatus,
-      spatial: elasticSpatialIndex(this.model)};
+    const document = this.model, budget = {sources: FRONTIER_PREVIEW_SOURCES, rows: FRONTIER_PREVIEW_ROWS};
+    return {document, viewport: bounds, retained: selected ? [selected] : undefined, frontierStatus: this.frontierStatus,
+      spatial: elasticSpatialIndex(document),
+      hasMoreNeighbours: /** Report only known extra neighbors within this frame's finite published-read budget. */ id => {
+        const source = document.members.get(id);
+        if (document !== this.model || !source?.nodeId || budget.sources <= 0 || budget.rows <= 0
+          || document.members.size >= ELASTIC_LIMITS.members) return false;
+        budget.sources--;
+        const page = this.plugin.index.get(source.nodeId);
+        // A missing scope can still be explicitly explored. Its absence is no proof that an
+        // already-open branch has more neighbors, so do not paint a speculative '+'.
+        if (!page || !this.plugin.index.viewScopeCoverage(source.nodeId).prepared) return false;
+        const matches = this.neighbourAcceptance(accepts);
+        for (const role of ELASTIC_RELATION_ROLES) {
+          if (budget.rows <= 0) break;
+          const found = elasticNeighbourCandidates(document, source, role, this.plugin.index.neighbours(page, role), matches, 1, budget.rows);
+          budget.rows -= found.examined;
+          if (found.pages.length) return true;
+        }
+        return false;
+      }};
   };
+
+  /** Neighbors must meet current shared content visibility, including after a pending read settles. */
+  private neighbourAcceptance(accepts?: (page: GraphPage) => boolean): (page: GraphPage) => boolean {
+    return /** The optional canvas predicate adds its current Quick lens and named lens conditions. */ page =>
+      this.plugin.index.isVisiblePage(page) && (accepts?.(page) ?? true);
+  }
 
   /** Fit uses logical visible positions, including cards outside the mounted scene. */
   contentBounds = (): ViewRect | undefined => elasticSpatialIndex(this.model).bounds ?? undefined;
@@ -304,18 +336,18 @@ export class ElasticWorkspaceSession {
 
   /** Admit a typed native graph entity independent of derived ontology. */
   private ownPage(page: GraphPage): {id: string; nodeId: NodeId} | null {
-    const binding = elasticReference(this.plugin.app, page);
+    const binding = elasticReference(this.plugin.app, page, this.plugin.translator);
     if (!binding) return null;
     const id = nodeId(page.path);
     if (!this.entries.has(id)) this.entries.set(id, binding);
     return {id: window.crypto.randomUUID(), nodeId: id};
   }
 
-  /** Commit the configured branch displacement on release after rechecking the captured revision. */
-  startMove = (id: string, single: boolean): PlexSpatialMove | null => {
+  /** Commit the captured connected cards on release, after rechecking the document revision. */
+  startMove = (id: string, depth: ElasticMovementDepth, connections?: ElasticMovementConnections): PlexSpatialMove | null => {
     if (!this.isEditable()) return null;
     const captured = this.model, attenuation = this.config().attenuation;
-    const plan = planElasticMovement(captured, id, single ? 0 : typeof attenuation === "number" ? attenuation : 1);
+    const plan = planElasticMovement(captured, id, depth, typeof attenuation === "number" ? attenuation : 1, connections);
     if (!plan.length) return null;
     return {weights: new Map(plan.map(row => [row.id, row.weight])),
       commit: delta => {
@@ -354,7 +386,8 @@ export class ElasticWorkspaceSession {
   }
 
   /** Fold through shared navigation preflight. Reopening retains saved positions. */
-  async toggle(id: string, role: Role | undefined, accept: (path: string) => Promise<boolean>, loadMore = false): Promise<void> {
+  async toggle(id: string, role: Role | undefined, accept: (path: string) => Promise<boolean>, loadMore = false,
+    accepts?: (page: GraphPage) => boolean): Promise<void> {
     if (!this.isEditable() || role === "sibling") return;
     const before = this.model, member = before.members.get(id), frontier = elasticFrontier(before, id);
     if (!member?.nodeId) return;
@@ -366,18 +399,18 @@ export class ElasticWorkspaceSession {
       this.replaceModel(setElasticFrontierOpen(before, id, true));
       return;
     }
-    this.expand(id, member.nodeId, role);
+    this.expand(id, member.nodeId, role, accepts);
   }
 
   /** Observe the existing bounded source owner only for an explicitly requested frontier. */
-  private expand(id: string, path: NodeId, role?: ElasticRole): void {
+  private expand(id: string, path: NodeId, role?: ElasticRole, accepts?: (page: GraphPage) => boolean): void {
     if (this.pending.has(id)) return;
     const scope = this.plugin.index.viewScopeCoverage(path), page = this.plugin.index.get(path);
-    if (scope.prepared && page) {this.admitNeighbours(id, page, role, scope.complete); return;}
+    if (scope.prepared && page) {this.admitNeighbours(id, page, role, scope.complete, accepts); return;}
     if (this.pending.size >= 16) {
       this.frontierStatus.set(id, {status: "limited"}); this.notify(); return;
     }
-    const pending: PendingExpansion = {path, role};
+    const pending: PendingExpansion = {path, role, accepts};
     this.pending.set(id, pending);
     this.requested.add(id);
     this.frontierStatus.set(id, {status: "loading"});
@@ -394,25 +427,28 @@ export class ElasticWorkspaceSession {
     this.notify();
   }
 
-  /** Read bounded role prefixes on explicit expansion, after a real coverage publication. */
-  private admitNeighbours(id: string, page: GraphPage, role: ElasticRole | undefined, complete: boolean): void {
-    if (!this.isEditable()) return;
+  /** Fill an explicit bounded batch from current matching rows, including eligible rows that
+   * were before a saved offset under earlier filters. Existing supports retain their identity. */
+  private admitNeighbours(id: string, page: GraphPage, role: ElasticRole | undefined, complete: boolean,
+    accepts?: (page: GraphPage) => boolean): void {
+    const source = this.model.members.get(id);
+    if (!this.isEditable() || source?.nodeId !== page.path) return;
     const roles = role ? [role] : ELASTIC_RELATION_ROLES;
     const limit = Math.floor(ELASTIC_LIMITS.expansionBatch / roles.length), pages: ElasticExpansionPage[] = [];
-    let remaining = 0;
+    const matches = this.neighbourAcceptance(accepts);
+    let budget = FRONTIER_CLICK_ROWS;
     for (const requested of roles) {
       const cursor = elasticRoleFrontier(this.model, id, requested).cursor;
-      const rows = this.plugin.index.neighbours(page, requested);
-      const candidates = rows.slice(cursor, cursor + limit).flatMap(/** Only a visible canonical neighbor can be newly admitted. */ neighbor => {
-        if (!this.plugin.index.isVisiblePage(neighbor.page)) return [];
-        const candidate = this.ownPage(neighbor.page);
+      if (budget <= 0) break;
+      const read = elasticNeighbourCandidates(this.model, source, requested, this.plugin.index.neighbours(page, requested), matches, limit, budget);
+      budget -= read.examined;
+      const candidates = read.pages.flatMap(/** Resolve native identity only for the accepted finite batch. */ neighbor => {
+        const candidate = this.ownPage(neighbor);
         return candidate ? [candidate] : [];
       });
-      const next = Math.max(cursor, Math.min(cursor + limit, rows.length));
-      remaining += Math.max(0, rows.length - next);
-      pages.push({role: requested, candidates, cursor: next, complete: complete && next >= rows.length});
+      pages.push({role: requested, candidates, cursor: Math.max(cursor, read.examined), complete: complete && read.exhausted});
     }
-    this.frontierStatus.set(id, {status: complete ? "ready" : "partial", remaining});
+    this.frontierStatus.set(id, {status: complete ? "ready" : "partial"});
     const next = expandElasticFrontier(this.model, id, pages, this.measures);
     if (next !== this.model) this.replaceModel(next);
     else this.notify();
@@ -428,7 +464,7 @@ export class ElasticWorkspaceSession {
       const scope = this.plugin.index.viewScopeCoverage(request.path), page = this.plugin.index.get(request.path);
       if (!scope.prepared || !page) continue;
       this.finishExpansion(id);
-      this.admitNeighbours(id, page, request.role, scope.complete);
+      this.admitNeighbours(id, page, request.role, scope.complete, request.accepts);
     }
     this.syncDemand();
   }
@@ -510,7 +546,7 @@ export class ElasticWorkspaceSession {
 
   /** Explicitly replace the current document after the caller's save/discard preflight. */
   newDocument(page: GraphPage): boolean {
-    const binding = elasticReference(this.plugin.app, page);
+    const binding = elasticReference(this.plugin.app, page, this.plugin.translator);
     if (!binding || this.disposed || this.inFlight) return false;
     this.restoreStarted = true;
     this.retireRecovery();

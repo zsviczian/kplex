@@ -71,7 +71,8 @@ import { Keymap, Menu, Notice, Platform, type TFile, type WorkspaceLeaf } from "
 import { addNativeSubmenu } from "../adapters/obsidian/nativeSubmenu";
 import { getDraggedFile, getDraggedFolder } from "../adapters/obsidian/fileExplorerDrag";
 import { canDragNodeLink, draggedGraphPage, draggedHttpUrl, finishNodeLinkDrag, isNodeLinkDragCurrent, nodeLinkDragSource, startNodeLinkDrag, type NodeLinkDragRelationship, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
-import { urlEmbed } from "./features/urlEmbed";
+import { urlEmbed, youtubeEmbed } from "./features/urlEmbed";
+import { isWebViewerAvailable } from "../adapters/obsidian/externalUrl";
 import {isObsidianUri} from "../adapters/obsidian/urlIdentity";
 import type KplexPlugin from "../main";
 import type { KplexDisplayModeState } from "./KplexDisplayModes";
@@ -121,7 +122,7 @@ import {externalFilesPayload} from "../adapters/obsidian/externalFileImport";
 import {plexViewContributionFor} from "./plexViews/contributions";
 import {reflowArea} from "./plexViews/reflowArea";
 import {prepareViewScene, plexViewRead, attentionFallbackScene} from "./plexViews/prepareScene";
-import {resolveOccurrenceEditorPage} from "./plexViews/occurrenceEditors";
+import {occurrenceEditorTarget, resolveOccurrenceEditorPage, restoreOccurrenceEditorTarget} from "./plexViews/occurrenceEditors";
 import {occurrenceKey, edgeOccurrence, edgePhysicalOccurrence, semanticSceneEdge, semanticEdgeForTarget, type HostPlexScene, type SceneViewport} from "./plexViews/scene";
 import {createPlexSectionViewContext} from "./plexViews/sections";
 import {viewLabel} from "./plexViews/labels";
@@ -174,6 +175,7 @@ import {CanvasUsageTips} from "./components/CanvasUsageTips";
 import {formatShortcut} from "../core/plex/shortcutPresentation";
 import { hasClickModifier, matchesSourceModifier } from "./components/modifierClick";
 import type {ElasticGraphPort, PlexSpatialMove} from "./plexViews/elastic/graphPort";
+import type {ElasticMovementDepth} from "../core/plex/views/elastic/document";
 import {preparePlexSpatialPreview, type PlexSpatialPreview} from "./plexSpatialPreview";
 import type {ViewRect} from "../core/plex/views/contracts";
 
@@ -217,7 +219,7 @@ type NodeDrag = {
   moved: boolean;
 };
 
-/** Own the threshold, precomputed branch plan, and one temporary preview for a body press. */
+/** Own the threshold, captured connection depth, and one temporary preview for a body press. */
 type SpatialPointer = {
   node: PositionedNode;
   root: HTMLDivElement;
@@ -226,7 +228,7 @@ type SpatialPointer = {
   touch: boolean;
   start: Point;
   scale: number;
-  single: boolean;
+  depth: ElasticMovementDepth;
   documentKey: string;
   hold: number | null;
   moved: boolean;
@@ -800,10 +802,17 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const editorAttention = useRef(activePath);editorAttention.current = activePath;
   const retainedBoundEditor = useRef<{id: string; page: GraphPage; node: PositionedNode} | null>(null);
   const automaticEditorClose = useRef<string | null>(null);
-  /** Native eligibility is current-file identity, independent of attention or layout geometry. */
-  const supportsBoundEditor = (page: GraphPage): boolean => Boolean(page.file && supportsCentralEditorFile(page) && !page.transient
-    && plugin.app.vault.getFileByPath(page.file.path) === page.file);
-  const boundEditorPage = boundEditorBinding ? resolveOccurrenceEditorPage(boundEditorBinding, index, supportsBoundEditor) : null;
+  const webViewerAvailable = isWebViewerAvailable(plugin.app);
+  /** Video cards have their own supported player. General web cards follow native Web Viewer availability. */
+  const supportsVisibleUrlEditor = (page: GraphPage): boolean => Boolean(!page.transient && !page.file && page.url
+    && (webViewerAvailable ? urlEmbed(page.url) : youtubeEmbed(page.url)));
+  /** Native-file identity or supported HTTP(S) target is independent of attention and layout geometry. */
+  const supportsBoundEditor = (page: GraphPage): boolean => page.file
+    ? Boolean(supportsCentralEditorFile(page) && !page.transient && plugin.app.vault.getFileByPath(page.file.path) === page.file)
+    : supportsVisibleUrlEditor(page);
+  const boundEditorPage = boundEditorBinding ? resolveOccurrenceEditorPage(boundEditorBinding,
+    elastic?.page ? {get: /** A named canvas can render an exact URL before the semantic index sees it. */ path => index.get(path) ?? elastic.page?.(path)} : index,
+    supportsBoundEditor) : null;
   const boundEditorConcealed = Boolean(boundEditorBinding && (!boundEditorPage || !index.isVisiblePage(boundEditorPage)));
   const rooted = viewDefinition.navigation === "rooted";
   const sceneScope = rooted ? viewSession?.layoutRoot(nodeId(activePath)) ?? activePath : activePath;
@@ -874,9 +883,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   // actually changes. This removes the largest source of wasted work in dense Plex scenes.
   const persistentNeighborhood = useMemo(() => {
     if (classic) return classic.neighborhood({getNeighborhood: path => index.getNeighborhood(path)}, activePath);
-    const center = index.get(activePath);
+    const center = index.get(activePath) ?? elastic?.page?.(activePath);
     return center ? {center, parents: [], children: [], leftFriends: [], rightFriends: [], siblings: []} : null;
-  }, [classic, index, activePath, renderRevision, semanticRevision]);
+  }, [classic, index, activePath, renderRevision, semanticRevision, elastic?.documentKey]);
   const sectionDocument = plexSectionDocument(viewDefinition, nodeId(activePath), rooted ? nodeId(sceneScope) : undefined);
   const sectionDocumentOwner = useRef(sectionDocument);sectionDocumentOwner.current = sectionDocument;
   const sectionDocumentPage = useMemo(/** The declared central source is a cached canonical page, independent of attention/editor identity. */ () =>
@@ -896,8 +905,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       return () => {release?.();if (editorViewLease.current === release) editorViewLease.current = null;};}, [centralEditorAvailable, viewSession]);
   useLayoutEffect(/** The shared selector captures this canvas before awaiting any native save. */ () =>
     viewSession?.guardSelection(() => selectionPreflight.current()), [viewSession]);
-  useLayoutEffect(/** Retain only the actual bound document through ordinary attention changes. */ () =>
-    boundEditorBinding ? index.acquireSemanticDemand(boundEditorBinding.target.nodeId) : undefined,
+  useLayoutEffect(/** Retain live native file editing through attention changes. A web guest needs no note source. */ () =>
+    boundEditorBinding && boundEditorBinding.target.kind !== "url" ? index.acquireSemanticDemand(boundEditorBinding.target.nodeId) : undefined,
     [index, boundEditorBinding?.id]);
   const centralEditorCanMaximize = surface !== "sidepanel";
   const [centralEditorMaximized, setCentralEditorMaximized] = useState(false);
@@ -980,6 +989,18 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const neighborhood = classic ? effectiveSectionExpansion?.centerNeighborhood ?? effectivePersistentNeighborhood : effectivePersistentNeighborhood;
   const predicateCenter = viewDefinition.hierarchy ? index.get(sceneScope) ?? neighborhood?.center : neighborhood?.center;
   const globalFiltering = predicate !== null || lenses.lenses.some((lens) => lens.mode === "include" || lens.mode === "exclude");
+  /** Elastic visibility is presentation only. The current attention remains as the camera and
+   * native editor anchor when its category is hidden. Other cards keep their saved positions. */
+  const canPresentElasticPage = (page: GraphPage): boolean => page.path === activePath || index.isVisiblePage(page, settings)
+    && (!globalFiltering || matchesVisibleCandidate(predicateEngine, index, predicate, lenses, page, index.titleFor(page), undefined,
+      predicateCenter, {role: "child", sourcePath: predicateCenter?.path, targetPath: page.path}));
+  /** Read the same cached presentation for offscreen traversal during modified drags. */
+  const canPresentElasticMember = (path: string): boolean => {
+    const page = index.get(path) ?? elastic?.page?.(path);
+    return Boolean(page && canPresentElasticPage(page));
+  };
+  const currentElasticVisibility = useRef(canPresentElasticPage);
+  currentElasticVisibility.current = canPresentElasticPage;
   const [unfoldedGroups, setUnfoldedGroups] = useState<{ center: string; keys: ReadonlySet<string> }>({ center: sceneScope, keys: new Set() });
   useEffect(/** Navigation and disabling grouping retire only this view's unfolded buckets. */ () => {
     setUnfoldedGroups(current => current.center === sceneScope && current.keys.size === 0 ? current : { center: sceneScope, keys: new Set() });
@@ -1052,27 +1073,29 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const source: Parameters<typeof plexViewRead>[0] = elastic?.page ? {get,
       neighbours: (page, role) => index.neighbours(page, role), sortNeighbours: rows => index.sortNeighbours(rows),
       titleFor: page => index.titleFor(page), captureSemanticGateRead: () => index.captureSemanticGateRead(),
-      isVisiblePage: page => index.isVisiblePage(page), explainRelationship: (source, target) => index.explainRelationship(source, target),
+      isVisiblePage: canPresentElasticPage, explainRelationship: (source, target) => index.explainRelationship(source, target),
       viewScopeCoverage: path => index.viewScopeCoverage(path), cachedViewRelation: (source, target, role) => index.cachedViewRelation(source, target, role),
     } : index;
     const read = plexViewRead(source, current, elastic ? Math.max(1024, settings.maxItemCount) : settings.maxItemCount, activePath, viewDefinition.hierarchy ? 256 : 0,
       propertyProvider ? {...propertyProvider, viewDependencies} : undefined);
     const sections = viewDefinition.capabilities.sections === true && sectionExpanded
       ? effectiveSectionExpansion && createPlexSectionViewContext(effectiveSectionExpansion, `section-${sectionRevision.current.value}`, expandedSectionIds, index, current) : undefined;
-    return prepareViewScene(viewDefinition, read, {get, titleFor: page => index.titleFor(page), detailsFor: readNodeProperties}, activePath, state, settings, current, centralEditorSize,
+    return prepareViewScene(viewDefinition, read, {get, titleFor: page => index.titleFor(page), detailsFor: readNodeProperties}, activePath, state, settings, current,
+      bindings.length ? undefined : centralEditorSize,
       node => !globalFiltering || Boolean(elastic) || filterLayoutMode === "keep" && !settings.groupRelations || (matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter)
         && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter)),
       {translate, unfolded: unfoldedGroups.center === sceneScope ? unfoldedGroups.keys : new Set(), areaHeights: viewSession?.getAreaHeights(), areaWidths: viewSession?.getAreaWidths(), layoutRoot: rooted ? nodeId(sceneScope) : undefined,
         retainedScopes: hierarchyDemand.held, touchControls: touchBranchControls, ...(sections !== undefined ? {sections} : {}),
-        ...(elastic ? {document: {...elastic.projection(findQuery.trim() ? undefined : spatialWindow, spatialSelection), showCrossLinks: elasticCrossLinks}} : {})},
-      occurrenceEditorPolicy ? {bindings, supports: supportsBoundEditor} : undefined);
+        ...(elastic ? {document: {...elastic.projection(findQuery.trim() ? undefined : spatialWindow, spatialSelection, canPresentElasticPage),
+          showCrossLinks: elasticCrossLinks}} : {})},
+      occurrenceEditorCapable && bindings.length ? {bindings, supports: supportsBoundEditor} : undefined);
   };
   const branchPreflight = useRef<(state: unknown) => boolean>(() => false);
   branchPreflight.current = state => !prepareSelectedDefinition(state).failure;
   useLayoutEffect(/** Refuse a branch-state mutation before it can remove the exact live editor occurrence. */ () =>
     viewSession?.guardState(state => branchPreflight.current(state)), [viewSession, viewLifetime]);
   const preparedDefinitionScene = useMemo(() => classic ? null : prepareSelectedDefinition(viewSession?.state),
-    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties, elastic, elasticCrossLinks, spatialWindow, spatialSelection, Boolean(findQuery.trim())]);
+    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, webViewerAvailable, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties, elastic, elasticCrossLinks, spatialWindow, spatialSelection, Boolean(findQuery.trim())]);
   useLayoutEffect(/** Only an actually admitted selected scene can request finite source frontiers or commit stable side/fold intent. */ () => {
     if (!viewDefinition.hierarchy || !viewSession) return;
     const current = viewSession.capture();
@@ -1081,18 +1104,16 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (current() && viewSession.definition === viewDefinition && viewSession.layoutRoot(nodeId(activePath)) === sceneScope
       && projection?.stateSuggestion !== undefined) viewSession.updateState(projection.stateSuggestion);
   }, [preparedDefinitionScene, viewDefinition, viewSession, viewLifetime, hierarchyDemand.revision]);
-  useLayoutEffect(/** Reacquire native identity and exact admission before restored intent becomes a live editor. */ () => {
+  useLayoutEffect(/** Reacquire the exact document and occurrence before restored intent becomes a live editor. */ () => {
     if (classic || !pendingEditorIntent || !viewSession || boundEditorBinding) return;
-    const page = index.get(pendingEditorIntent.target.nodeId);
-    if (!page || !supportsBoundEditor(page) || page.file?.path !== pendingEditorIntent.target.path) return;
-    const reference = actionNodeRef(page);
-    if (!reference.fileIdentity) return;
-    const candidate: PlexEditorBinding = {...pendingEditorIntent, id: "restored-intent", closing: false,
-      target: {...pendingEditorIntent.target, fileIdentity: reference.fileIdentity}};
+    const page = index.get(pendingEditorIntent.target.nodeId) ?? elastic?.page?.(pendingEditorIntent.target.nodeId);
+    const target = page && restoreOccurrenceEditorTarget(pendingEditorIntent.target, page, supportsBoundEditor);
+    if (!target || elastic && target.kind !== "url") return;
+    const candidate: PlexEditorBinding = {...pendingEditorIntent, id: "restored-intent", closing: false, target};
     if (prepareSelectedDefinition(viewSession.state, [candidate]).failure) return;
     preserveCameraOnNextLayout.current = true;
     viewSession.editors.open(candidate);
-  }, [pendingEditorIntent, viewSession, boundEditorBinding, renderRevision, semanticRevision, viewLifetime, settings]);
+  }, [pendingEditorIntent, viewSession, boundEditorBinding, renderRevision, semanticRevision, viewLifetime, settings, elastic?.documentKey, webViewerAvailable]);
   /** Share expanded child admission between actual strips and sibling duplicate suppression. */
   const expandedChildRelations = useCallback((page: GraphPage, center: GraphPage): Neighbour[] => {
     const filtering = predicate !== null || lenses.lenses.some(lens => lens.mode === "include" || lens.mode === "exclude");
@@ -1143,11 +1164,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   useEffect(/** Restore Compass intent only at a current exact displayed role occurrence. */ () => {
     if (!classic || !pendingEditorIntent || !viewSession || boundEditorBinding) return;
     const page = index.get(pendingEditorIntent.target.nodeId), node = scene.nodes.find(row => classic.editorKey(row, activePath) === pendingEditorIntent.occurrenceId);
-    if (!page || !node || classicEditorCounts?.get(pendingEditorIntent.occurrenceId) !== 1 || node.page.file !== page.file || !supportsBoundEditor(page) || page.file?.path !== pendingEditorIntent.target.path) return;
-    const reference = actionNodeRef(page);if (!reference.fileIdentity) return;
-    preserveCameraOnNextLayout.current = true;viewSession.editors.open({...pendingEditorIntent,
-      target: {...pendingEditorIntent.target, fileIdentity: reference.fileIdentity}});
-  }, [classic, classicEditorCounts, pendingEditorIntent, viewSession, boundEditorBinding, scene.nodes, index, activePath]);
+    if (!page || !node || classicEditorCounts?.get(pendingEditorIntent.occurrenceId) !== 1
+      || node.page.file !== page.file || node.page.url !== page.url) return;
+    const target = restoreOccurrenceEditorTarget(pendingEditorIntent.target, page, supportsBoundEditor);
+    if (!target) return;
+    preserveCameraOnNextLayout.current = true;viewSession.editors.open({...pendingEditorIntent, target});
+  }, [classic, classicEditorCounts, pendingEditorIntent, viewSession, boundEditorBinding, scene.nodes, index, activePath, webViewerAvailable]);
   const ZONES = useMemo(() => [...new Set([...Object.keys(scene.zoneAreas), ...Object.keys(scene.zoneViewports)])], [scene.zoneAreas, scene.zoneViewports]);
   const AREA_HEIGHT_CONFIG: Record<string, AreaHeightControl | undefined> = classic?.heightControls ?? Object.fromEntries((scene.areas ?? []).flatMap(area =>
     area.heightPreference ? [[area.id, {kind: "view" as const, key: area.heightPreference.key, min: area.heightPreference.minimum, max: area.heightPreference.maximum}]] : []));
@@ -1208,7 +1230,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   }
   if (!boundEditorBinding) retainedBoundEditor.current = null;
   const currentBoundHost = retainedBoundEditor.current?.id === boundEditorBinding?.id ? retainedBoundEditor.current : null;
-  const boundOccurrenceRemoved = Boolean(classic && boundEditorBinding && currentBoundHost && !admittedBoundEditor);
+  const boundOccurrenceRemoved = Boolean((classic || elastic) && boundEditorBinding && currentBoundHost && !admittedBoundEditor);
   const centralEditorNode = useMemo(() => centralEditorAvailable
     ? occurrenceEditorPolicy ? admittedBoundNode ?? currentBoundHost?.node ?? null : scene.nodes.find(isEditorOccurrence) ?? null
     : null, [centralEditorAvailable, occurrenceEditorPolicy, scene.nodes, boundEditorBinding, admittedBoundNode]);
@@ -1931,7 +1953,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       && viewSession?.layoutRoot(nodeId(activePath)) === pending.target.identity) {
       pending.navigating = false;setEditorNavigationRevision(revision => revision + 1);return;
     }
-    if (!pending || !page || !pending.current() || !supportsBoundEditor(page)
+    if (!pending || !page?.file || !pending.current() || !supportsBoundEditor(page)
       || viewSession?.layoutRoot(nodeId(page.path)) !== page.path) {centerEditorNavigation.current = null; return;}
     pending.target = actionNodeRef(page);
     pending.navigating = false;
@@ -3513,8 +3535,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       event.stopPropagation();
       const touch = event.pointerType === "touch";
       const start = {x: event.clientX, y: event.clientY};
+      const depth = !touch && event.shiftKey ? event.ctrlKey || event.metaKey ? 2 : 1 : 0;
       const pointer: SpatialPointer = {node, root, owner, pointerId: event.pointerId, touch, start,
-        scale: camera.current.scale, single: event.shiftKey, documentKey: elastic.documentKey, hold: null, moved: false, plan: null, preview: null};
+        scale: camera.current.scale, depth, documentKey: elastic.documentKey, hold: null, moved: false, plan: null, preview: null};
       spatialPointer.current = pointer;
       elastic.setMovementPending?.(true);
       if (touch) {
@@ -3598,7 +3621,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       touchDoubleTap.current.reset();
       areaOutline.current?.clear();
       clearHoverIntent(true);
-      if (canEditElastic(pointer.documentKey)) pointer.plan = currentElastic.current?.startMove(occurrenceKey(pointer.node), pointer.single) ?? null;
+      if (canEditElastic(pointer.documentKey)) {
+        const connections = pointer.depth === 0 ? undefined : {
+          projected: scene.projection?.edges.filter(edge => edge.kind === "semantic") ?? [],
+          presents: canPresentElasticMember,
+        };
+        pointer.plan = currentElastic.current?.startMove(occurrenceKey(pointer.node), pointer.depth, connections) ?? null;
+      }
       if (pointer.plan) {
         pointer.root.classList.add("is-editing-spatial-document");
         const editor = centralEditorOverlayElement.current && displayedEditorNode
@@ -4896,16 +4925,22 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     graphDialogs.current.add(dialog); dialog.open();
     return { status: "opened", sessionId };
   };
-  /** Admit only the captured displayed occurrence with current filter, native-file and visible-area authority. */
+  /** File cards keep their view's established hosting policy. Elastic web guests can open in place. */
+  const usesOccurrenceEditor = (node: PositionedNode): boolean => occurrenceEditorCapable && (elastic
+    ? supportsVisibleUrlEditor(node.page)
+    : (!classic || node.role !== "center") && (viewDefinition.editorHosting !== "attention-and-occurrence" || node.page.path !== activePath));
+  /** Preserve an existing attention embed while exposing supported web cards anywhere in the view. */
+  const canExpandEditorForNode = (node: PositionedNode, page: GraphPage): boolean =>
+    viewDefinition.capabilities.editor === true && (supportsBoundEditor(page)
+      || !usesOccurrenceEditor(node) && isEditorOccurrence(node) && !page.transient && Boolean(page.url && urlEmbed(page.url)));
+  /** Admit only the captured displayed occurrence with current filter, target and visible-area authority. */
   const editorExpansion = (context: ActionContext): PositionedNode | null => {
     if (!viewDefinition.capabilities.editor || !viewSession || context.target.kind !== "node" || !context.target.occurrenceId) return null;
     const target = context.target, page = graphActionPage(context);
     const node = scene.nodes.find(item => (classic ? sceneNodeKeys.get(item) : occurrenceKey(item)) === target.occurrenceId);
     if (!node || !page) return null;
-    const eligible = occurrenceEditorCapable && (!classic || node.role !== "center") ? supportsBoundEditor(page)
-      : !page.transient && (supportsCentralEditorFile(page) && page.file && plugin.app.vault.getFileByPath(page.file.path) === page.file
-        || isEditorOccurrence(node) && page.url && urlEmbed(page.url));
-    if (!eligible || (classic?.editorIdentity(node) ?? node.page.path) !== page.path || node.page.file !== page.file || !index.isVisiblePage(page)
+    if (!canExpandEditorForNode(node, page) || (classic?.editorIdentity(node) ?? node.page.path) !== page.path
+      || node.page.file !== page.file || node.page.url !== page.url || !index.isVisiblePage(page)
       || actionNodeRef(page).path !== target.node.path || page.file && page.file.path !== target.node.path || !nodeMatchesCurrentFilter(node)) return null;
     if (classic && classicEditorCounts?.get(classic.editorKey(node, activePath) ?? "") !== 1) return null;
     const area = areaForNode(node);
@@ -4925,14 +4960,16 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     execute: /** Save and revalidate before admitting this exact document; maximize only after acceptance. */ async context => {
       const initial = editorExpansion(context), file = initial?.page.file;
       if (!initial || !viewSession || editorSwitch.current) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
-      const reference = actionNodeRef(initial.page), current = viewSession.capture(), attention = activePath;
-      const openOccurrence = occurrenceEditorCapable && (!classic || initial.role !== "center")
-        && (viewDefinition.editorHosting !== "attention-and-occurrence" || initial.page.path !== activePath);
+      const reference = actionNodeRef(initial.page), url = initial.page.url, current = viewSession.capture(), attention = activePath;
+      const openOccurrence = usesOccurrenceEditor(initial);
       const targetOccurrence = classic?.editorKey(initial, activePath) ?? occurrenceKey(initial);
+      const target = openOccurrence ? occurrenceEditorTarget(initial.page) : null;
+      if (openOccurrence && !target) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
       const token = {};editorSwitch.current = token;setEditorSwitching(true);
       try {
         const previous = viewSession.editors.bindings[0];
-        if (previous && (!openOccurrence || previous.occurrenceId !== targetOccurrence || previous.target.fileIdentity !== reference.fileIdentity)) {
+        if (previous && (!target || previous.occurrenceId !== targetOccurrence || previous.target.nodeId !== target.nodeId
+          || previous.target.path !== target.path || previous.target.kind !== target.kind || previous.target.fileIdentity !== target.fileIdentity)) {
           const outcome = await closeBoundEditor(previous.id);
           if (outcome.status !== "completed") return outcome;
         } else if (!occurrenceEditorPolicy && centralEditorAvailable && centralEditorPage?.path !== initial.page.path) {
@@ -4945,22 +4982,21 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           onCentralNodeEditorChange(false);
         }
         // Saving may publish new canonical pages or retire the captured area/filter/view. Reacquire
-        // the same occurrence and native file through the latest committed shared action boundary.
+        // the same occurrence and document through the latest committed shared action boundary.
         if (!current() || editorAttention.current !== attention || editorSwitch.current !== token) return {status: "cancelled"};
         const node = editorExpansionCurrent.current(context);
-        if (!node || node.page.file !== file || node.page.url !== initial.page.url || actionNodeRef(node.page).fileIdentity !== reference.fileIdentity)
+        if (!node || node.page.file !== file || node.page.url !== url || actionNodeRef(node.page).fileIdentity !== reference.fileIdentity)
           return {status: "unavailable", reasonKey: "actions.target-unavailable"};
         preserveCameraOnNextLayout.current = true;
         const maximize = context.request.id === "editor.expand" ? context.request.args?.maximize : undefined;
-        if (!openOccurrence) {
+        if (!target) {
           if (onActivate(node.page, "destination") === false) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
           onCentralNodeEditorChange(true);
           if (maximize !== undefined) setCentralEditorMaximizedState(maximize);
           return {status: "completed"};
         }
-        if (!file || !reference.fileIdentity) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
         const result = viewSession.editors.open({viewId: viewDefinition.id, occurrenceId: targetOccurrence,
-          target: {nodeId: nodeId(reference.identity), path: file.path, fileIdentity: reference.fileIdentity},
+          target,
           dimensions: {width: Math.max(360, Math.min(720, settings.centerEmbedWidth)), height: Math.max(260, Math.min(460, settings.centerEmbedHeight))},
           mode: settings.centralNodeMarkdownMode});
         if (result.status === "unavailable") return {status: "unavailable", reasonKey: "actions.target-unavailable"};
@@ -5210,6 +5246,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       }
       if (!node) return;
       const element = Array.from(viewport.current?.querySelectorAll<HTMLElement>("[data-kplex-keyboard-id]") ?? []).find(candidate => candidate.dataset.kplexKeyboardId === (occurrence ?? sceneNodeKeys.get(node)));
+      const elasticOnly = context.request.id === "node.context-menu" && context.request.args?.elasticOnly === true;
+      if (elasticOnly) {
+        const anchor = element?.querySelector("[data-kplex-spatial-actions]")?.getBoundingClientRect();
+        if (elastic && anchor) showNodeContextMenuAt(node, anchor.left, anchor.bottom, occurrence, true);
+        return;
+      }
       const rect = element?.getBoundingClientRect() ?? viewport.current?.getBoundingClientRect();
       if (rect) showNodeContextMenuAt(node, rect.left + rect.width / 2, rect.top + rect.height / 2, occurrence);
     }, context => Boolean(graphActionPage(context))),
@@ -5290,17 +5332,30 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }, context => viewDefinition.capabilities.sections === true && graphActionPage(context)?.transient?.kind === "section");
   }
   const toggleBranch = graphImplementations["branch.toggle"];
+  /** Resolve the exact rendered card and its current cached disclosure for either action. */
+  const spatialFrontierTarget = (context: ActionContext, page = graphActionPage(context)) => {
+    if (!elastic || context.target.kind !== "node") return;
+    const id = context.target.occurrenceId;
+    if (!page) return;
+    const node = scene.nodes.find(/** Never rebind an explicit occurrence to another card. */ candidate =>
+      (!id || occurrenceKey(candidate) === id) && candidate.page.path === page.path && candidate.page.file === page.file);
+    const disclosure = node && spatialDisclosures.get(occurrenceKey(node));
+    return node && disclosure ? {node, disclosure} : undefined;
+  };
+  graphImplementations["node.elastic.explore-more"] = graphAction(/** Only an accepted action can grow the exploration. */ context => {
+    const target = spatialFrontierTarget(context);
+    if (target?.disclosure.hasMore) toggleSpatialFrontier(target.node, undefined, true);
+  }, /** Stale or unavailable cached candidates never advertise a working shortcut. */ context =>
+    Boolean(canEditElastic(elastic?.documentKey) && spatialFrontierTarget(context)?.disclosure.hasMore));
   /** One fold command composes declared branch and Markdown-section owners; unsupported notes
    * remain unavailable, and none of these controls acquires navigation or editor authority. */
   const foldOwner = (context: ActionContext): ActionImplementation | undefined => {
     const page = graphActionPage(context);
     const role = context.request.id === "branch.toggle" ? context.request.args?.role : undefined;
     if (elastic && page && context.target.kind === "node") {
-      const id = context.target.occurrenceId;
-      const node = scene.nodes.find(candidate => id ? occurrenceKey(candidate) === id : candidate.page.path === page.path);
-      const disclosure = node && spatialDisclosures.get(occurrenceKey(node));
-      if (!node || !disclosure || !(disclosure.canExpand || disclosure.expanded)) return;
-      return graphAction(() => toggleSpatialFrontier(node, role), () => canEditElastic(elastic.documentKey));
+      const target = spatialFrontierTarget(context, page);
+      if (!target || !(target.disclosure.canExpand || target.disclosure.expanded)) return;
+      return graphAction(() => toggleSpatialFrontier(target.node, role), () => canEditElastic(elastic.documentKey));
     }
     if (role) return;
     if (page?.transient?.kind === "section") return graphImplementations["section.toggle-level"];
@@ -5484,9 +5539,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Shared pointer, keyboard, and native menus address the exact captured frontier. */
   const toggleSpatialFrontier = (node: PositionedNode, role?: Role, loadMore = false): void => {
-    if (!elastic || !canEditElastic(elastic.documentKey)) return;
+    if (!elastic || !canEditElastic(elastic.documentKey) || !canPresentElasticMember(node.page.path)) return;
     preserveCameraOnNextLayout.current = true;
-    elastic.toggle(occurrenceKey(node), role, {loadMore, prepareAttentionRemoval: () => selectionPreflight.current()});
+    elastic.toggle(occurrenceKey(node), role, {loadMore, prepareAttentionRemoval: () => selectionPreflight.current(),
+      accepts: /** An explicitly requested expansion can finish after the active filters change. */ page => currentElasticVisibility.current(page)});
   };
 
   /** Recognize explicit in-place placeholder creation without changing ordinary file modifiers. */
@@ -5520,7 +5576,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (node?.branch && (node.branch.canExpand || node.branch.expanded)) runNodeAction("branch.toggle", page, occurrenceId);
       return;
     }
-    if (!primary || viewDefinition.hierarchy?.primary !== "activate-editor" || !occurrenceId || !supportsBoundEditor(page)) {
+    if (!primary || viewDefinition.hierarchy?.primary !== "activate-editor" || !occurrenceId || !page.file || !supportsBoundEditor(page)) {
       runNodeAction("node.activate", page, occurrenceId); return;
     }
     const current = viewSession?.capture() ?? (() => true), reference = actionNodeRef(page);
@@ -5571,8 +5627,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (target) runNodeAction("node.open", target);
   };
 
-  /** Build the node context menu at a viewport point, including host-aware file opening targets and node-specific graph actions. */
-  const showNodeContextMenuAt = (node: PositionedNode, clientX: number, clientY: number, occurrenceId?: string): void => {
+  /** Show the captured card's Canvas actions directly or in the full native node menu. */
+  const showNodeContextMenuAt = (node: PositionedNode, clientX: number, clientY: number, occurrenceId?: string, elasticOnly = false): void => {
     touchDoubleTap.current.reset();
     const page = node.page;
     const persistent = persistentPageFor(page);
@@ -5580,25 +5636,6 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const canExpand = viewDefinition.capabilities.sections === true && canExpandCentralSections(persistent, sectionDocument ?? "");
     const menu = new Menu();
     const menuCurrent = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId), {checkInteraction: false});
-    const appearance = plugin.captureAppearanceOwner();
-    const relation: Neighbour | null = node.role === "center" ? null : {page, role: node.role, relationType: node.relationType ?? RelationType.DEFINED,
-      typeDefinition: node.typeDefinition, linkDirection: node.linkDirection ?? null};
-    const sources = nodeStyleLayers(page, relation, node.role, paintSettings).flatMap(layer => layer.sources);
-    if (predicateCenter) sources.push(...graphLensStyleSources(predicateEngine, index, paintLenses, {page, label: node.label, center: predicateCenter,
-      edge: node.role === "center" ? undefined : {role: node.role, relationType: node.relationType, definition: node.typeDefinition, linkDirection: node.linkDirection,
-        sourcePath: node.semanticSourceId ?? predicateCenter.path, targetPath: page.path}}, "node")
-      .map(lens => ({kind: "lens" as const, id: lens.id, name: lens.name})));
-    addElementStyleMenu(menu, sources, translate, () => menuCurrent() && plugin.isAppearanceOwnerCurrent(appearance), source => openElementStyleSource(source, page.path));
-    if (page.transient?.kind === "group") {
-      menu.addItem(item => item.setTitle(translate("groups.unfold", { name: page.name, count: page.transient?.groupMembers?.length ?? 0 }))
-        .setIcon("ungroup").onClick(() => { unfoldGroup(page); }));
-      plugin.showKplexMenuAtPosition(menu, { x: clientX, y: clientY }, viewport.current?.ownerDocument ?? document, hostLeaf);
-      return;
-    }
-    menu.addItem(/** Start/resume from the current center, independent of the clicked node. */ item => item
-      .setTitle(translate("wander.fromCenter")).setIcon("shuffle")
-      .onClick(/** All native entry points dispatch the same surface-owned action. */ () => void plugin.actionManager.dispatch({ id: "view.wander.start", source: "context-menu", surfaceId: actionSurfaceId })));
-    menu.addSeparator();
     const capturedPage = actionNodeRef(page);
     const capturedPersistent = persistent ? actionNodeRef(persistent) : null;
     const capturedNativeTarget = persistent ? nativeRevealTarget(plugin.app, persistent) : null;
@@ -5622,6 +5659,56 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     };
 
     const menuDocument = viewport.current?.ownerDocument ?? document;
+    /** A new canvas keeps the exact clicked note regardless of the current view. */
+    const appendNewElastic = (hostMenu: Menu): void => {
+      if (persistent && !page.transient) hostMenu.addItem(item => item.setTitle(translate("actions.node.new-elastic")).setIcon("waypoints")
+        .onClick(() => {if (menuCurrent()) runCapturedNodeAction("node.new-elastic", persistent);}));
+    };
+
+    /** Both the quick button and the ordinary context submenu share these action dispatches. */
+    const appendElasticActions = (submenu: Menu): void => {
+      if (!elastic) return;
+      const id = occurrenceKey(node);
+      const current = () => menuCurrent() && canEditElastic(elastic.documentKey);
+      const disclosure = spatialDisclosures.get(id);
+      appendNewElastic(submenu);
+      if (disclosure && (disclosure.canExpand || disclosure.expanded)) {
+        submenu.addItem(item => item.setTitle(disclosure.expanded ? elastic.labels.collapse : elastic.labels.expand)
+          .setIcon(disclosure.expanded ? "minus" : "plus").setDisabled(elastic.readOnly).onClick(() => {if (current()) runCapturedNodeAction("branch.toggle", page);}));
+        if (disclosure.expanded && disclosure.hasMore) submenu.addItem(item => item.setTitle(translate("actions.node.elastic.explore-more"))
+          .setIcon("plus").setDisabled(elastic.readOnly).onClick(() => {if (current()) runCapturedNodeAction("node.elastic.explore-more", page);}));
+        if (!elastic.readOnly && disclosure.canExpand) addNativeSubmenu(submenu, elastic.labels.expandRole, "git-branch", roles => {
+          for (const role of ["parent", "child", "left", "right", "previous", "next"] as const)
+            roles.addItem(item => item.setTitle(translate(EVIDENCE_ROLE_LABEL[role])).onClick(() => {if (current()) runCapturedNodeAction("branch.toggle", page, role);}));
+        });
+      }
+      elastic.nodeMenu?.(submenu, node, () => menuCurrent() && currentElastic.current?.documentKey === elastic.documentKey);
+    };
+    if (elasticOnly) {
+      appendElasticActions(menu);
+      plugin.showKplexMenuAtPosition(menu, {x: clientX, y: clientY}, menuDocument, hostLeaf);
+      return;
+    }
+
+    const appearance = plugin.captureAppearanceOwner();
+    const relation: Neighbour | null = node.role === "center" ? null : {page, role: node.role, relationType: node.relationType ?? RelationType.DEFINED,
+      typeDefinition: node.typeDefinition, linkDirection: node.linkDirection ?? null};
+    const sources = nodeStyleLayers(page, relation, node.role, paintSettings).flatMap(layer => layer.sources);
+    if (predicateCenter) sources.push(...graphLensStyleSources(predicateEngine, index, paintLenses, {page, label: node.label, center: predicateCenter,
+      edge: node.role === "center" ? undefined : {role: node.role, relationType: node.relationType, definition: node.typeDefinition, linkDirection: node.linkDirection,
+        sourcePath: node.semanticSourceId ?? predicateCenter.path, targetPath: page.path}}, "node")
+      .map(lens => ({kind: "lens" as const, id: lens.id, name: lens.name})));
+    addElementStyleMenu(menu, sources, translate, () => menuCurrent() && plugin.isAppearanceOwnerCurrent(appearance), source => openElementStyleSource(source, page.path));
+    if (page.transient?.kind === "group") {
+      menu.addItem(item => item.setTitle(translate("groups.unfold", { name: page.name, count: page.transient?.groupMembers?.length ?? 0 }))
+        .setIcon("ungroup").onClick(() => { unfoldGroup(page); }));
+      plugin.showKplexMenuAtPosition(menu, {x: clientX, y: clientY}, menuDocument, hostLeaf);
+      return;
+    }
+    menu.addItem(/** Start/resume from the current center, independent of the clicked node. */ item => item
+      .setTitle(translate("wander.fromCenter")).setIcon("shuffle")
+      .onClick(/** All native entry points dispatch the same surface-owned action. */ () => void plugin.actionManager.dispatch({ id: "view.wander.start", source: "context-menu", surfaceId: actionSurfaceId })));
+    menu.addSeparator();
     const pathCopies = plugin.nodeLinkClipboard?.pathCopies(page, menuDocument,
       () => menuCurrent() && (!page.isTag || index.getVaultSearchPage(capturedPage.path)?.isTag === true), clipboardOwner) ?? [];
     const canCopyLink = plugin.nodeLinkClipboard?.canCopy(page, menuDocument);
@@ -5631,28 +5718,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (canCopyLink) submenu.addItem(/** Retain the existing destination-aware clipboard action. */ item => item
         .setTitle(translate("actions.node.copy-link")).setIcon("copy").onClick(() => runCapturedNodeAction("node.copy-link", page)));
     });
-    /** A new canvas keeps the exact clicked note regardless of the current view. */
-    const appendNewElastic = (hostMenu: Menu): void => {
-      if (persistent && !page.transient) hostMenu.addItem(item => item.setTitle(translate("actions.node.new-elastic")).setIcon("waypoints")
-        .onClick(() => {if (menuCurrent()) runCapturedNodeAction("node.new-elastic", persistent);}));
-    };
-
     if (elastic) {
-      const id = occurrenceKey(node);
-      const current = () => menuCurrent() && canEditElastic(elastic.documentKey);
-      const disclosure = spatialDisclosures.get(id);
-      addNativeSubmenu(menu, translate("elastic.view"), "waypoints", submenu => {
-        appendNewElastic(submenu);
-        if (disclosure && (disclosure.canExpand || disclosure.expanded)) {
-          submenu.addItem(item => item.setTitle(disclosure.expanded ? elastic.labels.collapse : elastic.labels.expand)
-            .setIcon(disclosure.expanded ? "minus" : "plus").setDisabled(elastic.readOnly).onClick(() => {if (current()) runCapturedNodeAction("branch.toggle", page);}));
-          if (!elastic.readOnly && disclosure.canExpand) addNativeSubmenu(submenu, elastic.labels.expandRole, "git-branch", roles => {
-            for (const role of ["parent", "child", "left", "right", "previous", "next"] as const)
-              roles.addItem(item => item.setTitle(translate(EVIDENCE_ROLE_LABEL[role])).onClick(() => {if (current()) runCapturedNodeAction("branch.toggle", page, role);}));
-          });
-        }
-        elastic.nodeMenu?.(submenu, node, () => menuCurrent() && currentElastic.current?.documentKey === elastic.documentKey);
-      });
+      addNativeSubmenu(menu, translate("elastic.view"), "waypoints", appendElasticActions);
     } else appendNewElastic(menu);
 
     if (persistent && typeof plugin.canAssignCanvasProperty === "function"
@@ -6016,9 +6083,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       : styledDisplayNode;
     const hasCentralEditor = isEditorOccurrence(baseNode) && centralEditorPage !== null;
     const editorTarget = persistentPageFor(baseNode.page);
-    const canOpenCentralEditor = classic && baseNode.role !== "center" ? Boolean(editorTarget && supportsBoundEditor(editorTarget) && !hasCentralEditor && classicEditorCounts?.get(classic.editorKey(baseNode, activePath) ?? "") === 1) : occurrenceEditorPolicy || viewDefinition.editorHosting === "attention-and-occurrence" && baseNode.page.path !== activePath ? supportsBoundEditor(baseNode.page) && !hasCentralEditor
-      : viewDefinition.capabilities.editor && !baseNode.page.transient && !hasCentralEditor
-        && (supportsCentralEditorFile(baseNode.page) || isEditorOccurrence(baseNode) && Boolean(baseNode.page.url && urlEmbed(baseNode.page.url)));
+    const canOpenCentralEditor = editorTarget && !hasCentralEditor && (!baseNode.page.transient || Boolean(classic?.editorIdentity(baseNode)))
+      && (!classic || classicEditorCounts?.get(classic.editorKey(baseNode, activePath) ?? "") === 1)
+      && canExpandEditorForNode(baseNode, editorTarget);
 
     return <ThoughtNode
       key={JSON.stringify([viewDefinition.id, viewLifetime, sceneNodeKeys.get(baseNode)])}
@@ -6063,6 +6130,14 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       nativeDraggable={!elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor}
       nativeExport={elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor ? {label: elastic.labels.exportHandle,
         copy: () => runNodeAction("node.copy-link", baseNode.page, sceneNodeKeys.get(baseNode))} : undefined}
+      spatialActions={elastic && !viewFailed && !hasCentralEditor
+        && (baseNode.page.path === activePath || keyboardSelection === sceneNodeKeys.get(baseNode)) ? {
+          label: translate("elastic.cardActions"),
+          open: /** Show the exact selected occurrence's Canvas actions from its own button. */ () => {
+            void plugin.actionManager.dispatch({id: "node.context-menu", source: "toolbar", surfaceId: actionSurfaceId,
+              target: {kind: "explicit", node: actionNodeRef(baseNode.page), occurrenceId: sceneNodeKeys.get(baseNode)}, args: {elasticOnly: true}});
+          },
+        } : undefined}
       onNativeDragStart={/** The actual displayed key and primary semantic context travel through the shared native payload. */ (_, event) => beginNativeNodeDrag(baseNode.page, baseNode.role, baseNode.label, event)}
       onNativeDragEnd={endNativeNodeDrag}
       onHoverNode={(_, event) => { if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) scheduleHoverIntent({ kind: "node", path: baseNode.page.path }, event); }}
@@ -6071,7 +6146,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       onHoverPreview={(_, targetEl, event) => {
         if (baseNode.page.transient?.kind === "group") return;
         if (!connectDrag && !nodeDrag && !spatialPointer.current?.moved) hoverPreview.current?.enter(targetEl, event,
-          /** Keep native heading anchors and source-relative previews with their existing host owner. */ previewEvent => plugin.triggerHoverPreview(baseNode.page, targetEl, previewEvent, neighborhood.center.file?.path ?? ""));
+          /** Reserve the modified Elastic drag chord while keeping the ordinary native preview. */ previewEvent => {
+            if (!elastic || !previewEvent.shiftKey)
+              plugin.triggerHoverPreview(baseNode.page, targetEl, previewEvent, neighborhood.center.file?.path ?? "");
+          });
       }}
       onGatePointerDown={(_, gate, event) => startGateDrag(baseNode, gate, event)}
       onNodePointerDown={(_, event) => startNodeDrag(baseNode, event)}
@@ -6086,9 +6164,11 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         expandedTitle: translate("mindmap.collapseBranch"), foldedTitle: translate("mindmap.expandBranch"),
         onToggle: /** Separate branch disclosure dispatches the same guarded action as menus and keys. */ () => runNodeAction("branch.toggle", baseNode.page, occurrenceKey(baseNode)),
       } : undefined}
-      spatialLoadMore={elastic?.labels.loadMore && disclosure?.expanded && disclosure.canExpand && (disclosure.remaining ?? 0) > 0 ? {
+      spatialLoadMore={elastic && disclosure?.expanded && disclosure.hasMore ? {
         kind: "more", hasChildren: true, expanded: false, hiddenDescendantCount: 0, disabled: elastic.readOnly,
-        foldedTitle: elastic.labels.loadMore(disclosure.remaining ?? 0), onToggle: () => toggleSpatialFrontier(baseNode, undefined, true),
+        foldedTitle: translate("actions.node.elastic.explore-more"),
+        onToggle: /** The extra disclosure and configurable shortcut use one exact action target. */ () =>
+          runNodeAction("node.elastic.explore-more", baseNode.page, occurrenceKey(baseNode)),
       } : undefined}
       sectionFold={baseNode.page.transient?.kind === "section" ? (() => {
         const section = sectionExpansion?.sections.find((candidate) => candidate.id === baseNode.page.transient?.sectionId);
@@ -6448,6 +6528,11 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const usageTip = lateralTip ? altTip && modTip ? translate("tips.lateralDrag", {alt: altTip, mod: modTip}) : translate("tips.relationshipReview")
     : !connectDrag && !nodeDrag && !externalDropZone && altTip && modTip
       ? translate(viewSettings.hoverHighlightRequiresAlt ? "tips.hoverModifier" : "tips.hover", {alt: altTip, mod: modTip}) : undefined;
+  const movementTip = elastic && !elastic.readOnly && !connectDrag && !externalDropZone
+    ? tipEnvironment.device === "phone" || !modTip
+      ? translate("elastic.touchDragHint")
+      : translate("elastic.dragHint", {shift: tipLabels.shift, mod: modTip})
+    : undefined;
   /** Reuse the same measured area hit and clipped affordance for native and pointer body drags. */
   const propertyPreview = (): ZoneAreaBounds | undefined => {
     if (propertyDropArea) return scene.zoneAreas[propertyDropArea];
@@ -6555,7 +6640,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         onClick={/** Hidden buffers remain recoverable through the same explicit save-aware action. */ () => {
           void plugin.actionManager.dispatch({id: "editor.collapse", source: "toolbar", surfaceId: actionSurfaceId, args: {bindingId: boundEditorBinding.id}});
         }}>{translate("actions.editor.collapse")}</button>}</div>}
-    {viewSettings.showCanvasHints && <CanvasUsageTips contextual={Boolean(lateralTip)}>{usageTip}</CanvasUsageTips>}
+    {viewSettings.showCanvasHints && <CanvasUsageTips contextual={Boolean(lateralTip)}>
+      {usageTip}
+      {movementTip && <div>{movementTip}</div>}
+    </CanvasUsageTips>}
     <div ref={cameraElement} className="kplex-camera" style={{ transform: `translate(${camera.current.x}px, ${camera.current.y}px) scale(${camera.current.scale})` }}>
       {scene.decorations && <ViewDecorations decorations={scene.decorations} translate={translate}
         counts={viewDecorationCounts(scene.decorations, scene.nodes, filterMatchedNodePaths, zoneDisplayLayouts)} />}
@@ -6725,7 +6813,6 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         })}`} />}
       <CanvasViewLayoutControls key={`${viewDefinition.id}:${viewLifetime}`} controls={contributedLayoutControls} configuration={configuredLayout} translate={translate} onChange={changeViewLayoutValue}
         readValue={control => readViewConfigurationAt(viewDefinition, settings.canvasViewSettings ?? {}, control)} />
-      {elastic && <p className="kplex-elastic-layout-help">{translate("elastic.movementHelp")}</p>}
       <div className="kplex-typography-group">
       <div className="kplex-typography-scope">
         <span>{translate("typography.scopeHint", { device: translate(`typography.${typographyDevice}`),

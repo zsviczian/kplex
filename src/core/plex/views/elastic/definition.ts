@@ -22,6 +22,8 @@ export type ElasticProjectionInput = Readonly<{
   retained?: readonly string[];
   /** A shared cache-only interaction status, typically populated only for requested frontiers. */
   frontierStatus?: ReadonlyMap<string, ElasticFrontierStatus>;
+  /** A bounded, cache-only probe for additional candidates on admitted expanded cards. */
+  hasMoreNeighbours?: (id: string) => boolean;
   spatial?: ElasticSpatialIndex;
   /** Incoming visibility affects the rendered scene, not the document or its saved edges. */
   showCrossLinks?: boolean;
@@ -172,7 +174,8 @@ function expandedViewport(bounds: ViewRect): ViewRect {
 
 /** An unexpanded card can request cached or scoped adjacency. A known empty complete card
  * hides its disclosure, while an unavailable or pending frontier can still be inspected. */
-function disclosure(exploration: ElasticDocument, id: string, details?: ElasticFrontierStatus): PlexDisclosure {
+function disclosure(exploration: ElasticDocument, id: string, details?: ElasticFrontierStatus,
+  hasMore?: ElasticProjectionInput["hasMoreNeighbours"]): PlexDisclosure {
   const frontier = elasticFrontier(exploration, id);
   const supported = ELASTIC_SUPPORT_ROLES.some(/** A closed frontier with prior rows can always reopen. */
     role => elasticRoleFrontier(exploration, id, role).children.length > 0);
@@ -180,8 +183,10 @@ function disclosure(exploration: ElasticDocument, id: string, details?: ElasticF
     role => elasticRoleFrontier(exploration, id, role).complete);
   const status = details?.status ?? (exploration.members.size >= ELASTIC_LIMITS.members ? "limited" : "ready");
   const remaining = details?.remaining;
-  const canExpand = supported || (details?.canExpand ?? !complete);
+  const more = frontier.active && status !== "loading" && status !== "limited" && hasMore?.(id) === true;
+  const canExpand = supported || more || (details?.canExpand ?? !complete);
   return {status, canExpand, expanded: frontier.active && canExpand,
+    ...(more ? {hasMore: true} : {}),
     ...(typeof remaining === "number" && Number.isSafeInteger(remaining) && remaining >= 0 ? {remaining} : {})};
 }
 
@@ -218,7 +223,7 @@ export function projectElastic(input: PlexViewInput): PlexProjection | null {
   const payload = input.document;
   if (!elasticInput(payload)) return firstScene(input);
   const exploration = payload.document;
-  const {viewport, retained, frontierStatus, spatial} = payload;
+  const {viewport, retained, frontierStatus, hasMoreNeighbours, spatial} = payload;
   if (exploration.members.size === 0) return firstScene(input);
   const visible = elasticVisibleMembers(exploration), focus = elasticMemberByNodeId(exploration, input.attention);
   const maximum = Number.isFinite(input.maximum) ? Math.max(1, Math.min(ELASTIC_LIMITS.scene, Math.floor(input.maximum))) : 1;
@@ -252,7 +257,7 @@ export function projectElastic(input: PlexViewInput): PlexProjection | null {
   if (!entry || !input.read.isCurrent()) return null;
   const occurrences: PlexOccurrence[] = admitted.map(/** Port positions are presentation and each gate retains the established semantic role. */
     member => ({id: member.id, nodeId: member.nodeId, position: member.position, representation: "thought", ports: PORTS,
-      disclosure: disclosure(exploration, member.id, frontierStatus?.get(member.id))}));
+      disclosure: disclosure(exploration, member.id, frontierStatus?.get(member.id), hasMoreNeighbours)}));
   // The host still needs to authenticate and measure each admitted node after projection.
   const edgeLimit = Math.max(0, SCENE_READ_CAP - admissionReads - admitted.length - 64);
   const edgeProjection = collectElasticEdges(exploration, admitted, input.read, maximum * 8, edgeLimit, payload.showCrossLinks !== false);
@@ -270,6 +275,7 @@ export const elasticViewDefinition: PlexViewDefinition = {
   version: CANVAS_VIEW_API_VERSION,
   labelKey: "elastic.view",
   icon: "waypoints",
+  editorHosting: "attention-and-occurrence",
   capabilities: {document: true, editor: true},
   configuration: elasticConfigurationSchema,
   defaultState: null,

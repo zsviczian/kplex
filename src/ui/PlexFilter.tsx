@@ -497,6 +497,7 @@ export function PlexFilter({
 
     <section className="kplex-filter-section">
       <div className="kplex-filter-section-heading">{translate("filter.visibility")}</div>
+      {fixedDocumentLayout && <p className="setting-item-description">{translate("elastic.visibilityHint")}</p>}
       <ContentVisibilityActions values={{...visibility, ...captureAttachmentVisibility(visibility), showCrossLinks: value.showCrossLinks, renderSiblings: showSiblings}}
         scope={fixedDocumentLayout ? "document" : "lenses"} onSet={onVisibilitySet} translate={translate} />
       <div className="kplex-filter-visibility-grid">
@@ -543,7 +544,9 @@ export function PlexFilter({
     <section className="kplex-filter-section">
       <div className="kplex-filter-section-heading kplex-filter-heading-row">
         <span>{translate("filter.quickLens")}</span>
-        <label className="kplex-filter-layout-toggle" aria-label={translate(fixedDocumentLayout ? "elastic.fixedLayout" : "filter.reflowHelp")} data-tooltip-position="top" data-kplex-long-press-tooltip>
+        <label className="kplex-filter-layout-toggle" aria-label={translate(fixedDocumentLayout ? "elastic.reflowUnavailable" : "filter.reflowHelp")}
+          data-tooltip-position="top" data-kplex-long-press-tooltip data-kplex-control-tooltip
+          data-kplex-tooltip-disabled-reason={fixedDocumentLayout || undefined}>
           <span>{translate("filter.reflow")}</span>
           <input type="checkbox" checked={!fixedDocumentLayout && layoutMode === "reflow"} disabled={fixedDocumentLayout}
             aria-label={translate("filter.reflowAria")} onChange={(event) => onLayoutModeChange(event.currentTarget.checked ? "reflow" : "keep")} />
