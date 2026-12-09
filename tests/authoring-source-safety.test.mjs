@@ -70,7 +70,7 @@ function fixture(surface='sidepanel'){
  const dependencies={plugin:host,hostLeaf:leaf,documentSession,activePathRef,activePageRef,activeFileRef,ELASTIC_VIEW_ID:M.ELASTIC_VIEW_ID,elastic:undefined,
   pendingDocumentFollowRef:{current:null},pendingDocumentDemandRef:{current:null},pendingFileExplorerDropRef:{current:null},pendingEditorNavigation:{current:null},
   graphActionPorts:{current:{prepareNavigation(){}}},wander:{pause(){}},releasePendingDocumentDemand(){},
-  setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},actionNodeRef:M.actionNodeRef,isObsidianUri:()=>false};
+  setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},setHistoryCanvas(){},actionNodeRef:M.actionNodeRef,isObsidianUri:()=>false};
  const activate=callback(activateSource,dependencies);
  host.notifyNavigation=path=>assert.equal(activate(pages.get(path),true,true,'user',true),true);
  const manager=new M.ActionManager({readCommandContext:()=>{

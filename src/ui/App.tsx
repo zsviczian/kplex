@@ -93,6 +93,7 @@ import { nodeListPresentation } from "./nodeListPresentation";
 import {PinnedNodeBar, type PinnedNodeRow} from "./PinnedNodeBar";
 import {captureSurfaceContinuation} from "./surfaceContinuation";
 import {type SavedPinMove} from "../core/plex/savedPins";
+import {isSavedCanvasDestination, SAVED_CANVAS_ICON, savedCanvasLabel, savedNodeHistory} from "../core/plex/savedCanvasDestination";
 import {savedPinPresentation} from "./savedPinPresentation";
 import {HorizontalDragScroll} from "./components/HorizontalDragScroll";
 import {HoverPreview, bindHoverPreview} from "./components/hoverPreview";
@@ -409,7 +410,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   const [activePath, setActivePath] = useState(() => {
     if (documentSession.pendingFollow) return documentSession.pendingFollow.file.path;
     if (documentSession.centerPath) return documentSession.centerPath;
-    const history = plugin.settings.navigationHistory;
+    const history = savedNodeHistory(plugin.settings.navigationHistory);
     // During Obsidian workspace restore, getActiveFile()/getMostRecentLeaf() can temporarily point
     // at the first serialized tab in a group. A restored K-Plex view should keep its own persisted
     // center until the startup sidecar/link re-association window has finished.
@@ -432,8 +433,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     documentSession.pendingFollow?.file ?? plugin.index.get(activePath)?.file ?? (initialWorkspaceFile?.path === activePath ? initialWorkspaceFile : null),
   );
   const [savedHistoryCursor, setHistoryCursor] = useState(() => Math.max(0, plugin.settings.navigationHistory.length - 1));
+  const [historyCanvas, setHistoryCanvas] = useState<TFile>();
+  const activeCanvasPath = elasticActive ? elastic?.file?.path : undefined;
   // Native deletions can shift the saved history while this view stays on the same item.
-  const activeHistoryIndex = plugin.settings.navigationHistory.lastIndexOf(activePath);
+  const activeHistoryIndex = activeCanvasPath && historyCanvas === elastic?.file
+    ? plugin.settings.navigationHistory.findIndex(entry => isSavedCanvasDestination(entry) && entry.path === activeCanvasPath)
+    : plugin.settings.navigationHistory.lastIndexOf(activePath);
   const historyCursor = activeHistoryIndex >= 0 ? activeHistoryIndex : Math.min(savedHistoryCursor, Math.max(0, plugin.settings.navigationHistory.length - 1));
   useEffect(/** Catch native setState both before and after mounting without recording a provisional startup center. */ () => {
     const restore = (): void => {
@@ -534,6 +539,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     documentSession.persist();
     plugin.settings.lastActivePath = target.path;
     if (record) {
+      setHistoryCanvas(undefined);
       const next = [...plugin.settings.navigationHistory.filter((path) => path !== target.path), target.path].slice(-40);
       plugin.settings.navigationHistory = next;
       setHistoryCursor(next.length - 1);
@@ -1098,12 +1104,22 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     }); dialog.open(); return {element: dialog.containerEl, retire: () => dialog.retire()};
   }, [plugin, translate]);
 
+  /** Reopen the captured Canvas destination or center a legacy node without reshuffling history. */
   const goHistory = (delta: number) => {
     const list = plugin.settings.navigationHistory;
-    if (!list.length) return;
+    if (!list.length) return false;
     const cursor = Math.max(0, Math.min(list.length - 1, historyCursor + delta));
-    const target = plugin.index.get(list[cursor]);
-    if (target && activate(target, false, true, "user", true) !== false) setHistoryCursor(cursor);
+    if (cursor === historyCursor) return false;
+    const entry = list[cursor];
+    if (typeof entry !== "string") {
+      const file = plugin.app.vault.getFileByPath(entry.path);
+      return file ? openElasticFile(file, false) : false;
+    }
+    const target = plugin.index.get(entry);
+    if (!target || activate(target, false, true, "user", true) === false) return false;
+    setHistoryCanvas(undefined);
+    setHistoryCursor(cursor);
+    return true;
   };
 
   /** Persist a shared visibility preference and refresh mounted views without rebuilding the index. */
@@ -1161,11 +1177,11 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       .setTitle(translate("app.syncRecentTabWithPlex"))
       .setIcon("arrow-right")
       .setDisabled(!page?.file && !page?.url)
-      .onClick(() => { if (page) void plugin.syncMostRecentTabWithKplex(page, hostLeaf).then(() => forceRender((value) => value + 1)); }));
+      .onClick(() => runAction("document.sync-from-center")));
     menu.addItem((item) => item
       .setTitle(translate("app.syncPlexWithRecentTab"))
       .setIcon("arrow-left")
-      .onClick(() => void plugin.syncKplexWithMostRecentTab(hostLeaf)));
+      .onClick(() => runAction("center.sync-from-document")));
 
     menu.addSeparator();
     const choices: Array<[DocumentSyncMode, string, string]> = [
@@ -1185,7 +1201,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       .setTitle(translate("app.showLinkedTab"))
       .setIcon("scan-eye")
       .setDisabled(!plugin.hasDocumentSyncTarget(hostLeaf))
-      .onClick(() => void plugin.showLinkedDocumentLeaf(hostLeaf)));
+      .onClick(() => runAction("view.sync.reveal-linked")));
     showToolbarMenu(menu, syncMenuButtonRef);
   };
 
@@ -1196,22 +1212,46 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   };
 
   const toggleConnectorStyle = async () => {
+    if (elasticActive) {
+      const owner = documentSession.plexView;
+      const configuration = readViewConfiguration(owner.definition, plugin.settings.canvasViewSettings);
+      if (configuration.status !== "available") return;
+      await plugin.updateCanvasViewConfiguration(ELASTIC_VIEW_ID, {field: "curvedConnectors"},
+        {kind: "set", value: configuration.values.curvedConnectors !== true}, undefined, owner.capture());
+      return;
+    }
     plugin.settings.connectorStyle = plugin.settings.connectorStyle === "straight" ? "bezier" : "straight";
     await plugin.saveSettings(false, false);
     forceRender((value) => value + 1);
   };
 
-  /** Open the owning-window native settings menu, including a gesture-owned CLI skill copy. */
+  /** Copy the CLI handoff from the invoking native window while clipboard activation is available. */
+  const copyCliSkill = (): void => {
+    const root = rootRef.current;
+    if (!root?.isConnected) return;
+    const clipboard = root.ownerDocument.defaultView?.navigator.clipboard;
+    const text = translate("app.kplexSkillClipboard", {
+      skillUrl: "https://github.com/zsviczian/kplex/blob/main/skills/kplex-obsidian-cli/SKILL.md",
+    });
+    const copy = new ClipboardSession(text, typeof clipboard?.writeText === "function" ? value => clipboard.writeText(value) : null);
+    copy.listen(/** Report the clipboard result only while the invoking canvas still exists. */ state => {
+      if (state !== "copied" && state !== "failed") return;
+      copy.dispose();
+      if (root.isConnected) new Notice(translate(state === "copied" ? "app.kplexSkillCopied" : "app.kplexSkillCopyFailed"));
+    });
+    copy.copy();
+  };
+
+  /** Open the owning-window native settings menu with its catalog-backed options. */
   const showSettingsMenu = (event?: MouseEvent<HTMLButtonElement>) => {
     const choice = event ? settingsToolbarChoice(event, environment) : "menu";
-    if (choice === "plugin") { plugin.openSettings(); return; }
+    if (choice === "plugin") { runAction("view.settings.open"); return; }
     if (choice === "areas") { runAction("view.areas.toggle"); return; }
-    const control = event?.currentTarget ?? rootRef.current;
     const menu = new Menu();
     menu.addItem((item) => item
       .setTitle(translate("app.pluginSettings"))
       .setIcon("settings")
-      .onClick(() => plugin.openSettings()));
+      .onClick(() => runAction("view.settings.open")));
     if (graphActionPorts.current?.canEditAreas?.()) menu.addItem((item) => item
       .setTitle(translate("app.areaSettings"))
       .setIcon("move-vertical")
@@ -1221,20 +1261,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     menu.addItem((item) => item
       .setTitle(translate("app.copyKplexSkill"))
       .setIcon("copy")
-      .onClick(/** Write a generic handoff using the window that opened this menu. */ () => {
-        if (!control?.isConnected) return;
-        const clipboard = control.ownerDocument.defaultView?.navigator.clipboard;
-        const text = translate("app.kplexSkillClipboard", {
-          skillUrl: "https://github.com/zsviczian/kplex/blob/main/skills/kplex-obsidian-cli/SKILL.md",
-        });
-        const copy = new ClipboardSession(text, typeof clipboard?.writeText === "function" ? value => clipboard.writeText(value) : null);
-        copy.listen(/** Report the actual result while the invoking canvas still exists. */ state => {
-          if (state !== "copied" && state !== "failed") return;
-          copy.dispose();
-          if (control.isConnected) new Notice(translate(state === "copied" ? "app.kplexSkillCopied" : "app.kplexSkillCopyFailed"));
-        });
-        copy.copy();
-      }));
+      .onClick(() => runAction("support.copy-cli-skill")));
     if (event) plugin.showKplexMenuAtMouseEvent(menu, event.nativeEvent, hostLeaf);
     else {
       const root = rootRef.current;
@@ -1340,17 +1367,26 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       else if (row.period) new Notice(translate("pins.configureNotice"));
       return;
     }
-    const file = plugin.app.vault.getFileByPath(row.path), target = plugin.index.get(row.path) ?? (file ? plugin.index.getVaultSearchPage(row.path, file) : undefined);
+    const file = plugin.app.vault.getFileByPath(row.path);
+    if (row.canvas) {
+      if (file) void openElasticFile(file);
+      return;
+    }
+    const target = plugin.index.get(row.path) ?? (file ? plugin.index.getVaultSearchPage(row.path, file) : undefined);
     if (target && !target.transient) activate(target, true, true, "user", true);
   };
   /** Open a finite pins/history list without materializing missing files or compressing saved slots. */
   const openSavedPicker = (kind: "pins" | "history"): ActionOutcome => {
-    type SavedChoice = {pin: string} | {node: NodeRef} | null;
+    type SavedChoice = {pin: string} | {canvas: TFile} | {node: NodeRef} | null;
     const items: ActionPickerItem<SavedChoice>[] = kind === "pins" ? plugin.readSavedPins().map(/** Share the exact toolbar presentation and preserve symbolic identity across rollover. */ row => {
-      const target = row.path ? plugin.index.get(row.path) : undefined;
-      const presentation = savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page?.path ?? "");
-      return {label: presentation.label, icon: presentation.icon, detail: presentation.detail, disabled: !presentation.actionable, value: {pin: row.id}};
-    }) : [...plugin.settings.navigationHistory].map(/** Retain unavailable saved rows explicitly. */ path => {
+      const target = row.path && !row.canvas ? plugin.index.get(row.path) : undefined;
+      const presentation = savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page?.path ?? "", activeCanvasPath);
+      return {label: presentation.label, icon: presentation.icon, detail: presentation.detail, disabled: !(presentation.actionable ?? presentation.available), value: {pin: row.id}};
+    }) : [...plugin.settings.navigationHistory].reverse().map(/** Retain unavailable saved rows explicitly. */ path => {
+      if (typeof path !== "string") {
+        const file = plugin.app.vault.getFileByPath(path.path);
+        return {label: savedCanvasLabel(path.path), icon: SAVED_CANVAS_ICON, detail: path.path, disabled: !file, value: file ? {canvas: file} : null};
+      }
       const target = plugin.index.get(path);
       const presentation = target ? nodeListPresentation(target, plugin.index.titleFor(target)) : null;
       return { label: presentation?.label ?? translate("actions.missingTarget", { path }), icon: presentation?.icon ?? "file-question",
@@ -1363,6 +1399,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       /** Dispatch the captured target only after manager identity and surface checks. */ target => {
         if (!current() || !target) return;
         if ("pin" in target) activateSavedPin(target.pin);
+        else if ("canvas" in target) void openElasticFile(target.canvas);
         else actions.dispatch({ id: "node.activate", source: "local-menu", target: { kind: "explicit", node: target.node } });
       }, /** Release exclusivity and callback ownership on every modal exit. */ () => {
         actionDialogs.current.delete(picker); plugin.actionManager.closeSession(sessionId);
@@ -1433,14 +1470,28 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   }, [elastic, documentSession, prepareElasticEditor, activate]);
 
   /** Open a captured exact Canvas file and keep this tab's dirty draft until its decision succeeds. */
-  const openElasticFile = useCallback(async (file: TFile): Promise<boolean> => {
+  const openElasticFile = useCallback(async (file: TFile, record = true): Promise<boolean> => {
     if (!elastic || plugin.app.vault.getFileByPath(file.path) !== file) return false;
-    if (elastic.file === file && documentSession.plexView.definition.id === ELASTIC_VIEW_ID) return true;
-    const current = documentSession.plexView.capture();
-    if (!await elastic.prepareLeave() || !current() || !await prepareElasticEditor() || !current()) return false;
-    if (!await documentSession.plexView.requestSelection(ELASTIC_VIEW_ID)) return false;
-    return plugin.app.vault.getFileByPath(file.path) === file && await elastic.open(file);
-  }, [elastic, plugin, documentSession, prepareElasticEditor]);
+    if (!(elastic.file === file && documentSession.plexView.definition.id === ELASTIC_VIEW_ID)) {
+      const current = documentSession.plexView.capture();
+      if (!await elastic.prepareLeave() || !current() || !await prepareElasticEditor() || !current()) return false;
+      if (!await documentSession.plexView.requestSelection(ELASTIC_VIEW_ID)) return false;
+      if (plugin.app.vault.getFileByPath(file.path) !== file || !await elastic.open(file)) return false;
+    }
+    setHistoryCanvas(file);
+    if (record) void plugin.recordElasticCanvasHistory(file).catch(/** A failed history write cannot undo a safely opened document. */ error => {
+      console.error("K-Plex Canvas history write failed", error); new Notice(translate("view.settingsSaveFailed"));
+    });
+    return true;
+  }, [elastic, plugin, documentSession, prepareElasticEditor, translate]);
+  const observedCanvasFile = elasticActive ? elastic?.file : undefined;
+  useEffect(/** Named saves and successful workspace restoration register a single history destination. */ () => {
+    if (!observedCanvasFile) return;
+    setHistoryCanvas(observedCanvasFile);
+    void plugin.recordElasticCanvasHistory(observedCanvasFile, true).catch(/** The native file remains safely saved when history storage fails. */ error => {
+      console.error("K-Plex Canvas history write failed", error); new Notice(translate("view.settingsSaveFailed"));
+    });
+  }, [plugin, observedCanvasFile, translate]);
   useEffect(/** A native file-menu request on phone routes to this exact Side panel. */ () => {
     documentSession.openElasticFile = openElasticFile;
     return () => {if (documentSession.openElasticFile === openElasticFile) documentSession.openElasticFile = undefined;};
@@ -1495,18 +1546,36 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     actionDialogs.current.add(picker); picker.open();
   };
 
+  /** Resolve the exact occurrence selected by the manager without borrowing a different card. */
+  const elasticActionMember = (context: ActionContext) => {
+    if (!elasticActive || !elastic?.isEditable() || context.target.kind !== "node") return undefined;
+    const target = actionPage(context);
+    if (!target || target.transient) return undefined;
+    if (context.target.occurrenceId) {
+      const member = elastic.member(context.target.occurrenceId);
+      return member?.nodeId === target.path ? member : undefined;
+    }
+    return elastic.visibleMembers().find(member => member.nodeId === target.path);
+  };
+
   /** Local connection choices identify exact visible cards independently of the semantic composer. */
-  const connectElasticLocal = (from: string, current: () => boolean): void => {
-    if (!elastic?.isEditable() || !current()) return;
+  const connectElasticLocal = (from: string): ActionOutcome => {
+    if (!elastic?.isEditable()) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
     const model = elastic.key;
+    const current = captureSurfaceContinuation(() => rootRef.current, () => actions.readSnapshot(), {checkInteraction: false});
     const rows = elastic.visibleMembers().flatMap(member => {
       const target = member.nodeId && elastic.page(member.nodeId);
       return target && member.id !== from ? [{label: plugin.index.titleFor(target), detail: target.path, value: member.id}] : [];
     });
+    if (!rows.length) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
+    const sessionId = `${actions.surfaceId}:elastic-local:${++dialogSerial.current}`;
     const picker: ActionTargetPicker<string> = new ActionTargetPicker(plugin.app, rows, translate("elastic.localConnection"), to => {
       if (current() && elastic.key === model) elastic.connect(from, to);
-    }, () => actionDialogs.current.delete(picker));
+    }, () => {
+      actionDialogs.current.delete(picker); plugin.actionManager.closeSession(sessionId);
+    });
     actionDialogs.current.add(picker); picker.open();
+    return {status: "opened", sessionId};
   };
 
   /** Convert a local association through normal relationship authoring and retain it on failure or cancellation. */
@@ -1538,24 +1607,30 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   /** Append to the shared canvas menu so command dispatch and availability stay surface-owned. */
   const appendElasticFileMenu = (menu: Menu): void => {
     if (!elastic) return;
+    const documentKey = elastic.key, ownsView = documentSession.plexView.capture();
+    /** A retired native menu cannot operate on a different exploration in the same tab. */
+    const current = (): boolean => ownsView() && elastic.key === documentKey;
     const entries = [
       ["view.elastic.new", "file-plus"], ["view.elastic.open", "folder-open"],
       ["view.elastic.save", "save"], ["view.elastic.save-as", "copy-plus"], ["view.elastic.native", "external-link"],
     ] as const;
     for (const [id, icon] of entries) menu.addItem(item => item.setTitle(translate(`actions.${id}`))
       .setIcon(icon).setDisabled(plugin.actionManager.check({id, source: "context-menu", surfaceId: actions.surfaceId}).state === "disabled")
-      .onClick(() => runAction(id)));
+      .onClick(() => {if (current()) runAction(id);}));
     menu.addSeparator();
+    const pinned = elastic.file && plugin.isElasticCanvasPinned(elastic.file.path);
+    menu.addItem(item => item.setTitle(translate(pinned ? "elastic.unpinCanvas" : "elastic.pinCanvas"))
+      .setIcon(pinned ? "pin-off" : "pin").setDisabled(!elastic.file).onClick(() => {if (current()) runAction("view.elastic.pin.toggle");}));
     menu.addItem(item => item.setTitle(translate("elastic.undo")).setIcon("undo-2")
-      .setDisabled(!elastic.isEditable() || !elastic.hasUndo).onClick(() => elastic.undo(activateElasticSurvivor)));
+      .setDisabled(plugin.actionManager.check({id: "view.elastic.undo", source: "context-menu", surfaceId: actions.surfaceId}).state === "disabled")
+      .onClick(() => {if (current()) runAction("view.elastic.undo");}));
   };
 
   /** Shared renderer owns all pointer mechanics; the captured document owns only settled effects. */
   const elasticPort: ElasticGraphPort | undefined = elasticActive && elastic ? {
     documentKey: elastic.key, projection: elastic.projection, page: elastic.page, contentBounds: elastic.contentBounds,
-    startMove: elastic.startMove, setMovementPending: elastic.setMovementPending, canMove: id => {
-      const member = elastic.member(id); return Boolean(member && !member.anchored);
-    }, readOnly: !elastic.isEditable(), isEditable: elastic.isEditable,
+    isAnchored: id => elastic.member(id)?.anchored === true,
+    startMove: elastic.startMove, setMovementPending: elastic.setMovementPending, readOnly: !elastic.isEditable(), isEditable: elastic.isEditable,
     alwaysShowGates: elastic.alwaysShowGates, admit: elastic.admit, admitUrl: elastic.admitUrl, measurements: rows => elastic.setMeasurements(rows), labels: {
       exportHandle: translate("elastic.exportHandle"), expand: translate("elastic.expand"), collapse: translate("elastic.collapse"),
       expandRole: translate("elastic.expandRole"), loadMore: remaining => translate("elastic.moreCount", {remaining}),
@@ -1567,12 +1642,17 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       const id = node.occurrenceId, member = id && elastic.member(id);
       if (!id || !member) return;
       menu.addSeparator();
-      menu.addItem(item => item.setTitle(translate(member.anchored ? "elastic.unanchor" : "elastic.anchor")).setIcon("anchor")
-        .setDisabled(!elastic.isEditable()).onClick(() => {if (current()) elastic.anchor(id, !member.anchored);}));
-      menu.addItem(item => item.setTitle(translate("elastic.localConnection")).setIcon("link-2")
-        .setDisabled(!elastic.isEditable()).onClick(() => connectElasticLocal(id, current)));
-      menu.addItem(item => item.setTitle(translate("elastic.remove")).setIcon("minus-circle").setDisabled(!elastic.isEditable())
-        .onClick(async () => {if (current()) await elastic.remove(id, activateElasticSurvivor);}));
+      const target = {kind: "explicit", node: actionNodeRef(node.page), occurrenceId: id} as const;
+      for (const [actionId, label, icon] of [
+        ["node.elastic.anchor.toggle", member.anchored ? "elastic.unanchor" : "elastic.anchor", "anchor"],
+        ["node.elastic.connect-local", "elastic.localConnection", "link-2"],
+        ["node.elastic.remove", "elastic.remove", "minus-circle"],
+      ] as const) {
+        const request = {id: actionId, source: "context-menu", surfaceId: actions.surfaceId, target} as const;
+        menu.addItem(item => item.setTitle(translate(label)).setIcon(icon)
+          .setDisabled(plugin.actionManager.check(request).state === "disabled")
+          .onClick(() => {if (current()) void plugin.actionManager.dispatch(request);}));
+      }
     },
     edgeMenu: appendElasticEdgeMenu,
   } : undefined;
@@ -1584,6 +1664,25 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       if (environment.device === "phone") await newElasticHere(target);
       else await plugin.openNewElasticFrom(target, hostLeaf);
     }, context => Boolean(actionPage(context))),
+    "node.elastic.remove": uiAction(/** Remove only the accepted canvas occurrence and protect its native editor. */ async context => {
+      const member = elasticActionMember(context);
+      if (!member || !elastic) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
+      await elastic.remove(member.id, activateElasticSurvivor);
+      return {status: "completed"};
+    }, context => Boolean(elasticActionMember(context))),
+    "node.elastic.anchor.toggle": uiAction(/** Anchoring stores movement intent independently of saved pins. */ context => {
+      const member = elasticActionMember(context);
+      if (!member || !elastic) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
+      elastic.anchor(member.id, !member.anchored);
+      return {status: "completed"};
+    }, context => Boolean(elasticActionMember(context))),
+    "node.elastic.connect-local": uiAction(/** Choose a target without writing a semantic relationship to a note. */ context => {
+      const member = elasticActionMember(context);
+      return member ? connectElasticLocal(member.id) : {status: "unavailable", reasonKey: "actions.target-unavailable"};
+    }, context => Boolean(elasticActionMember(context) && elastic && elastic.visibleMembers().length > 1)),
+    "view.elastic.undo": uiAction(/** Undo only the current canvas's presentation edits, respecting its editor guard. */ async () => {
+      if (elasticActive && elastic?.isEditable()) await elastic.undo(activateElasticSurvivor);
+    }, () => Boolean(elasticActive && elastic?.isEditable() && elastic.hasUndo)),
     "view.elastic.new": uiAction(/** The command and canvas menu open the same explicit seed choice. */ () => promptNewElastic(), () => Boolean(page && elastic)),
     "view.elastic.open": uiAction(/** Choose a saved file in the invoking tab. */ () => pickElasticFile(), () => Boolean(elastic && !elastic.busy)),
     "view.elastic.save": uiAction(/** Graph-focus shortcuts share the explicit file save and conflict guards. */ async () => {await elastic?.save();},
@@ -1593,6 +1692,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     "view.elastic.native": uiAction(/** Surrender the document's writer lease before handing it to native Canvas. */ () => elastic?.openNative(),
       () => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy)),
     "actions.open": uiAction(/** Show actions for this surface's captured context. */ () => openLocalActions(false)),
+    "support.copy-cli-skill": uiAction(copyCliSkill),
+    "view.sync.reveal-linked": uiAction(/** Resolve and show this canvas's current synchronization target. */ async () =>
+      ({status: await plugin.showLinkedDocumentLeaf(hostLeaf) ? "completed" : "unavailable"}), () => plugin.hasDocumentSyncTarget(hostLeaf)),
     "keyboard.help": uiAction(/** Help derives from the effective catalog/preferences. */ () => openLocalActions(true)),
     "graph.focus": uiAction(/** Explicit focus never follows an unrelated native editor file. */ () => rootRef.current?.focus({ preventScroll: true })),
     "editor.focus": uiAction(/** Delegate to the exact native representation; a visible wrapper alone never proves that focus transferred. */ () => {
@@ -1613,8 +1715,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       if (displayModes.getSnapshot().zen) displayModes.toggleZen();
       setFindFocusRequest(value => value + 1);
     }),
-    "history.back": uiAction(/** Boundary traversal stays a bounded existing-history operation. */ () => goHistory(-1)),
-    "history.forward": uiAction(/** Traverse the existing history cursor without acquiring missing files. */ () => goHistory(1)),
+    "history.back": uiAction(/** A native Canvas transition reports its guarded result through the same action. */ async () =>
+      ({status: await goHistory(-1) ? "completed" : "cancelled"})),
+    "history.forward": uiAction(/** Traverse the existing history cursor without acquiring missing files. */ async () =>
+      ({status: await goHistory(1) ? "completed" : "cancelled"})),
     "history.open": uiAction(/** Include all saved history, beyond the footer's visible subset. */ () => openSavedPicker("history")),
     "pins.open": uiAction(/** Preserve saved order and unavailable rows in the complete searchable pins picker. */ () => openSavedPicker("pins")),
     "view.aliases.toggle": uiAction(/** Reuse the current toolbar's presentation-only mutation. */ () => toggleToolbarSetting("renderAlias")),
@@ -1625,8 +1729,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     "view.wander.start": uiAction(/** All start surfaces resume the same per-view session. */ () => wander.start(), () => Boolean(page && rootRef.current?.querySelector(".kplex-plex"))),
     "view.wander.stop": uiAction(/** Stop restores the immutable entry Zen state. */ () => wander.stop(), () => wander.getSnapshot().phase !== "stopped"),
     "view.zen.toggle": uiAction(/** Independent session chrome visibility never changes persisted settings. */ () => displayModes.toggleZen()),
-    "view.depth.toggle": uiAction(/** Reuse the established projection depth setting. */ () => toggleExpandedView()),
-    "view.groups.toggle": uiAction(/** Grouping changes presentation without rebuilding semantics. */ () => toggleToolbarSetting("groupRelations")),
+    "view.depth.toggle": uiAction(/** Reuse the established projection depth setting outside document layouts. */ () => toggleExpandedView(), () => !elasticActive),
+    "view.groups.toggle": uiAction(/** Grouping changes presentation without rebuilding semantics. */ () => toggleToolbarSetting("groupRelations"), () => !elasticActive),
     "view.connectors.toggle": uiAction(/** Camera and connector appearance remain presentation-only. */ () => toggleConnectorStyle()),
     "view.areas.toggle": uiAction(/** Only the current graph's real editable areas can enter this transient surface-local mode. */ () => setAreaSettingsMode(value => !value),
       () => Boolean(graphActionPorts.current?.canEditAreas?.())),
@@ -1650,9 +1754,14 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       showSidecarMoveMenu();
       return;
     }, () => surface !== "sidepanel" && Boolean(page)),
+    "view.elastic.pin.toggle": uiAction(/** Bookmark the saved Canvas document rather than its current note. */ async () => {
+      const file = elasticActive ? elastic?.file : undefined;
+      if (!file || !await plugin.toggleElasticCanvasPin(file)) return {status: "unavailable"};
+      return {status: "completed"};
+    }, /** Drafts acquire a pin target after the first successful save. */ () => Boolean(elasticActive && elastic?.file)),
   };
   for (const id of ["view.filters.open", "view.lens.choose", "view.sort.choose", "view.visibility.open"] as const) {
-    appImplementations[id] = uiAction(openFilterControl);
+    appImplementations[id] = uiAction(openFilterControl, () => id !== "view.sort.choose" || !elasticActive);
   }
   for (const id of ["pin.toggle", "pin.add", "pin.remove"] as const) {
     appImplementations[id] = {
@@ -1831,13 +1940,25 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   // History belongs to loaded settings, not semantic readiness. Preserve every saved slot on
   // both loading and graph surfaces; unresolved targets stay inert until their owner publishes.
   const historyBar = <footer className="kplex-history-bar">
-    <span className="kplex-history-label">{translate("app.pastNodes")}</span>
+    <span className="kplex-history-label">{translate("app.navigationHistory")}</span>
     <HorizontalDragScroll className="kplex-history-list" directionalLinks>
+      {elasticActive && elastic?.hasDocument && !elastic.file && <button type="button" className="is-active" disabled aria-current="page">
+        <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{translate("elastic.untitled")}</span>
+      </button>}
       {plugin.settings.navigationHistory.slice(-14).reverse().map((path, indexValue) => {
+        if (typeof path !== "string") {
+          const file = plugin.app.vault.getFileByPath(path.path), title = savedCanvasLabel(path.path);
+          const current = path.path === activeCanvasPath && historyCanvas === file;
+          return <button type="button" key={`elastic-canvas:${path.path}`} data-kplex-history-canvas={path.path} aria-label={`${title}\n${path.path}`}
+            aria-current={current ? "page" : undefined} disabled={!file} className={current ? "is-active" : ""}
+            onClick={/** Saved documents reopen with the same editor and draft guards as the Canvas file picker. */ () => {if (file) void openElasticFile(file);}}>
+            <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{title}</span>
+          </button>;
+        }
         const item = plugin.index.get(path);
         const {label: title, icon, style} = item ? nodeListPresentation(item, plugin.index.titleFor(item), paintSettings) : {label: path, icon: "file-question", style: undefined};
         return <button key={`${path}:${indexValue}`} data-kplex-history-path={path} aria-label={`${title}\n${path}`} disabled={!item}
-          className={path === activePath ? "is-active" : ""} style={style}
+          className={path === activePath && !(activeCanvasPath && historyCanvas === elastic?.file) ? "is-active" : ""} style={style}
           draggable={Boolean(item && canDragNodeLink(item))}
           onDragStart={/** Dragging a history destination never changes navigation history. */ event => beginSavedNodeDrag(path, title, event)} onDragEnd={endSavedNodeDrag}
           onPointerEnter={/** History references use the same native preview behavior as pins and nodes. */ event => enterSavedNodePreview(path, event.currentTarget, event.nativeEvent)} onPointerLeave={() => savedNodePreview.current?.clear()}
@@ -1898,9 +2019,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         ? translate("app.syncStatusPinned", { suffix: linkedLabel ? ` · ${linkedLabel}` : "" })
         : translate("app.syncStatusPinnedUnavailable"));
   const pinnedPages: PinnedNodeRow[] = plugin.readSavedPins().map(/** Keep all canonical slots; only cached node styles are read. */ row => {
-    const target = row.path ? plugin.index.get(row.path) : undefined;
-    const dragTarget = target ?? (row.state === "ready" && row.path ? plugin.index.getVaultSearchPage(row.path) : null);
-    return {...savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page.path),
+    const target = row.path && !row.canvas ? plugin.index.get(row.path) : undefined;
+    const dragTarget = target ?? (!row.canvas && row.state === "ready" && row.path ? plugin.index.getVaultSearchPage(row.path) : null);
+    return {...savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page.path, activeCanvasPath),
       draggable: row.state === "ready" && Boolean(dragTarget && canDragNodeLink(dragTarget))};
   });
   /** Surface feedback follows the existing writer; failed/cancelled moves never navigate. */
@@ -2039,12 +2160,35 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
             }}
             onVisibilityChange={(key) => void toggleToolbarSetting(key)}
             onVisibilitySet={/** Submit all invoking-section flags together without changing this canvas's temporary filters. */ async enabled => {
-              await plugin.setContentVisibility("lenses", enabled);
+              await plugin.setContentVisibility(elasticActive ? "document" : "lenses", enabled);
             }}
             sortOrder={plugin.settings.nodeSortOrder}
             onSortOrderChange={(order) => void setNodeSortOrder(order)}
             translate={translate}
           />
+          {elasticActive && elastic && <div className="kplex-elastic-document">
+            <ActionButton label={translate("elastic.documentMenu")} icon={<ObsidianIcon name="waypoints" size={16} />}
+              onClick={event => {
+                const menu = new Menu();
+                appendElasticFileMenu(menu);
+                const anchor = toolbarMenuAnchor(rootRef.current, event.currentTarget);
+                if (anchor) menu.showAtPosition(anchor.position, anchor.ownerDocument);
+              }} />
+            <strong>{elastic.file?.basename ?? translate("elastic.untitled")}</strong>
+            {elastic.dirty && <span>{translate("elastic.dirty")}</span>}
+            {elastic.busy && <span role="status">{translate("elastic.loading")}</span>}
+            {elastic.locked && <span role="status">{translate("elastic.locked")}</span>}
+            {elastic.nativeOpen && elastic.allowsParallel && !elastic.locked && <span role="status">{translate("elastic.parallelActive")}</span>}
+            {elastic.readOnly && !elastic.locked && <span role="status">{translate("elastic.readOnly")}</span>}
+            {elastic.hasUnsupported && <span role="status">{translate("elastic.partial")}</span>}
+            {elastic.conflict && <button type="button" onClick={() => void elastic.promptConflict()}>{translate("elastic.conflict")}</button>}
+            {elastic.pendingFollow && <button type="button" disabled={!elastic.isEditable()} onClick={() => {
+              const file = elastic.pendingFollow;
+              if (!file || plugin.app.vault.getFileByPath(file.path) !== file) return;
+              const target = plugin.index.getVaultSearchPage(file.path, file);
+              if (target) activate(target, true, true, "user", true);
+            }}>{translate("elastic.followAdd")}</button>}
+          </div>}
           <div className="kplex-top-actions is-compact">
             {supportButton}
             <button
@@ -2063,8 +2207,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
               onClick={() => runAction("view.aliases.toggle")}
             />
             <span className="kplex-toolbar-divider" />
-            <ToolButton icon={plugin.settings.graphDepth === 2 ? "list-chevrons-down-up" : "list-chevrons-up-down"} title={translate(plugin.settings.graphDepth === 2 ? "app.singleLevelView" : "app.expandedView")} on={plugin.settings.graphDepth === 2} onClick={() => runAction("view.depth.toggle")} />
-            <ToolButton icon="group" title={translate("actions.view.groups.toggle")} on={plugin.settings.groupRelations} pressed={plugin.settings.groupRelations} onClick={() => runAction("view.groups.toggle")} />
+            <ToolButton icon={!elasticActive && plugin.settings.graphDepth === 2 ? "list-chevrons-down-up" : "list-chevrons-up-down"} title={translate(!elasticActive && plugin.settings.graphDepth === 2 ? "app.singleLevelView" : "app.expandedView")} on={!elasticActive && plugin.settings.graphDepth === 2} disabled={elasticActive} onClick={() => runAction("view.depth.toggle")} />
+            <ToolButton icon="group" title={translate("actions.view.groups.toggle")} on={!elasticActive && plugin.settings.groupRelations} pressed={!elasticActive && plugin.settings.groupRelations} disabled={elasticActive} onClick={() => runAction("view.groups.toggle")} />
             {isGraphSplitCommandAvailable(environment) && <ToolButton icon="plus" title={[translate("actions.surface.new-tab"), toolbarShortcutHints("canvas", environment, translate)].filter(Boolean).join("\n")} onClick={/** Modified openings retain this surface's action and host ownership. */ event => {
               const request = canvasToolbarRequest(event, environment); if (request) actions.dispatch(request);
             }} />}
@@ -2072,32 +2216,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
           </div>
         </header>
 
-        {elasticActive && elastic && <div className="kplex-elastic-document">
-          <ActionButton label={translate("elastic.documentMenu")} icon={<ObsidianIcon name="waypoints" size={16} />}
-            onClick={event => {
-              const menu = new Menu();
-              appendElasticFileMenu(menu);
-              const anchor = toolbarMenuAnchor(rootRef.current, event.currentTarget);
-              if (anchor) menu.showAtPosition(anchor.position, anchor.ownerDocument);
-            }} />
-          <strong>{elastic.file?.basename ?? translate("elastic.untitled")}</strong>
-          {elastic.dirty && <span>{translate("elastic.dirty")}</span>}
-          {elastic.busy && <span role="status">{translate("elastic.loading")}</span>}
-          {elastic.locked && <span role="status">{translate("elastic.locked")}</span>}
-          {elastic.nativeOpen && elastic.allowsParallel && !elastic.locked && <span role="status">{translate("elastic.parallelActive")}</span>}
-          {elastic.readOnly && !elastic.locked && <span role="status">{translate("elastic.readOnly")}</span>}
-          {elastic.hasUnsupported && <span role="status">{translate("elastic.partial")}</span>}
-          {elastic.conflict && <button type="button" onClick={() => void elastic.promptConflict()}>{translate("elastic.conflict")}</button>}
-          {elastic.pendingFollow && <button type="button" disabled={!elastic.isEditable()} onClick={() => {
-            const file = elastic.pendingFollow;
-            if (!file || plugin.app.vault.getFileByPath(file.path) !== file) return;
-            const target = plugin.index.getVaultSearchPage(file.path, file);
-            if (target) activate(target, true, true, "user", true);
-          }}>{translate("elastic.followAdd")}</button>}
-        </div>}
         {(pinnedPages.length > 0 || plugin.settings.showDailyCalendar) && <PinnedNodeBar rows={pinnedPages} translate={translate} onMove={movePin} onMenu={pinMoveMenu}
           onDragStart={/** Saved bodies share history's exact native link and lifetime owner. */ (row, event) => beginSavedNodeDrag(row.path, row.label, event)} onDragEnd={endSavedNodeDrag}
-          onHoverPreview={(row, element, event) => enterSavedNodePreview(row.path, element, event)} onHoverEnd={() => savedNodePreview.current?.clear()}
+          onHoverPreview={(row, element, event) => {if (!row.canvas) enterSavedNodePreview(row.path, element, event);}} onHoverEnd={() => savedNodePreview.current?.clear()}
           onCalendar={plugin.settings.showDailyCalendar ? /** The native date picker retains this canvas and its current day. */ () => plugin.openDailyNoteCalendar(hostLeaf, actions.surfaceId, page.path) : undefined}
           onActivate={activateSavedPin} onRemove={/** Bookmark removal works without preparing a missing destination. */ id => {void plugin.removePinnedEntry(id).catch(/** Keep write failures visible. */ error => {
             console.error("K-Plex pin removal failed", error);new Notice(translate("pins.saveFailed"));
@@ -2107,7 +2228,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       <main className="kplex-workspace">
         <section className="kplex-graph-area" data-kplex-tooltip-boundary>
           {ViewLabels && <ViewLabels translate={translate} configuration={readViewConfiguration(plexViewDefinition, plugin.settings.canvasViewSettings)} />}
-          <PlexGraph publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={filterLayoutMode} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest} elastic={elasticPort}
+          <PlexGraph publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={elasticActive ? "keep" : filterLayoutMode} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest} elastic={elasticPort}
           onToggleVisibility={/** Match the Views and lenses controls without changing the active filter. */ key =>
             key === "renderSiblings" ? setSiblingVisibility(!plugin.settings.renderSiblings) : toggleToolbarSetting(key)}
             onEditStyleLens={/** A canvas source menu opens only this canvas's existing lens editor. */ id => setStyleLensRequest(previous => ({id, sequence: (previous?.sequence ?? 0) + 1}))}

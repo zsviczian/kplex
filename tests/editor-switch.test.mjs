@@ -9,7 +9,8 @@ const {exports:{PlexEditorBindings,classicEditorKey,actionNodeRef,resolveActionP
 const source=ts.createSourceFile('PlexGraph.tsx',readFileSync(new URL('../src/ui/PlexGraph.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const appSource=ts.createSourceFile('App.tsx',readFileSync(new URL('../src/ui/App.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 /** Extract actual action/close code without initializing a synthetic native Obsidian editor. */
-function production(name,deps,module=source){let expression;const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text===name)expression=node.getText(module);if(ts.isVariableDeclaration(node)&&node.name.getText(module)===name){const value=node.initializer;expression=ts.isCallExpression(value)&&value.expression.getText(module)==='useCallback'?value.arguments[0].getText(module):value.getText(module)}ts.forEachChild(node,visit)};visit(module);assert(expression,name);
+function production(name,deps,module=source){if(name==='activate') deps={ELASTIC_VIEW_ID:'elastic',elastic:undefined,setHistoryCanvas(){},...deps};
+ let expression;const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text===name)expression=node.getText(module);if(ts.isVariableDeclaration(node)&&node.name.getText(module)===name){const value=node.initializer;expression=ts.isCallExpression(value)&&value.expression.getText(module)==='useCallback'?value.arguments[0].getText(module):value.getText(module)}ts.forEachChild(node,visit)};visit(module);assert(expression,name);
  const compiled=ts.transpileModule('const selected='+expression,{compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.None}}).outputText;
  return Function(...Object.keys(deps),compiled+';return selected')(...Object.values(deps));}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}};

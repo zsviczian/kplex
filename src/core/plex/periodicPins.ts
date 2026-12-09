@@ -2,6 +2,7 @@
  * and exact availability are injected host capabilities. Resolution never creates notes, scans
  * a vault, acquires graph sources or navigates; symbolic IDs remain independent of filenames. */
 import {isPeriodicPin, savedPinEntries, type PinPeriod, type SavedPin, type SavedPinEntry} from "./savedPins";
+import {isSavedCanvasDestination} from "./savedCanvasDestination";
 
 export type PeriodicPinConfiguration = Readonly<{folder: string; format: string; useDailyNotes: boolean; weekStart: "iso" | "locale"} & Record<string, unknown>>;
 export type PeriodicPinSettings = Readonly<Record<PinPeriod, PeriodicPinConfiguration> & Record<string, unknown>>;
@@ -19,7 +20,7 @@ export type PeriodicPinRuntime = Readonly<{
   fileExists: (path: string) => boolean;
   fixedAvailable: (path: string) => boolean;
 }>;
-export type ResolvedSavedPin = SavedPinEntry & Readonly<{period?: PinPeriod; path: string | null; state: "ready" | "missing" | "configuration" | "unsupported"}>;
+export type ResolvedSavedPin = SavedPinEntry & Readonly<{period?: PinPeriod; canvas?: true; path: string | null; state: "ready" | "missing" | "configuration" | "unsupported"}>;
 
 /** Add known defaults while preserving future configuration and per-period keys verbatim. */
 export function loadPeriodicPinSettings(value: unknown): PeriodicPinSettings {
@@ -50,6 +51,7 @@ export function resolveSavedPins(pins: readonly SavedPin[], settings: PeriodicPi
   const entries = savedPinEntries(pins), now = pins.some(isPeriodicPin) ? runtime.now() : 0;
   return entries.map(/** Classification here concerns saved descriptors only, never graph/relationship semantics. */ row => {
     if (typeof row.entry === "string") return {...row, path: row.entry, state: runtime.fixedAvailable(row.entry) ? "ready" : "missing"};
+    if (isSavedCanvasDestination(row.entry)) return {...row, canvas: true, path: row.entry.path, state: runtime.fileExists(row.entry.path) ? "ready" : "missing"};
     if (!isPeriodicPin(row.entry)) return {...row, path: null, state: "unsupported"};
     const period = row.entry.period, configured = settings[period], source = period === "day" && configured.useDailyNotes ? runtime.dailyNotes() : configured;
     if (!source || !source.format.trim() || source.format.length > 256) return {...row, period, path: null, state: "configuration"};

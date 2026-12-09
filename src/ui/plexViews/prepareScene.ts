@@ -138,6 +138,7 @@ export function plexViewRead(source: SceneRead, current: () => boolean, maximum:
  * Hierarchies without an explicit depth capability retain their existing eight-level admission limit. */
 function validateProjection(projection: PlexProjection, maximum: number, definition: PlexViewDefinition): void {
   if (projection.connectionPresentation !== undefined && projection.connectionPresentation !== "node-centers") throw new Error("Invalid connection presentation");
+  if (projection.connectorStyle !== undefined && projection.connectorStyle !== "straight" && projection.connectorStyle !== "bezier") throw new Error("Invalid connector style");
   if (projection.occurrences.length > maximum || projection.edges.length > maximum * 8) throw new Error("View projection exceeds its bound");
   const ids = new Map(projection.occurrences.map(row => [row.id, row]));
   if (projection.occurrences.filter(row => row.badge).length > Math.min(maximum, definition.badgeBudget ?? 16)) throw new Error("Too many node badges");
@@ -187,6 +188,7 @@ function validateProjection(projection: PlexProjection, maximum: number, definit
       throw new Error("Invalid local connection presentation");
     if (edge.kind === "semantic" && (ids.get(edge.source)?.section || ids.get(edge.target)?.section
       || ids.get(edge.source)?.nodeId !== edge.sourceNode || ids.get(edge.target)?.nodeId !== edge.targetNode
+      || edge.crossLink !== undefined && edge.crossLink !== true
       || edge.relation.node.id !== edge.targetNode)) throw new Error("Semantic edge does not match its canonical endpoints");
   }
 }
@@ -382,6 +384,7 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
       return {id: edge.id, kind: edge.kind, sourceOccurrence: edge.source, targetOccurrence: edge.target,
         sourcePath: semantic ? edge.sourceNode : pages.get(edge.source)!.path, targetPath: semantic ? edge.targetNode : target.path,
         sourcePort: edge.sourcePort, targetPort: edge.targetPort, role, relationType: semantic ? edge.relation.relationType : RelationType.INFERRED,
+        ...(semantic && edge.crossLink === true ? {isCrossLink: true} : {}),
         ...(sourceSectionOccurrence ? {sourceSectionOccurrence} : {}),
         typeDefinition: semantic ? edge.relation.definition : undefined,
         caption: edge.kind !== "semantic" ? edge.local?.label : undefined,

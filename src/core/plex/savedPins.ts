@@ -1,6 +1,8 @@
 /** Portable saved-pin identity and atomic relative ordering. Saved entries, including missing
  * destinations, remain canonical; graph hydration never selects or compresses this collection.
  * This owner has no navigation, source, storage or host capabilities. */
+import {isSavedCanvasDestination} from "./savedCanvasDestination";
+
 export const PIN_PERIODS = ["day", "week", "month"] as const;
 export type PinPeriod = typeof PIN_PERIODS[number];
 /** Unknown future descriptor records remain inert and round-trip without becoming graph paths. */
@@ -32,7 +34,9 @@ export type SavedPinMove = Readonly<{id: string; before: string | null; expected
 export function savedPinEntries(pins: readonly SavedPin[]): SavedPinEntry[] {
   const counts = new Map<string, number>();
   return pins.map(/** Equal legacy paths remain separately represented rather than silently deduplicated. */ entry => {
-    const identity = typeof entry === "string" ? ["fixed", entry] : isPeriodicPin(entry) ? ["periodic", entry.period] : ["unsupported", entry];
+    const identity = typeof entry === "string" ? ["fixed", entry]
+      : isPeriodicPin(entry) ? ["periodic", entry.period]
+      : isSavedCanvasDestination(entry) ? [entry.kind, entry.path] : ["unsupported", entry];
     const key = JSON.stringify(identity), ordinal = counts.get(key) ?? 0;counts.set(key, ordinal + 1);
     return {id: JSON.stringify([...identity, ordinal]), entry};
   });

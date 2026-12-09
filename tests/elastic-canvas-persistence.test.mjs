@@ -10,6 +10,8 @@ import {build} from "esbuild";
 const bundled = await build({
   stdin: {resolveDir: process.cwd(), contents: [
     'export * from "./src/core/plex/views/elastic/canvasCodec"',
+    'export * from "./src/core/plex/views/elastic/configuration"',
+    'export * from "./src/core/plex/views/configuration"',
     'export * from "./src/adapters/obsidian/elasticCanvasFiles"',
     'export * from "./src/adapters/obsidian/elasticCanvasDrafts"',
   ].join("\n")},
@@ -26,6 +28,7 @@ Function("module", "exports", "require", bundled.outputFiles[0].text)(module, mo
 const {
   decodeElasticCanvas: decode, encodeElasticCanvas: encode, encodeElasticCanvasWithPlacement: place,
   ElasticCanvasFileSession, ElasticCanvasDraftStore, ElasticCanvasFormatError, elasticCanvasFolderPath,
+  ELASTIC_DEFAULT_FOLDER, configuredElasticFolder, elasticConfigurationSchema, editViewConfigurationAt, readViewConfigurationAt,
 } = module.exports;
 const uuid = "e9ffcfad-7813-4f4d-b090-446280e5dfe6";
 const nativeCard = (id, x, type = "file", fields = {file: id + ".md"}) => ({
@@ -320,6 +323,21 @@ test("Two K-Plex sessions cannot write one file or UUID; Save As makes a new doc
   assert.deepEqual(f.writes, [["create", "Source 2.canvas"]]);
 });
 
+test("A suggested first-save folder differs from an explicitly saved default or vault root", () => {
+  const definition = {id: "elastic", configuration: elasticConfigurationSchema};
+  const opening = {elastic: {version: 1, values: {autosave: true, foreign: {enabled: true}}}};
+  assert.equal(readViewConfigurationAt(definition, opening, {field: "folder"}).value, ELASTIC_DEFAULT_FOLDER);
+  assert.equal(configuredElasticFolder(opening), undefined);
+  for (const folder of [ELASTIC_DEFAULT_FOLDER, "Project/Canvases", "/"]) {
+    const stored = editViewConfigurationAt(definition, opening, {field: "folder"}, {kind: "set", value: folder});
+    assert.equal(configuredElasticFolder(stored), folder);
+    assert.equal(configuredElasticFolder(JSON.parse(JSON.stringify(stored))), folder);
+    assert.deepEqual(stored.elastic.values.foreign, opening.elastic.values.foreign);
+    assert.equal(stored.elastic.values.autosave, true);
+  }
+  assert.equal(configuredElasticFolder({elastic: {version: 2, values: {folder: "/"}}}), undefined);
+});
+
 test("Save As creates only selected vault paths and never recreates a vanished file implicitly", async t => {
   const f = fixture(t), owner = f.session();
   const loaded = await owner.open(f.file);
@@ -327,6 +345,11 @@ test("Save As creates only selected vault paths and never recreates a vanished f
   assert.equal((await owner.save(loaded.document)).kind, "missing");
   assert.equal((await owner.saveAs(loaded.document, "../bad", "Copy")).kind, "failed");
   assert.equal(elasticCanvasFolderPath(".obsidian/plugins"), null);
+  assert.equal(elasticCanvasFolderPath("a".repeat(172) + "/" + "b".repeat(172) + "/" + "c".repeat(172)), null);
+  f.files.set("Occupied", {path: "Occupied"});
+  assert.equal((await owner.saveAs(loaded.document, "Occupied/Child", "Copy")).kind, "failed");
+  assert(!f.folders.has("Occupied/Child"));
+  assert.deepEqual(f.writes, []);
   const copy = await owner.saveAs(loaded.document, "Existing/Missing", "Copy");
   assert.equal(copy.kind, "saved");
   assert.equal(copy.file.path, "Existing/Missing/Copy.canvas");

@@ -20,15 +20,12 @@ export function createPlexContextMenu(options: {
   fullscreen: boolean;
   fullscreenAvailable: boolean;
   runAction: (id: ActionId) => void;
-  openSettings: () => void;
-  chooseBackground: () => void;
   reportBug: () => void;
   contributions?: readonly CapturedCanvasViewMenuItem[];
   views?: readonly CapturedCanvasViewMenuItem[];
-  exportBreadcrumbs?: () => void;
   breadcrumbsAvailable?: boolean;
-  openPublish?: () => void;
-  visibility?: {values: ContentVisibilityValues; toggle: (key: CanvasVisibilityKey) => void; setAll: (enabled: boolean) => void};
+  publishAvailable?: boolean;
+  visibility?: {values: ContentVisibilityValues; fixedDocumentLayout?: boolean; toggle: (key: CanvasVisibilityKey) => void; setAll: (enabled: boolean) => void};
 }): Menu {
   const { translate, runAction } = options;
   const menu = new Menu();
@@ -39,13 +36,14 @@ export function createPlexContextMenu(options: {
     const values = {...visibility.values, ...captureAttachmentVisibility(visibility.values)};
     for (const enabled of [true, false]) submenu.addItem(/** Reuse the section's atomic bulk operation. */ item => item
       .setTitle(translate(enabled ? "visibility.enableAll" : "visibility.disableAll"))
-      .setDisabled(!Object.keys(contentVisibilityPatch(values, "lenses", enabled)).length)
+      .setDisabled(!Object.keys(contentVisibilityPatch(values, visibility.fixedDocumentLayout ? "document" : "lenses", enabled)).length)
       .onClick(/** Apply the explicit bulk value. */ () => visibility.setAll(enabled)));
     submenu.addSeparator();
     for (const [key, label] of [...nodeVisibilityControls, ["renderSiblings", "filter.siblings"], ["showCrossLinks", "filter.crossLinks"]] as const) {
+      const disabled = visibility.fixedDocumentLayout === true && key === "renderSiblings";
       submenu.addItem(/** Checked state is the captured effective visibility. */ item => item
-        .setTitle(translate(label)).setChecked(Boolean(values[key]))
-        .onClick(/** Apply a single flag through the invoking view. */ () => visibility.toggle(key)));
+        .setTitle(translate(label)).setChecked(!disabled && Boolean(values[key])).setDisabled(disabled)
+        .onClick(/** Apply a single flag through the invoking view. */ () => {if (!disabled) visibility.toggle(key);}));
     }
   });
   menu.addItem(/** Start/resume the same view session as commands and local shortcuts. */ item => item
@@ -60,15 +58,14 @@ export function createPlexContextMenu(options: {
       .onClick(/** Dispatch on the composing surface. */ () => runAction("view.export.image")));
     submenu.addItem(/** The native view owns this trail; an empty trail cannot export. */ item => item
       .setTitle(translate("export.breadcrumbsMarkdown")).setIcon("footprints")
-      .setDisabled(!options.breadcrumbsAvailable || !options.exportBreadcrumbs)
-      .onClick(/** Copy starts before yielding so the native menu gesture remains valid. */ () => {if (options.breadcrumbsAvailable) options.exportBreadcrumbs?.();}));
-    const openPublish = options.openPublish;
-    if (openPublish) submenu.addItem(/** Open the same publication setup as the desktop command. */ item => item
-      .setTitle(translate("publish.command")).setIcon("globe").onClick(openPublish));
+      .setDisabled(!options.breadcrumbsAvailable)
+      .onClick(/** Clipboard export starts within the owning native gesture. */ () => {if (options.breadcrumbsAvailable) runAction("view.export.breadcrumbs");}));
+    if (options.publishAvailable) submenu.addItem(/** Desktop publication shares native command and local shortcut routing. */ item => item
+      .setTitle(translate("publish.command")).setIcon("globe").onClick(() => runAction("view.publish.open")));
   });
   menu.addSeparator();
   menu.addItem(/** Native settings owns its existing page and lifetime. */ item => item
-    .setTitle(translate("actions.canvasSettings")).setIcon("settings").onClick(options.openSettings));
+    .setTitle(translate("actions.canvasSettings")).setIcon("settings").onClick(() => runAction("view.settings.open")));
   menu.addItem(/** Report current Zen state without acquiring or persisting display modes. */ item => item
     .setTitle(translate("actions.canvasZen")).setIcon("scan-eye").setChecked(options.zen)
     .onClick(/** Delegate the exact existing toggle. */ () => runAction("view.zen.toggle")));
@@ -76,7 +73,7 @@ export function createPlexContextMenu(options: {
     .setTitle(translate("actions.canvasFullscreen")).setIcon("maximize").setChecked(options.fullscreen)
     .onClick(/** Fullscreen remains independent of Zen. */ () => runAction("view.fullscreen.toggle")));
   menu.addItem(/** Reuse Obsidian's native color control through the caller's owned dialog. */ item => item
-    .setTitle(translate("actions.canvasBackground")).setIcon("palette").onClick(options.chooseBackground));
+    .setTitle(translate("actions.canvasBackground")).setIcon("palette").onClick(() => runAction("view.appearance.background")));
   if (options.contributions?.length) {menu.addSeparator(); appendCanvasViewMenu(menu, options.contributions, translate);}
   menu.addSeparator();
   menu.addItem(/** Invoke support synchronously so its clipboard writer retains native user activation. */ item => item

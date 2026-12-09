@@ -44,6 +44,7 @@ import {createRoot, type Root} from "react-dom/client";
 import {FolderPathInput} from "./ui/FolderPathInput";
 import {STARTUP_INDEX_DEFAULTS, sanitizeStartupIndexPreferences, type IndexingMode, type StartupIndexPreferences} from './core/plex/startupIndexPreferences';
 import {PIN_PERIODS, isPeriodicPin, loadSavedPins, type PinPeriod, type SavedPin} from "./core/plex/savedPins";
+import {loadSavedNavigationHistory, type SavedNavigationDestination} from "./core/plex/savedCanvasDestination";
 import {DEFAULT_PERIODIC_PIN_SETTINGS, loadPeriodicPinSettings, type PeriodicPinConfiguration, type PeriodicPinSettings} from "./core/plex/periodicPins";
 import {periodicPinLabel} from "./ui/savedPinPresentation";
 import { readObsidianPresentationEnvironment } from "./adapters/obsidian/presentationEnvironment";
@@ -360,7 +361,7 @@ export interface KplexSettings extends StartupIndexPreferences {
   folderLinkStyle: LinkStyle;
   tagLinkStyle: LinkStyle;
   hierarchyLinkStyles: Record<string, LinkStyle>;
-  navigationHistory: string[];
+  navigationHistory: SavedNavigationDestination[];
   allowOntologySuggester: boolean;
   ontologySuggesterParentTrigger: string;
   ontologySuggesterChildTrigger: string;
@@ -874,7 +875,7 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     noteTypeProperties: loadNoteTypeProperties(old.noteTypeProperties),
     commonNodeProperties: loadCommonNodeProperties(old.commonNodeProperties),
     hierarchyLinkStyles: old.hierarchyLinkStyles ?? {},
-    navigationHistory: old.navigationHistory ?? [],
+    navigationHistory: loadSavedNavigationHistory(old.navigationHistory),
     showDocumentAttachments: old.showAttachments !== false && old.showDocumentAttachments !== false,
     showImageAttachments: old.showAttachments !== false && old.showImageAttachments !== false,
     showMediaAttachments: old.showAttachments !== false && old.showMediaAttachments !== false,

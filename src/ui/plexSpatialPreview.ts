@@ -1,9 +1,10 @@
 /** Display one captured spatial drag in the owning canvas without publishing new scene state. */
 import {edgeGeometry} from "../core/plex/connectorGeometry";
 import type {ViewPoint} from "../core/plex/views/contracts";
+import {nearestElasticPorts} from "../core/plex/views/elastic/definition";
 import type {PositionedEdge, PositionedNode} from "../types";
-import {nodeCenterConnector} from "./plexViews/nodeConnections";
-import {edgePhysicalOccurrence} from "./plexViews/scene";
+import {thoughtConnectorPoints} from "./plexViews/nodeConnections";
+import {edgePhysicalOccurrence, semanticSceneEdge} from "./plexViews/scene";
 
 /** Only this preview owns these node offsets, incident paths and their original DOM values. */
 export type PlexSpatialPreview = Readonly<{
@@ -11,14 +12,26 @@ export type PlexSpatialPreview = Readonly<{
   dispose: () => void;
 }>;
 
+type SpatialConnectorPresentation = Readonly<{centered: boolean; style: "straight" | "bezier"}>;
+
 /** One captured endpoint remains grounded in world coordinates throughout a gesture. */
 function offsetNode(node: PositionedNode, weight: number, delta: ViewPoint): PositionedNode {
   return weight ? {...node, x: node.x + weight * delta.x, y: node.y + weight * delta.y} : node;
 }
 
+/** Retain semantic gates and update facing sides for center routes and Canvas-only associations. */
+function connectorGeometry(edge: PositionedEdge, source: PositionedNode, target: PositionedNode,
+  presentation: SpatialConnectorPresentation, initial = false) {
+  const [from, to] = !presentation.centered && semanticSceneEdge(edge) && edge.sourcePort && edge.targetPort
+    ? [edge.sourcePort, edge.targetPort] : nearestElasticPorts(source, target);
+  const points = thoughtConnectorPoints(source, target, {source: from, target: to}, presentation.centered);
+  return points || initial ? edgeGeometry(points?.source ?? source, points?.target ?? target, from, to, presentation.style) : null;
+}
+
 /** Prepare only the visible subset of a movement plan and its incident connectors. */
 export function preparePlexSpatialPreview(root: HTMLElement, nodes: ReadonlyMap<string, PositionedNode>,
-  edges: readonly PositionedEdge[], weights: ReadonlyMap<string, number>, editor?: Readonly<{element: HTMLElement; id: string; scale: number}>,
+  edges: readonly PositionedEdge[], weights: ReadonlyMap<string, number>, presentation: SpatialConnectorPresentation,
+  editor?: Readonly<{element: HTMLElement; id: string; scale: number}>,
 ): PlexSpatialPreview | null {
   const owner = root.ownerDocument.defaultView;
   if (!owner || owner.closed) return null;
@@ -44,9 +57,8 @@ export function preparePlexSpatialPreview(root: HTMLElement, nodes: ReadonlyMap<
       return [];
     }
     const label = element.querySelector<SVGGElement>(".kplex-edge-label-wrap");
-    const before = nodeCenterConnector(a, b);
-    const midpoint = edgeGeometry(before?.source ?? a, before?.target ?? b, "top", "bottom", "straight").midpoint;
-    return [{element, a, b, aWeight, bWeight, label, midpoint, hidden: element.classList.contains("is-spatial-overlapped"),
+    const midpoint = connectorGeometry(edge, a, b, presentation, true)?.midpoint;
+    return [{edge, element, a, b, aWeight, bWeight, label, midpoint, hidden: element.classList.contains("is-spatial-overlapped"),
       paths: Array.from(element.querySelectorAll<SVGPathElement>(".kplex-edge-visible, .kplex-edge-hit"),
         path => ({path, original: path.getAttribute("d") ?? ""}))}];
   });
@@ -69,12 +81,11 @@ export function preparePlexSpatialPreview(root: HTMLElement, nodes: ReadonlyMap<
     root.style.setProperty("--kplex-spatial-x", `${latest.x}px`);
     root.style.setProperty("--kplex-spatial-y", `${latest.y}px`);
     for (const edge of incident) {
-      const body = nodeCenterConnector(offsetNode(edge.a, edge.aWeight, latest), offsetNode(edge.b, edge.bWeight, latest));
-      edge.element.classList.toggle("is-spatial-overlapped", !body);
-      if (!body) continue;
-      const geometry = edgeGeometry(body.source, body.target, "top", "bottom", "straight");
+      const geometry = connectorGeometry(edge.edge, offsetNode(edge.a, edge.aWeight, latest), offsetNode(edge.b, edge.bWeight, latest), presentation);
+      edge.element.classList.toggle("is-spatial-overlapped", !geometry);
+      if (!geometry) continue;
       for (const {path} of edge.paths) path.setAttribute("d", geometry.d);
-      if (edge.label) edge.label.setAttribute("transform", `translate(${geometry.midpoint.x - edge.midpoint.x} ${geometry.midpoint.y - edge.midpoint.y})`);
+      if (edge.label && edge.midpoint) edge.label.setAttribute("transform", `translate(${geometry.midpoint.x - edge.midpoint.x} ${geometry.midpoint.y - edge.midpoint.y})`);
     }
   };
 

@@ -36,6 +36,7 @@ function production(name, dependencies = {}, filename = "src/main.ts") {
     dependencies.pendingEditorNavigation ??= {current:null};
     if (dependencies.documentSession) {dependencies.documentSession.plexView ??= {};dependencies.documentSession.plexView.editors ??= {bindings:[]};dependencies.documentSession.plexView.definition ??= {id:"classic"};}
   }
+  if (filename === "src/ui/App.tsx" && (name === "activate" || name === "goHistory")) dependencies.setHistoryCanvas ??= () => {};
   const source = ts.createSourceFile(filename, readFileSync(new URL(`../${filename}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
   let expression;
   /** Preserve the production implementation and its asynchronous boundaries verbatim. */
@@ -1210,6 +1211,16 @@ test('history navigation explicitly requests the selected saved node as the root
  const back=production('goHistory',{plugin:{settings:{navigationHistory:['A.md','B.md']},index:{get:path=>path==='A.md'?A:B}},historyCursor:1,setHistoryCursor:value=>cursors.push(value),activate:(...args)=>activations.push(args)},'src/ui/App.tsx');
  back(-1);assert.deepEqual(cursors,[0]);assert.deepEqual(activations,[[A,false,true,'user',true]]);
  const rejected=[];production('goHistory',{plugin:{settings:{navigationHistory:['A.md','B.md']},index:{get:()=>A}},historyCursor:1,setHistoryCursor:value=>rejected.push(value),activate:()=>false},'src/ui/App.tsx')(-1);assert.deepEqual(rejected,[],'An editor-blocked root cannot advance the history cursor');
+});
+
+test('history back routes a Canvas file through exact-document opening and retains its saved slot',()=>{
+ const file={path:'Research.canvas',extension:'canvas'},opens=[];
+ const back=production('goHistory',{
+  plugin:{settings:{navigationHistory:[{kind:'elastic-canvas',path:file.path},'Note.md']},
+   app:{vault:{getFileByPath:path=>path===file.path?file:null}},index:{get:()=>assert.fail('A Canvas destination cannot become a graph node')}},
+  historyCursor:1,openElasticFile:(...args)=>{opens.push(args);return Promise.resolve(true);},
+ },'src/ui/App.tsx');
+ back(-1);assert.deepEqual(opens,[[file,false]]);
 });
 
 test('color publication never promotes a pending native follow or expands its demand',()=>{

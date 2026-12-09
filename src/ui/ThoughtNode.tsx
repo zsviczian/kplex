@@ -60,6 +60,7 @@ export function ThoughtNode({
   hideGates = false,
   contextualGates = false,
   spatialId,
+  spatialAnchored,
   dragging,
   flair = false,
   connectionState = "normal",
@@ -102,6 +103,7 @@ export function ThoughtNode({
   /** Show the normal gates on hover or selection instead of drawing an alternate control. */
   contextualGates?: boolean;
   spatialId?: string;
+  spatialAnchored?: boolean;
   dragging?: boolean;
   flair?: boolean;
   connectionState?: ConnectionDragState;
@@ -189,6 +191,7 @@ export function ThoughtNode({
     keyboardSelected ? "is-keyboard-selected" : "",
     contextualGates ? "has-contextual-gates" : "",
     spatialId ? "is-spatial-card" : "",
+    spatialAnchored ? "is-spatial-anchored" : "",
     highlighted ? "is-highlighted" : "",
     dimmed ? "is-dimmed" : "",
     dragging ? "is-dragging" : "",
@@ -305,6 +308,8 @@ export function ThoughtNode({
       }}
       onDoubleClick={/** Export is independent of native document opening. */ event => event.stopPropagation()}
     ><ObsidianIcon name="link-2" size={13} /></TooltipButton>}
+    {spatialAnchored && <span className="kplex-thought-anchor" role="img" aria-label={translate("elastic.anchorHint")}
+      data-kplex-control-tooltip><ObsidianIcon name="anchor" size={12} /></span>}
     {disclosure(sectionFold)}
     {disclosure(branchFold, true)}
     {disclosure(spatialLoadMore, true)}

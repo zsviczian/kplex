@@ -200,6 +200,58 @@ test('Elastic drags preview a branch and incident routes without navigating, the
   } finally {await host.cleanup();}
 });
 
+test('Elastic layout controls switch independent connector geometry and preserve primary and local links', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    assert(await host.evaluate(`(async()=>{${canvasSceneFixture}
+      const ui=await mount(M.builtInPlexViews.resolve('elastic'));
+      const exploration={members:new Map([['a',{id:'a',nodeId:'A.md',position:{x:-220,y:-40}}],
+        ['b',{id:'b',nodeId:'B.md',position:{x:10,y:145},parent:'a'}],['c',{id:'c',nodeId:'C.md',position:{x:260,y:-42}}]]),
+        seeds:new Set(['a','c']),frontiers:new Map([['a',{active:true,roles:new Map([['child',{children:['b'],cursor:1,complete:true}]])}]]),
+        suppressed:new Set(),localEdges:new Map([['local',{id:'local',from:'b',to:'c'}]]),suppressedEdges:new Set()};
+      index.cachedViewRelation=(source,target,role)=>rows(pages.get(source),role).find(row=>row.page.path===target);
+      ui.props.elastic={documentKey:'geometry-fixture',readOnly:false,labels:{exportHandle:'Drag or copy link',expand:'Expand',collapse:'Fold',expandRole:'By relationship'},
+        projection:()=>({document:exploration}),admit:()=>{},toggle:()=>{},startMove:()=>null};
+      const writes=[];
+      plugin.updateCanvasViewConfiguration=async(id,address,edit,_expected,current)=>{
+        check(current(),'Registered layout control owns the current view');
+        settings.canvasViewSettings=M.editViewConfigurationAt(ui.session.definition,settings.canvasViewSettings??{},address,edit);
+        writes.push([id,address.field,edit.value]);ui.props.settings={...settings};ui.render();
+      };
+      ui.render();await wait();
+      await ui.ports.current.implementations['view.layout-controls'].execute({});await wait();
+      const control=field=>ui.container.querySelector('[data-kplex-control="'+field+':[]"]');
+      const edges=()=>[...ui.container.querySelectorAll('.kplex-edge-hit')];
+      const edge=()=>edges().find(path=>path.dataset.kplexEdgeId!=='local'&&!path.closest('.is-cross-link'));
+      const gate=()=>ui.container.querySelector('[data-kplex-spatial-id="a"] [data-kplex-gate="bottom"]');
+      const fromGate=()=>{const rect=gate().getBoundingClientRect(),path=edge(),point=path.getPointAtLength(0).matrixTransform(path.getScreenCTM());
+        return Math.hypot(point.x-(rect.left+rect.width/2),point.y-(rect.top+rect.height/2))<=2;};
+      const bezier=()=>edge().getAttribute('d').includes(' C ');
+      const sameIds=()=>edges().map(path=>path.dataset.kplexEdgeId).sort();
+      try {
+        const all=sameIds(), workBefore={...work};
+        check(all.length===3&&ui.container.querySelectorAll('.is-cross-link').length===1,'Only the extra relationship is a cross-link');
+        check(!fromGate()&&!bezier(),'Initial layout uses center lines');
+        control('connectFromGates').click();await wait();
+        check(fromGate()&&!bezier()&&control('connectFromGates').checked,'Gate attachment keeps straight paths');
+        control('curvedConnectors').click();await wait();
+        check(fromGate()&&bezier()&&control('curvedConnectors').checked,'Curved routes keep gate attachments');
+        control('connectFromGates').click();await wait();
+        check(!fromGate()&&bezier(),'Center attachment keeps curves');
+        check(JSON.stringify(sameIds())===JSON.stringify(all),'Connector changes keep edge identities');
+        ui.props.showCrossLinks=false;ui.render();await wait();
+        check(edges().length===2&&edges().some(path=>path.dataset.kplexEdgeId==='local')&&bezier(),'Disable hides only the extra evidence route');
+        ui.props.showCrossLinks=true;ui.render();await wait();
+        check(JSON.stringify(sameIds())===JSON.stringify(all),'Enable restores the same route identity');
+        check(writes.length===3&&writes.every(([id])=>id==='elastic'),'The shared settings writer owns only explicit changes');
+        check(work.acquisitions===workBefore.acquisitions&&work.body===workBefore.body&&work.scans===workBefore.scans,'Connector options acquired no source work');
+        return true;
+      } finally {ui.close();}
+    })()`));
+  } finally {await host.cleanup();}
+});
+
 test('a second touch on a node, connector or empty canvas takes over for pinch zoom', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
   /** Use actual browser pointer capture, hit-testing and touch dispatch for both contacts. */

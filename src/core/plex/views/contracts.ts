@@ -88,13 +88,17 @@ export type PlexViewEdge = Readonly<{
   id: string; source: OccurrenceId; target: OccurrenceId; sourcePort: PhysicalPort; targetPort: PhysicalPort;
   /** Physical sub-node attachment only; canonical occurrence/evidence endpoints stay intact. */
   sourceSection?: PlexSectionRef;
-} & ({kind: "semantic"; sourceNode: NodeId; targetNode: NodeId; relation: PlexViewRelation}
+} & ({kind: "semantic"; sourceNode: NodeId; targetNode: NodeId; relation: PlexViewRelation;
+  /** Additional evidence edge outside the view's primary discovery topology. */
+  crossLink?: true}
   | {kind: "derived" | "decorative"; local?: Readonly<{label?: string; direction?: LinkDirection | null}>; evidence?: readonly {sourceNode: NodeId; targetNode: NodeId; relation: PlexViewRelation}[]})>;
 export type PlexProjection = Readonly<{
   attention: NodeId; layoutRoot?: NodeId; root?: OccurrenceId; entry: OccurrenceId; editor?: OccurrenceId; frame?: OccurrenceId;
   occurrences: readonly PlexOccurrence[]; edges: readonly PlexViewEdge[]; truncated: boolean; coverage: ViewCoverage;
   /** View-scoped note presentation; logical ports/evidence remain intact. Decorative guides are unchanged. */
   connectionPresentation?: "node-centers";
+  /** View-scoped route shape. Omission retains the host's default for this presentation. */
+  connectorStyle?: "straight" | "bezier";
   /** Passive document marks with committed world geometry. Layout passes them through the shared validation/paint boundary. */
   decorations?: readonly PlexDecoration[];
   /** Undefined inherits normal host presentation; null or an empty literal explicitly hides it. */

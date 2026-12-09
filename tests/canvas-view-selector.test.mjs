@@ -51,6 +51,26 @@ test('a one-definition panel shows labelled disabled Compass and no test definit
  `),true);
 });
 
+test('Elastic Canvas disables filter choices for automatically arranged areas',async()=>{
+ assert.equal(await scenario(`
+ const owner=session('a',M.builtInPlexViews),ui=mount(owner,document,{showSiblings:true,layoutMode:'reflow',
+  onVisibilitySet:async()=>{},onLayoutModeChange:()=>{writes.settings++},onSortOrderChange:()=>{writes.settings++}});
+ ui.open();await waitFor(ui.select);await ui.change('elastic');
+ const panel=ui.panel();
+ const row=label=>[...panel.querySelectorAll('label')].find(item=>item.querySelector('span')?.textContent===t(label))?.querySelector('input');
+ const sort=panel.querySelector('label > select')?.querySelector('option[value="name-asc"]')?.parentElement
+   ?? [...panel.querySelectorAll('select')].find(element=>element.querySelector('option[value="name-asc"]'));
+ check(sort?.disabled,'Sort within zone is unavailable');
+ check(row('filter.siblings')?.disabled&&!row('filter.siblings').checked,'Siblings are unavailable');
+ check(row('filter.reflow')?.disabled&&!row('filter.reflow').checked,'Reflow is unavailable');
+ check(row('filter.crossLinks')&&!row('filter.crossLinks').disabled,'Cross-link visibility still applies');
+ check(row('filter.visibilityMarkdown')&&!row('filter.visibilityMarkdown').disabled,'Markdown visibility still applies');
+ await ui.change('classic');
+ check(!sort.disabled&&!row('filter.siblings').disabled&&row('filter.siblings').checked&&!row('filter.reflow').disabled&&row('filter.reflow').checked,'Returning restores both existing filter choices');
+ equal(writes.settings,0,'Changing views did not write filter settings');ui.close();
+ `),true);
+});
+
 test('production selection exposes localized Compass, Mind Map, Facets and Elastic Canvas definitions',async()=>{
  assert.equal(await scenario(`
  const owner=session('a',M.builtInPlexViews),ui=mount(owner);ui.open();await waitFor(ui.select);

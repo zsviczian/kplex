@@ -379,6 +379,20 @@ button.kplex-sidecar-unfold-plex:hover,
 .kplex-thought.is-dimmed { opacity: .24; filter: saturate(.55) brightness(.72); }
 .kplex-thought.is-selected { box-shadow: 0 0 0 2px var(--interactive-accent), var(--shadow-s); }
 .kplex-thought.is-spatial-card { cursor: grab; }
+.kplex-thought.is-spatial-anchored { cursor: pointer; }
+.kplex-thought-anchor {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-accent);
+}
 .is-spatial-readonly .kplex-thought.is-spatial-card { cursor: pointer; }
 .is-editing-spatial-document .kplex-thought.is-spatial-card { cursor: grabbing; }
 .is-editing-spatial-document .kplex-thought.is-spatial-moving {
@@ -3646,6 +3660,14 @@ button.kplex-style-manager-row { height: fit-content; }
 }
 .kplex-layout-panel > .kplex-density-axes { flex: 0 0 auto; }
 .kplex-layout-panel > .kplex-typography-group { flex: 0 0 auto; }
+.kplex-elastic-layout-help {
+  width: 10rem;
+  max-width: 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  line-height: 1.3;
+}
 .kplex-layout-controls.is-stacked { flex-direction: column-reverse; align-items: flex-start; }
 .kplex-layout-controls.is-stacked .kplex-layout-panel {
   flex-direction: column;
@@ -4453,11 +4475,12 @@ body.kplex-zen-active .status-bar { display: none; }
 
 .kplex-elastic-document {
   display: flex;
+  flex: 0 1 auto;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
   min-width: 0;
-  padding: 2px 8px;
+  max-width: 100%;
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }

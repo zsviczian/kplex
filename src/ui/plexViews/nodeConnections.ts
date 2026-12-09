@@ -1,8 +1,12 @@
 /** Shared thought-body geometry for view-scoped center connectors. Canonical roles/ports,
  * evidence and actions are unchanged; callers retain scroll clipping and SVG painting ownership. */
+import {connectorGatePoint} from "../../core/plex/connectorGeometry";
+import {gateDiameter} from "../../core/plex/nodeGeometry";
+import type {PhysicalPort} from "../../core/plex/views/contracts";
 import type {NodeStyle, PositionedNode} from "../../types";
 type ConnectionNode = Pick<PositionedNode, "x" | "y" | "width" | "height" | "role" | "style">;
 type Point = Readonly<{x: number; y: number}>;
+export type ThoughtConnectorPorts = Readonly<{source: PhysicalPort; target: PhysicalPort}>;
 
 /** Use the same radius for painted thought bodies and their measured connector intersections. */
 export function thoughtCornerRadius(style: Pick<NodeStyle, "strokeShaprness">, center: boolean): number {
@@ -28,4 +32,12 @@ export function nodeCenterConnector(source: ConnectionNode, target: ConnectionNo
   if (!Number.isFinite(dx + dy) || dx === 0 && dy === 0) return null;
   const a = boundary(source, target), b = boundary(target, source);
   return (b.x - a.x) * dx + (b.y - a.y) * dy > 0 ? {source: a, target: b} : null;
+}
+
+/** Resolve the same connection endpoints during a drag as after the layout has committed. */
+export function thoughtConnectorPoints(source: ConnectionNode, target: ConnectionNode, gates: ThoughtConnectorPorts,
+  centered: boolean): Readonly<{source: Point; target: Point}> | null {
+  if (centered) return nodeCenterConnector(source, target);
+  return {source: connectorGatePoint(source, gates.source, gateDiameter(source.style)),
+    target: connectorGatePoint(target, gates.target, gateDiameter(target.style))};
 }

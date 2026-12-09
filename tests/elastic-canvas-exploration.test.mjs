@@ -169,6 +169,31 @@ test("projection keeps canonical and local authority separate while attention pr
   assert.deepEqual(layout.positions.get("card-A"), {x: 0, y: 0, width: 800, height: 120});
 });
 
+test("connector configuration remains independent of cross-link visibility and document topology", () => {
+  let document = expand(seed("A"), "A", ["B"], "previous");
+  document = elastic.addElasticSeed(document, candidate("C"), {x: 400, y: 120}, undefined, true);
+  document = elastic.addElasticLocalEdge(document, {id: "local", from: "card-B", to: "card-C"});
+  const data = cache([["node-A", "previous", "B", "Discovery"], ["node-B", "next", "A", "Discovery"],
+    ["node-A", "child", "C", "Additional"]]);
+  const input = {attention: "node-A", read: data.reader, maximum: 10, document: {document}};
+  const full = elastic.projectElastic(input);
+  const hidden = elastic.projectElastic({...input, document: {document, showCrossLinks: false}});
+  const gates = elastic.projectElastic({...input, configuration: {status: "available", values: {connectFromGates: true}}});
+  const curved = elastic.projectElastic({...input, configuration: {status: "available", values: {curvedConnectors: true}}});
+  const discovery = projection => projection.edges.find(edge => edge.kind === "semantic" && edge.relation.definition === "Discovery");
+  const extra = full.edges.find(edge => edge.kind === "semantic" && edge.relation.definition === "Additional");
+  assert.equal(extra.crossLink, true);
+  assert.equal(discovery(full).crossLink, undefined);
+  assert.deepEqual(hidden.edges.map(edge => edge.id), ["local", discovery(full).id]);
+  assert.deepEqual(hidden.occurrences, full.occurrences);
+  assert.equal(gates.connectionPresentation, undefined);
+  assert.equal(gates.connectorStyle, "straight");
+  assert.deepEqual([discovery(gates).sourcePort, discovery(gates).targetPort], ["left", "right"]);
+  assert.equal(curved.connectionPresentation, "node-centers");
+  assert.equal(curved.connectorStyle, "bezier");
+  assert.deepEqual(curved.edges, full.edges);
+});
+
 test("logical membership reaches 5,000 cards without widening shared scene or viewport bounds", () => {
   for (const count of [100, 500, 2000, 5000]) {
     const members = new Map(), frontiers = new Map();

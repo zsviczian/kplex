@@ -68,6 +68,7 @@ import { registerFileMenus, type FilePlexNode, type FilePlexTarget } from "./ada
 import {installNativeStartupGate} from "./adapters/obsidian/nativeStartupGate";
 import {groupRelationshipSourceOccurrences} from "./ui/features/relationshipSourceOccurrences";
 import {moveSavedPin, savedPinEntries, fixedPinPaths, isPeriodicPin, type PinPeriod, type SavedPinMove} from "./core/plex/savedPins";
+import {isSavedCanvasDestination, remapSavedCanvasDestination, sameSavedNavigationDestination, savedNodeHistory, type SavedCanvasDestination} from "./core/plex/savedCanvasDestination";
 import {resolveSavedPins, setPeriodicPinEnabled, type PeriodicPinRuntime, type PeriodicPinConfiguration, type ResolvedSavedPin} from "./core/plex/periodicPins";
 import {MoveNodeModal} from "./ui/MoveNodeModal";
 import {graphFolder} from "./adapters/obsidian/graphFolder";
@@ -629,7 +630,7 @@ export default class KplexPlugin extends Plugin {
     this.disposePublicApiWindows=publishPublicApiWindows(this.app.workspace,this.api,
       /** Obsidian also owns listener cleanup if initialization fails later. */ event=>this.registerEvent(event));
     this.installPreRestoreChangeFence();
-    this.index.primeSavedNavigation([this.settings.lastActivePath, ...this.settings.navigationHistory.slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
+    this.index.primeSavedNavigation([this.settings.lastActivePath, ...savedNodeHistory(this.settings.navigationHistory).slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
     this.registerSavedPathListeners();
     // URL acquisition is independent of MetadataCache, local graph preparation and full Eager inventory.
     this.registerEvent(this.app.vault.on("modify", /** Retire exact URL facts and cached frames on content edits, including equal-stat writes. */
@@ -754,7 +755,7 @@ export default class KplexPlugin extends Plugin {
         this.installPreRestoreChangeFence();
         // The native tree may have settled since plugin load. Saved navigation must not await
         // appearance persistence, the vault-wide search catalog or semantic cache restoration.
-        this.index.primeSavedNavigation([this.settings.lastActivePath, ...this.settings.navigationHistory.slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
+        this.index.primeSavedNavigation([this.settings.lastActivePath, ...savedNodeHistory(this.settings.navigationHistory).slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
         const legacySettings = !alreadyKplex && !this.externalSettingsReceived ? this.runningKplexSettings() : null;
         // First-use migration follows the actual loaded-data/import state. Never persist pristine
         // factory presets before a running ExcaliBrain appearance has had its existing import path.
@@ -850,7 +851,7 @@ export default class KplexPlugin extends Plugin {
     // Seed recent graph history too. If the last active node disappeared while Obsidian was
     // closed, the preview can immediately recover the previous valid center instead of waiting
     // for the complete snapshot before discovering a usable fallback.
-    paths.push(...this.settings.navigationHistory.slice(-12).reverse());
+    paths.push(...savedNodeHistory(this.settings.navigationHistory).slice(-12).reverse());
     paths.push(...fixedPinPaths(this.settings.pinnedNodes));
     return [...new Set(paths.filter(Boolean))];
   }
@@ -884,7 +885,8 @@ export default class KplexPlugin extends Plugin {
     add(preferredPath);
     add(this.settings.lastActivePath);
     for (let index = this.settings.navigationHistory.length - 1; index >= 0; index -= 1) {
-      add(this.settings.navigationHistory[index]);
+      const entry = this.settings.navigationHistory[index];
+      if (typeof entry === "string") add(entry);
     }
 
     const preferred = candidates[0];
@@ -1255,13 +1257,15 @@ export default class KplexPlugin extends Plugin {
       const next = remap(this.settings[key]);
       if (next !== this.settings[key]) { this.settings[key] = next; changed = true; }
     }
-    for (const key of ["navigationHistory"] as const) {
-      const next = this.settings[key].map(remap);
-      if (next.some((path, index) => path !== this.settings[key][index])) {
-        this.settings[key] = [...new Set(next)]; changed = true;
-      }
+    const history = this.settings.navigationHistory.map(/** Preserve the destination kind during a native rename. */
+      entry => typeof entry === "string" ? remap(entry) : remapSavedCanvasDestination(entry, remap));
+    if (history.some((entry, index) => entry !== this.settings.navigationHistory[index])) {
+      this.settings.navigationHistory = history.filter(/** Preserve the original saved slot after a rename collision. */ (entry, index) =>
+        history.findIndex(other => sameSavedNavigationDestination(entry, other)) === index);
+      changed = true;
     }
-    const pins = this.settings.pinnedNodes.map(/** Physical rename never rewrites symbolic or future descriptors. */ entry => typeof entry === "string" ? remap(entry) : entry);
+    const pins = this.settings.pinnedNodes.map(/** Physical rename never rewrites symbolic or future descriptors. */ entry =>
+      typeof entry === "string" ? remap(entry) : isSavedCanvasDestination(entry) ? remapSavedCanvasDestination(entry, remap) : entry);
     if (pins.some((entry, index) => entry !== this.settings.pinnedNodes[index])) {this.settings.pinnedNodes = [...new Set(pins)];changed = true;}
     if (folder) for (const path of [...this.dirtyMarkdownPaths]) {
       const next = remap(path);
@@ -3220,6 +3224,11 @@ export default class KplexPlugin extends Plugin {
     operation("index.rebuild", completed(() => this.rebuildIndex(true)));
     operation("index.copy-diagnostics", completed(() => this.copyIndexDiagnostics()));
     operation("note-type.review", completed(() => {this.openNoteTypeReview();}));
+    operation("view.settings.open", completed(() => this.openSettings()));
+    /** Retain the publication command's existing desktop capability. */
+    const desktopPublication = (): boolean => readObsidianPresentationEnvironment().device === "desktop";
+    operation("view.publish.open", completed(() => this.openPublishModal()),
+      () => desktopPublication() ? enabled : {state: "disabled", reasonKey: "actions.deviceUnavailable"});
     operation("view.sidecar.collapse-plex", /** All surfaces use the graph-independent host toggle and captured pair. */ context => this.executePlexFoldAction(context),
       /** A pure ambiguous check advertises the existing picker without opening it. */ context => context.sidecarFold?.state === "ambiguous"
         ? { state: "preparable", reasonKey: "sidecar.chooseFoldPair" } : context.sidecarFold ? enabled : { state: "disabled", reasonKey: "sidecar.foldUnavailable" });
@@ -3357,6 +3366,7 @@ export default class KplexPlugin extends Plugin {
       },
     });
     this.actionPublisher = createActionCommandPublisher({ host: this, manager: this.actionManager,
+      supported: /** Preserve the native command registration policy across devices. */ id => id !== "view.publish.open" || desktopPublication(),
       ambiguousSurface: (request, checking) => this.chooseDocumentActionSurface(request, checking),
       /** Catalog strings cross into typed localization only through the checked assembly helper. */
       translate: key => translateActionText(this.translator, key),
@@ -3371,8 +3381,6 @@ export default class KplexPlugin extends Plugin {
     });
     const publication = this.actionPublisher.sync(this.settings.actionPreferences);
     if (publication.failures.length) { console.error("K-Plex action registration failed", publication.failures); new Notice(this.translator("actions.publicationFailed")); }
-    if (readObsidianPresentationEnvironment().device === "desktop") this.addCommand({id: "kplex-publish-static-site", name: this.translator("publish.command"),
-      callback: () => {void this.openPublishModal();}});
   }
 
   /**
@@ -3410,7 +3418,7 @@ export default class KplexPlugin extends Plugin {
       if (this.unloading) return;
       const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, hoverSource: KPLEX_VIEW_TYPE, index: this.index,
         revision: () => this.getIndexSourceRevision(), settings: () => this.settings, sitePreview: this.publicationPreview,
-        pinPaths: () => this.readSavedPins().flatMap(pin => pin.state === "ready" && pin.path ? [pin.path] : []),
+        pinPaths: () => this.readSavedPins().flatMap(pin => !pin.canvas && pin.state === "ready" && pin.path ? [pin.path] : []),
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
         saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
         indexActivity: () => {if (!this.unloading) this.refreshIndexActivity(true);},
@@ -6265,6 +6273,36 @@ export default class KplexPlugin extends Plugin {
 
   isPinned(path: string): boolean { return this.settings.pinnedNodes.includes(path); }
 
+  /** Canvas bookmarks open the document, even when the same file is also pinned as a graph node. */
+  isElasticCanvasPinned(path: string): boolean {
+    return this.settings.pinnedNodes.some(pin => isSavedCanvasDestination(pin) && pin.path === path);
+  }
+
+  /** Bookmark the captured native Canvas through the existing saved pins and settings owners. */
+  async toggleElasticCanvasPin(file: TFile): Promise<boolean> {
+    const entry: SavedCanvasDestination = {kind: "elastic-canvas", path: file.path};
+    if (!isSavedCanvasDestination(entry) || this.app.vault.getFileByPath(entry.path) !== file) return false;
+    this.settings.pinnedNodes = this.isElasticCanvasPinned(entry.path)
+      ? this.settings.pinnedNodes.filter(pin => !isSavedCanvasDestination(pin) || pin.path !== entry.path)
+      : [...this.settings.pinnedNodes, entry];
+    await this.saveSettings(false, false);
+    this.index.notifyPresentation();
+    return true;
+  }
+
+  /** Register a verified saved document, sharing the bounded history and existing writer.
+   * Restored tabs add a missing entry without reshuffling the user's existing chronology. */
+  async recordElasticCanvasHistory(file: TFile, onlyIfMissing = false): Promise<void> {
+    const entry: SavedCanvasDestination = {kind: "elastic-canvas", path: file.path};
+    if (!isSavedCanvasDestination(entry) || this.app.vault.getFileByPath(entry.path) !== file) return;
+    const history = this.settings.navigationHistory;
+    const current = history.findIndex(other => sameSavedNavigationDestination(entry, other));
+    if (current >= 0 && (onlyIfMissing || current === history.length - 1)) return;
+    this.settings.navigationHistory = [...history.filter(other => !sameSavedNavigationDestination(entry, other)), entry].slice(-40);
+    await this.saveSettings(false, false);
+    this.index.notifyPresentation();
+  }
+
   /** Resolve finite saved entries through one optional calendar/exact-file capability. No
    * symbolic descriptor is passed to source priming or coerced to a graph NodeId. */
   readSavedPins(pins = this.settings.pinnedNodes): ResolvedSavedPin[] {
@@ -8034,7 +8072,7 @@ export default class KplexPlugin extends Plugin {
   private deletionFallbackPath(deletedPath: string): string | null {
     for (let index = this.settings.navigationHistory.length - 1; index >= 0; index -= 1) {
       const path = this.settings.navigationHistory[index];
-      if (path !== deletedPath && this.index.get(path)) return path;
+      if (typeof path === "string" && path !== deletedPath && this.index.get(path)) return path;
     }
     return this.index.get("folder:/")?.path ?? null;
   }
@@ -8044,8 +8082,9 @@ export default class KplexPlugin extends Plugin {
     const endpoint = folder ? `folder:${path}` : path;
     const matches = (candidate: string): boolean => candidate === endpoint || folder
       && (candidate.startsWith(`${path}/`) || candidate.startsWith(`${endpoint}/`));
-    const history = this.settings.navigationHistory.filter(candidate => !matches(candidate));
-    const pins = this.settings.pinnedNodes.filter(candidate => typeof candidate !== "string" || !matches(candidate));
+    const history = this.settings.navigationHistory.filter(candidate => !matches(typeof candidate === "string" ? candidate : candidate.path));
+    const pins = this.settings.pinnedNodes.filter(candidate => typeof candidate === "string" ? !matches(candidate)
+      : !isSavedCanvasDestination(candidate) || !matches(candidate.path));
     const historyChanged = history.length !== this.settings.navigationHistory.length;
     const pinsChanged = pins.length !== this.settings.pinnedNodes.length;
     if (historyChanged) this.settings.navigationHistory = history;

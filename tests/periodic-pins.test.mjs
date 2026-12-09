@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import moment from 'moment';
 import {plexViewModules} from './support/plexViewFixture.mjs';
-const M=await plexViewModules(['src/core/plex/savedPins.ts','src/core/plex/periodicPins.ts','src/adapters/obsidian/periodicPins.ts','src/settings.ts','src/ui/savedPinPresentation.ts']);
+const M=await plexViewModules(['src/core/plex/savedPins.ts','src/core/plex/savedCanvasDestination.ts','src/core/plex/periodicPins.ts','src/adapters/obsidian/periodicPins.ts','src/settings.ts','src/ui/savedPinPresentation.ts']);
 
 /** Finite native calendar/file facts; every path lookup is observable and every other I/O is absent. */
 function fixture(time,overrides={}){
@@ -72,6 +72,22 @@ test('enabling/disabling preserves mixed order and fixed notes matching the curr
 test('ordinary fixed pins do not acquire the calendar or Daily Notes capability',()=>{
  const fail=()=>{throw Error('Unexpected calendar or I/O')};const runtime={now:fail,dailyNotes:fail,format:fail,fileExists:fail,fixedAvailable:path=>path==='A.md'};
  assert.deepEqual(M.resolveSavedPins(['A.md','Missing.md'],M.DEFAULT_PERIODIC_PIN_SETTINGS,runtime).map(row=>row.state),['ready','missing']);
+});
+
+test('Canvas pins and history retain a distinct document identity for the same native path',()=>{
+ const path='Saved/Research.canvas',canvas={kind:'elastic-canvas',path},pins=[path,canvas];
+ const settings=M.migrateAndMergeSettings({pinnedNodes:pins,navigationHistory:[path,canvas]});
+ assert.deepEqual(settings.pinnedNodes,pins);assert.deepEqual(settings.navigationHistory,[path,canvas]);
+ assert.deepEqual(M.savedNodeHistory(settings.navigationHistory),[path]);
+ assert.equal(M.sameSavedNavigationDestination(path,canvas),false);
+ assert.notEqual(M.savedPinEntries(pins)[0].id,M.savedPinEntries(pins)[1].id);
+ const f=fixture('2026-11-03T12:00:00Z');f.files.add(path);
+ const [node,document]=f.read(pins);
+ assert.equal(node.canvas,undefined);assert.equal(document.canvas,true);assert.equal(document.state,'ready');
+ const row=M.savedPinPresentation(document,undefined,undefined,settings,key=>key,path,path);
+ assert.equal(row.icon,M.SAVED_CANVAS_ICON);assert.equal(row.label,'Research');assert.equal(row.active,true);
+ f.files.delete(path);assert.equal(f.read(pins)[1].state,'missing');
+ assert.deepEqual(M.remapSavedCanvasDestination(canvas,()=> 'Moved/Research.canvas'),{kind:'elastic-canvas',path:'Moved/Research.canvas'});
 });
 
 test('shared pin presentation retains periodic labels, cached node styling and useful unavailable state',()=>{

@@ -88,6 +88,21 @@ The compatibility exports in `internalHotkeys.ts` remain available. Migration re
 
 Pointer drag/resize/touch suppression remains in the scene implementation. Those mechanics do not become action-manager state. Context-menu and toolbar callbacks must converge on the same manager operation/target/outcome where configurable; direct calls to the canonical service must be audited for parity before delivery sign-off.
 
+The native Actions and Shortcuts settings page and local action picker derive their rows from `ACTION_CATALOG`. Register fixed operations in that catalog before exposing them from UI or publishing a command. Supply a current-context implementation in the owning surface or host, and route each menu or toolbar action through the same ID. The shortcut default and native-publication default are independent of whether the operation is configurable. The command registration regression rejects direct `addCommand` calls outside the catalog adapter.
+
+| Audited workflow | Catalog route and target |
+| --- | --- |
+| Move a note or folder | `node.move` opens the canonical native move dialog for the captured physical item. |
+| Link earlier or later daily note | `node.daily.link-previous`, `node.daily.link-next` search only after acceptance, then open the current relationship composer. |
+| Breadcrumb export, canvas background and K-Plex settings | `view.export.breadcrumbs`, `view.appearance.background`, `view.settings.open` reuse the current trail, canvas color editor and native settings bridge. |
+| Publish Static Site | `view.publish.open` preserves the desktop command ID `kplex-publish-static-site` and uses the existing publication workflow. |
+| Synchronize or reveal the linked document | The sync menu uses the existing `document.sync-from-center` and `center.sync-from-document` actions. `view.sync.reveal-linked` reveals the tab that owns the current link. |
+| Copy the K-Plex CLI Skill | `support.copy-cli-skill` copies the existing Skill text through the shared clipboard owner. |
+| Elastic Canvas card actions | `node.elastic.remove`, `node.elastic.anchor.toggle`, and `node.elastic.connect-local` act on the accepted card. The branch disclosure uses `branch.toggle`. |
+| Elastic Canvas document actions | `view.elastic.new`, `view.elastic.open`, `view.elastic.save`, `view.elastic.save-as`, `view.elastic.native`, `view.elastic.undo`, and `view.elastic.pin.toggle` operate on the invoking canvas. |
+
+Keep individual dynamic rows such as named canvas views, saved presets, appearance sources and connection evidence under their existing picker or menu owner. The entries require data from the originating context. A local Elastic connector's Remove and Convert options act on the exact painted connector passed to its menu. Existing `relationship.details`, `relationship.relink` and `relationship.unlink` offer keyboard workflows for semantic relationships. Native widget controls retain their original input handling.
+
 `view.fit` centers the current central node and renews its automatic fit lifetime. With Auto fit on navigation enabled, later displayed geometry follows that camera until manual `view.zoom-*`, `view.pan.*` or camera gestures retire it; a new navigation renews fitting. This remains PlexGraph policy, with no new action ID or manager camera state. Native embedded drawing fitting has a separate untouched view-mode lifetime and keeps the existing untransformed host surface.
 
 ## Acceptance and evidence boundary

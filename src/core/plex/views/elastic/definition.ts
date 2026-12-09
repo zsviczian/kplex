@@ -6,6 +6,7 @@ import {CANVAS_VIEW_API_VERSION, type PhysicalPort, type PlexDecoration, type Pl
   type PlexViewDefinition, type PlexViewEdge, type PlexViewInput, type PlexViewRead, type PlexViewRelation,
   type ViewPoint, type ViewRect} from "../contracts";
 import {ELASTIC_VIEW_ID, elasticConfigurationSchema} from "./configuration";
+import {crossLinkPort} from "../crossLinks";
 import {ELASTIC_LIMITS, ELASTIC_RELATION_ROLES, ELASTIC_SUPPORT_ROLES, elasticFrontier, elasticMemberByNodeId, elasticRoleFrontier,
   elasticSpatialIndex, elasticVisibleMembers, type ElasticDocument, type ElasticMember} from "./document";
 import type {ElasticSpatialIndex} from "./spatial";
@@ -22,6 +23,8 @@ export type ElasticProjectionInput = Readonly<{
   /** A shared cache-only interaction status, typically populated only for requested frontiers. */
   frontierStatus?: ReadonlyMap<string, ElasticFrontierStatus>;
   spatial?: ElasticSpatialIndex;
+  /** Incoming visibility affects the rendered scene, not the document or its saved edges. */
+  showCrossLinks?: boolean;
 }>;
 
 const PORTS: PlexOccurrence["ports"] = {top: "parent", bottom: "child", left: "left", right: "right"};
@@ -64,10 +67,11 @@ export function elasticSemanticEdgeId(from: string, to: string, role: Role, onto
 }
 
 /** Make a frame-local connector solely from a current admitted exact relation. */
-function semanticEdge(from: ElasticMember & {nodeId: NodeId}, to: ElasticMember & {nodeId: NodeId}, relation: PlexViewRelation): PlexViewEdge {
+function semanticEdge(from: ElasticMember & {nodeId: NodeId}, to: ElasticMember & {nodeId: NodeId}, relation: PlexViewRelation, crossLink: boolean): PlexViewEdge {
   const [sourcePort, targetPort] = nearestElasticPorts(from.position, to.position);
   return {id: elasticSemanticEdgeId(from.id, to.id, relation.role, relation.definition), source: from.id, target: to.id,
-    sourceNode: from.nodeId, targetNode: to.nodeId, sourcePort, targetPort, relation, kind: "semantic"};
+    sourceNode: from.nodeId, targetNode: to.nodeId, sourcePort, targetPort, relation, kind: "semantic",
+    ...(crossLink ? {crossLink: true} : {})};
 }
 
 type CanonicalMember = ElasticMember & {nodeId: NodeId};
@@ -86,7 +90,7 @@ type ElasticEdgeProjection = Readonly<{edges: readonly PlexViewEdge[]; truncated
  * edit authority. A read exhausted by a stale owner is handled by the scene adapter.
  */
 export function collectElasticEdges(exploration: ElasticDocument, admittedCards: readonly CanonicalMember[],
-  read: PlexViewRead, maximum: number, readLimit = DEFAULT_EDGE_READ_LIMIT): ElasticEdgeProjection {
+  read: PlexViewRead, maximum: number, readLimit = DEFAULT_EDGE_READ_LIMIT, showCrossLinks = true): ElasticEdgeProjection {
   if (admittedCards.length < 2) return {edges: [], truncated: false};
   const byId = new Map<string, CanonicalMember>(), byNodeId = new Map<NodeId, CanonicalMember>();
   for (const card of admittedCards) {
@@ -96,10 +100,10 @@ export function collectElasticEdges(exploration: ElasticDocument, admittedCards:
   const edges = new Map<string, PlexViewEdge>();
   let truncated = false;
   /** Reject invalid/duplicate/cross-scope endpoints and preserve document-local suppressions. */
-  const accept = (source: CanonicalMember, relation: PlexViewRelation): void => {
+  const accept = (source: CanonicalMember, relation: PlexViewRelation, crossLink: boolean): void => {
     const target = byNodeId.get(relation.node.id);
     if (!target || target.id === source.id) return;
-    const edge = semanticEdge(source, target, relation);
+    const edge = semanticEdge(source, target, relation, crossLink);
     if (exploration.suppressedEdges.has(edge.id) || edges.has(edge.id)) return;
     if (edges.size < maximum) edges.set(edge.id, edge);
     else truncated = true;
@@ -125,10 +129,11 @@ export function collectElasticEdges(exploration: ElasticDocument, admittedCards:
         exactReads++;
         remainingReads -= 3;
         const result = read.relation(source.nodeId, target.nodeId, role);
-        for (const relation of result.items) if (relation.node.id === target.nodeId) accept(source, relation);
+        for (const relation of result.items) if (relation.node.id === target.nodeId) accept(source, relation, false);
       }
     }
   }
+  if (!showCrossLinks) return {edges: [...edges.values()], truncated};
   // Favor the attention/selected cards already ordered first by admission. The read port has
   // its own absolute operation cap and independently refuses unavailable scope.
   const prefix = Math.max(4, Math.min(28, Math.floor(1000 / Math.max(1, admittedCards.length))));
@@ -140,10 +145,23 @@ export function collectElasticEdges(exploration: ElasticDocument, admittedCards:
     remainingReads -= limit + 1;
     const result = read.relations(source.nodeId, role, limit);
     if (result.coverage === "unavailable") { truncated = true; break neighbors; }
-    for (const relation of result.items) accept(source, relation);
+    for (const relation of result.items) accept(source, relation, true);
     if (result.truncated) truncated = true;
   }
   return {edges: [...edges.values()], truncated};
+}
+
+/** Use the registered semantic gates for real relationships. Canvas-only links use the facing sides. */
+function atRelationshipGates(edge: PlexViewEdge): PlexViewEdge {
+  const sourcePort = edge.kind === "semantic" ? crossLinkPort(PORTS, undefined, edge.relation.role) : undefined;
+  return sourcePort ? {...edge, sourcePort, targetPort: OPPOSITE[sourcePort]} : edge;
+}
+
+/** Project the two independent connector controls without changing stored document geometry. */
+function connectorPresentation(input: PlexViewInput): Pick<PlexProjection, "connectionPresentation" | "connectorStyle"> {
+  const config = input.configuration?.status === "available" ? input.configuration.values : undefined;
+  return {connectionPresentation: config?.connectFromGates === true ? undefined : "node-centers",
+    connectorStyle: config?.curvedConnectors === true ? "bezier" : "straight"};
 }
 
 /** Padded world viewport reduces mounting churn near screen edges without moving stored geometry. */
@@ -191,7 +209,7 @@ function firstScene(input: PlexViewInput): PlexProjection | null {
   const id = "elastic-entry";
   return {attention: input.attention, entry: id, editor: id, frame: id,
     occurrences: [{id, nodeId: input.attention, representation: "thought", position: {x: 0, y: 0}, ports: PORTS}],
-    edges: [], truncated: false, coverage: input.read.coverage, connectionPresentation: "node-centers"};
+    edges: [], truncated: false, coverage: input.read.coverage, ...connectorPresentation(input)};
 }
 
 /** Bind visible canonical cards to their exact committed positions before the shared layout
@@ -237,11 +255,13 @@ export function projectElastic(input: PlexViewInput): PlexProjection | null {
       disclosure: disclosure(exploration, member.id, frontierStatus?.get(member.id))}));
   // The host still needs to authenticate and measure each admitted node after projection.
   const edgeLimit = Math.max(0, SCENE_READ_CAP - admissionReads - admitted.length - 64);
-  const edgeProjection = collectElasticEdges(exploration, admitted, input.read, maximum * 8, edgeLimit);
+  const edgeProjection = collectElasticEdges(exploration, admitted, input.read, maximum * 8, edgeLimit, payload.showCrossLinks !== false);
+  const presentation = connectorPresentation(input);
+  const edges = presentation.connectionPresentation === "node-centers" ? edgeProjection.edges : edgeProjection.edges.map(atRelationshipGates);
   const {decorations, truncated: marksLimited} = passiveRegions(exploration, candidates);
   const truncated = marksLimited || edgeProjection.truncated || admitted.length >= maximum && visible.size > maximum;
   return {attention: input.attention, entry: entry.id, ...(attention ? {editor: attention.id} : {}), frame: entry.id,
-    occurrences, edges: edgeProjection.edges, decorations, coverage: input.read.coverage, truncated, connectionPresentation: "node-centers",
+    occurrences, edges, decorations, coverage: input.read.coverage, truncated, ...presentation,
     ...(truncated ? {status: {key: "elastic.limit"}} : {})};
 }
 

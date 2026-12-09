@@ -492,6 +492,41 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       previewFrames, previewedNodes, heapBefore, heapAfterOpen, heapAfterSave: heap(), beforeDrag, afterDrag, afterSave});
   }
 
+  /** Exercise the real options against one local connector without changing the saved document or the scale timings. */
+  async function checkConnectorRail(guideFile) {
+    const saved = await app.vault.read(guideFile);
+    const rail = () => root()?.querySelector(".kplex-layout-toggle");
+    const path = () => root()?.querySelector('[data-kplex-spatial-edge-id="guide-edge-0"] .kplex-edge-visible');
+    /** Compare screen coordinates from actual SVG paint and the relationship gate's native hit target. */
+    const gateRoute = () => {
+      const line = path(), gate = root()?.querySelector('[data-kplex-spatial-id="guide-0"] [data-kplex-gate="left"]');
+      const transform = line?.getScreenCTM();
+      if (!transform || !gate) return undefined;
+      const rect = gate.getBoundingClientRect(), start = line.getPointAtLength(0).matrixTransform(transform);
+      return Math.hypot(start.x - rect.left - rect.width / 2, start.y - rect.top - rect.height / 2) <= 2;
+    };
+    const curved = () => path()?.getAttribute("d")?.includes(" C ");
+    const control = field => root()?.querySelector(`input[data-kplex-control="${field}:[]"]`);
+    /** Ensure a trusted click reached the declared field and its saved visual setting. */
+    const change = async (field, value) => {
+      await click(await ready(() => hitPoint(control(field)) && control(field), "Connector option is not hittable"));
+      await ready(() => control(field)?.checked === value, "The connector option did not settle");
+      await p.settingsWriteQueue;
+    };
+    await ready(() => gateRoute() === false && curved() === false, "Center-to-center straight route did not paint");
+    await click(await ready(() => hitPoint(rail()) && rail(), "Canvas layout control is not hittable"));
+    await change("connectFromGates", true);
+    await ready(() => gateRoute() === true && curved() === false, "Straight gate route did not paint");
+    await change("curvedConnectors", true);
+    await ready(() => gateRoute() === true && curved() === true, "Curved gate route did not paint");
+    await change("connectFromGates", false);
+    await ready(() => gateRoute() === false && curved() === true, "Curved center route did not paint");
+    await change("curvedConnectors", false);
+    await click(rail());
+    check(await app.vault.read(guideFile) === saved, "A connector presentation edit changed the Canvas file");
+    controller.cases.push({id: "guide-native-connector-choices", combinations: 4, savedFileUntouched: true});
+  }
+
   /** Produce a readable actual guide image and verify local edges remain document-only. */
   async function scaleAcceptance() {
     controller.phase = "scale guide and local edge authority";
@@ -509,6 +544,8 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       await ready(() => win.isMaximized(), "Disposable native window did not maximize");
     }
     await setField("attenuation", 1);
+    await setField("connectFromGates", false);
+    await setField("curvedConnectors", false);
     p.settings.showAttachments = true;
     p.settings.showDocumentAttachments = true;
     p.settings.showPageNodes = true;
@@ -539,6 +576,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await click(await ready(() => [...root().querySelectorAll(".kplex-zoom-controls button")]
       .find(button => button.getAttribute("aria-label") === translator("graph.fitGraph")), "Shared Fit button missing"));
     await wait(300);
+    await checkConnectorRail(guideFile);
     await captureElement("elastic-research-guide.png");
     if (fullscreen) await click(fullscreen);
     await ready(() => p.getIndexDiagnosticsStatus().upToDate && p.index.get(origin.path) && p.index.get(neighbor.path),
@@ -591,7 +629,8 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     const originTitle = "Elastic fixture " + name.slice(-10);
     const origin = await app.vault.create(folder.path + "/" + originTitle + ".md", "# " + originTitle + "\n\nNative Canvas fixture.\n");
     owned.push(origin);
-    await setField("folder", folder.path);
+    await p.updateCanvasViewConfiguration("elastic", {field: "folder"}, {kind: "remove"});
+    await p.settingsWriteQueue;
     await setField("parallelEditing", "ask");
 
     controller.phase = "select elastic and save";
@@ -610,20 +649,118 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await ready(() => root()?.querySelector(".kplex-elastic-document") && elasticNode(origin.path), "Elastic toolbar or initial seed missing", 30000);
     if (window.document.querySelector(".kplex-view-selector select")) await click(trigger);
     retainDraft();
+    /** Capture only visible field identities owned by the active Save dialog. */
+    const field = key => [...window.document.querySelectorAll(".modal-container .kplex-modal input")]
+      .find(element => element.getAttribute("aria-label") === translator(key) && hitPoint(element));
+    /** Dismiss the form without accepting the current folder suggestion. */
+    const cancelSave = async () => {
+      const input = await ready(() => field("elastic.name"), "Canvas Save name missing before dismissal");
+      const modal = input.closest(".modal");
+      const close = modal.querySelector(".modal-close-button") ?? modal.querySelector(".modal-header-button .lucide-x")?.closest(".modal-header-button");
+      if (close && hitPoint(close)) await click(close);
+      else {
+        input.focus();
+        for (let attempt = 0; modal.isConnected && attempt < 2; attempt++) {
+          win.webContents.sendInputEvent({type: "keyDown", keyCode: "Escape"});
+          win.webContents.sendInputEvent({type: "keyUp", keyCode: "Escape"});
+          await wait(100);
+        }
+      }
+      await ready(() => !modal.isConnected, "Cancelled Canvas Save did not close");
+    };
+    /** Type into the real controlled folder suggester using this vault's renderer input. */
+    const typeFolder = async (input, value) => {
+      input.focus(); input.select();
+      await win.webContents.insertText(value);
+      await ready(() => input.value === value, "The native Canvas folder field did not accept typing");
+    };
+    check(command("kplex-save-canvas") !== false, "First Save command refused an editable draft");
+    const firstDestination = await ready(() => field("elastic.folder"), "First Save did not request a folder");
+    const folderSuggestion = firstDestination.value;
+    check(folderSuggestion.length > 0, "First Save did not offer a folder suggestion");
+    const chosenFolder = folder.path + "/Saved canvases";
+    await typeFolder(firstDestination, chosenFolder);
+    await cancelSave();
+    check(session().dirty && !session().file && !app.vault.getFolderByPath(chosenFolder)
+      && p.settings.canvasViewSettings?.elastic?.values?.folder === undefined, "Cancelling first Save changed the draft, vault or folder preference");
+
     check(command("kplex-save-canvas") !== false, "Named Save command refused an editable draft");
-    const input = await ready(() => [...window.document.querySelectorAll(".modal-container .kplex-modal input")]
-      .find(element => element.getAttribute("aria-label") === translator("elastic.name")), "Canvas name modal missing");
+    const input = await ready(() => field("elastic.name"), "Canvas name modal missing");
     check(input.value === originTitle, "Default Canvas name did not come from the captured seed");
+    const destination = await ready(() => field("elastic.folder"), "First Save did not ask again after cancel");
+    await typeFolder(destination, "../outside");
+    await ready(() => modalButton("common.save")?.disabled, "An invalid Canvas folder left Save enabled");
+    await typeFolder(destination, chosenFolder);
     await click(await ready(() => modalButton("common.save"), "Named Save action missing"));
     const saved = await ready(() => !session().busy && !session().dirty && session().file, "Named Canvas did not save", 20000);
-    check(saved.path.startsWith(folder.path + "/"), "Saved Canvas escaped the selected fixture folder");
+    check(saved.path.startsWith(chosenFolder + "/"), "Saved Canvas escaped the selected fixture folder");
+    check(p.settings.canvasViewSettings?.elastic?.values?.folder === chosenFolder, "First Save did not remember its accepted folder");
     owned.push(saved);
+    check(command("kplex-save-canvas-as") !== false, "Save As refused the named canvas");
+    await ready(() => field("elastic.name"), "Repeat Canvas Save name missing");
+    check(!field("elastic.folder"), "Repeat Canvas Save asked again for the remembered destination");
+    await cancelSave();
+    controller.cases.push({id: "first-save-folder", cancelledWithoutWrite: true, invalidFolderRejected: true, folderRemembered: true});
     const initialBytes = await app.vault.read(saved);
     const initial = JSON.parse(initialBytes);
     check(initial.kplex?.view === "elastic" && initial.nodes.length === 1 && initial.nodes[0].file === origin.path,
       "New Elastic document was not a standard one-seed Canvas");
     const initialGeometry = await geometry(saved, origin.path);
     controller.cases.push({id: "registered-selector-and-save", file: saved.path, geometry: initialGeometry});
+
+    controller.phase = "saved Canvas bookmarks and history";
+    /** Read this destination by the document marker, independently of node chips with the same path. */
+    const canvasChip = (kind, path) => [...(root()?.querySelectorAll(`[data-kplex-${kind}-canvas]`) ?? [])].find(element =>
+      element.getAttribute(`data-kplex-${kind}-canvas`) === path);
+    await ready(() => canvasChip("history", saved.path), "First save did not create an Elastic Canvas history item");
+    const fileMenu = await ready(() => root()?.querySelector(".kplex-topbar .kplex-elastic-document button"),
+      "Canvas actions are absent from the main toolbar");
+    await click(fileMenu);
+    await click(await ready(() => [...window.document.querySelectorAll(".menu-item")].find(item =>
+      item.querySelector(".menu-item-title")?.textContent === translator("elastic.pinCanvas")), "Pin this canvas is absent from the menu"));
+    await ready(() => canvasChip("pinned", saved.path), "Pin this canvas did not create a shared pinned row");
+    const alternate = await app.vault.create(chosenFolder + "/Second exploration.canvas",
+      JSON.stringify({...initial, kplex: {...initial.kplex, id: window.crypto.randomUUID()}}));
+    owned.push(alternate);
+    check(await host.view.documentSession.openElasticFile(alternate), "The alternate saved Canvas did not open");
+    await ready(() => canvasChip("history", alternate.path)?.getAttribute("aria-current") === "page",
+      "The opened Canvas is absent from current workspace history");
+    await click(await ready(() => canvasChip("history", saved.path), "The previous Canvas history item was lost"));
+    await ready(() => session().file === saved, "Canvas history reopened a note rather than the saved document");
+    await ready(() => canvasChip("history", saved.path)?.getAttribute("aria-current") === "page", "History did not select the previous Canvas");
+    const destinations = p.settings.navigationHistory;
+    const currentEntry = destinations.findIndex(entry => entry.kind === "elastic-canvas" && entry.path === saved.path);
+    check(destinations[currentEntry - 1]?.path === alternate.path, "Explicit Canvas selection did not update history order");
+    const historyBack = await ready(() => [...root().querySelectorAll(".kplex-topbar button")].find(button =>
+      button.getAttribute("aria-label") === translator("toolbar.navigateBack") && !button.disabled), "History back is unavailable for another saved Canvas");
+    await click(historyBack);
+    await ready(() => session().file === alternate, "History back did not open the alternate Canvas");
+    await click(await ready(() => canvasChip("pinned", saved.path), "The Canvas bookmark disappeared after navigating"));
+    await ready(() => session().file === saved, "Pinned Canvas activation did not reopen its saved document");
+    controller.cases.push({id: "canvas-bookmarks-and-history", toolbar: true, reopenedFromPin: true, reopenedFromHistory: true});
+
+    controller.phase = "configured Remove from Canvas shortcut";
+    check(await host.view.documentSession.openElasticFile(alternate), "The shortcut's owned Canvas did not open");
+    const disposable = await app.vault.create(folder.path + "/Card to remove.md", "# Card to remove\n");
+    owned.push(disposable);
+    const page = await ready(() => p.index.getVaultSearchPage(disposable.path, disposable), "The shortcut's note did not enter the file inventory");
+    session().admit(page, {x: 180, y: 120});
+    const preferences = structuredClone(p.settings.actionPreferences);
+    try {
+      const custom = structuredClone(preferences);
+      custom.localBindings["node.elastic.remove"] = [{match: "key", value: "F8", modifiers: ["shift"]}];
+      await p.updateActionPreferences(custom);
+      await click(await revealCard(disposable.path));
+      await ready(() => host.view.documentSession.centerPath === disposable.path, "The shortcut's card did not become the current target");
+      for (const type of ["keyDown", "keyUp"]) win.webContents.sendInputEvent({type, keyCode: "F8", modifiers: ["shift"]});
+      await ready(() => !session().visibleMembers().some(member => member.nodeId === disposable.path),
+        "The configured graph shortcut did not remove the targeted Canvas card");
+      check(await app.vault.read(disposable) === "# Card to remove\n", "Canvas removal changed the underlying note");
+    } finally {await p.updateActionPreferences(preferences);}
+    check(command("kplex-save-canvas") !== false, "Cannot settle the owned shortcut fixture");
+    await ready(() => !session().dirty && !session().busy, "The shortcut fixture could not save");
+    check(await host.view.documentSession.openElasticFile(saved), "Cannot reopen the original native-handoff fixture");
+    controller.cases.push({id: "configured-remove-from-canvas", trustedInput: true, noteUnchanged: true});
 
     controller.phase = "ask and remember safe lock";
     await openNative(saved);

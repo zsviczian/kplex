@@ -6,7 +6,7 @@ import type {Role} from "../../../core/graph/relations";
 import type {GraphPage} from "../../../types";
 import type {ViewPoint, ViewRect} from "../../../core/plex/views/contracts";
 import {readViewConfiguration} from "../../../core/plex/views/configuration";
-import {ELASTIC_DEFAULT_FOLDER, ELASTIC_VIEW_ID} from "../../../core/plex/views/elastic/configuration";
+import {configuredElasticFolder, ELASTIC_DEFAULT_FOLDER, ELASTIC_VIEW_ID} from "../../../core/plex/views/elastic/configuration";
 import {elasticViewDefinition, type ElasticFrontierStatus, type ElasticProjectionInput} from "../../../core/plex/views/elastic/definition";
 import {decodeElasticCanvas, encodeElasticCanvas, type ElasticCanvasDecoded, type ElasticCanvasCard} from "../../../core/plex/views/elastic/canvasCodec";
 import {createElasticDocument, elasticMemberByNodeId, elasticFrontier, elasticRoleFrontier, elasticVisibleMembers,
@@ -16,11 +16,11 @@ import {createElasticDocument, elasticMemberByNodeId, elasticFrontier, elasticRo
   type ElasticMember, type ElasticExpansionPage, type ElasticMeasurements, removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode}
   from "../../../core/plex/views/elastic/document";
 import {PlexHierarchyDemand} from "../../../application/PlexHierarchyDemand";
-import {ElasticCanvasFileSession, type ElasticCanvasFileChange, type ElasticCanvasSave} from "../../../adapters/obsidian/elasticCanvasFiles";
+import {elasticCanvasFolderPath, ElasticCanvasFileSession, type ElasticCanvasFileChange, type ElasticCanvasSave} from "../../../adapters/obsidian/elasticCanvasFiles";
 import {ElasticCanvasDraftStore} from "../../../adapters/obsidian/elasticCanvasDrafts";
 import {plexViewRead} from "../prepareScene";
 import {elasticReference, elasticWebPage, readElasticDocument, writeElasticDocument} from "./documentBinding";
-import {ElasticChoiceModal, ElasticFilenameModal} from "./modals";
+import {ElasticChoiceModal, ElasticFilenameModal, type ElasticSaveDestination} from "./modals";
 import type {PlexSpatialMove} from "./graphPort";
 import type {ElasticWorkspaceIntent} from "../../../core/plex/views/elastic/workspaceIntent";
 
@@ -130,11 +130,14 @@ export class ElasticWorkspaceSession {
     return config.status === "available" ? config.values : {};
   }
 
-  /** New file destinations follow the current settings. */
-  get folder(): string {
-    const folder = this.config().folder;
-    return typeof folder === "string" ? folder : ELASTIC_DEFAULT_FOLDER;
+  /** Use only explicit valid destinations. The default remains a suggestion until the first save. */
+  private configuredFolder(): string | undefined {
+    const folder = configuredElasticFolder(this.plugin.settings.canvasViewSettings);
+    return folder === undefined ? undefined : elasticCanvasFolderPath(folder) ?? undefined;
   }
+
+  /** Scope the saved-canvas picker to the chosen folder or the proposed initial destination. */
+  get folder(): string {return this.configuredFolder() ?? ELASTIC_DEFAULT_FOLDER;}
 
   /** Relationship gates remain available on selected nodes when the permanent option is off. */
   get alwaysShowGates(): boolean {return this.config().alwaysShowGates === true;}
@@ -626,22 +629,38 @@ export class ElasticWorkspaceSession {
     if (!as && (this.locked || this.readOnly)) return false;
     if (!as && !this.dirty) return true;
     const before = this.model;
-    let name: string | null = null;
+    const configuredFolder = as ? this.configuredFolder() : undefined;
+    let destination: ElasticSaveDestination | null = null;
     if (as) {
       const seed = this.workspaceAttention && this.model.members.get(this.workspaceAttention)?.nodeId;
       const title = this.file?.basename ?? (seed ? this.page(seed)?.name : undefined) ?? this.plugin.translator("elastic.untitled");
-      name = await this.ask(new ElasticFilenameModal(this.plugin.app, this.plugin.translator, title));
-      if (!name || this.disposed || before !== this.model || this.inFlight) return false;
+      destination = await this.ask(new ElasticFilenameModal(this.plugin.app, this.plugin.translator, title,
+        configuredFolder ?? ELASTIC_DEFAULT_FOLDER, configuredFolder === undefined));
+      if (!destination || this.disposed || before !== this.model || this.inFlight) return false;
     }
     this.inFlight = true;
     this.notify();
     try {
       const document = this.serialize();
-      const result = name ? await this.files.saveAs(document, this.folder, name, this.baseline)
+      const result = destination ? await this.files.saveAs(document, destination.folder, destination.name, this.baseline)
         : await this.files.save(document, this.allowsParallel);
-      return this.finishSave(result, before);
+      const saved = this.finishSave(result, before);
+      if (saved && destination && configuredFolder === undefined) await this.rememberFolder(destination.folder);
+      return saved;
     } catch (error) {this.report("elastic.saveFailed", error); return false;}
     finally {this.inFlight = false; this.notify();}
+  }
+
+  /** Commit the accepted first-save folder after the Canvas file is durable, preserving any
+   * destination chosen in Settings or another tab while the save was in progress. */
+  private async rememberFolder(folder: string): Promise<void> {
+    if (this.configuredFolder() !== undefined) return;
+    try {
+      await this.plugin.updateCanvasViewConfiguration(ELASTIC_VIEW_ID, {field: "folder"}, {kind: "set", value: folder},
+        undefined, () => this.configuredFolder() === undefined);
+    } catch (error) {
+      if (this.configuredFolder() === undefined) this.report("view.settingsSaveFailed", error);
+    }
   }
 
   /** Clear recovery only after the exact durable commit succeeds. */

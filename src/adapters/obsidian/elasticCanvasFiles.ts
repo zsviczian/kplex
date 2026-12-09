@@ -8,6 +8,7 @@ import {
   decodeElasticCanvas, encodeElasticCanvasWithPlacement,
   type ElasticCanvasDecoded, type ElasticCanvasDocument,
 } from "../../core/plex/views/elastic/canvasCodec";
+import {validElasticFolder} from "../../core/plex/views/elastic/configuration";
 import {validImportSegment} from "./externalFileImport";
 
 export type ElasticCanvasFileChange =
@@ -41,20 +42,19 @@ function validSegment(value: string): boolean {
 export function elasticCanvasFolderPath(value: string): string | null {
   const clean = value.trim();
   if (clean === "/") return "/";
-  if (clean.length > 1024) return null;
+  if (!validElasticFolder(clean)) return null;
   const segments = clean.split("/");
   if (!segments.every(validSegment) || segments[0].startsWith(".")) return null;
   const normalized = segments.map(segment => normalizePath(segment));
   return normalized.every(validSegment) ? normalized.join("/") : null;
 }
 
-/** Strip an optional extension from a user-supplied filename once. */
-function canvasFileName(value: string): string {
+/** Validate a literal Canvas filename and strip an optional extension once. */
+export function elasticCanvasFileName(value: string): string | null {
   const name = value.trim().replace(/[.]canvas$/iu, "");
-  if (!validSegment(name)) throw new Error("Invalid Elastic Canvas file name");
+  if (!validSegment(name)) return null;
   const normalized = normalizePath(name);
-  if (!validSegment(normalized)) throw new Error("Invalid Elastic Canvas file name");
-  return normalized;
+  return validSegment(normalized) ? normalized : null;
 }
 
 /** Do not pass an untyped thrown value through a public host result. */
@@ -275,7 +275,8 @@ export class ElasticCanvasFileSession {
     try {
       const folder = elasticCanvasFolderPath(folderPath);
       if (!folder) throw new Error("Invalid Elastic Canvas folder");
-      const name = canvasFileName(requestedName);
+      const name = elasticCanvasFileName(requestedName);
+      if (!name) throw new Error("Invalid Elastic Canvas file name");
       const next = {...document, id: window.crypto.randomUUID()};
       const encoded = encodeElasticCanvasWithPlacement(next, base);
       const loaded = decodeElasticCanvas(encoded.bytes);
