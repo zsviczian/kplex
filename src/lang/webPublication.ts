@@ -2,6 +2,7 @@
 export const compassControls = {
   licenses: "Runtime licenses",
   mindMap: "Mind Map", expandBranch: "Expand branch", collapseBranch: "Collapse branch",
+  elastic: "Elastic Canvas",
   graphOptions: "Graph options", crossLinks: "Show crosslinks", linkOntology: "Show link ontology",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",
   loadFailed: "Could not open this publication", retry: "Retry", loading: "Opening publication…", loadingNote: "Opening note…",

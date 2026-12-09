@@ -6,6 +6,9 @@ import type {ClassicGeometryPreferences} from "./views/classic/geometry";
 
 export const PUBLICATION_MAX_NODES = 10_000;
 export const PUBLICATION_MAX_RELATIONS = 250_000;
+export const PUBLICATION_MAX_CANVASES = 32;
+export const PUBLICATION_MAX_CANVAS_CARDS = 8192;
+export const PUBLICATION_MAX_CANVAS_EDGES = 32768;
 export const PUBLICATION_MAX_BYTES = 256 * 1024 * 1024;
 export const PUBLICATION_MANIFEST_MAX_BYTES = 24 * 1024 * 1024;
 export const publicationSearchPath = "data/search.json";
@@ -42,6 +45,11 @@ export type PublicationAppearance = Readonly<{
   typography?: {baseFontSize?: number; wrapNodeLabels?: boolean; propertyFontSize?: number};
 }>;
 export type PublicationResource = Readonly<{path: string; bytes: number; sha256: string}>;
+/** A saved camera-independent card uses a public graph identity and center coordinates. */
+export type PublishedElasticCard = Readonly<{id: string; node: string; x: number; y: number; width?: number; height?: number}>;
+export type PublishedElasticEdge = Readonly<{id: string; from: string; to: string; label?: string; fromEnd?: "none" | "arrow"; toEnd?: "none" | "arrow"}>;
+export type PublishedElasticCanvas = Readonly<{id: string; title: string; entry: string;
+  cards: readonly PublishedElasticCard[]; edges: readonly PublishedElasticEdge[]}>;
 export type PublicationManifest = Readonly<{
   version: 2; runtimeVersion: string; id: string; title: string; entry: string; nodes: readonly PublishedNode[];
   relations: readonly PublishedRelation[]; resources: readonly PublicationResource[]; appearance?: PublicationAppearance; fullText: boolean;
@@ -49,6 +57,7 @@ export type PublicationManifest = Readonly<{
   canvasDefaults?: Readonly<Partial<PublicationCanvasSettings>>;
   pins?: readonly string[];
   icons?: readonly PublishedIcon[];
+  canvases?: readonly PublishedElasticCanvas[];
 }>;
 
 /** Admit bounded absolute HTTP(S) destinations without user info or browser-dependent authority parsing. */
@@ -105,6 +114,50 @@ function text(raw: unknown, maximum: number): raw is string {
 /** Reject non-finite or out-of-range geometry before invoking shared layout. */
 function numeric(raw: unknown, low: number, high: number): raw is number {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= low && raw <= high;
+}
+
+/** Local canvas addresses are opaque to the publication and never resolve to a file path. */
+function canvasItemId(raw: unknown): raw is string {
+  return typeof raw === "string" && /^[a-z0-9_-]{1,128}$/i.test(raw);
+}
+
+/** Detach the approved layout and reject card or connector references outside its catalogue. */
+function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): PublishedElasticCanvas[] {
+  if (!Array.isArray(raw) || raw.length > PUBLICATION_MAX_CANVASES) throw new Error("Invalid publication canvases");
+  const ids = new Set<string>();
+  let totalCards = 0, totalEdges = 0;
+  return (raw as unknown[]).map(value => {
+    const {id, title, entry, cards, edges} = record(value);
+    if (!isPublicationId(id) || ids.has(id) || !text(title, 240) || !canvasItemId(entry)
+      || !Array.isArray(cards) || !cards.length || cards.length > PUBLICATION_MAX_CANVAS_CARDS
+      || !Array.isArray(edges) || edges.length > PUBLICATION_MAX_CANVAS_EDGES) throw new Error("Invalid publication canvas");
+    ids.add(id);
+    totalCards += cards.length;
+    totalEdges += edges.length;
+    if (totalCards > PUBLICATION_MAX_CANVAS_CARDS * 4 || totalEdges > PUBLICATION_MAX_CANVAS_EDGES * 4) throw new Error("Publication canvas limit exceeded");
+    const cardIds = new Set<string>();
+    const publicCards = (cards as unknown[]).map((value): PublishedElasticCard => {
+      const {id, node, x, y, width, height} = record(value);
+      if (!canvasItemId(id) || cardIds.has(id) || typeof node !== "string" || !nodes.has(node)
+        || !numeric(x, -1_000_040_000, 1_000_040_000) || !numeric(y, -1_000_040_000, 1_000_040_000)
+        || (width !== undefined && !numeric(width, 1 / 64, 65536)) || (height !== undefined && !numeric(height, 1 / 64, 65536))) {
+        throw new Error("Invalid publication canvas card");
+      }
+      cardIds.add(id);
+      return {id, node, x, y, ...(width === undefined ? {} : {width}), ...(height === undefined ? {} : {height})};
+    });
+    if (!cardIds.has(entry)) throw new Error("Missing publication canvas entry card");
+    const edgeIds = new Set<string>();
+    const publicEdges = (edges as unknown[]).map((value): PublishedElasticEdge => {
+      const {id, from, to, label, fromEnd, toEnd} = record(value);
+      if (!canvasItemId(id) || edgeIds.has(id) || typeof from !== "string" || !cardIds.has(from) || typeof to !== "string" || !cardIds.has(to)
+        || (label !== undefined && !text(label, 192)) || (fromEnd !== undefined && fromEnd !== "none" && fromEnd !== "arrow")
+        || (toEnd !== undefined && toEnd !== "none" && toEnd !== "arrow")) throw new Error("Invalid publication canvas connector");
+      edgeIds.add(id);
+      return {id, from, to, ...(label === undefined ? {} : {label}), ...(fromEnd === undefined ? {} : {fromEnd}), ...(toEnd === undefined ? {} : {toEnd})};
+    });
+    return {id, title, entry, cards: publicCards, edges: publicEdges};
+  });
 }
 
 /** Check an icon index against the validated catalogue. */
@@ -283,9 +336,14 @@ export function readPublicationManifest(raw: unknown): PublicationManifest {
     return {source, target, role, relationType, direction, ...(definition === undefined ? {} : {definition}), ...(style === undefined ? {} : {style: linkStyle(style)})};
   });
   const canvasDefaults = readPublicationCanvasDefaults(input.canvasDefaults);
+  const canvases = input.canvases === undefined ? undefined : readPublishedCanvases(input.canvases, ids);
+  if ((canvasDefaults?.canvas !== undefined || canvasDefaults?.view === "elastic") && !canvases?.some(canvas => canvas.id === canvasDefaults.canvas)) {
+    throw new Error("Missing publication default canvas");
+  }
   return {version: 2, runtimeVersion: input.runtimeVersion, id: input.id, title: input.title, entry: input.entry, fullText: input.fullText,
     nodes, relations, resources, ...(colorMode === undefined ? {} : {colorMode}), ...(pins === undefined ? {} : {pins}),
     ...(canvasDefaults && {canvasDefaults}),
+    ...(canvases?.length ? {canvases} : {}),
     ...(icons === undefined ? {} : {icons}),
     ...(input.appearance === undefined ? {} : {appearance: appearance(input.appearance)})};
 }

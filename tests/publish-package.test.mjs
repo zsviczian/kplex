@@ -59,6 +59,26 @@ test("CDN site export follows only the latest reader entry and leaves data on th
   assert.deepEqual(json(site.manifest.pins), [b]);
 });
 
+test("selected Elastic Canvases preserve public geometry and require a compatible reader pack", async () => {
+  const id = "4fff2e32-0587-4141-9018-04a6748ad632";
+  const canvas = {id, title: "Research", entry: "card-a",
+    cards: [{id: "card-a", node: a, x: -350.25, y: 120, width: 140}, {id: "card-b", node: b, x: 65, y: -125, height: 75}],
+    edges: [{id: "edge-a", from: "card-a", to: "card-b", label: "Public annotation", toEnd: "arrow"}]};
+  const data = {...publication, canvases: [canvas], canvasDefaults: {view: "elastic", canvas: id}};
+  const {manifest} = await assemblePublicationSite(data, notes, {...pack, elasticCanvases: true}, options);
+  assert.deepEqual(json(manifest.canvases), [canvas]);
+  assert.deepEqual(json(manifest.canvasDefaults), data.canvasDefaults);
+  assert.deepEqual(json(readPublicationManifest({...manifest, canvases: [{...canvas, path: "Private/Space.canvas",
+    cards: [{...canvas.cards[0], kplex: {parent: "private"}}, canvas.cards[1]]}]}).canvases), [canvas]);
+  await assert.rejects(assemblePublicationSite(data, notes, pack, options), /requires an Elastic Canvas reader pack/);
+  await assert.rejects(assemblePublicationSite(data, notes, officialCdnRuntime("0.4.6"), options), /requires an Elastic Canvas reader pack/);
+  assert.throws(() => readPublicationManifest({...manifest, canvasDefaults: {view: "elastic", canvas: a}}), /default canvas/);
+  for (const invalid of [{...canvas, entry: "missing"}, {...canvas, cards: [{...canvas.cards[0], node: id}]},
+    {...canvas, cards: [{...canvas.cards[0], x: Infinity}]}, {...canvas, edges: [{...canvas.edges[0], to: "missing"}]}]) {
+    assert.throws(() => readPublicationManifest({...manifest, canvases: [invalid]}), /publication canvas/);
+  }
+});
+
 test("the manifest preserves inert icon geometry and bounds its node and note references", async () => {
   const icon = {viewBox: "0 0 24 24", attrs: {stroke: "currentColor", onClick: "alert(1)", fill: "url(https://example.invalid/icon)"},
     shapes: [{tag: "foreignObject", attrs: {}}, {tag: "path", attrs: {d: "M12 3 L4 14", href: "/private.svg"}}]};

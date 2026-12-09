@@ -34,6 +34,7 @@ export async function assemblePublicationSite(
   };
   checked();
   const pack = "files" in runtime ? runtime : undefined;
+  if (content.canvases?.length && pack?.elasticCanvases !== true) throw new Error("This publication requires an Elastic Canvas reader pack");
   put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, publicationWebPolicy(content.nodes))));
   put(".nojekyll", new Uint8Array());
   for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
