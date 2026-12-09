@@ -676,9 +676,10 @@ async function scenario(app, c) {
     });
     const canvas = await app.vault.create(canvasPath, bytes);
     files.push(canvas, await app.vault.create(`${folder}/Unselected native canvas.canvas`, '{"nodes":[],"edges":[]}'));
-    const settled = () => [first, second, hidden].every(file => app.metadataCache.getFileCache(file))
-      && app.metadataCache.isCacheClean?.() !== false && !plugin.index.hasActiveSourcePreparation();
-    await until(settled, 'Saved canvas fixture metadata and selected note sources did not settle');
+    /** Wait for the notes' native metadata. Publication owns the separate graph-readiness decision. */
+    const metadataReady = () => [first, second, hidden].every(file => app.metadataCache.getFileCache(file))
+      && app.metadataCache.isCacheClean?.() !== false;
+    await until(metadataReady, 'Saved canvas fixture metadata did not settle');
     plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: first.path,
       uuidProperty: 'kplex-id', include: [{kind: 'note', path: first.path}, {kind: 'note', path: second.path}], exclude: [],
       includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: false}]};
@@ -698,16 +699,33 @@ async function scenario(app, c) {
     await until(() => modal().querySelector('[data-publish-selection="elastic-canvases"] .kplex-publish-selected')?.textContent.includes(canvasPath),
       'Choosing a canvas did not admit its exact path');
     c.progress = {phase: 'elastic-canvas-review'};
-    const stale = () => [translate('publish.stale'), translate('publish.unavailable')].includes(status());
-    for (let attempt = 0; attempt < 3 && !readyReview(); attempt++) {
-      await until(settled, 'Selected sources did not settle before Canvas review');
-      await stepTo('content');
-      await click('publish.preview');
-      await until(() => readyReview() || button('publish.prepare') || stale(), 'Canvas publication review did not start');
-      if (button('publish.prepare')) await click('publish.prepare');
-      await until(() => readyReview() || stale(), 'Canvas publication review did not complete', 125_000);
-    }
-    check(readyReview(), 'A fresh Canvas publication review remained unavailable');
+    const owner = plugin.publishModal, captureGraph = owner.captureGraph;
+    const refreshedBytes = bytes + '\n';
+    let updated = false;
+    owner.captureGraph = async function (...args) {
+      if (!updated) {
+        updated = true;
+        await app.vault.modify(canvas, refreshedBytes);
+      }
+      return captureGraph.apply(this, args);
+    };
+    /** Observe the owner settling before retrying a review invalidated by native publications. */
+    const reviewSettled = () => currentStep() === 'review' && !plugin.publishModal?.work;
+    try {
+      for (let attempt = 0; attempt < 4 && !readyReview(); attempt++) {
+        await until(metadataReady, 'Native metadata did not settle before Canvas review');
+        await stepTo('content');
+        await click('publish.preview');
+        await until(reviewSettled, 'Canvas publication review did not settle', 125_000);
+        if (button('publish.prepare')) await click('publish.prepare');
+        await until(reviewSettled, 'Requested Canvas publication graph did not settle', 125_000);
+        c.progress = {phase: 'elastic-canvas-review', attempt: attempt + 1, status: owner.statusText,
+          issues: owner.review?.issues.map(issue => issue.code), noteIds: owner.review?.changes.length, graphCurrent: owner.graph?.isCurrent()};
+        if (owner.statusText === translate('publish.stale')) cases.push('A saved Canvas change invalidated its open publication review');
+      }
+      check(updated && readyReview(), 'A fresh Canvas publication review remained unavailable · ' + JSON.stringify(c.progress));
+      check(cases.length, 'Changed Canvas bytes left the previous review writable');
+    } finally {owner.captureGraph = captureGraph;}
     const canvasReview = () => modal().querySelector('[data-publish-review="elastic-canvases"]');
     canvasReview()?.querySelector('summary')?.click();
     await until(() => canvasReview()?.textContent.includes(canvasPath), 'Review did not identify the selected canvas');
@@ -734,8 +752,8 @@ async function scenario(app, c) {
     check(encodedManifest, 'The offline HTML is missing its embedded manifest');
     const offlineManifest = JSON.parse(Buffer.from(encodedManifest, 'base64').toString('utf8'));
     check(JSON.stringify(offlineManifest.canvases) === JSON.stringify(manifest.canvases), 'The offline HTML changed the selected canvas');
-    check(await app.vault.read(canvas) === bytes, 'Publishing changed the saved Canvas document');
-    return {cases: ['The native canvas chooser, publication review, bundled site and standalone HTML shared only the chosen public layout'],
+    check(await app.vault.read(canvas) === refreshedBytes, 'Publishing changed the saved Canvas document');
+    return {cases: [...new Set(cases), 'The native canvas chooser, publication review, bundled site and standalone HTML shared only the chosen public layout'],
       canvas: {nodes: publicCanvas.cards.length, edges: publicCanvas.edges.length}, offline: html};
   };
   try {

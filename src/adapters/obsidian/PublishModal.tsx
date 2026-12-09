@@ -764,7 +764,10 @@ export class PublishModal extends KplexModal {
     if (!this.draft.include.length && !this.draft.includePaths.length) {this.status(t("publish.selectNotes"));return;}
     let profile: PublishProfile;
     try {profile = parsePublishProfile(this.draft);} catch {this.status(t("publish.invalid"));return;}
-    if (this.step === "content" && this.review && (!this.graph || this.graph.isCurrent()) && this.canvases?.isCurrent() !== false) {
+    // Keep an actionable review when backing out to check the setup. A failed graph or canvas
+    // capture has no live review to restore, so the next Preview must try again from saved data.
+    const actionableReview = this.hasReadyPreview() || this.prepareAvailable || Boolean(this.review?.reviewId && this.review.changes.length);
+    if (this.step === "content" && actionableReview) {
       this.showStep("review", false);
       return;
     }
