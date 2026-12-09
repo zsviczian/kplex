@@ -141,8 +141,10 @@ the reader shows the rendition that matches its current palette.
 Under **Reader defaults**, choose the initial view, Sidecar position and
 visibility, siblings, crosslinks, and relationship labels. If the site has both
 palettes, choose light, dark, or **Follow system**. Settings in a shared link take
-priority. Enable **Include pins** to show selected pinned notes in their saved
-order. Session history appears after a reader visits another note.
+priority. Enable **Include pins** to show published note and canvas pins in their saved
+order. Use **Add canvas** under **Elastic canvases** to select each saved canvas you
+want to share. Its pin appears in the reader when **Include pins** is enabled.
+Session history appears after a reader visits another note.
 
 ## 5. Export publication
 

@@ -35,7 +35,7 @@ async function builtPack() {
   return JSON.parse(await readFile(new URL(`../dist-web/kplex-web-runtime-${version}.json`, import.meta.url), "utf8"));
 }
 
-async function publicationSite(format = "hosted", colorMode, pins, webUrl, canvasDefaults, canvases) {
+async function publicationSite(format = "hosted", colorMode, pins, webUrl, canvasDefaults, canvases, canvasPins) {
   const pack = await builtPack();
   const notes = new Map();
   // Introduce adversarial content after the authoring boundary to prove the reader sanitizes again.
@@ -49,7 +49,7 @@ async function publicationSite(format = "hosted", colorMode, pins, webUrl, canva
   notes.set(notePath(other), Buffer.from(`<h2 id="h-elsewhere">Elsewhere</h2><p>A separate public thought.</p>`));
   notes.set(asset, media);
   const theme = "@media (prefers-color-scheme: light) { .kplex-publication { --background-primary: #faf1f3; --text-normal: #282828; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n@media (prefers-color-scheme: dark) { .kplex-publication { --background-primary: #21131e; --text-normal: #fbf1c7; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n";
-  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins, canvasDefaults, canvases,
+  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins, canvasDefaults, canvases, canvasPins,
     appearance: {maximum: 1, flip: true, typography: {wrapNodeLabels: true}},
     nodes: [{id: home, title: "Start", kind: "document", style: {fill: "#abd9eb", color: "#37243e", fontSize: 22, gateRadius: 8},
       roleStyles: {center: {fill: "#dec9ed", gateRadius: 12}}},
@@ -219,11 +219,12 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
     {id: second, title: "Reading list", entry: "list-atlas", cards: [{id: "list-atlas", node: map, x: 350, y: -180}], edges: []},
   ];
   const run = createValidationRun("publish-elastic-canvases-browser");
-  const site = await publicationSite("hosted", undefined, undefined, undefined, undefined, canvases);
+  const canvasPins = [{id: first, position: 1}];
+  const site = await publicationSite("hosted", undefined, [home, map], undefined, undefined, canvases, canvasPins);
   const offlinePath = join(run.directory, "elastic.html");
   let host;
   try {
-    await writeFile(offlinePath, await publicationSite("offline", undefined, undefined, undefined, undefined, canvases));
+    await writeFile(offlinePath, await publicationSite("offline", undefined, [home, map], undefined, undefined, canvases, canvasPins));
     host = await chromiumHarness("window.sourceModules = {};");
     const viewport = id => `[data-publication-elastic="${id}"]`;
     const card = id => `[data-publication-occurrence="${id}"]`;
@@ -237,7 +238,11 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
     for (const address of [`${site.url}${prefix}index.html`, pathToFileURL(offlinePath).href]) {
       await host.command("Page.navigate", {url: address});
       await waitFor(host, center(home));
-      await selectCanvas("Research map");
+      assert.deepEqual(await host.evaluate(`[...document.querySelectorAll('.kplex-publication-pins a')].map(a=>a.textContent.trim())`),
+        ["Start", "Research map", "Atlas"]);
+      const pin = `[data-publication-canvas-pin="${first}"]`;
+      assert.match(await host.evaluate(`${find(pin)}.href`), new RegExp(`(?:[?&#])canvas=${first}`));
+      await click(host, pin);
       await waitFor(host, `!!${find(viewport(first))} && ${center(home)}`);
       const positions = await host.evaluate(`(() => {
         const measure = el => [el.offsetLeft + el.offsetWidth / 2, el.offsetTop + el.offsetHeight / 2];

@@ -18,6 +18,7 @@ type CanvasScope = Readonly<{
 }>;
 export type PublicationCanvasReview = Readonly<{
   canvases: readonly PublishedElasticCanvas[];
+  idsByPath: ReadonlyMap<string, string>;
   findings: readonly CanvasFinding[];
   isCurrent(): boolean;
   verify(work: CanvasWork): Promise<boolean>;
@@ -85,6 +86,7 @@ function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: Canvas
 export async function inspectPublicationCanvases(app: App, paths: readonly string[], scope: CanvasScope,
   work: CanvasWork, digest: PublicationDigest): Promise<PublicationCanvasReview | null> {
   const receipts: CanvasReceipt[] = [], canvases: PublishedElasticCanvas[] = [], findings: CanvasFinding[] = [];
+  const idsByPath = new Map<string, string>();
   const admitted = new Set<string>(), encoder = new TextEncoder();
   // Use only supplied, approved relations and avoid copying the site's graph or acquiring sources.
   const relations = new Map<string, PublishedRelation>();
@@ -129,13 +131,14 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
       receipts.push({...source, hash});
       admitted.add(canvas.id);
       canvases.push(canvas);
+      idsByPath.set(path, canvas.id);
       findings.push({path, included: canvas.cards.length, omitted: saved.document.cards.length - canvas.cards.length});
     } catch (error) {
       if (!isCurrent() || !sourceCurrent(app, source)) return null;
       findings.push({path, issue: error instanceof ElasticCanvasFormatError && error.code === "limit" ? "limit" : "unavailable"});
     }
   }
-  return {canvases, findings, isCurrent,
+  return {canvases, idsByPath, findings, isCurrent,
     /** Recheck reviewed bytes at the output boundary, including saves with equal stamps. */
     async verify(owner) {
       for (const {file, hash} of receipts) {

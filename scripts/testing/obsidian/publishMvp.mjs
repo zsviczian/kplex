@@ -73,6 +73,14 @@ async function scenario(app, c) {
     releases.push(plugin.index.acquireSemanticDemand(file.path));
     return file;
   };
+  /** Feed the normal pack input without bypassing runtime validation. */
+  const choosePack = bytes => {
+    const input = modal().querySelector('input[type=file]');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], 'kplex-web-runtime.json', {type: 'application/json'}));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+  };
   const loadPack = async () => {
     await stepTo('export');
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
@@ -93,11 +101,7 @@ async function scenario(app, c) {
         check(requests === 1, 'The latest package URL was not requested once');
       } finally {window.fetch = fetch;}
     } else {
-      const input = modal().querySelector('input[type=file]');
-      const transfer = new DataTransfer();
-      transfer.items.add(new File([fs.readFileSync(c.pack)], 'kplex-web-runtime.json', {type: 'application/json'}));
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('change', {bubbles: true}));
+      choosePack(fs.readFileSync(c.pack));
       await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
     }
     check(button('publish.packDownload')?.disabled === false, 'Download must stay available after verifying a pack');
@@ -675,7 +679,9 @@ async function scenario(app, c) {
         seeds: ['home', 'second', 'private'], frontiers: [], hiddenCards: [], hiddenEdges: [], projectedEdges: [], suppressed: [], suppressedEdges: []},
     });
     const canvas = await app.vault.create(canvasPath, bytes);
-    files.push(canvas, await app.vault.create(`${folder}/Unselected native canvas.canvas`, '{"nodes":[],"edges":[]}'));
+    const unselected = await app.vault.create(`${folder}/Unselected native canvas.canvas`, '{"nodes":[],"edges":[]}');
+    files.push(canvas, unselected);
+    plugin.settings.pinnedNodes = [first.path, {kind: 'elastic-canvas', path: unselected.path}, {kind: 'elastic-canvas', path: canvas.path}, second.path];
     /** Wait for the notes' native metadata. Publication owns the separate graph-readiness decision. */
     const metadataReady = () => [first, second, hidden].every(file => app.metadataCache.getFileCache(file))
       && app.metadataCache.isCacheClean?.() !== false;
@@ -730,13 +736,22 @@ async function scenario(app, c) {
     canvasReview()?.querySelector('summary')?.click();
     await until(() => canvasReview()?.textContent.includes(canvasPath), 'Review did not identify the selected canvas');
     c.progress = {phase: 'elastic-canvas-export'};
+    await stepTo('reader');
+    setting('publish.includePins').querySelector('.checkbox-container').click();
     await stepTo('export');
     check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'Canvases must wait for a compatible reader pack');
+    const earlierPack = JSON.parse(fs.readFileSync(c.pack, 'utf8'));
+    delete earlierPack.canvasPins;
+    choosePack(JSON.stringify(earlierPack));
+    await until(() => status() === translate('publish.canvasPinsPack'), 'A pre-canvas-pin pack was not recognized');
+    check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would silently omit the canvas pin');
     await loadPack();
     const {manifest} = await saveSite('elastic-static');
     const publicCanvas = manifest.canvases?.[0];
     check(manifest.canvases?.length === 1 && publicCanvas.id === canvasId && publicCanvas.title === canvas.basename,
       'The selected canvas was missing or an unselected canvas was included');
+    check(JSON.stringify(manifest.pins) === JSON.stringify([firstNoteId, secondNoteId])
+      && JSON.stringify(manifest.canvasPins) === JSON.stringify([{id: canvasId, position: 1}]), 'The selected pin was missing or out of order');
     check(JSON.stringify(publicCanvas.cards.map(({node, x, y}) => [node, x, y])) === JSON.stringify([[firstNoteId, -200, 66], [secondNoteId, 145, -50]]),
       'Static export changed published identities or the saved spatial layout');
     check(publicCanvas.edges.length === 1 && publicCanvas.edges[0].label === 'Published route' && publicCanvas.edges[0].toEnd === 'arrow',
@@ -752,8 +767,9 @@ async function scenario(app, c) {
     check(encodedManifest, 'The offline HTML is missing its embedded manifest');
     const offlineManifest = JSON.parse(Buffer.from(encodedManifest, 'base64').toString('utf8'));
     check(JSON.stringify(offlineManifest.canvases) === JSON.stringify(manifest.canvases), 'The offline HTML changed the selected canvas');
+    check(JSON.stringify(offlineManifest.canvasPins) === JSON.stringify(manifest.canvasPins), 'The offline HTML omitted the selected canvas pin');
     check(await app.vault.read(canvas) === refreshedBytes, 'Publishing changed the saved Canvas document');
-    return {cases: [...new Set(cases), 'The native canvas chooser, publication review, bundled site and standalone HTML shared only the chosen public layout'],
+    return {cases: [...new Set(cases), 'Both export formats kept the selected canvas pin in order and excluded the unselected pin'],
       canvas: {nodes: publicCanvas.cards.length, edges: publicCanvas.edges.length}, offline: html};
   };
   try {

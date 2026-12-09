@@ -3418,7 +3418,7 @@ export default class KplexPlugin extends Plugin {
       if (this.unloading) return;
       const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, hoverSource: KPLEX_VIEW_TYPE, index: this.index,
         revision: () => this.getIndexSourceRevision(), settings: () => this.settings, sitePreview: this.publicationPreview,
-        pinPaths: () => this.readSavedPins().flatMap(pin => !pin.canvas && pin.state === "ready" && pin.path ? [pin.path] : []),
+        pinPaths: () => this.readSavedPins().flatMap(pin => pin.state === "ready" && pin.path ? [pin.path] : []),
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
         saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
         indexActivity: () => {if (!this.unloading) this.refreshIndexActivity(true);},

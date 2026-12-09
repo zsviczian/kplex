@@ -9,7 +9,7 @@ import {DEFAULT_PUBLISH_DRAWING_PNG_SCALE, DEFAULT_PUBLISH_UUID_PROPERTY, isPubl
   parsePublishProfile, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
 import {officialCdnRuntime, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES,
   type CdnRuntime, type PublicationDigest, type RuntimePack, type SiteRuntime} from "../../application/publish/runtimePack";
-import {assemblePublicationSite} from "../../application/publish/sitePackage";
+import {assemblePublicationSite, selectPublicationPins} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {publicationNotePath, PUBLICATION_MAX_CANVASES} from "../../core/plex/publication";
@@ -742,8 +742,7 @@ export class PublishModal extends KplexModal {
     if (!work.current()) return;
     this.pack = pack;
     this.packFilename = filename ?? `kplex-web-runtime-${pack.version}.json`;
-    this.status(t(this.canvases?.canvases.length && !pack.elasticCanvases ? "publish.elasticCanvasReader"
-      : this.packSupportsReaderDefaults(pack) ? "publish.packReady" : "publish.readerDefaultsPack"));
+    this.status(t(this.readerPackWarning(pack) ?? "publish.packReady"));
   }
 
   /** Download the current official pack only in response to the author's explicit action. */
@@ -936,7 +935,7 @@ export class PublishModal extends KplexModal {
       if (!live()) {this.status(t("publish.stale"));return;}
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
-      const pins = [...new Set(pinned.flatMap(path => notes.get(path) ?? graph.webIds.get(path) ?? []))];
+      const pins = selectPublicationPins(pinned, notes, graph.webIds, canvases?.idsByPath);
       const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, current: live, signal: work.signal,
         drawingFormat: review.profile.drawingFormat, drawingPngScale: review.profile.drawingPngScale, drawingTheme: drawingMode,
         onProgress: (done, total) => {if (live()) this.showProgress(t("publish.convertingProgress", {done, total}), done, total);},
@@ -953,7 +952,7 @@ export class PublishModal extends KplexModal {
       const colorMode = siteMode === "current" ? undefined : siteMode;
       const digest = this.digest();
       const canvasDefaults = publicationCanvasForExport(preferences, runtime.colorModes === true);
-      const site = await assemblePublicationSite({...graph, nodes, colorMode, canvasDefaults, pins: pins.length ? pins : undefined,
+      const site = await assemblePublicationSite({...graph, nodes, colorMode, canvasDefaults, ...pins,
         canvases: canvases?.canvases}, files, runtime, {digest, current, signal: work.signal,
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
@@ -1246,14 +1245,11 @@ export class PublishModal extends KplexModal {
       .setValue(elastic ? "bundle" : this.preferences.siteRuntime).setDisabled(elastic || Boolean(this.work)).onChange(value => {
         if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
       }));
-    if (elastic && !this.pack?.elasticCanvases) {
-      const warning = t("publish.elasticCanvasReader");
+    const warningKey = this.readerPackWarning(this.pack);
+    if (warningKey) {
+      const warning = t(warningKey);
       if (this.statusText !== warning) root.createEl("p", {text: warning});
     } else if (!this.pack) root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
-    else if (!this.packSupportsReaderDefaults(this.pack)) {
-      const warning = t("publish.readerDefaultsPack");
-      if (this.statusText !== warning) root.createEl("p", {text: warning});
-    }
     new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
       button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
     });
@@ -1472,9 +1468,15 @@ export class PublishModal extends KplexModal {
     return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent() && this.canvases?.isCurrent() !== false);
   }
 
-  /** A verified pack must also support any reader defaults included in this export. */
-  private packSupportsReaderDefaults(pack: RuntimePack): boolean {
-    return pack.canvasDefaults === true || !publicationCanvasForExport(this.preferences, pack.colorModes === true);
+  /** Older packs can still export the options they support without losing a reviewed pin. */
+  private readerPackWarning(pack: RuntimePack | null): PlainTranslationKey | undefined {
+    const ids = this.canvases?.idsByPath;
+    if (ids?.size && !pack?.elasticCanvases) return "publish.elasticCanvasReader";
+    if (pack && !pack.canvasPins && this.preferences.includePins && ids?.size && this.ports.pinPaths().some(path => ids.has(path))) {
+      return "publish.canvasPinsPack";
+    }
+    if (pack && !pack.canvasDefaults && publicationCanvasForExport(this.preferences, pack.colorModes === true)) return "publish.readerDefaultsPack";
+    return undefined;
   }
 
   /** Hosted export can use the latest CDN reader without a download. Offline formats always embed a validated pack. */
@@ -1482,7 +1484,7 @@ export class PublishModal extends KplexModal {
     const elastic = Boolean(this.canvases?.canvases.length);
     if (format === "site" && this.preferences.siteRuntime === "cdn" && !elastic) return this.cdn;
     const pack = this.pack;
-    if (!pack || (elastic && !pack.elasticCanvases) || !this.packSupportsReaderDefaults(pack)) return null;
+    if (!pack || this.readerPackWarning(pack)) return null;
     if (format === "site") return pack;
     if (format === "offline-folder") return pack.offlineFolder ? pack : null;
     return pack.files.some(file => file.path === offlineRuntimePath) ? pack : null;
