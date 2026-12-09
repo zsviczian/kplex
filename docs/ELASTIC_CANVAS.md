@@ -19,6 +19,8 @@ Under **Views and lenses**, **Cross-links** controls additional relationships be
 
 ## Save and reopen
 
+Share a saved exploration as a read-only browser view by choosing it in [Publish a static K-Plex site](PUBLISH.md).
+
 Use **Save canvas** next to the canvas name for quick access. The canvas file menu also offers **Save canvas as**, **Open saved canvas**, and **Open in Obsidian Canvas**. Your first save asks for a name and a folder. You can choose an existing folder or type a new path. K-Plex remembers the folder after saving and uses it for future canvases. You can set or change it under **Settings → K-Plex → Canvas behavior → Views → Elastic Canvas**. Each named exploration is a standard Obsidian Canvas file. In Files, use **Open as Elastic Canvas** to open one in K-Plex. Ordinary Canvas files can also be opened this way. **Save As** adopts them into a new Elastic Canvas file.
 
 The file keeps your visible arrangement, folded branches, anchors, and canvas connections. Newly saved folder, tag, and unresolved-note cards have type labels in Obsidian Canvas. Native annotations, groups, and additional copies of a file card stay in the document. K-Plex shows a message when some of those cards have no representation in its current view.

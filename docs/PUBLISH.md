@@ -1,7 +1,8 @@
 # Publish a static K-Plex site
 
-K-Plex Publish turns selected notes into a read-only Compass and Sidecar.
-Readers can navigate nodes, open published notes and drawings, and search.
+K-Plex Publish turns selected notes and saved Elastic Canvases into a read-only
+browser publication. Readers can navigate nodes, open published notes and
+drawings in the Sidecar, and search.
 Anyone who receives the export can read every file it contains.
 
 ## 1. Select notes
@@ -37,6 +38,16 @@ including supported colors, fonts, text sizes, and Markdown styles. Readers
 use fallback fonts when the chosen family is unavailable. **Save profile**
 keeps these settings in your vault for next time.
 
+Under **Elastic canvases**, select **Add canvas** and choose each saved K-Plex
+canvas you want to share. Save changes to the canvas before previewing. The
+canvas selection is saved with the publication profile. Each canvas uses the
+saved positions of its visible cards for the notes and web links included in
+this publication. Choose those notes under **Include notes** and review the
+optional web links separately. Selecting a canvas does not add its source files
+to the publication. Folded cards, unpublished cards, and text, group, and
+attachment cards are omitted. Approved attachments remain available from the
+notes that reference them.
+
 ## 3. Review publication
 
 Select **Preview publication** to see the exact notes and relationship count
@@ -44,6 +55,13 @@ before generating files. If complete relationship data needs preparation,
 **Prepare publication graph** can check sources across the vault using your
 current indexing mode. If coverage remains unavailable, wait for indexing to
 settle or narrow the selection.
+
+The **Elastic canvases** review lists each chosen file and its included and
+omitted card counts. Local connections between included cards and saved
+relationships supported by the publication appear in the reader, with their
+labels. If a canvas has no eligible cards, is unavailable, or shares its saved
+identity with another selection, resolve the listed issue before exporting. Use
+**Save canvas as** in K-Plex to give a copied canvas a new identity.
 
 Use **Back** from review to check or edit the setup. Returning to a current
 review after checking setup keeps its approvals. Editing the setup generates
@@ -136,6 +154,14 @@ serve everything from your site. Both offline formats require a runtime
 pack. Re-export a site that uses an older reader URL to switch it to the
 `latest` channel.
 
+A publication containing Elastic Canvas bundles a compatible reader with the
+static site, offline folder, or single-file HTML export. Choose a reader pack
+with Elastic Canvas support to enable these exports. In the browser, open a
+named canvas from **Graph options** to see its saved layout and use each card
+to open its published content.
+
+![Published Elastic Canvas with its saved connector and the selected note open in the Sidecar](images/elastic-published-reader.png)
+
 Select **Download web runtime** to fetch the latest official pack, or choose
 a local pack. K-Plex checks the pack format and file checksums. A bundled site
 or offline publication keeps the reader included when it was exported.
@@ -152,7 +178,7 @@ release and its version. You can also import a matching runtime pack from the
 After publishing, check that jsDelivr's `@latest/cdn.js` and
 `@latest/runtime-pack.json` serve the new release. Refresh stale aliases
 with the [jsDelivr cache tool](https://www.jsdelivr.com/tools/purge).
-If the notes or selection change after review, run **Preview publication** again.
+If the notes, canvases, or selection change after review, run **Preview publication** again.
 
 For site and offline folder exports, choose **Create a subfolder** under
 **Save files in** to let K-Plex name a new folder. Choose **Use selected folder**

@@ -6,6 +6,7 @@ import {
   type CompiledGraphPredicate,
 } from "../../core/plex/predicate";
 import {tryParseGraphPredicateExpression} from "../../core/plex/predicateParser";
+import {PUBLICATION_MAX_CANVASES} from "../../core/plex/publication";
 
 export const DEFAULT_PUBLISH_UUID_PROPERTY = "kplex-id";
 export const MAX_PUBLISH_NOTES = 10_000;
@@ -44,6 +45,7 @@ export type PublishProfile = Readonly<{
   drawingFormat: PublicationDrawingFormat;
   drawingPngScale: number;
   runtimeVersion?: string;
+  canvasPaths?: readonly string[];
 }>;
 
 type Scalar = string | number | boolean | null;
@@ -161,6 +163,10 @@ export function parsePublishProfile(value: unknown): PublishProfile {
     if (typeof value !== "boolean") throw new Error("invalid-publish-profile");
     return value;
   };
+  const canvasPaths = [...new Set(readList(profile.canvasPaths, PUBLICATION_MAX_CANVASES, /** Persist exact canvas paths only in the private profile. */ path => {
+    if (!validPath(path) || !path.toLowerCase().endsWith(".canvas")) throw new Error("invalid-publish-profile");
+    return path;
+  }))];
   return {
     version: 1, id, title: title.trim(), entryPath: profile.entryPath, uuidProperty,
     include: readList(profile.include, MAX_PUBLISH_PROFILE_RULES, parseRule),
@@ -173,6 +179,7 @@ export function parsePublishProfile(value: unknown): PublishProfile {
     }))],
     aliases: flag("aliases"), fullText: flag("fullText"), includeMedia: flag("includeMedia"), includeWebLinks: flag("includeWebLinks"),
     theme: flag("theme"), drawingFormat, drawingPngScale,
+    ...(canvasPaths.length ? {canvasPaths} : {}),
     ...(runtimeVersion === undefined ? {} : {runtimeVersion}),
   };
 }

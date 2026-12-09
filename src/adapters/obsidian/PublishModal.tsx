@@ -12,7 +12,7 @@ import {officialCdnRuntime, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MA
 import {assemblePublicationSite} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
-import {publicationNotePath} from "../../core/plex/publication";
+import {publicationNotePath, PUBLICATION_MAX_CANVASES} from "../../core/plex/publication";
 import {defaultPublicationCanvas, readPublicationCanvasDefaults, type PublicationCanvasSettings} from "../../core/plex/publicationCanvas";
 import type {GraphIndex} from "../../index/GraphIndex";
 import type {PlainTranslationKey, Translator} from "../../lang";
@@ -28,6 +28,7 @@ import {formActions, formField, formSelect, FormSetting, iconButton, KplexModal}
 import {readCachedPropertyNames} from "./hiddenPropertyName";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
+import {inspectPublicationCanvases, type PublicationCanvasReview} from "./publishCanvases";
 import {capturePublicationContent, inspectPublicationContent, PublicationContentError, type PublicationWarningCode} from "./publishContent";
 import {inspectPublicationFolder, PublicationFolderError, writePublicationFolder, type PublicationDestination, type PublicationExportFormat,
   type PublicationFolderFormat, type PublicationOccupiedFolder, type PublicationOpenTarget, type PublicationOutputFile,
@@ -78,6 +79,12 @@ const referenceWarningHeadings: Partial<Record<PublicationWarningCode, PlainTran
   cycle: "publish.referencesRecursive",
   fragment: "publish.referencesFragment",
 };
+const canvasFindingMessages = {
+  duplicate: "publish.elasticCanvasDuplicate",
+  empty: "publish.elasticCanvasEmpty",
+  unavailable: "publish.elasticCanvasUnavailable",
+  limit: "publish.scopeLimit",
+} as const;
 type SetupFocus = "profile" | "save" | "duplicate";
 
 /** An inline picker keeps typed drafts separate from confirmed profile selections. */
@@ -116,6 +123,7 @@ export class PublishModal extends KplexModal {
   private ids: PublishUuidOutcome | null = null;
   private graph: PreviewGraph | null = null;
   private media: PreviewContent | null = null;
+  private canvases: PublicationCanvasReview | null = null;
   private pack: RuntimePack | null = null;
   private packFilename = "";
   private approvedMedia = new Set<string>();
@@ -191,6 +199,7 @@ export class PublishModal extends KplexModal {
     this.work = null;
     this.exporting = false;
     this.lastDestination = this.conflictedExport = null;
+    this.canvases = null;
     this.graphAudit = null;
     this.ports.indexActivity();
     this.#selection.dispose();
@@ -226,6 +235,7 @@ export class PublishModal extends KplexModal {
     this.exporting = false;
     this.#selection.invalidate();
     this.review = this.graph = this.media = null;
+    this.canvases = null;
     this.ids = null;
     this.approvedMedia.clear();
     this.approvedDrawingBacks.clear();
@@ -285,6 +295,7 @@ export class PublishModal extends KplexModal {
     this.renderRuleGroup(fields, "include");
     this.renderRuleGroup(fields, "exclude");
     this.renderProperties(content);
+    this.renderCanvasSelection(content);
     const options = content.createDiv({cls: "kplex-publish-options"});
     new FormSetting(options).setName(t("publish.aliases")).setDesc(t("publish.aliasesHelp"))
       .addToggle(input => input.setValue(this.draft.aliases).onChange(aliases => this.update({aliases})));
@@ -437,6 +448,38 @@ export class PublishModal extends KplexModal {
         refresh();
         this.restoreSetupAction(button.buttonEl, scrollTop);
       });
+    });
+  }
+
+  /** Choose individual saved canvases without reading unselected vault files or changing note rules. */
+  private renderCanvasSelection(container: HTMLElement): void {
+    const t = this.ports.translate;
+    const section = container.createDiv({cls: "kplex-publish-properties", attr: {"data-publish-selection": "elastic-canvases"}});
+    section.createEl("h3", {text: t("publish.elasticCanvases")});
+    const row = new FormSetting(section).setDesc(t("publish.elasticCanvasesHelp"));
+    const selected = section.createDiv({cls: "kplex-publish-selected"});
+    row.addButton(button => {
+      /** Retain the current choices and the native launch target when a row is removed. */
+      const refresh = (): void => {
+        const paths = this.draft.canvasPaths ?? [];
+        this.renderSelectedRows(selected, paths.map(path => ({name: path})), index => {
+          this.update({canvasPaths: paths.filter((_, position) => position !== index)});
+        }, button.buttonEl, refresh);
+        button.setDisabled(paths.length >= PUBLICATION_MAX_CANVASES);
+      };
+      button.setButtonText(t("publish.addElasticCanvas")).onClick(() => {
+        const current = new Set(this.draft.canvasPaths);
+        const scroll = this.sectionsEl?.scrollTop ?? 0;
+        const items = this.app.vault.getFiles().filter(file => file.extension.toLowerCase() === "canvas" && !current.has(file.path))
+          .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: "waypoints"}));
+        this.openPathPicker(items, path => {
+          this.update({canvasPaths: [...current, path]});
+          refresh();
+          const next = button.buttonEl.disabled ? selected.querySelectorAll("button").item(current.size) ?? button.buttonEl : button.buttonEl;
+          this.restoreSetupAction(next, scroll);
+        });
+      });
+      refresh();
     });
   }
 
@@ -597,11 +640,17 @@ export class PublishModal extends KplexModal {
 
   /** Capture candidate paths only when the author opens an actual native search picker. */
   private openEntryPicker(select: (value: string) => void): void {
-    this.picker?.close();
     const items: ActionPickerItem<string>[] = this.app.vault.getMarkdownFiles()
       .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: "file-text"}));
+    this.openPathPicker(items, select);
+  }
+
+  /** Keep all publication path pickers in the same modal lifetime and exact target scope. */
+  private openPathPicker(items: readonly ActionPickerItem<string>[], select: (value: string) => void): void {
+    this.picker?.close();
+    const generation = this.generation;
     const picked = new ActionTargetPicker(this.app, items, this.ports.translate("publish.choose"), value => {
-      if (this.opened) select(value);
+      if (this.opened && generation === this.generation) select(value);
     }, () => {if (this.picker === picked) this.picker = null;});
     this.picker = picked;
     picked.open();
@@ -693,7 +742,8 @@ export class PublishModal extends KplexModal {
     if (!work.current()) return;
     this.pack = pack;
     this.packFilename = filename ?? `kplex-web-runtime-${pack.version}.json`;
-    this.status(t(this.packSupportsReaderDefaults(pack) ? "publish.packReady" : "publish.readerDefaultsPack"));
+    this.status(t(this.canvases?.canvases.length && !pack.elasticCanvases ? "publish.elasticCanvasReader"
+      : this.packSupportsReaderDefaults(pack) ? "publish.packReady" : "publish.readerDefaultsPack"));
   }
 
   /** Download the current official pack only in response to the author's explicit action. */
@@ -714,7 +764,7 @@ export class PublishModal extends KplexModal {
     if (!this.draft.include.length && !this.draft.includePaths.length) {this.status(t("publish.selectNotes"));return;}
     let profile: PublishProfile;
     try {profile = parsePublishProfile(this.draft);} catch {this.status(t("publish.invalid"));return;}
-    if (this.step === "content" && this.review && (!this.graph || this.graph.isCurrent())) {
+    if (this.step === "content" && this.review && (!this.graph || this.graph.isCurrent()) && this.canvases?.isCurrent() !== false) {
       this.showStep("review", false);
       return;
     }
@@ -751,6 +801,16 @@ export class PublishModal extends KplexModal {
       if (!work.current()) return;
       if (!graph.isCurrent()) {this.status(t("publish.stale"));return;}
       this.graph = graph;
+      const canvasPaths = profile.canvasPaths ?? [];
+      if (canvasPaths.length) {
+        const canvases = await inspectPublicationCanvases(this.app, canvasPaths, {
+          notes: new Map(review.identities.map(({path, id}) => [path, id])), web: graph.webIds, relations: graph.relations,
+        }, {signal: work.signal, current: () => work.current() && graph.isCurrent()}, this.digest());
+        if (!work.current()) return;
+        if (!canvases?.isCurrent()) {this.status(t("publish.stale"));return;}
+        this.canvases = canvases;
+        if (canvases.findings.some(row => "issue" in row)) {this.status(t("publish.resolveBeforeExport"));return;}
+      }
       await this.reviewContent(review, graph, work, this.approvedDrawingBacks);
     }, "");
   }
@@ -846,7 +906,7 @@ export class PublishModal extends KplexModal {
 
   /** Write the reviewed publication to the destination appropriate to its format. */
   private async exportSite(format: PublicationExportFormat, retryFolder?: PublicationDestination): Promise<void> {
-    const {graph, review, preferences} = this;
+    const {graph, review, canvases, preferences} = this;
     const runtime = this.runtimeFor(format);
     const t = this.ports.translate;
     if (this.step !== "export" || !graph || !review?.reviewId || !runtime || !this.canExport()) return;
@@ -869,7 +929,7 @@ export class PublishModal extends KplexModal {
       this.exporting = true;
       this.drawingFailure = null;
       this.status(t("publish.exporting"));this.updateActions();
-      const live = (): boolean => work.current() && graph.isCurrent();
+      const live = (): boolean => work.current() && graph.isCurrent() && canvases?.isCurrent() !== false;
       if (!live()) {this.status(t("publish.stale"));return;}
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
@@ -890,7 +950,8 @@ export class PublishModal extends KplexModal {
       const colorMode = siteMode === "current" ? undefined : siteMode;
       const digest = this.digest();
       const canvasDefaults = publicationCanvasForExport(preferences, runtime.colorModes === true);
-      const site = await assemblePublicationSite({...graph, nodes, colorMode, canvasDefaults, pins: pins.length ? pins : undefined}, files, runtime, {digest, current, signal: work.signal,
+      const site = await assemblePublicationSite({...graph, nodes, colorMode, canvasDefaults, pins: pins.length ? pins : undefined,
+        canvases: canvases?.canvases}, files, runtime, {digest, current, signal: work.signal,
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
       let outputs: readonly PublicationOutputFile[];
@@ -909,7 +970,11 @@ export class PublishModal extends KplexModal {
         this.status(t("publish.scopeLimit"));
         return;
       }
-      if (!current()) {this.status(t("publish.stale"));return;}
+      if (!current() || (canvases && !await canvases.verify({signal: work.signal, current}))) {
+        if (!work.current()) return;
+        this.canvases = this.media = null;
+        this.status(t("publish.stale"));this.showStep("review");return;
+      }
       const progress = (done: number, total: number): void => {
         if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);
       };
@@ -992,7 +1057,7 @@ export class PublishModal extends KplexModal {
     root.replaceChildren();
     root.createEl("p", {text: t("publish.publicWarning")});
     if (this.ids) this.renderList(root, t("publish.ids"), this.ids.receipts.map(({path, state}) => [{link: path}, ` · ${state}`]));
-    const {review, graph, media} = this;
+    const {review, graph, canvases, media} = this;
     if (review) {
       this.renderList(root, `${t("publish.notes")} · ${review.selectedPaths.length}`, review.selectedPaths.map(link => [{link}]));
       if (review.issues.length) this.renderList(root, t("publish.contentWarning"),
@@ -1012,6 +1077,12 @@ export class PublishModal extends KplexModal {
       new FormSetting(root).setName(t("publish.relations")).setDesc(String(graph.relations.length));
       const links = graph.nodes.flatMap(node => node.url ? [[node.title, " · ", {link: node.url}]] : []);
       if (links.length) this.renderList(root, `${t("publish.webLinksReviewed")} · ${links.length}`, links);
+    }
+    if (canvases) {
+      const group = root.createDiv({attr: {"data-publish-review": "elastic-canvases"}});
+      this.renderList(group, `${t("publish.elasticCanvases")} · ${canvases.findings.length}`, canvases.findings.map(row => [
+        {link: row.path}, " · ", "issue" in row ? t(canvasFindingMessages[row.issue]) : t("publish.elasticCanvasSummary", {included: row.included, omitted: row.omitted}),
+      ]));
     }
     if (media && review) {
       if (media.drawingBacks.length) {
@@ -1160,18 +1231,22 @@ export class PublishModal extends KplexModal {
   /** Keep runtime source, pack choice, and completion behavior with the format buttons. */
   private renderRuntimePack(root: HTMLElement): void {
     const t = this.ports.translate;
+    const elastic = Boolean(this.canvases?.canvases.length);
     if (this.hasReadyPreview() && !this.canExport()) root.createEl("p", {text: t("publish.resolveBeforeExport")});
     formSelect(new FormSetting(root).setName(t("publish.folderPlacement")).setDesc(t("publish.folderPlacementHelp"))).addDropdown(input => input
       .addOption("subfolder", t("publish.folderPlacementNew")).addOption("root", t("publish.folderPlacementRoot"))
       .setValue(this.preferences.folderPlacement).setDisabled(Boolean(this.work)).onChange(value => {
         if (value === "subfolder" || value === "root") this.setExportPreferences({folderPlacement: value});
       }));
-    formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t("publish.siteRuntimeHelp"))).addDropdown(input => input
+    formSelect(new FormSetting(root).setName(t("publish.siteRuntime")).setDesc(t(elastic ? "publish.elasticCanvasBundle" : "publish.siteRuntimeHelp"))).addDropdown(input => input
       .addOption("cdn", t("publish.siteRuntimeCdn")).addOption("bundle", t("publish.siteRuntimeBundle"))
-      .setValue(this.preferences.siteRuntime).setDisabled(Boolean(this.work)).onChange(value => {
+      .setValue(elastic ? "bundle" : this.preferences.siteRuntime).setDisabled(elastic || Boolean(this.work)).onChange(value => {
         if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
       }));
-    if (!this.pack) root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
+    if (elastic && !this.pack?.elasticCanvases) {
+      const warning = t("publish.elasticCanvasReader");
+      if (this.statusText !== warning) root.createEl("p", {text: warning});
+    } else if (!this.pack) root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
     else if (!this.packSupportsReaderDefaults(this.pack)) {
       const warning = t("publish.readerDefaultsPack");
       if (this.statusText !== warning) root.createEl("p", {text: warning});
@@ -1390,7 +1465,9 @@ export class PublishModal extends KplexModal {
   }
 
   /** Reviewed resources become exportable only while their exact source scope is current. */
-  private hasReadyPreview(): boolean {return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent());}
+  private hasReadyPreview(): boolean {
+    return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent() && this.canvases?.isCurrent() !== false);
+  }
 
   /** A verified pack must also support any reader defaults included in this export. */
   private packSupportsReaderDefaults(pack: RuntimePack): boolean {
@@ -1399,9 +1476,10 @@ export class PublishModal extends KplexModal {
 
   /** Hosted export can use the latest CDN reader without a download. Offline formats always embed a validated pack. */
   private runtimeFor(format: PublicationExportFormat): SiteRuntime | null {
-    if (format === "site" && this.preferences.siteRuntime === "cdn") return this.cdn;
+    const elastic = Boolean(this.canvases?.canvases.length);
+    if (format === "site" && this.preferences.siteRuntime === "cdn" && !elastic) return this.cdn;
     const pack = this.pack;
-    if (!pack || !this.packSupportsReaderDefaults(pack)) return null;
+    if (!pack || (elastic && !pack.elasticCanvases) || !this.packSupportsReaderDefaults(pack)) return null;
     if (format === "site") return pack;
     if (format === "offline-folder") return pack.offlineFolder ? pack : null;
     return pack.files.some(file => file.path === offlineRuntimePath) ? pack : null;
