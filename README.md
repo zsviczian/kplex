@@ -106,6 +106,8 @@ K-Plex uses positional animation when navigating: the incoming center glides fro
 
 ### Fullscreen and Zen mode
 
+When K-Plex is active on desktop, it hides Obsidian’s status bar and uses the space below History. The status bar returns when you switch to another Obsidian view.
+
 Use **Maximize** beside **Fit to screen** to cover the Obsidian workspace with K-Plex on desktop. **Minimize** restores the original pane and surrounding workspace. This stays inside Obsidian’s window.
 
 Use **Expand** to enter **Zen mode**, hiding K-Plex’s top toolbar, pins and bottom history. **Shrink** restores them. Zen mode also works on tablets and phones. Both modes are independent, and the bottom-right graph controls remain available. They preserve zoom, pan and selection; use **Fit to screen** when you want to reframe the graph.

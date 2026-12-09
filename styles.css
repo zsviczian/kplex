@@ -3842,9 +3842,10 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   right: calc(1px + var(--kplex-window-controls-inset, 0px));
 }
 .kplex-fullscreen-overlay > .kplex-view-host { padding: 0; }
+/* The active view leases the native status bar and its desktop gutter. History belongs to K-Plex. */
+body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
+body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-view-host { padding-bottom: 0; }
 .workspace-leaf-content > .kplex-view-host.kplex-zen-host { padding: 0; }
-/* Hide this window's status bar only while its active canvas or fullscreen overlay is in Zen. */
-body.kplex-zen-active .status-bar { display: none; }
 .kplex-app.is-zen > .kplex-main-column { grid-template-rows: minmax(0, 1fr); }
 .kplex-app.is-zen > .kplex-main-column > .kplex-top-stack,
 .kplex-app.is-zen > .kplex-main-column > .kplex-history-bar { display: none; }
