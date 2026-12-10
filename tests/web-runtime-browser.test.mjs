@@ -69,6 +69,73 @@ async function localPublication(packFiles) {
   return {url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve))};
 }
 
+test("published Elastic Canvas supports temporary card dragging, expansion, hiding and reset", async () => {
+  const {version} = await readBuildRelease(new URL("../", import.meta.url), process.env.KPLEX_RELEASE_TAG);
+  const raw = JSON.parse(await readFile(new URL(`kplex-web-runtime-${version}.json`, artifacts), "utf8"));
+  const entry = "10000000-0000-4000-8000-000000000001";
+  const neighbor = "10000000-0000-4000-8000-000000000002";
+  const next = "10000000-0000-4000-8000-000000000003";
+  const canvas = "20000000-0000-4000-8000-000000000001";
+  const files = new Map(raw.files.map(({path, text}) => [path, text]));
+  const resources = [entry, neighbor, next].map(id => {
+    const path = `notes/${id}.html`, text = "<p>Public fixture.</p>";
+    files.set(path, text);
+    return {path, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex")};
+  });
+  files.set("index.html", publicationShell());
+  files.set("publication.json", JSON.stringify({version: 2, runtimeVersion: raw.version, id: "30000000-0000-4000-8000-000000000001",
+    title: "Test publication", entry, fullText: false, resources,
+    canvasDefaults: {view: "elastic", canvas, sidecar: false},
+    nodes: [entry, neighbor, next].map((id, index) => ({id, title: index ? `Neighbor ${index}` : "A longer label without clipping",
+      kind: "document", style: {maxLabelLength: 100, maxWidth: 370}})),
+    relations: [{source: entry, target: next, role: "child", relationType: 1, direction: 1}],
+    canvases: [{id: canvas, title: "Elastic", entry: "one",
+      cards: [{id: "one", node: entry, x: -145, y: 0, width: 100, height: 75},
+        {id: "two", node: neighbor, x: 145, y: 0, width: 100, height: 75}],
+      edges: [{id: "wire", from: "one", to: "two", toEnd: "arrow"}]}],
+  }));
+  const site = await localPublication(files);
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Page.addScriptToEvaluateOnNewDocument", {source: "window.addEventListener('error', event => {window.readerTestError = event.message})"});
+    await host.command("Page.navigate", {url: site.url});
+    const node = "document.querySelector('[data-publication-occurrence=one]')";
+    const path = "document.querySelector('[data-publication-elastic-edge=wire] path').getAttribute('d')";
+    await waitFor(host, `Boolean(${node})`).catch(async error => {
+      const state = await host.evaluate("({text:document.body?.textContent?.slice(0,300),error:window.readerTestError})");
+      throw new Error(JSON.stringify(state), {cause: error});
+    });
+    const start = await host.evaluate(`(() => {const node = ${node}, box = node.getBoundingClientRect();
+      return {x: box.x + box.width / 2, y: box.y + box.height / 2, left: node.style.left, height: parseFloat(node.style.height),
+        label: node.textContent, shadow: getComputedStyle(node).boxShadow, path: ${path}};})()`);
+    assert(start.height < 40);
+    assert(start.label.includes("A longer label without clipping"));
+    assert.notEqual(start.shadow, "none");
+    const mouse = (type, x, y, buttons) => host.command("Input.dispatchMouseEvent", {type, x, y, button: "left", buttons, clickCount: 1});
+    await mouse("mousePressed", start.x, start.y, 1);
+    await mouse("mouseMoved", start.x + 55, start.y + 35, 1);
+    await waitFor(host, `Boolean(${node}.style.translate) && ${path} !== ${JSON.stringify(start.path)}`);
+    await mouse("mouseReleased", start.x + 55, start.y + 35, 0);
+    await waitFor(host, `${node}.style.left !== ${JSON.stringify(start.left)} && !${node}.style.translate`);
+    assert.equal(await host.evaluate(`${node}.getAttribute('aria-current')`), "true");
+    await host.evaluate("document.querySelector('[data-publication-expand-card=one]').click()");
+    await waitFor(host, `Boolean(document.querySelector('[data-publication-node="${next}"]'))`);
+    await host.evaluate(`document.querySelector('[data-publication-occurrence=two] + [data-publication-card-controls] [aria-haspopup=menu]').click()`);
+    await waitFor(host, "[...document.querySelectorAll('[role=menuitem]')].some(item => item.textContent.includes('Hide card'))");
+    await host.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes('Hide card')).click()");
+    await waitFor(host, "!document.querySelector('[data-publication-occurrence=two]')");
+    await host.evaluate("document.querySelector('button[aria-label=\"Graph options\"]').click()");
+    await waitFor(host, "[...document.querySelectorAll('[role=menuitem]')].some(item => item.textContent.includes('Reset canvas layout'))");
+    await host.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes('Reset canvas layout')).click()");
+    await waitFor(host, `${node}.style.left === ${JSON.stringify(start.left)} && Boolean(document.querySelector('[data-publication-occurrence=two]'))
+      && !document.querySelector('[data-publication-node="${next}"]')`);
+  } finally {
+    await host?.cleanup();
+    await site.close();
+  }
+});
+
 test("the versioned runtime pack yields a working local static site at root and nested paths", async () => {
   const {version, baseVersion} = await readBuildRelease(new URL("../", import.meta.url), process.env.KPLEX_RELEASE_TAG);
   const encoded = await readFile(new URL(`kplex-web-runtime-${version}.json`, artifacts), "utf8");

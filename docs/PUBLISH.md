@@ -36,7 +36,8 @@ holds the stable identity used in publication links.
 **Match my current Obsidian theme** captures the active light or dark appearance,
 including supported colors, fonts, text sizes, and Markdown styles. Readers
 use fallback fonts when the chosen family is unavailable. **Save profile**
-keeps these settings in your vault for next time.
+keeps these settings in your vault for next time. The button is enabled when
+you have profile changes. K-Plex confirms when the save succeeds.
 
 Under **Elastic canvases**, select **Add canvas** and choose each saved K-Plex
 canvas you want to share. Save changes to the canvas before previewing. The
@@ -160,7 +161,10 @@ A publication containing Elastic Canvas bundles a compatible reader with the
 static site, offline folder, or single-file HTML export. Choose a reader pack
 with Elastic Canvas support to enable these exports. In the browser, open a
 named canvas from **Graph options** to see its saved layout and use each card
-to open its published content.
+to open its published content. Drag cards to arrange them, use **Show published
+connections** to expand into other published notes, or open a card's menu to
+hide it. These changes last until you reload or close the page. **Reset canvas
+layout** restores the exported arrangement.
 
 ![Published Elastic Canvas with its saved connector and the selected note open in the Sidecar](images/elastic-published-reader.png)
 

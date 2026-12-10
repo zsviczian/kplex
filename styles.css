@@ -379,6 +379,10 @@ button.kplex-sidecar-unfold-plex:hover,
 .kplex-thought.is-dimmed { opacity: .24; filter: saturate(.55) brightness(.72); }
 .kplex-thought.is-selected { box-shadow: 0 0 0 2px var(--interactive-accent), var(--shadow-s); }
 .kplex-thought.is-spatial-card { cursor: grab; }
+.kplex-thought.is-spatial-card.is-selected {
+  box-shadow: 0 0 0 2px var(--interactive-accent), 0 0 16px 3px var(--interactive-accent), var(--shadow-s);
+  z-index: 13;
+}
 .kplex-thought.is-spatial-anchored { cursor: pointer; }
 .kplex-thought-anchor {
   position: absolute;
@@ -401,7 +405,7 @@ button.kplex-sidecar-unfold-plex:hover,
   transition: none;
 }
 .is-editing-spatial-document .kplex-thought.is-spatial-moving.is-selected {
-  box-shadow: 0 0 0 2px var(--interactive-accent);
+  box-shadow: 0 0 0 2px var(--interactive-accent), 0 0 16px 3px var(--interactive-accent);
 }
 .is-spatial-moving {
   translate: calc(var(--kplex-spatial-x, 0px) * var(--kplex-spatial-weight, 1))

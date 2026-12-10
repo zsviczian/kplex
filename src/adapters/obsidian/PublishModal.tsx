@@ -1,5 +1,5 @@
 /** Native publication setup, review, folder export and recovery from destination conflicts. */
-import {getAllTags, Keymap, Menu, Notice, parseLinktext, type App, type HoverParent, type ToggleComponent} from "obsidian";
+import {getAllTags, Keymap, Menu, Notice, parseLinktext, type App, type ButtonComponent, type HoverParent, type ToggleComponent} from "obsidian";
 import {useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {readPublicationProfiles, type PublicationProfiles} from "../../application/publish/profiles";
@@ -14,6 +14,8 @@ import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimi
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {publicationNotePath, PUBLICATION_MAX_CANVASES} from "../../core/plex/publication";
 import {defaultPublicationCanvas, readPublicationCanvasDefaults, type PublicationCanvasSettings} from "../../core/plex/publicationCanvas";
+import {readViewConfiguration} from "../../core/plex/views/configuration";
+import {elasticViewDefinition} from "../../core/plex/views/elastic/definition";
 import type {GraphIndex} from "../../index/GraphIndex";
 import type {PlainTranslationKey, Translator} from "../../lang";
 import {compassControls} from "../../lang/webPublication";
@@ -57,6 +59,7 @@ const conditionFields = ["note.property", "file.path", "file.folder", "file.tags
 type PublishPorts = Readonly<{
   translate: Translator; version: string; hoverSource: string; index: GraphIndex; revision: () => number;
   settings: () => KplexSettings; saveProfiles: (opening: unknown, next: PublicationProfiles, current: () => boolean) => Promise<boolean>;
+  presentationSettings: () => KplexSettings;
   saveExportPreferences: (patch: Partial<PublicationExportPreferences>) => Promise<void>;
   sitePreview: PublicationSitePreview;
   pinPaths: () => readonly string[];
@@ -141,6 +144,9 @@ export class PublishModal extends KplexModal {
   private outputActions: ReturnType<typeof formActions> | null = null;
   private actions: ReturnType<typeof formActions> | null = null;
   private statusEl: HTMLElement | null = null;
+  private saveProfileButton: ButtonComponent | null = null;
+  private savingProfile = false;
+  private profileBaseline: PublishProfile;
   private progressEl: HTMLProgressElement | null = null;
   private statusText = "";
   private picker: ActionTargetPicker<string> | null = null;
@@ -161,6 +167,7 @@ export class PublishModal extends KplexModal {
     this.cdn = officialCdnRuntime(ports.version);
     this.profiles = readPublicationProfiles(this.opening);
     this.draft = this.profiles?.profiles[0] ?? this.newProfile();
+    this.profileBaseline = this.draft;
     this.#selection = createPublishSelection(app, {
       current: () => this.opened,
       createId: () => this.owner().crypto.randomUUID(),
@@ -223,8 +230,15 @@ export class PublishModal extends KplexModal {
   private update(patch: Partial<PublishProfile>): void {
     this.draft = {...this.draft, ...patch};
     this.retireReview();
-    this.status(this.ports.translate("publish.unsaved"));
+    this.status(this.profileChanged() ? this.ports.translate("publish.unsaved") : "");
     this.renderStep();
+  }
+
+  /** Compare the persisted profile values, including normalized optional fields. */
+  private profileChanged(): boolean {
+    if (this.draft === this.profileBaseline) return false;
+    try {return JSON.stringify(parsePublishProfile(this.draft)) !== JSON.stringify(this.profileBaseline);}
+    catch {return JSON.stringify(this.draft) !== JSON.stringify(this.profileBaseline);}
   }
 
   /** Preserve per-file receipts only until another author action changes the review. */
@@ -278,6 +292,7 @@ export class PublishModal extends KplexModal {
         this.stepScroll.delete("content");
         this.confirmDelete = false;
         this.draft = this.profiles?.profiles.find(item => item.id === id) ?? this.newProfile();
+        this.profileBaseline = this.draft;
         this.status("");
         this.renderForm("profile");
       });
@@ -310,7 +325,7 @@ export class PublishModal extends KplexModal {
     const localActions = formActions(content);
     localActions.addButton(button => {
       button.buttonEl.dataset.publishFocus = "save";
-      button.setButtonText(t("publish.save")).setDisabled(!this.profiles).onClick(() => {void this.saveDraft(false);});
+      this.saveProfileButton = button.setButtonText(t("publish.save")).onClick(() => {void this.saveDraft(false);});
     });
     localActions.addButton(button => {
       button.buttonEl.dataset.publishFocus = "duplicate";
@@ -658,7 +673,7 @@ export class PublishModal extends KplexModal {
 
   /** Persist only profile settings through the host's existing serialized write owner. */
   private async saveDraft(remove: boolean): Promise<void> {
-    if (this.work || !this.profiles) return;
+    if (this.work || this.savingProfile || !this.profiles || !remove && !this.profileChanged()) return;
     const t = this.ports.translate;
     let committed: PublishProfile;
     try {committed = remove ? this.draft : parsePublishProfile(this.draft);} catch {this.status(t("publish.invalid"));return;}
@@ -666,6 +681,8 @@ export class PublishModal extends KplexModal {
     if (rows.length > 100) {this.status(t("publish.scopeLimit"));return;}
     const next: PublicationProfiles = {version: 1, profiles: rows};
     const generation = this.generation;
+    this.savingProfile = true;
+    this.updateActions();
     try {
       const saved = await this.ports.saveProfiles(this.opening, next, () => this.opened && generation === this.generation);
       if (!this.opened) return;
@@ -673,10 +690,18 @@ export class PublishModal extends KplexModal {
       this.opening = this.ports.settings().publishProfiles;
       this.profiles = readPublicationProfiles(this.opening);
       this.confirmDelete = false;
-      if (remove && generation === this.generation) {this.retireReview();this.draft = this.newProfile();this.renderForm("save");}
-      else if (generation === this.generation) this.renderForm("save");
-      this.status(t("publish.saved"));
+      if (generation === this.generation) {
+        if (remove) {this.retireReview();this.draft = this.newProfile();}
+        else this.draft = committed;
+        this.profileBaseline = this.draft;
+        this.renderForm("profile");
+        if (!remove) {
+          this.status(t("publish.saved"));
+          new Notice(t("publish.saved"));
+        }
+      } else if (!remove && this.draft.id === committed.id) this.profileBaseline = committed;
     } catch {this.status(t("publish.failed"));}
+    finally {this.savingProfile = false;if (this.opened) this.updateActions();}
   }
 
   /** Work ownership fences every asynchronous command, including cancellation and draft edits. */
@@ -805,8 +830,13 @@ export class PublishModal extends KplexModal {
       this.graph = graph;
       const canvasPaths = profile.canvasPaths ?? [];
       if (canvasPaths.length) {
+        const layout = readViewConfiguration(elasticViewDefinition, this.ports.settings().canvasViewSettings);
+        const presentation = layout.status === "available" ? {
+          connectFromGates: layout.values.connectFromGates === true, curvedConnectors: layout.values.curvedConnectors === true,
+          alwaysShowGates: layout.values.alwaysShowGates === true,
+        } : undefined;
         const canvases = await inspectPublicationCanvases(this.app, canvasPaths, {
-          notes: new Map(review.identities.map(({path, id}) => [path, id])), web: graph.webIds, relations: graph.relations,
+          notes: new Map(review.identities.map(({path, id}) => [path, id])), web: graph.webIds, relations: graph.relations, presentation,
         }, {signal: work.signal, current: () => work.current() && graph.isCurrent()}, this.digest());
         if (!work.current()) return;
         if (!canvases?.isCurrent()) {this.status(t("publish.stale"));return;}
@@ -858,7 +888,7 @@ export class PublishModal extends KplexModal {
     if (allowPreparation) {this.graphAudit = signal;this.ports.indexActivity();}
     try {
       return await capturePublishGraph({app: this.app, index: this.ports.index, settings: this.ports.settings, revision: this.ports.revision,
-        owner: this.owner(), document: this.contentEl.ownerDocument, scope, signal, allowPreparation});
+        presentationSettings: this.ports.presentationSettings, owner: this.owner(), document: this.contentEl.ownerDocument, scope, signal, allowPreparation});
     } finally {
       if (this.graphAudit === signal) {this.graphAudit = null;this.ports.indexActivity();}
     }
@@ -1420,6 +1450,7 @@ export class PublishModal extends KplexModal {
   /** Expose only the navigation and actions appropriate to the visible step. */
   private updateActions(): void {
     const actions = this.actions, t = this.ports.translate;
+    this.saveProfileButton?.setDisabled(!this.profiles || this.savingProfile || Boolean(this.work) || !this.profileChanged());
     if (!actions) return;
     this.renderCompletion();
     actions.controlEl.replaceChildren();

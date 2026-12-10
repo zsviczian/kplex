@@ -68,7 +68,7 @@ import { registerFileMenus, type FilePlexNode, type FilePlexTarget } from "./ada
 import {installNativeStartupGate} from "./adapters/obsidian/nativeStartupGate";
 import {groupRelationshipSourceOccurrences} from "./ui/features/relationshipSourceOccurrences";
 import {moveSavedPin, savedPinEntries, fixedPinPaths, isPeriodicPin, type PinPeriod, type SavedPinMove} from "./core/plex/savedPins";
-import {isSavedCanvasDestination, remapSavedCanvasDestination, sameSavedNavigationDestination, savedNodeHistory, type SavedCanvasDestination} from "./core/plex/savedCanvasDestination";
+import {isSavedCanvasDestination, isSavedNodeDestination, remapSavedNavigationDestination, sameSavedNavigationDestination, savedNodeHistory, savedNodePath, type SavedCanvasDestination, type SavedNodeDestination} from "./core/plex/savedCanvasDestination";
 import {resolveSavedPins, setPeriodicPinEnabled, type PeriodicPinRuntime, type PeriodicPinConfiguration, type ResolvedSavedPin} from "./core/plex/periodicPins";
 import {MoveNodeModal} from "./ui/MoveNodeModal";
 import {graphFolder} from "./adapters/obsidian/graphFolder";
@@ -886,7 +886,7 @@ export default class KplexPlugin extends Plugin {
     add(this.settings.lastActivePath);
     for (let index = this.settings.navigationHistory.length - 1; index >= 0; index -= 1) {
       const entry = this.settings.navigationHistory[index];
-      if (typeof entry === "string") add(entry);
+      add(savedNodePath(entry));
     }
 
     const preferred = candidates[0];
@@ -1258,14 +1258,15 @@ export default class KplexPlugin extends Plugin {
       if (next !== this.settings[key]) { this.settings[key] = next; changed = true; }
     }
     const history = this.settings.navigationHistory.map(/** Preserve the destination kind during a native rename. */
-      entry => typeof entry === "string" ? remap(entry) : remapSavedCanvasDestination(entry, remap));
+      entry => typeof entry === "string" ? remap(entry) : remapSavedNavigationDestination(entry, remap));
     if (history.some((entry, index) => entry !== this.settings.navigationHistory[index])) {
       this.settings.navigationHistory = history.filter(/** Preserve the original saved slot after a rename collision. */ (entry, index) =>
         history.findIndex(other => sameSavedNavigationDestination(entry, other)) === index);
       changed = true;
     }
     const pins = this.settings.pinnedNodes.map(/** Physical rename never rewrites symbolic or future descriptors. */ entry =>
-      typeof entry === "string" ? remap(entry) : isSavedCanvasDestination(entry) ? remapSavedCanvasDestination(entry, remap) : entry);
+      typeof entry === "string" ? remap(entry) : isSavedCanvasDestination(entry) || isSavedNodeDestination(entry)
+        ? remapSavedNavigationDestination(entry, remap) : entry);
     if (pins.some((entry, index) => entry !== this.settings.pinnedNodes[index])) {this.settings.pinnedNodes = [...new Set(pins)];changed = true;}
     if (folder) for (const path of [...this.dirtyMarkdownPaths]) {
       const next = remap(path);
@@ -3418,6 +3419,7 @@ export default class KplexPlugin extends Plugin {
       if (this.unloading) return;
       const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, hoverSource: KPLEX_VIEW_TYPE, index: this.index,
         revision: () => this.getIndexSourceRevision(), settings: () => this.settings, sitePreview: this.publicationPreview,
+        presentationSettings: () => this.getViewSettings("leaf"),
         pinPaths: () => this.readSavedPins().flatMap(pin => pin.state === "ready" && pin.path ? [pin.path] : []),
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
         saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
@@ -5297,7 +5299,7 @@ export default class KplexPlugin extends Plugin {
   private navigationHistoryScoreForLeaf(leaf: WorkspaceLeaf): number {
     const file = this.fileForLeaf(leaf);
     if (!file) return -1;
-    return this.settings.navigationHistory.lastIndexOf(file.path);
+    return this.settings.navigationHistory.findLastIndex(entry => savedNodePath(entry) === file.path);
   }
 
   private leafTabIsActive(leaf: WorkspaceLeaf): boolean {
@@ -6271,7 +6273,7 @@ export default class KplexPlugin extends Plugin {
     this.index.notifyPresentation();
   }
 
-  isPinned(path: string): boolean { return this.settings.pinnedNodes.includes(path); }
+  isPinned(path: string): boolean { return this.settings.pinnedNodes.some(pin => savedNodePath(pin) === path); }
 
   /** Canvas bookmarks open the document, even when the same file is also pinned as a graph node. */
   isElasticCanvasPinned(path: string): boolean {
@@ -6356,10 +6358,11 @@ export default class KplexPlugin extends Plugin {
     await this.saveSettings(false, false);this.index.notifyPresentation();
   }
 
-  async togglePinned(path: string): Promise<void> {
-    this.settings.pinnedNodes = this.isPinned(path)
-      ? this.settings.pinnedNodes.filter((item) => item !== path)
-      : [...this.settings.pinnedNodes.filter((item) => item !== path), path];
+  /** Capture the invoking view with the note bookmark and remove by its semantic path. */
+  async togglePinned(destination: SavedNodeDestination): Promise<void> {
+    this.settings.pinnedNodes = this.isPinned(destination.path)
+      ? this.settings.pinnedNodes.filter(item => savedNodePath(item) !== destination.path)
+      : [...this.settings.pinnedNodes, destination];
     await this.saveSettings(false, false);
     this.index.notify();
   }
@@ -8071,8 +8074,8 @@ export default class KplexPlugin extends Plugin {
 
   private deletionFallbackPath(deletedPath: string): string | null {
     for (let index = this.settings.navigationHistory.length - 1; index >= 0; index -= 1) {
-      const path = this.settings.navigationHistory[index];
-      if (typeof path === "string" && path !== deletedPath && this.index.get(path)) return path;
+      const path = savedNodePath(this.settings.navigationHistory[index]);
+      if (path !== undefined && path !== deletedPath && this.index.get(path)) return path;
     }
     return this.index.get("folder:/")?.path ?? null;
   }
@@ -8083,8 +8086,10 @@ export default class KplexPlugin extends Plugin {
     const matches = (candidate: string): boolean => candidate === endpoint || folder
       && (candidate.startsWith(`${path}/`) || candidate.startsWith(`${endpoint}/`));
     const history = this.settings.navigationHistory.filter(candidate => !matches(typeof candidate === "string" ? candidate : candidate.path));
-    const pins = this.settings.pinnedNodes.filter(candidate => typeof candidate === "string" ? !matches(candidate)
-      : !isSavedCanvasDestination(candidate) || !matches(candidate.path));
+    const pins = this.settings.pinnedNodes.filter(candidate => {
+      const path = isSavedCanvasDestination(candidate) ? candidate.path : savedNodePath(candidate);
+      return path === undefined || !matches(path);
+    });
     const historyChanged = history.length !== this.settings.navigationHistory.length;
     const pinsChanged = pins.length !== this.settings.pinnedNodes.length;
     if (historyChanged) this.settings.navigationHistory = history;

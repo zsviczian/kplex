@@ -123,7 +123,11 @@ export class ElasticWorkspaceSession {
   get hasUnsupported(): boolean {
     const known = new Set<NodeId>();
     for (const member of this.model.members.values()) {
-      if (member.nodeId === null || known.has(member.nodeId)) return true;
+      if (member.nodeId === null) {
+        if (!member.annotation) return true;
+        continue;
+      }
+      if (known.has(member.nodeId)) return true;
       known.add(member.nodeId);
     }
     return false;

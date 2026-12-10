@@ -6,6 +6,7 @@ import {
   type PublishedElasticCanvas, type PublishedElasticCard, type PublishedElasticEdge, type PublishedRelation,
 } from "../../core/plex/publication";
 import {decodeElasticCanvas, ELASTIC_CANVAS_LIMITS, ElasticCanvasFormatError, type ElasticCanvasDecoded, type ElasticCanvasReference} from "../../core/plex/views/elastic/canvasCodec";
+import {elasticSemanticEdgeId} from "../../core/plex/views/elastic/definition";
 import {canonicalWebUrl} from "./urlIdentity";
 
 type CanvasIssue = "unavailable" | "empty" | "duplicate" | "limit";
@@ -15,6 +16,7 @@ type CanvasReceipt = CanvasSource & Readonly<{hash: string}>;
 type CanvasWork = Readonly<{signal: AbortSignal; current(): boolean}>;
 type CanvasScope = Readonly<{
   notes: ReadonlyMap<string, string>; web: ReadonlyMap<string, string>; relations: readonly PublishedRelation[];
+  presentation?: Pick<PublishedElasticCanvas, "connectFromGates" | "curvedConnectors" | "alwaysShowGates">;
 }>;
 export type PublicationCanvasReview = Readonly<{
   canvases: readonly PublishedElasticCanvas[];
@@ -51,15 +53,15 @@ function relationKey(from: string, to: string, role: string): string {
 /** Publish a new, opaque drawing of the visible subset rather than copying authoring metadata. */
 function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: CanvasScope,
   relations: ReadonlyMap<string, PublishedRelation>): PublishedElasticCanvas | undefined {
-  const {id, scale = 1, cards, edges, attention, suppressedEdges} = saved.document;
+  const {id, cards, edges, attention, frontiers, suppressedEdges} = saved.document;
   const publishedCards: PublishedElasticCard[] = [], publishedEdges: PublishedElasticEdge[] = [];
   const cardIds = new Map<string, PublishedElasticCard>(), admitted = new Set<string>();
   for (const card of cards) {
     const node = card.visible ? nodeFor(card.reference, scope) : undefined;
     if (!node || admitted.has(node)) continue;
-    const published = {id: `card-${publishedCards.length + 1}`, node, x: card.x, y: card.y,
-      width: card.width === undefined ? undefined : card.width / scale,
-      height: card.height === undefined ? undefined : card.height / scale};
+    // The reader measures K-Plex thoughts with the shared layout. Native Canvas
+    // dimensions describe document previews and groups.
+    const published = {id: `card-${publishedCards.length + 1}`, node, x: card.x, y: card.y};
     publishedCards.push(published);
     cardIds.set(card.id, published);
     admitted.add(node);
@@ -68,6 +70,10 @@ function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: Canvas
   if (!entry) return;
   const visible = new Set<unknown>(Array.isArray(saved.root.edges) ? saved.root.edges : []);
   const suppressed = new Set(suppressedEdges);
+  const support = new Set<string>();
+  for (const frontier of frontiers) if (frontier.active) {
+    for (const {role, children} of frontier.roles) for (const child of children) support.add(elasticSemanticEdgeId(frontier.id, child, role));
+  }
   for (const edge of edges) {
     if (!visible.has(saved.edgeRecords.get(edge.id))) continue;
     const from = cardIds.get(edge.from), to = cardIds.get(edge.to);
@@ -75,11 +81,14 @@ function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: Canvas
     const approved = edge.role && relations.get(relationKey(from.node, to.node, edge.role));
     if (edge.kind === "projected" && (!approved || suppressed.has(edge.id))) continue;
     const label = edge.kind === "local" ? edge.label : approved ? approved.definition : undefined;
+    const semantic = edge.kind === "projected" && approved;
     publishedEdges.push({id: `edge-${publishedEdges.length + 1}`, from: from.id, to: to.id,
       ...(label?.trim() && label.length <= 192 && !/\p{Cc}/u.test(label) ? {label} : {}),
+      ...(semantic ? {role: semantic.role, ...(semantic.style ? {style: semantic.style} : {}),
+        ...(!support.has(elasticSemanticEdgeId(edge.from, edge.to, semantic.role)) ? {crossLink: true} : {})} : {}),
       ...(edge.fromEnd ? {fromEnd: edge.fromEnd} : {}), ...(edge.toEnd ? {toEnd: edge.toEnd} : {})});
   }
-  return {id, title, entry: entry.id, cards: publishedCards, edges: publishedEdges};
+  return {id, title, entry: entry.id, cards: publishedCards, edges: publishedEdges, ...scope.presentation};
 }
 
 /** Capture only explicitly selected saved files. Report empty or unavailable selections locally. */

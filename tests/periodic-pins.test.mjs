@@ -87,7 +87,7 @@ test('Canvas pins and history retain a distinct document identity for the same n
  const row=M.savedPinPresentation(document,undefined,undefined,settings,key=>key,path,path);
  assert.equal(row.icon,M.SAVED_CANVAS_ICON);assert.equal(row.label,'Research');assert.equal(row.active,true);
  f.files.delete(path);assert.equal(f.read(pins)[1].state,'missing');
- assert.deepEqual(M.remapSavedCanvasDestination(canvas,()=> 'Moved/Research.canvas'),{kind:'elastic-canvas',path:'Moved/Research.canvas'});
+ assert.deepEqual(M.remapSavedNavigationDestination(canvas,()=> 'Moved/Research.canvas'),{kind:'elastic-canvas',path:'Moved/Research.canvas'});
 });
 
 test('shared pin presentation retains periodic labels, cached node styling and useful unavailable state',()=>{

@@ -245,7 +245,8 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
       await click(host, pin);
       await waitFor(host, `!!${find(viewport(first))} && ${center(home)}`);
       const positions = await host.evaluate(`(() => {
-        const measure = el => [el.offsetLeft + el.offsetWidth / 2, el.offsetTop + el.offsetHeight / 2];
+        const measure = el => [parseFloat(el.style.left) + parseFloat(el.style.width) / 2,
+          parseFloat(el.style.top) + parseFloat(el.style.height) / 2];
         const a = measure(${find(card("map-home"))}), b = measure(${find(card("map-atlas"))});
         return [b[0] - a[0], b[1] - a[1]];
       })()`);

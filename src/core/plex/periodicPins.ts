@@ -2,7 +2,7 @@
  * and exact availability are injected host capabilities. Resolution never creates notes, scans
  * a vault, acquires graph sources or navigates; symbolic IDs remain independent of filenames. */
 import {isPeriodicPin, savedPinEntries, type PinPeriod, type SavedPin, type SavedPinEntry} from "./savedPins";
-import {isSavedCanvasDestination} from "./savedCanvasDestination";
+import {isSavedCanvasDestination, savedNodePath} from "./savedCanvasDestination";
 
 export type PeriodicPinConfiguration = Readonly<{folder: string; format: string; useDailyNotes: boolean; weekStart: "iso" | "locale"} & Record<string, unknown>>;
 export type PeriodicPinSettings = Readonly<Record<PinPeriod, PeriodicPinConfiguration> & Record<string, unknown>>;
@@ -50,7 +50,8 @@ export function periodicPinPath(folder: string, formatted: string): string | nul
 export function resolveSavedPins(pins: readonly SavedPin[], settings: PeriodicPinSettings, runtime: PeriodicPinRuntime): ResolvedSavedPin[] {
   const entries = savedPinEntries(pins), now = pins.some(isPeriodicPin) ? runtime.now() : 0;
   return entries.map(/** Classification here concerns saved descriptors only, never graph/relationship semantics. */ row => {
-    if (typeof row.entry === "string") return {...row, path: row.entry, state: runtime.fixedAvailable(row.entry) ? "ready" : "missing"};
+    const fixed = savedNodePath(row.entry);
+    if (fixed !== undefined) return {...row, path: fixed, state: runtime.fixedAvailable(fixed) ? "ready" : "missing"};
     if (isSavedCanvasDestination(row.entry)) return {...row, canvas: true, path: row.entry.path, state: runtime.fileExists(row.entry.path) ? "ready" : "missing"};
     if (!isPeriodicPin(row.entry)) return {...row, path: null, state: "unsupported"};
     const period = row.entry.period, configured = settings[period], source = period === "day" && configured.useDailyNotes ? runtime.dailyNotes() : configured;

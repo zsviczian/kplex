@@ -96,9 +96,9 @@ test('canvas capture includes only approved visible cards and their eligible sav
   assert.deepEqual(fixture.reads,[path]);
   assert.deepEqual(review.findings,[{path,included:2,omitted:4}]);
   assert.deepEqual(review.canvases,[{id:fixture.id,title:'Approved canvas',entry:'card-2',cards:[
-    {id:'card-1',node:aId,x:105,y:77.5,width:200,height:150},{id:'card-2',node:bId,x:310,y:77.5,width:200,height:150},
+    {id:'card-1',node:aId,x:105,y:77.5},{id:'card-2',node:bId,x:310,y:77.5},
   ],edges:[{id:'edge-1',from:'card-1',to:'card-2',label:'Public local connection',toEnd:'arrow'},
-    {id:'edge-2',from:'card-1',to:'card-2',label:'Approved relation',toEnd:'arrow'}]}]);
+    {id:'edge-2',from:'card-1',to:'card-2',label:'Approved relation',role:'child',crossLink:true,toEnd:'arrow'}]}]);
   assert.equal(await review.verify(fixture.work),true);
   const file = fixture.rows.get(path);
   file.bytes=file.bytes.replace('Public local connection','Edited local connection');

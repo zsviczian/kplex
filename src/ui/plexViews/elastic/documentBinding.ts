@@ -44,6 +44,17 @@ export function elasticWebPage(raw: string): GraphPage | undefined {
     neighbours: new Map(), aliases: [], tags: [], noteType: null, primaryStyleTag: null, styleTags: [], maxLabelLength: 0};
 }
 
+/** A saved tag or placeholder supplies its own identity while the graph is cold. */
+function savedReferencePage(reference: ElasticCanvasReference): GraphPage | undefined {
+  if (reference.kind === "link") return elasticWebPage(reference.url);
+  if (reference.kind !== "tag" && reference.kind !== "placeholder" && reference.kind !== "virtual") return undefined;
+  const isTag = reference.kind === "tag";
+  const {path} = reference;
+  const name = isTag ? tagDisplayName(path, true) : path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "") || path;
+  return {path, name, file: null, url: null, isFolder: false, isTag, mtime: null,
+    neighbours: new Map(), aliases: [], tags: [], noteType: null, primaryStyleTag: null, styleTags: [], maxLabelLength: 0};
+}
+
 /** A new graph binding supplies its exact identity and a readable native text fallback for
  * types outside JSON Canvas. Existing card records retain their original native text. */
 export function elasticReference(app: App, page: GraphPage, translate: Translator): Binding | null {
@@ -85,11 +96,12 @@ function resolveReference(app: App, lookup: PageLookup, reference: ElasticCanvas
       if (canonical?.url && !canonical.transient) return nodeId(canonical.path);
       return local ? nodeId(local.path) : null;
     }
-    case "tag": return lookup(reference.path)?.isTag ? nodeId(reference.path) : null;
+    case "tag": return lookup(reference.path)?.isTag || reference.path.startsWith("tag:") && reference.path.length > 4
+      ? nodeId(reference.path) : null;
     case "virtual":
     case "placeholder": {
       const page = lookup(reference.path);
-      return page && !page.file && !page.isFolder && !page.isTag && !page.url ? nodeId(page.path) : null;
+      return !page || !page.file && !page.isFolder && !page.isTag && !page.url ? nodeId(reference.path) : null;
     }
     default: return null;
   }
@@ -117,7 +129,7 @@ function nativeAnnotation(card: ElasticCanvasCard, scale: number): ElasticAnnota
 /** Keep a stable document-local URL facade until that exact binding is replaced or discarded. */
 function admittedCanvasBinding(app: App, reference: ElasticCanvasReference): Binding {
   const file = reference.kind === "file" ? app.vault.getFileByPath(reference.path) ?? undefined : undefined;
-  const localPage = reference.kind === "link" ? elasticWebPage(reference.url) : undefined;
+  const localPage = savedReferencePage(reference);
   return {reference, file, localPage};
 }
 

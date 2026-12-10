@@ -67,7 +67,7 @@ import {deletedFileNavigationTarget} from "../adapters/obsidian/deletedFileNavig
 import type { PresentationEnvironment } from "../core/contracts/presentationEnvironment";
 import { isGraphSplitCommandAvailable } from "../core/plex/viewPresentation";
 import { type ActionContext } from "../application/ActionManager";
-import { type ActionId, type ActionOutcome, type NodeRef } from "../core/plex/actions";
+import { type ActionId, type ActionOutcome } from "../core/plex/actions";
 import { actionNodeRef, resolveActionPage } from "../adapters/obsidian/actionNode";
 import { ActionMenuModal } from "./ActionMenuModal";
 import { KeyboardHelpModal } from "./KeyboardHelpModal";
@@ -93,7 +93,8 @@ import { nodeListPresentation } from "./nodeListPresentation";
 import {PinnedNodeBar, type PinnedNodeRow} from "./PinnedNodeBar";
 import {captureSurfaceContinuation} from "./surfaceContinuation";
 import {type SavedPinMove} from "../core/plex/savedPins";
-import {isSavedCanvasDestination, SAVED_CANVAS_ICON, savedCanvasLabel, savedNodeHistory} from "../core/plex/savedCanvasDestination";
+import {isSavedCanvasDestination, isSavedNodeDestination, SAVED_CANVAS_ICON, savedCanvasLabel, savedNodeHistory, savedNodePath,
+  type SavedNavigationDestination, type SavedNodeDestination} from "../core/plex/savedCanvasDestination";
 import {savedPinPresentation} from "./savedPinPresentation";
 import {HorizontalDragScroll} from "./components/HorizontalDragScroll";
 import {HoverPreview, bindHoverPreview} from "./components/hoverPreview";
@@ -438,7 +439,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   // Native deletions can shift the saved history while this view stays on the same item.
   const activeHistoryIndex = activeCanvasPath && historyCanvas === elastic?.file
     ? plugin.settings.navigationHistory.findIndex(entry => isSavedCanvasDestination(entry) && entry.path === activeCanvasPath)
-    : plugin.settings.navigationHistory.lastIndexOf(activePath);
+    : plugin.settings.navigationHistory.findLastIndex(entry => savedNodePath(entry) === activePath);
   const historyCursor = activeHistoryIndex >= 0 ? activeHistoryIndex : Math.min(savedHistoryCursor, Math.max(0, plugin.settings.navigationHistory.length - 1));
   useEffect(/** Catch native setState both before and after mounting without recording a provisional startup center. */ () => {
     const restore = (): void => {
@@ -538,9 +539,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     documentSession.centerPath = target.path;
     documentSession.persist();
     plugin.settings.lastActivePath = target.path;
-    if (record) {
+    if (record && documentSession.plexView.definition.id !== ELASTIC_VIEW_ID) {
       setHistoryCanvas(undefined);
-      const next = [...plugin.settings.navigationHistory.filter((path) => path !== target.path), target.path].slice(-40);
+      const entry: SavedNodeDestination = {kind: "node", path: target.path, view: documentSession.plexView.definition.id};
+      const next = [...plugin.settings.navigationHistory.filter(saved => savedNodePath(saved) !== target.path), entry].slice(-40);
       plugin.settings.navigationHistory = next;
       setHistoryCursor(next.length - 1);
     }
@@ -1042,7 +1044,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     if (documentSession.centerPath !== page.path) {documentSession.centerPath = page.path;documentSession.persist();}
     if (replacingMissingCenter) {
       setActivePath(page.path);
-      const historyIndex = plugin.settings.navigationHistory.lastIndexOf(page.path);
+      const historyIndex = plugin.settings.navigationHistory.findLastIndex(entry => savedNodePath(entry) === page.path);
       if (historyIndex >= 0) setHistoryCursor(historyIndex);
     }
     if (plugin.settings.lastActivePath === page.path) return;
@@ -1105,18 +1107,17 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   }, [plugin, translate]);
 
   /** Reopen the captured Canvas destination or center a legacy node without reshuffling history. */
-  const goHistory = (delta: number) => {
+  const goHistory = async (delta: number) => {
     const list = plugin.settings.navigationHistory;
     if (!list.length) return false;
     const cursor = Math.max(0, Math.min(list.length - 1, historyCursor + delta));
     if (cursor === historyCursor) return false;
     const entry = list[cursor];
-    if (typeof entry !== "string") {
+    if (isSavedCanvasDestination(entry)) {
       const file = plugin.app.vault.getFileByPath(entry.path);
       return file ? openElasticFile(file, false) : false;
     }
-    const target = plugin.index.get(entry);
-    if (!target || activate(target, false, true, "user", true) === false) return false;
+    if (!await navigateSavedNode(entry, false)) return false;
     setHistoryCanvas(undefined);
     setHistoryCursor(cursor);
     return true;
@@ -1372,25 +1373,25 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       if (file) void openElasticFile(file);
       return;
     }
-    const target = plugin.index.get(row.path) ?? (file ? plugin.index.getVaultSearchPage(row.path, file) : undefined);
-    if (target && !target.transient) activate(target, true, true, "user", true);
+    void navigateSavedNode(isSavedNodeDestination(row.entry) ? row.entry : row.path);
   };
   /** Open a finite pins/history list without materializing missing files or compressing saved slots. */
   const openSavedPicker = (kind: "pins" | "history"): ActionOutcome => {
-    type SavedChoice = {pin: string} | {canvas: TFile} | {node: NodeRef} | null;
+    type SavedChoice = {pin: string} | {canvas: TFile} | {entry: Exclude<SavedNavigationDestination, {kind: "elastic-canvas"}>} | null;
     const items: ActionPickerItem<SavedChoice>[] = kind === "pins" ? plugin.readSavedPins().map(/** Share the exact toolbar presentation and preserve symbolic identity across rollover. */ row => {
       const target = row.path && !row.canvas ? plugin.index.get(row.path) : undefined;
       const presentation = savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page?.path ?? "", activeCanvasPath);
       return {label: presentation.label, icon: presentation.icon, detail: presentation.detail, disabled: !(presentation.actionable ?? presentation.available), value: {pin: row.id}};
-    }) : [...plugin.settings.navigationHistory].reverse().map(/** Retain unavailable saved rows explicitly. */ path => {
-      if (typeof path !== "string") {
-        const file = plugin.app.vault.getFileByPath(path.path);
-        return {label: savedCanvasLabel(path.path), icon: SAVED_CANVAS_ICON, detail: path.path, disabled: !file, value: file ? {canvas: file} : null};
+    }) : [...plugin.settings.navigationHistory].reverse().map(/** Retain unavailable saved rows explicitly. */ entry => {
+      if (isSavedCanvasDestination(entry)) {
+        const file = plugin.app.vault.getFileByPath(entry.path);
+        return {label: savedCanvasLabel(entry.path), icon: SAVED_CANVAS_ICON, detail: entry.path, disabled: !file, value: file ? {canvas: file} : null};
       }
+      const path = typeof entry === "string" ? entry : entry.path;
       const target = plugin.index.get(path);
       const presentation = target ? nodeListPresentation(target, plugin.index.titleFor(target)) : null;
       return { label: presentation?.label ?? translate("actions.missingTarget", { path }), icon: presentation?.icon ?? "file-question",
-        detail: path, disabled: !target, value: target ? {node: actionNodeRef(target)} : null };
+        detail: path, disabled: !target, value: target ? {entry} : null };
     });
     const current = captureSurfaceContinuation(/** Retain the launching document and canvas incarnation. */ () => rootRef.current,
       /** Native picker focus is expected; another center or view retires the choice. */ () => actions.readSnapshot(), {checkInteraction: false});
@@ -1400,7 +1401,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         if (!current() || !target) return;
         if ("pin" in target) activateSavedPin(target.pin);
         else if ("canvas" in target) void openElasticFile(target.canvas);
-        else actions.dispatch({ id: "node.activate", source: "local-menu", target: { kind: "explicit", node: target.node } });
+        else void navigateSavedNode(target.entry);
       }, /** Release exclusivity and callback ownership on every modal exit. */ () => {
         actionDialogs.current.delete(picker); plugin.actionManager.closeSession(sessionId);
       });
@@ -1484,6 +1485,27 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     });
     return true;
   }, [elastic, plugin, documentSession, prepareElasticEditor, translate]);
+
+  /** Restore a bookmark's view through the existing editor and document preflights. */
+  async function navigateSavedNode(entry: string | SavedNodeDestination, record = true): Promise<boolean> {
+    const path = typeof entry === "string" ? entry : entry.path;
+    const view = documentSession.plexView;
+    const savedView = typeof entry === "string" ? view.registry.fallbackId : view.registry.resolve(entry.view).id;
+    const file = plugin.app.vault.getFileByPath(path);
+    const pageForTarget = () => plugin.index.get(path) ?? (file ? plugin.index.getVaultSearchPage(path, file) : undefined);
+    if (typeof entry !== "string" && entry.canvasPath) {
+      const canvas = plugin.app.vault.getFileByPath(entry.canvasPath);
+      if (!canvas || !await openElasticFile(canvas, record)) return false;
+      const target = elastic?.hasMember(path) ? elastic.page(path) : undefined;
+      if (!target) return true;
+      elastic?.takeAttention();
+      return activate(target, false, true, "user", true);
+    }
+    if (!pageForTarget() && !(savedView === ELASTIC_VIEW_ID && elastic?.hasMember(path))) return false;
+    if (view.definition.id !== savedView && !await view.requestSelection(savedView)) return false;
+    const target = (savedView === ELASTIC_VIEW_ID ? elastic?.page(path) : undefined) ?? pageForTarget();
+    return !!target && !target.transient && activate(target, record, true, "user", true);
+  }
   const observedCanvasFile = elasticActive ? elastic?.file : undefined;
   useEffect(/** Named saves and successful workspace restoration register a single history destination. */ () => {
     if (!observedCanvasFile) return;
@@ -1772,7 +1794,11 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         const target = actionPage(context);
         if (!target) return { status: "unavailable", reasonKey: "actions.target-unavailable" };
         const pinned = plugin.isPinned(target.path);
-        if (id === "pin.toggle" || id === "pin.add" && !pinned || id === "pin.remove" && pinned) await plugin.togglePinned(target.path);
+        if (id === "pin.toggle" || id === "pin.add" && !pinned || id === "pin.remove" && pinned) {
+          const view = documentSession.plexView.definition.id;
+          await plugin.togglePinned({kind: "node", path: target.path, view,
+            ...(view === ELASTIC_VIEW_ID && elastic?.file && elastic.hasMember(target.path) ? {canvasPath: elastic.file.path} : {})});
+        }
         forceRender(value => value + 1);
         return { status: "completed" };
       },
@@ -1946,16 +1972,17 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       {elasticActive && elastic?.hasDocument && !elastic.file && <button type="button" className="is-active" disabled aria-current="page">
         <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{translate("elastic.untitled")}</span>
       </button>}
-      {plugin.settings.navigationHistory.slice(-14).reverse().map((path, indexValue) => {
-        if (typeof path !== "string") {
-          const file = plugin.app.vault.getFileByPath(path.path), title = savedCanvasLabel(path.path);
-          const current = path.path === activeCanvasPath && historyCanvas === file;
-          return <button type="button" key={`elastic-canvas:${path.path}`} data-kplex-history-canvas={path.path} aria-label={`${title}\n${path.path}`}
+      {plugin.settings.navigationHistory.slice(-14).reverse().map((entry, indexValue) => {
+        if (isSavedCanvasDestination(entry)) {
+          const file = plugin.app.vault.getFileByPath(entry.path), title = savedCanvasLabel(entry.path);
+          const current = entry.path === activeCanvasPath && historyCanvas === file;
+          return <button type="button" key={`elastic-canvas:${entry.path}`} data-kplex-history-canvas={entry.path} aria-label={`${title}\n${entry.path}`}
             aria-current={current ? "page" : undefined} disabled={!file} className={current ? "is-active" : ""}
             onClick={/** Saved documents reopen with the same editor and draft guards as the Canvas file picker. */ () => {if (file) void openElasticFile(file);}}>
             <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{title}</span>
           </button>;
         }
+        const path = typeof entry === "string" ? entry : entry.path;
         const item = plugin.index.get(path);
         const {label: title, icon, style} = item ? nodeListPresentation(item, plugin.index.titleFor(item), paintSettings) : {label: path, icon: "file-question", style: undefined};
         return <button key={`${path}:${indexValue}`} data-kplex-history-path={path} aria-label={`${title}\n${path}`} disabled={!item}
@@ -1963,7 +1990,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
           draggable={Boolean(item && canDragNodeLink(item))}
           onDragStart={/** Dragging a history destination never changes navigation history. */ event => beginSavedNodeDrag(path, title, event)} onDragEnd={endSavedNodeDrag}
           onPointerEnter={/** History references use the same native preview behavior as pins and nodes. */ event => enterSavedNodePreview(path, event.currentTarget, event.nativeEvent)} onPointerLeave={() => savedNodePreview.current?.clear()}
-          onClick={/** Dispatch only this currently available saved identity; no fallback or note creation. */ () => {if (item) actions.dispatch({id: "node.activate", source: "toolbar", target: {kind: "explicit", node: actionNodeRef(item)}});}}>
+          onClick={/** Restore the saved view before activating its exact note. */ () => {if (item) void navigateSavedNode(entry);}}>
           <ObsidianIcon name={icon} size={12} /><span className="kplex-history-text">{title}</span>
         </button>;
       })}

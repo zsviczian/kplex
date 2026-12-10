@@ -26,7 +26,8 @@ const arrowHeads = ["none", "arrow", "triangle", "bar", "dot"] as const;
 const release = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-export type PublishedStyle = Readonly<{fill?: string; stroke?: string; color?: string; gate?: string; fontSize?: number; gateRadius?: number; icon?: number | null}>;
+export type PublishedStyle = Readonly<{fill?: string; stroke?: string; color?: string; gate?: string; fontSize?: number; gateRadius?: number; icon?: number | null;
+  maxLabelLength?: number; maxWidth?: number; strokeWidth?: number; sharp?: boolean}>;
 export type PublishedLinkStyle = Readonly<{stroke?: string; width?: number; arrowStart?: boolean; arrowEnd?: boolean;
   labelColor?: string; labelSize?: number;
   startHead?: typeof arrowHeads[number]; endHead?: typeof arrowHeads[number]}>;
@@ -47,9 +48,11 @@ export type PublicationAppearance = Readonly<{
 export type PublicationResource = Readonly<{path: string; bytes: number; sha256: string}>;
 /** A saved camera-independent card uses a public graph identity and center coordinates. */
 export type PublishedElasticCard = Readonly<{id: string; node: string; x: number; y: number; width?: number; height?: number}>;
-export type PublishedElasticEdge = Readonly<{id: string; from: string; to: string; label?: string; fromEnd?: "none" | "arrow"; toEnd?: "none" | "arrow"}>;
+export type PublishedElasticEdge = Readonly<{id: string; from: string; to: string; label?: string; fromEnd?: "none" | "arrow"; toEnd?: "none" | "arrow";
+  role?: RelationshipRole; style?: PublishedLinkStyle; crossLink?: boolean}>;
 export type PublishedElasticCanvas = Readonly<{id: string; title: string; entry: string;
-  cards: readonly PublishedElasticCard[]; edges: readonly PublishedElasticEdge[]}>;
+  cards: readonly PublishedElasticCard[]; edges: readonly PublishedElasticEdge[];
+  connectFromGates?: boolean; curvedConnectors?: boolean; alwaysShowGates?: boolean}>;
 /** An approved canvas occupies this slot among the reader's existing note and URL pins. */
 export type PublishedCanvasPin = Readonly<{id: string; position: number}>;
 export type PublicationManifest = Readonly<{
@@ -130,10 +133,13 @@ function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): Publis
   const ids = new Set<string>();
   let totalCards = 0, totalEdges = 0;
   return (raw as unknown[]).map(value => {
-    const {id, title, entry, cards, edges} = record(value);
+    const {id, title, entry, cards, edges, connectFromGates, curvedConnectors, alwaysShowGates} = record(value);
     if (!isPublicationId(id) || ids.has(id) || !text(title, 240) || !canvasItemId(entry)
       || !Array.isArray(cards) || !cards.length || cards.length > PUBLICATION_MAX_CANVAS_CARDS
-      || !Array.isArray(edges) || edges.length > PUBLICATION_MAX_CANVAS_EDGES) throw new Error("Invalid publication canvas");
+      || !Array.isArray(edges) || edges.length > PUBLICATION_MAX_CANVAS_EDGES
+      || [connectFromGates, curvedConnectors, alwaysShowGates].some(flag => flag !== undefined && typeof flag !== "boolean")) {
+      throw new Error("Invalid publication canvas");
+    }
     ids.add(id);
     totalCards += cards.length;
     totalEdges += edges.length;
@@ -152,14 +158,23 @@ function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): Publis
     if (!cardIds.has(entry)) throw new Error("Missing publication canvas entry card");
     const edgeIds = new Set<string>();
     const publicEdges = (edges as unknown[]).map((value): PublishedElasticEdge => {
-      const {id, from, to, label, fromEnd, toEnd} = record(value);
+      const {id, from, to, label, fromEnd, toEnd, style, crossLink, role: rawRole} = record(value);
+      const role = publicationRoles.find(value => value === rawRole);
       if (!canvasItemId(id) || edgeIds.has(id) || typeof from !== "string" || !cardIds.has(from) || typeof to !== "string" || !cardIds.has(to)
         || (label !== undefined && !text(label, 192)) || (fromEnd !== undefined && fromEnd !== "none" && fromEnd !== "arrow")
-        || (toEnd !== undefined && toEnd !== "none" && toEnd !== "arrow")) throw new Error("Invalid publication canvas connector");
+        || (toEnd !== undefined && toEnd !== "none" && toEnd !== "arrow") || rawRole !== undefined && role === undefined
+        || crossLink !== undefined && typeof crossLink !== "boolean") {
+        throw new Error("Invalid publication canvas connector");
+      }
       edgeIds.add(id);
-      return {id, from, to, ...(label === undefined ? {} : {label}), ...(fromEnd === undefined ? {} : {fromEnd}), ...(toEnd === undefined ? {} : {toEnd})};
+      return {id, from, to, ...(label === undefined ? {} : {label}), ...(fromEnd === undefined ? {} : {fromEnd}), ...(toEnd === undefined ? {} : {toEnd}),
+        ...(role === undefined ? {} : {role}), ...(style === undefined ? {} : {style: linkStyle(style)}),
+        ...(crossLink === undefined ? {} : {crossLink})};
     });
-    return {id, title, entry, cards: publicCards, edges: publicEdges};
+    return {id, title, entry, cards: publicCards, edges: publicEdges,
+      ...(typeof connectFromGates === "boolean" ? {connectFromGates} : {}),
+      ...(typeof curvedConnectors === "boolean" ? {curvedConnectors} : {}),
+      ...(typeof alwaysShowGates === "boolean" ? {alwaysShowGates} : {})};
   });
 }
 
@@ -194,11 +209,17 @@ function style(raw: unknown, iconCount: number): PublishedStyle {
     if (typeof value !== "string" || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value)) throw new Error("Invalid publication color");
     safe[key] = value;
   }
-  const {fontSize, gateRadius, icon} = values;
+  const {fontSize, gateRadius, icon, maxLabelLength, maxWidth, strokeWidth, sharp} = values;
   if (fontSize !== undefined && !numeric(fontSize, 6, 96)) throw new Error("Invalid publication font size");
   if (gateRadius !== undefined && !numeric(gateRadius, 0, 40)) throw new Error("Invalid publication gate radius");
   if (icon !== undefined && icon !== null && !iconIndex(icon, iconCount)) throw new Error("Invalid publication icon reference");
-  return {...safe, fontSize, gateRadius, ...(icon === undefined ? {} : {icon})};
+  if ((maxLabelLength !== undefined && !numeric(maxLabelLength, 0, 4096)) || (maxWidth !== undefined && !numeric(maxWidth, 0, 4096))
+    || (strokeWidth !== undefined && !numeric(strokeWidth, 0, 40)) || (sharp !== undefined && typeof sharp !== "boolean")) {
+    throw new Error("Invalid publication card geometry");
+  }
+  return {...safe, fontSize, gateRadius, ...(icon === undefined ? {} : {icon}),
+    ...(maxLabelLength === undefined ? {} : {maxLabelLength}), ...(maxWidth === undefined ? {} : {maxWidth}),
+    ...(strokeWidth === undefined ? {} : {strokeWidth}), ...(sharp === undefined ? {} : {sharp})};
 }
 
 /** Each supported card context receives the same independently validated paint fields. */

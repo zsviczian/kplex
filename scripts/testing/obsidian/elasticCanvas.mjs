@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Exact-build desktop acceptance for Elastic Canvas native handoff and file conflicts.
  * Run after staging build:local in the explicit Small vault. Uses real Obsidian UI,
  * the public Vault port and trusted renderer input. Reports and captures stay private.
@@ -32,6 +32,7 @@ const artifacts = ["main.js", "manifest.json", "styles.css"];
 const scale = process.argv.includes("--scale");
 const handoffOnly = process.argv.includes("--handoff-only");
 const webEditorOnly = process.argv.includes("--web-editor");
+const bookmarksAndProfile = process.argv.includes("--bookmarks-and-profile");
 const source = resolve(process.env.KPLEX_ELASTIC_ARTIFACTS ?? join(projectRoot, "dist"));
 const lock = acquireHostLock({userDataPath: userData});
 let run;
@@ -42,7 +43,7 @@ let beforeHashes;
 let stageBackup;
 const snapshots = {settings: join(target.pluginDir, "data.json"), enablement: join(target.config, "community-plugins.json")};
 const report = {status: "running", node: process.version, os: process.platform, fixture: fixtureName,
-  mode: scale ? "scale" : webEditorOnly ? "web-editor" : handoffOnly ? "handoff-only" : "handoff-and-gestures"};
+  mode: scale ? "scale" : webEditorOnly ? "web-editor" : bookmarksAndProfile ? "bookmarks-and-profile" : handoffOnly ? "handoff-only" : "handoff-and-gestures"};
 
 /** Execute only against the verified selected vault and report native transport errors. */
 function cli(command, ...args) {
@@ -80,7 +81,7 @@ async function until(get, message, timeout = 120000) {
 }
 
 /** Run only against the installed production view and fixture-owned native leaves/files. */
-async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly, runWebEditor) {
+async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly, runWebEditor, runBookmarksAndProfile) {
   const controller = {phase: "preflight", cases: [], done: false, cancelled: false, draftOwners: new Map()};
   window[key] = controller;
   const p = app.plugins.plugins["k-plex"];
@@ -830,6 +831,69 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
     await ready(() => session().file === saved, "Pinned Canvas activation did not reopen its saved document");
     controller.cases.push({id: "canvas-bookmarks-and-history", toolbar: true, reopenedFromPin: true, reopenedFromHistory: true});
 
+    if (runBookmarksAndProfile) {
+      controller.phase = "view-aware note bookmarks";
+      check(command("kplex-toggle-pin") !== false, "Cannot pin the active Elastic card");
+      const elasticNotePin = await ready(() => p.settings.pinnedNodes.find(entry => entry?.kind === "node" && entry.path === origin.path),
+        "Pin action did not save its invoking view");
+      check(elasticNotePin.view === "elastic" && elasticNotePin.canvasPath === saved.path, "Elastic note pin lost the saved Canvas identity");
+      const viewSession = host.view.documentSession.plexView;
+      const noteChip = (kind, path) => [...(root()?.querySelectorAll(`[data-kplex-${kind}-path]`) ?? [])].find(element =>
+        element.getAttribute(`data-kplex-${kind}-path`) === path);
+      const revealChip = async (target, message) => {
+        const chip = await ready(target, message);
+        chip.scrollIntoView({block: "nearest", inline: "center"});
+        return ready(() => hitPoint(chip) && chip, message + " after scrolling");
+      };
+      let facets;
+      for (const view of ["classic", "mindmap", "wuxing"]) {
+        const file = await app.vault.create(folder.path + "/Bookmark " + view + ".md", "# Bookmark " + view + "\n");
+        owned.push(file);
+        await p.togglePinned({kind: "node", path: file.path, view});
+        await click(await revealChip(() => noteChip("pinned", file.path), "Saved note pin missing in " + view));
+        await ready(() => viewSession.definition.id === view && host.view.documentSession.centerPath === file.path,
+          "Note pin did not restore " + view);
+        if (view === "wuxing") facets = file;
+      }
+      await click(await revealChip(() => noteChip("pinned", origin.path), "Elastic note pin missing"));
+      await ready(() => viewSession.definition.id === "elastic" && session().file === saved
+        && host.view.documentSession.centerPath === origin.path, "Elastic note pin did not restore its saved exploration");
+      await click(await revealChip(() => noteChip("history", facets.path), "Facets note missing from History"));
+      await ready(() => viewSession.definition.id === "wuxing" && host.view.documentSession.centerPath === facets.path,
+        "History restored the note in the wrong view");
+      await click(await revealChip(() => canvasChip("pinned", saved.path), "The original Canvas bookmark is missing"));
+      await ready(() => viewSession.definition.id === "elastic" && session().file === saved, "Could not return to the original Canvas");
+      controller.cases.push({id: "note-bookmark-views", views: ["classic", "mindmap", "wuxing", "elastic"], historyRestoredView: true});
+
+      controller.phase = "publication profile save feedback";
+      let publisher;
+      try {
+        await p.openPublishModal();
+        publisher = await ready(() => p.publishModal, "Publish did not open its native modal");
+        const chooseProfile = id => {
+          const select = publisher.contentEl.querySelector('select[data-publish-focus="profile"]');
+          select.value = id;
+          select.dispatchEvent(new select.ownerDocument.defaultView.Event("change", {bubbles: true}));
+        };
+        chooseProfile("");
+        publisher.showStep("content");
+        const save = () => publisher.contentEl.querySelector('button[data-publish-focus="save"]');
+        check(save()?.disabled, "An untouched profile can be saved");
+        publisher.update({title: name, entryPath: origin.path});
+        check(!save()?.disabled, "Editing the profile did not enable Save profile");
+        await click(await revealChip(save, "Save profile is covered"));
+        const receipt = await ready(() => p.settings.publishProfiles?.profiles.find(row => row.title === name),
+          "Save profile did not persist the authored profile");
+        await ready(() => save()?.disabled && publisher.statusText === translator("publish.saved"),
+          "The successful save did not announce completion and disable its button");
+        chooseProfile(receipt.id);
+        check(save()?.disabled, "Reopening an unchanged saved profile left its button enabled");
+        controller.cases.push({id: "publication-profile-save", cleanDisabled: true, savedStatus: true, reselectedClean: true});
+      } finally {publisher?.close();}
+      controller.status = "passed";
+      return;
+    }
+
     controller.phase = "configured Remove from Canvas shortcut";
     check(await host.view.documentSession.openElasticFile(alternate), "The shortcut's owned Canvas did not open");
     const disposable = await app.vault.create(folder.path + "/Card to remove.md", "# Card to remove\n");
@@ -1260,7 +1324,7 @@ try {
   writeFileSync(join(run.directory, "previous-settings.json"), settingsBefore);
   report.artifacts = beforeHashes;
   report.host = cli("version");
-  evaluate("void (" + nativeAcceptance.toString() + ")(" + [controllerKey, fixtureName, run.directory, scale, handoffOnly, webEditorOnly].map(value => JSON.stringify(value)).join(",")
+  evaluate("void (" + nativeAcceptance.toString() + ")(" + [controllerKey, fixtureName, run.directory, scale, handoffOnly, webEditorOnly, bookmarksAndProfile].map(value => JSON.stringify(value)).join(",")
     + "); JSON.stringify(true)");
   started = true;
   const status = await until(() => {

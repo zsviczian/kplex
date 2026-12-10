@@ -155,6 +155,10 @@ test("New special cards use recognizable native text and preserve edits across c
   assert.equal(elastic.encodeElasticCanvas(baseline.document, baseline), nativeBytes);
   const reopened = elastic.readElasticDocument(app, path => pages.get(path), baseline);
   assert.deepEqual([...reopened.document.members.values()].map(member => member.nodeId), arrivals.map(page => page.path));
+  const coldReopen = elastic.readElasticDocument(app, () => undefined, baseline);
+  assert.deepEqual([...coldReopen.document.members.values()].map(member => member.nodeId), arrivals.map(page => page.path));
+  assert.equal(coldReopen.byNode.get(arrivals[1].path).localPage.isTag, true);
+  assert.equal(coldReopen.byNode.get(arrivals[2].path).localPage.name, arrivals[2].name);
   const moved = elastic.moveElasticMembers(reopened.document, new Map([["special-0", {x: -400, y: 90}]]));
   const saved = elastic.writeElasticDocument(moved, UUID, reopened.records, reopened.byNode, baseline, read);
   const changes = JSON.parse(elastic.encodeElasticCanvas(saved, baseline));
