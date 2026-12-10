@@ -104,6 +104,15 @@ export function isNodeLinkDragCurrent(source: NodeLinkDragSource | null): boolea
     && typeof source.occurrence.current === "function" && source.occurrence.current());} catch {return false;}
 }
 
+/** Read the one URL from a browser URI-list. Comments carry no target identity. */
+export function draggedHttpUrl(event?: Pick<DragEvent, "dataTransfer">): string | null {
+  const uris = event?.dataTransfer?.getData("text/uri-list").split(/\r?\n/).map(line => line.trim())
+    .filter(line => line && !line.startsWith("#"));
+  if (uris?.length !== 1) return null;
+  const [url] = uris;
+  return /^https?:\/\/\S+$/i.test(url) && webUrlOrigin(url) ? url : null;
+}
+
 /** Resolve exact native files, captured Plex identities and single existing web/tag links without scans, parsing note bodies or creating targets. Selected cold files may use the existing physical-search facade; only accepted navigation materializes them. */
 export function draggedGraphPage(app: App, read: {get(path: string): GraphPage | undefined; getVaultSearchPage?(path: string): GraphPage | null | undefined}, event?: Pick<DragEvent, "dataTransfer">): GraphPage | null {
   const source = nodeLinkDragSource(app);
@@ -118,7 +127,7 @@ export function draggedGraphPage(app: App, read: {get(path: string): GraphPage |
   // single tag from the known native link shape or ordinary text when no native drag owns it.
   const link = native && "type" in native && native.type === "link" && "linktext" in native && typeof native.linktext === "string"
     && "sourcePath" in native && typeof native.sourcePath === "string" && !("file" in native && native.file) ? native.linktext : null;
-  const text = link ?? (!native ? event?.dataTransfer?.getData("text/plain") : null);
+  const text = link ?? (!native ? draggedHttpUrl(event) ?? event?.dataTransfer?.getData("text/plain") : null);
   if (!text) return null;
   if (/^https?:\/\/\S+$/i.test(text) && webUrlOrigin(text)) {
     const page = read.get(canonicalWebUrl(text));return page?.url && !page.transient ? page : null;

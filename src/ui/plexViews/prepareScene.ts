@@ -138,6 +138,7 @@ export function plexViewRead(source: SceneRead, current: () => boolean, maximum:
  * Hierarchies without an explicit depth capability retain their existing eight-level admission limit. */
 function validateProjection(projection: PlexProjection, maximum: number, definition: PlexViewDefinition): void {
   if (projection.connectionPresentation !== undefined && projection.connectionPresentation !== "node-centers") throw new Error("Invalid connection presentation");
+  if (projection.connectorStyle !== undefined && projection.connectorStyle !== "straight" && projection.connectorStyle !== "bezier") throw new Error("Invalid connector style");
   if (projection.occurrences.length > maximum || projection.edges.length > maximum * 8) throw new Error("View projection exceeds its bound");
   const ids = new Map(projection.occurrences.map(row => [row.id, row]));
   if (projection.occurrences.filter(row => row.badge).length > Math.min(maximum, definition.badgeBudget ?? 16)) throw new Error("Too many node badges");
@@ -147,6 +148,12 @@ function validateProjection(projection: PlexProjection, maximum: number, definit
       || occurrence.description !== undefined && !validCanvasViewText(occurrence.description)) throw new Error("Invalid node decoration");
     if (!occurrence.id || occurrence.id.length > 4096 || occurrence.synthetic || occurrence.representation !== "thought"
       || occurrence.areaId && ["__proto__", "constructor", "prototype"].includes(occurrence.areaId)) throw new Error("Unsupported view occurrence");
+    const disclosure = occurrence.disclosure;
+    if (occurrence.position && (!definition.capabilities.document || !Number.isFinite(occurrence.position.x) || !Number.isFinite(occurrence.position.y))
+      || disclosure && (!definition.capabilities.document || typeof disclosure.expanded !== "boolean" || typeof disclosure.canExpand !== "boolean"
+        || !["ready", "loading", "partial", "unavailable", "limited"].includes(disclosure.status)
+        || disclosure.remaining !== undefined && (!Number.isSafeInteger(disclosure.remaining) || disclosure.remaining < 0)
+        || disclosure.hasMore !== undefined && typeof disclosure.hasMore !== "boolean")) throw new Error("Invalid document occurrence");
     const peer = occurrence.peerPort;
     if (peer && (definition.hierarchy?.relations !== "child-and-peer" || !occurrence.ports?.[peer.side]
       || !Number.isInteger(peer.count) || peer.count < 0 || peer.count > 1024 || typeof peer.complete !== "boolean")) throw new Error("Invalid bounded peer port");
@@ -178,8 +185,11 @@ function validateProjection(projection: PlexProjection, maximum: number, definit
     if (!edge.id || edges.has(edge.id) || !ids.has(edge.source) || !ids.has(edge.target)
       || !ports.has(edge.sourcePort) || !ports.has(edge.targetPort)) throw new Error("Invalid occurrence endpoint");
     edges.add(edge.id);
+    if (edge.kind !== "semantic" && edge.local && (!definition.capabilities.document || (edge.local.label?.length ?? 0) > 1024))
+      throw new Error("Invalid local connection presentation");
     if (edge.kind === "semantic" && (ids.get(edge.source)?.section || ids.get(edge.target)?.section
       || ids.get(edge.source)?.nodeId !== edge.sourceNode || ids.get(edge.target)?.nodeId !== edge.targetNode
+      || edge.crossLink !== undefined && edge.crossLink !== true
       || edge.relation.node.id !== edge.targetNode)) throw new Error("Semantic edge does not match its canonical endpoints");
   }
 }
@@ -189,11 +199,11 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
   attention: string, state: unknown, settings: KplexSettings, current: () => boolean,
   editorSize?: {width: number; height: number}, matches: (node: PositionedNode) => boolean = () => true,
   grouping?: {translate: Translator; unfolded: ReadonlySet<string>; areaHeights?: Readonly<Record<string, number>>; areaWidths?: Readonly<Record<string, number>>; layoutRoot?: NodeId; retainedScopes?: readonly NodeId[];
-    sections?: PlexSectionViewContext | null; touchControls?: boolean},
+    sections?: PlexSectionViewContext | null; touchControls?: boolean; document?: unknown},
   editorHost?: OccurrenceEditorHost): PreparedViewScene {
   const empty: HostPlexScene = {nodes: [], edges: [], zoneViewports: {}, zoneAreas: {}};
   try {
-    const maximum = Math.min(2048, Math.max(1, settings.maxItemCount * 8 + 1));
+    const maximum = definition.capabilities.document ? 2048 : Math.min(2048, Math.max(1, settings.maxItemCount * 8 + 1));
     const configuration = readViewConfiguration(definition, settings.canvasViewSettings === undefined ? {} : settings.canvasViewSettings);
     if (configuration.status !== "available") return {scene: empty, projection: null, failure: true};
     const propertyAssignments = definition.propertyAssignments?.(state, configuration) ?? [];
@@ -206,7 +216,8 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
     const sectionHost = !sectionEditor && requestedSections?.isCurrent() && requestedSections.snapshot.documentId === sectionDocument ? requestedSections : null;
     const projection = definition.project({attention: nodeId(attention), layoutRoot, retainedScopes: grouping?.retainedScopes,
       editors: editorHost?.bindings.map(binding => ({occurrenceId: binding.occurrenceId, nodeId: binding.target.nodeId})),
-      read, maximum: settings.maxItemCount, state, configuration,
+      read, maximum: definition.capabilities.document ? maximum : settings.maxItemCount, state, configuration,
+      ...(definition.capabilities.document ? {document: grouping?.document} : {}),
       ...(requestedSections !== undefined ? {sections: sectionHost ? {status: "available", snapshot: sectionHost.snapshot}
         : {status: "unavailable", reason: sectionEditor ? "editor" : "source"}} : {})});
     if (!projection || !current() || !read.isCurrent()) return {scene: empty, projection: null, failure: true};
@@ -239,24 +250,26 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
       const page = canonical && occurrence.section ? sectionHost?.page(occurrence.section) : canonical;
       if (!page || page.transient && !occurrence.section) continue;
       pages.set(occurrence.id, page);
-      const isRoot = !occurrence.section && (layoutRoot ? occurrence.id === rootOccurrence : occurrence.nodeId === projection.attention);
+      const isRoot = !occurrence.section && (layoutRoot ? occurrence.id === rootOccurrence : definition.capabilities.document ? occurrence.id === projection.entry : occurrence.nodeId === projection.attention);
       const role = occurrence.role ?? (isRoot ? "center" : "child"), relation = occurrence.relation ? {page, role: occurrence.relation.role,
         relationType: occurrence.relation.relationType, typeDefinition: occurrence.relation.definition, linkDirection: occurrence.relation.direction} : null;
-      const style = resolveNodeStyle(page, relation, role, settings), label = source.titleFor(page);
+      const label = source.titleFor(page), style = resolveNodeStyle(page, relation, isRoot && definition.capabilities.document ? "child" : role, settings);
       const propertyLines = occurrence.section ? undefined : source.detailsFor?.(page);
       const boundEditor = boundEditors.get(occurrence.id);
       const measuredSize = boundEditor?.binding.dimensions ?? (occurrence.id === legacyEditor && editorSize ? editorSize
-        : nodeSize(`${style.prefix ?? ""}${label}`, style.fontSize ?? 18, settings, isRoot,
+        : nodeSize(`${style.prefix ?? ""}${label}`, style.fontSize ?? 18, settings, isRoot && !definition.capabilities.document,
           style.maxLabelLength, style.maxWidth, style.strokeWidth, propertyLines));
       const size = occurrence.section ? sectionNodeSize(measuredSize, style.maxWidth ?? settings.baseNodeStyle.maxWidth) : measuredSize;
       const translate = grouping?.translate;
       const description = occurrence.description && (translate ? canvasViewText(occurrence.description, translate) : "literal" in occurrence.description ? occurrence.description.literal : occurrence.description.key);
       const viewBadge = measuredViewBadge(occurrence.badge, settings, translate);
-      const controlReserve = branchDisclosureReserve(occurrence.branch, grouping?.touchControls === true && definition.hierarchy?.controls === "measured");
+      const controlReserve = branchDisclosureReserve(occurrence.branch ?? occurrence.disclosure, grouping?.touchControls === true
+        && (definition.capabilities.document || definition.hierarchy?.controls === "measured"));
       const node: PositionedNode = {page, occurrenceId: occurrence.id, areaId: occurrence.areaId, representation: occurrence.representation,
         ...(propertyLines?.length ? {propertyLines} : {}),
         ...(viewBadge ? {viewBadge} : {}), ...(description ? {viewDescription: description} : {}),
         ...(controlReserve ? {controlReserve} : {}),
+        ...(occurrence.disclosure ? {disclosure: occurrence.disclosure} : {}),
         role, relationType: relation?.relationType, typeDefinition: relation?.typeDefinition, linkDirection: relation?.linkDirection,
         ...(occurrence.branch ? {branch: occurrence.branch, semanticSourceId: occurrence.branch.parent ? occurrences.get(occurrence.branch.parent)?.nodeId : undefined} : {}),
         physicalPorts: occurrence.ports ?? {}, peerPort: occurrence.peerPort, x: 0, y: 0, ...size, label, style, ...deferredNodeCounts()};
@@ -372,8 +385,11 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
       return {id: edge.id, kind: edge.kind, sourceOccurrence: edge.source, targetOccurrence: edge.target,
         sourcePath: semantic ? edge.sourceNode : pages.get(edge.source)!.path, targetPath: semantic ? edge.targetNode : target.path,
         sourcePort: edge.sourcePort, targetPort: edge.targetPort, role, relationType: semantic ? edge.relation.relationType : RelationType.INFERRED,
+        ...(semantic && edge.crossLink === true ? {isCrossLink: true} : {}),
         ...(sourceSectionOccurrence ? {sourceSectionOccurrence} : {}),
-        typeDefinition: semantic ? edge.relation.definition : undefined, direction: semantic ? edge.relation.direction : null,
+        typeDefinition: semantic ? edge.relation.definition : undefined,
+        caption: edge.kind !== "semantic" ? edge.local?.label : undefined,
+        direction: semantic ? edge.relation.direction : edge.local?.direction ?? null,
         style: semantic ? resolveLinkStyle({page: target, role, relationType: edge.relation.relationType,
           typeDefinition: edge.relation.definition, linkDirection: edge.relation.direction}, settings, pages.get(edge.source)) : settings.baseLinkStyle};
     });

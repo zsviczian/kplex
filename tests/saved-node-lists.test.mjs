@@ -38,6 +38,7 @@ import{PinnedNodeBar}from'./src/ui/PinnedNodeBar';
 import{ObsidianIcon}from'./src/ui/ObsidianIcon';
 import{canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag,draggedGraphPage,isNodeLinkDragCurrent}from'./src/adapters/obsidian/nodeLinkDrag';
 import{savedPinEntries,moveSavedPin}from'./src/core/plex/savedPins';
+import{isSavedCanvasDestination}from'./src/core/plex/savedCanvasDestination';
 export {nodeListPresentation};
 import{nodePaint,nodePaintFallbacks,resolveNodeStyle}from'./src/index/style';
 const settings={baseNodeStyle:{backgroundColor:'#222222',textColor:'#eeeeee',borderColor:'#444444'},
@@ -61,6 +62,8 @@ button.dispatchEvent(event);const source=savedNodeDrag.current,target=draggedGra
 const result={draggable:button.draggable,prevented:event.defaultPrevented,path:target?.path,current:isNodeLinkDragCurrent(source),role:source?.role,text:transfer.getData('text/plain')};
 button.dispatchEvent(new DragEvent('dragend',{bubbles:true}));result.cleaned=!plugin.app.dragManager.draggable&&!savedNodeDrag.current;return result};
 const activePath=pages[2].path,page=pages[2],paintSettings=settings;
+const elasticActive=false,elastic=undefined,activeCanvasPath=undefined,historyCanvas=undefined;
+const navigateSavedNode=path=>actions.dispatch({id:'node.activate',target:{node:actionNodeRef(plugin.index.get(path))}});
 const movePin=move=>{const next=moveSavedPin(plugin.settings.pinnedNodes,move);if(next){plugin.settings.pinnedNodes=next;window.mount()}},pinMoveMenu=()=>{},activateSavedPin=id=>{const row=savedPinEntries(plugin.settings.pinnedNodes).find(row=>row.id===id);if(row)actions.dispatch({id:'node.activate',target:{node:actionNodeRef(plugin.index.get(row.entry))}})};
 let host,root,releasePreview;function Surface(){const pinnedPages=savedPinEntries(plugin.settings.pinnedNodes).map(row=>{const p=plugin.index.get(row.entry),v=nodeListPresentation(p,p.name,settings);return {id:row.id,path:row.entry,...v,active:row.entry===activePath,available:true,draggable:canDragNodeLink(p)}});return <>{${pins}}<div data-graph style={nodeListPresentation(page,page.name,settings).style}/>{${history}}</>};
 window.mount=()=>{if(!root){host=document.body.appendChild(document.createElement('div'));host.className='kplex-main-column';host.style.width='450px';rootRef.current=host;releasePreview=bindHoverPreview(host,savedNodePreview.current);root=createRoot(host)}flushSync(()=>root.render(<Surface/>))};window.unmount=()=>{releasePreview?.();endSavedNodeDrag();flushSync(()=>root.unmount())};

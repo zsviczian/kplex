@@ -73,6 +73,14 @@ async function scenario(app, c) {
     releases.push(plugin.index.acquireSemanticDemand(file.path));
     return file;
   };
+  /** Feed the normal pack input without bypassing runtime validation. */
+  const choosePack = bytes => {
+    const input = modal().querySelector('input[type=file]');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], 'kplex-web-runtime.json', {type: 'application/json'}));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+  };
   const loadPack = async () => {
     await stepTo('export');
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
@@ -93,11 +101,7 @@ async function scenario(app, c) {
         check(requests === 1, 'The latest package URL was not requested once');
       } finally {window.fetch = fetch;}
     } else {
-      const input = modal().querySelector('input[type=file]');
-      const transfer = new DataTransfer();
-      transfer.items.add(new File([fs.readFileSync(c.pack)], 'kplex-web-runtime.json', {type: 'application/json'}));
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('change', {bubbles: true}));
+      choosePack(fs.readFileSync(c.pack));
       await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
     }
     check(button('publish.packDownload')?.disabled === false, 'Download must stay available after verifying a pack');
@@ -657,6 +661,117 @@ async function scenario(app, c) {
       leaf.detach();
     }
   };
+  /** Exercise the real chooser and both export destinations with a saved canvas and an excluded note. */
+  const publishElastic = async () => {
+    const firstNoteId = crypto.randomUUID(), secondNoteId = crypto.randomUUID(), canvasId = crypto.randomUUID();
+    const first = await create('Public home', `---\nkplex-id: ${firstNoteId}\n---\n\n# Public home\n\n[[Public second]]`);
+    const second = await create('Public second', `---\nkplex-id: ${secondNoteId}\n---\n\n# Public second`);
+    const hidden = await create('PRIVATE_RANDOM_CANVAS_CARD', '# Private for canvas acceptance');
+    /** Construct standard Canvas nodes with the exact native rectangle used by the saved scale. */
+    const card = (id, file, x, y) => ({id, type: 'file', file: file.path, x, y, width: 240, height: 100});
+    const canvasPath = `${folder}/Selected research canvas.canvas`;
+    const bytes = JSON.stringify({
+      nodes: [card('home', first, -520, 82), card('second', second, 170, -150), card('private', hidden, 680, -200)],
+      edges: [{id: 'public-edge', fromNode: 'home', toNode: 'second', label: 'Published route', toEnd: 'arrow'},
+        {id: 'private-edge', fromNode: 'second', toNode: 'private', label: 'PRIVATE_RANDOM_CANVAS_EDGE'}],
+      thirdParty: {secret: 'PRIVATE_RANDOM_CANVAS_METADATA'},
+      kplex: {view: 'elastic', version: 1, id: canvasId, scale: 2, attention: 'home',
+        seeds: ['home', 'second', 'private'], frontiers: [], hiddenCards: [], hiddenEdges: [], projectedEdges: [], suppressed: [], suppressedEdges: []},
+    });
+    const canvas = await app.vault.create(canvasPath, bytes);
+    const unselected = await app.vault.create(`${folder}/Unselected native canvas.canvas`, '{"nodes":[],"edges":[]}');
+    files.push(canvas, unselected);
+    plugin.settings.pinnedNodes = [first.path, {kind: 'elastic-canvas', path: unselected.path}, {kind: 'elastic-canvas', path: canvas.path}, second.path];
+    /** Wait for the notes' native metadata. Publication owns the separate graph-readiness decision. */
+    const metadataReady = () => [first, second, hidden].every(file => app.metadataCache.getFileCache(file))
+      && app.metadataCache.isCacheClean?.() !== false;
+    await until(metadataReady, 'Saved canvas fixture metadata did not settle');
+    plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: first.path,
+      uuidProperty: 'kplex-id', include: [{kind: 'note', path: first.path}, {kind: 'note', path: second.path}], exclude: [],
+      includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: false}]};
+    app.commands.executeCommandById('k-plex:kplex-publish-static-site');
+    await until(modal, 'Publish did not open');
+    await stepTo('content');
+    c.progress = {phase: 'elastic-canvas-choice'};
+    await click('publish.addElasticCanvas');
+    const chooserInput = () => document.querySelector('.prompt-input');
+    await until(chooserInput, 'The saved canvas chooser did not open');
+    chooserInput().value = 'Selected research canvas';
+    chooserInput().dispatchEvent(new Event('input', {bubbles: true}));
+    const row = () => [...document.querySelectorAll('.kplex-action-picker-row')].find(item => item.textContent.includes(canvasPath));
+    await until(row, 'The actual saved canvas did not appear in the chooser');
+    chooserInput().focus();
+    for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode: 'Enter'});
+    await until(() => modal().querySelector('[data-publish-selection="elastic-canvases"] .kplex-publish-selected')?.textContent.includes(canvasPath),
+      'Choosing a canvas did not admit its exact path');
+    c.progress = {phase: 'elastic-canvas-review'};
+    const owner = plugin.publishModal, captureGraph = owner.captureGraph;
+    const refreshedBytes = bytes + '\n';
+    let updated = false;
+    owner.captureGraph = async function (...args) {
+      if (!updated) {
+        updated = true;
+        await app.vault.modify(canvas, refreshedBytes);
+      }
+      return captureGraph.apply(this, args);
+    };
+    /** Observe the owner settling before retrying a review invalidated by native publications. */
+    const reviewSettled = () => currentStep() === 'review' && !plugin.publishModal?.work;
+    try {
+      for (let attempt = 0; attempt < 4 && !readyReview(); attempt++) {
+        await until(metadataReady, 'Native metadata did not settle before Canvas review');
+        await stepTo('content');
+        await click('publish.preview');
+        await until(reviewSettled, 'Canvas publication review did not settle', 125_000);
+        if (button('publish.prepare')) await click('publish.prepare');
+        await until(reviewSettled, 'Requested Canvas publication graph did not settle', 125_000);
+        c.progress = {phase: 'elastic-canvas-review', attempt: attempt + 1, status: owner.statusText,
+          issues: owner.review?.issues.map(issue => issue.code), noteIds: owner.review?.changes.length, graphCurrent: owner.graph?.isCurrent()};
+        if (owner.statusText === translate('publish.stale')) cases.push('A saved Canvas change invalidated its open publication review');
+      }
+      check(updated && readyReview(), 'A fresh Canvas publication review remained unavailable · ' + JSON.stringify(c.progress));
+      check(cases.length, 'Changed Canvas bytes left the previous review writable');
+    } finally {owner.captureGraph = captureGraph;}
+    const canvasReview = () => modal().querySelector('[data-publish-review="elastic-canvases"]');
+    canvasReview()?.querySelector('summary')?.click();
+    await until(() => canvasReview()?.textContent.includes(canvasPath), 'Review did not identify the selected canvas');
+    c.progress = {phase: 'elastic-canvas-export'};
+    await stepTo('reader');
+    setting('publish.includePins').querySelector('.checkbox-container').click();
+    await stepTo('export');
+    check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'Canvases must wait for a compatible reader pack');
+    const earlierPack = JSON.parse(fs.readFileSync(c.pack, 'utf8'));
+    delete earlierPack.canvasPins;
+    choosePack(JSON.stringify(earlierPack));
+    await until(() => status() === translate('publish.canvasPinsPack'), 'A pre-canvas-pin pack was not recognized');
+    check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would silently omit the canvas pin');
+    await loadPack();
+    const {manifest} = await saveSite('elastic-static');
+    const publicCanvas = manifest.canvases?.[0];
+    check(manifest.canvases?.length === 1 && publicCanvas.id === canvasId && publicCanvas.title === canvas.basename,
+      'The selected canvas was missing or an unselected canvas was included');
+    check(JSON.stringify(manifest.pins) === JSON.stringify([firstNoteId, secondNoteId])
+      && JSON.stringify(manifest.canvasPins) === JSON.stringify([{id: canvasId, position: 1}]), 'The selected pin was missing or out of order');
+    check(JSON.stringify(publicCanvas.cards.map(({node, x, y}) => [node, x, y])) === JSON.stringify([[firstNoteId, -200, 66], [secondNoteId, 145, -50]]),
+      'Static export changed published identities or the saved spatial layout');
+    check(publicCanvas.edges.length === 1 && publicCanvas.edges[0].label === 'Published route' && publicCanvas.edges[0].toEnd === 'arrow',
+      'Static export lost the approved connection or included a private edge');
+    check(!JSON.stringify(manifest).includes('PRIVATE_RANDOM_CANVAS') && !JSON.stringify(manifest).includes(canvasPath),
+      'The public manifest includes a private canvas value');
+    const html = path.join(c.directory, 'selected-elastic.html');
+    selectDestination(async () => ({canceled:true}), {save: async () => ({canceled:false, filePath:html})});
+    await click('publish.exportOffline');
+    await until(() => !plugin.publishModal.work && fs.existsSync(html), 'The native offline HTML did not finish');
+    const offline = fs.readFileSync(html, 'utf8');
+    const encodedManifest = /data-kplex-resource="publication\.json">([A-Za-z0-9+/=]+)<\/script>/.exec(offline)?.[1];
+    check(encodedManifest, 'The offline HTML is missing its embedded manifest');
+    const offlineManifest = JSON.parse(Buffer.from(encodedManifest, 'base64').toString('utf8'));
+    check(JSON.stringify(offlineManifest.canvases) === JSON.stringify(manifest.canvases), 'The offline HTML changed the selected canvas');
+    check(JSON.stringify(offlineManifest.canvasPins) === JSON.stringify(manifest.canvasPins), 'The offline HTML omitted the selected canvas pin');
+    check(await app.vault.read(canvas) === refreshedBytes, 'Publishing changed the saved Canvas document');
+    return {cases: [...new Set(cases), 'Both export formats kept the selected canvas pin in order and excluded the unselected pin'],
+      canvas: {nodes: publicCanvas.cards.length, edges: publicCanvas.edges.length}, offline: html};
+  };
   try {
     check(plugin && app.vault.getFiles().length < 1000, 'An initialized Small vault is required');
     if (c.help || c.drawing) {
@@ -671,6 +786,7 @@ async function scenario(app, c) {
     if (c.help && c.publishMenu) return await helpPublishMenu();
     if (c.help) return await (c.siteParents ? helpSiteParents() : helpPublication());
     parent = await app.vault.createFolder(folder);
+    if (c.elasticOnly) return await publishElastic();
     const guideId = '5a6cc009-ad52-4744-a541-725bd4aac8a6';
     const sentinel = 'KPLEX_PRIVATE_PUBLISH_8025';
     const picturePath = `${folder}/Example.png`;
@@ -1131,6 +1247,7 @@ const definitions = 'c.originalData='+JSON.stringify(readFileSync(join(config, '
     pins: process.env.KPLEX_PUBLISH_PINS === 'true',
     siteParents: process.env.KPLEX_PUBLISH_SITE_PARENTS === 'true',
     publishMenu: process.env.KPLEX_PUBLISH_MENU === 'true',
+    elasticOnly: process.env.KPLEX_PUBLISH_ELASTIC === 'true',
     help: process.env.KPLEX_TEST_VAULT_NAME === 'kplex-help-publish-test', drawing: process.env.KPLEX_PUBLISH_DRAWING === 'true',
     republish: process.env.KPLEX_PUBLISH_REPUBLISH === 'true'})+');';
 await runControlledProbe('publish-mvp', scenario, definitions,

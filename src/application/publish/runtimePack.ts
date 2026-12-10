@@ -23,7 +23,7 @@ const sha256 = /^[0-9a-f]{64}$/;
 
 export type RuntimeFile = Readonly<{path: string; bytes: number; sha256: string; text: string}>;
 export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; colorModes?: true; pins?: true; licenseDialog?: true;
-  canvasDefaults?: true; files: readonly RuntimeFile[]}>;
+  canvasDefaults?: true; elasticCanvases?: true; canvasPins?: true; files: readonly RuntimeFile[]}>;
 export type CdnRuntime = Readonly<{version: string; colorModes: true; pins: true}>;
 export type SiteRuntime = RuntimePack | CdnRuntime;
 export type PublicationDigest = (bytes: Uint8Array<ArrayBuffer>) => Promise<string>;
@@ -76,13 +76,19 @@ export async function readRuntimePack(raw: unknown, digest: PublicationDigest, s
   const pins = "pins" in raw ? raw.pins : undefined;
   const licenseDialog = "licenseDialog" in raw ? raw.licenseDialog : undefined;
   const canvasDefaults = "canvasDefaults" in raw ? raw.canvasDefaults : undefined;
+  const elasticCanvases = "elasticCanvases" in raw ? raw.elasticCanvases : undefined;
+  const canvasPins = "canvasPins" in raw ? raw.canvasPins : undefined;
   if (offlineFolder !== undefined && (offlineFolder !== true || !paths.has(offlineRuntimePath))) throw new RuntimePackError("format");
   if (colorModes !== undefined && colorModes !== true || pins !== undefined && pins !== true) throw new RuntimePackError("format");
   if (licenseDialog !== undefined && (licenseDialog !== true || !paths.has(offlineRuntimePath))) throw new RuntimePackError("format");
   if (canvasDefaults !== undefined && canvasDefaults !== true) throw new RuntimePackError("format");
+  if (elasticCanvases !== undefined && elasticCanvases !== true) throw new RuntimePackError("format");
+  if (canvasPins !== undefined && (canvasPins !== true || pins !== true || elasticCanvases !== true)) throw new RuntimePackError("format");
   signal?.throwIfAborted();
   return {schema: 1, version: raw.version, ...(offlineFolder && {offlineFolder}), ...(colorModes && {colorModes}), ...(pins && {pins}), ...(licenseDialog && {licenseDialog}),
     ...(canvasDefaults && {canvasDefaults}),
+    ...(elasticCanvases && {elasticCanvases}),
+    ...(canvasPins && {canvasPins}),
     files: files.sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))};
 }
 

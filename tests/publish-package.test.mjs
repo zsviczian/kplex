@@ -8,7 +8,7 @@ const window = {};
 runInNewContext(await browserBundle(["src/application/publish/sitePackage.ts", "src/core/plex/publication.ts",
   "src/application/publish/runtimePack.ts", "src/application/publish/exportPreferences.ts", "src/core/plex/githubPreview.ts"]),
   {window, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView});
-const {assemblePublicationSite, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences, publicationCanvasForExport,
+const {assemblePublicationSite, selectPublicationPins, readPublicationManifest, publicationNotePath, officialCdnRuntime, readPublicationExportPreferences, publicationCanvasForExport,
   githubPage, readGitHubPreview} = window.sourceModules;
 const a = "cc8d4052-1363-4ac8-834a-50bc688da1d8", b = "32bfa9f4-7162-4bbf-94e2-bfc810aed96b";
 const publication = {id: "39dd0b40-6990-41e1-b2e4-a4911cfe3d00", title: "Public notes", entry: a,
@@ -57,6 +57,41 @@ test("CDN site export follows only the latest reader entry and leaves data on th
   assert(html.includes('<meta name="referrer" content="no-referrer">'));
   assert.equal(site.manifest.colorMode, "both");
   assert.deepEqual(json(site.manifest.pins), [b]);
+});
+
+test("selected Elastic Canvases preserve public geometry and require a compatible reader pack", async () => {
+  const id = "4fff2e32-0587-4141-9018-04a6748ad632";
+  const canvas = {id, title: "Research", entry: "card-a",
+    cards: [{id: "card-a", node: a, x: -350.25, y: 120, width: 140}, {id: "card-b", node: b, x: 65, y: -125, height: 75}],
+    edges: [{id: "edge-a", from: "card-a", to: "card-b", label: "Public annotation", toEnd: "arrow"}]};
+  const data = {...publication, canvases: [canvas], canvasDefaults: {view: "elastic", canvas: id}};
+  const {manifest} = await assemblePublicationSite(data, notes, {...pack, elasticCanvases: true}, options);
+  assert.deepEqual(json(manifest.canvases), [canvas]);
+  assert.deepEqual(json(manifest.canvasDefaults), data.canvasDefaults);
+  assert.deepEqual(json(readPublicationManifest({...manifest, canvases: [{...canvas, path: "Private/Space.canvas",
+    cards: [{...canvas.cards[0], kplex: {parent: "private"}}, canvas.cards[1]]}]}).canvases), [canvas]);
+  await assert.rejects(assemblePublicationSite(data, notes, pack, options), /requires an Elastic Canvas reader pack/);
+  await assert.rejects(assemblePublicationSite(data, notes, officialCdnRuntime("0.4.6"), options), /requires an Elastic Canvas reader pack/);
+  assert.throws(() => readPublicationManifest({...manifest, canvasDefaults: {view: "elastic", canvas: a}}), /default canvas/);
+  for (const invalid of [{...canvas, entry: "missing"}, {...canvas, cards: [{...canvas.cards[0], node: id}]},
+    {...canvas, cards: [{...canvas.cards[0], x: Infinity}]}, {...canvas, edges: [{...canvas.edges[0], to: "missing"}]}]) {
+    assert.throws(() => readPublicationManifest({...manifest, canvases: [invalid]}), /publication canvas/);
+  }
+});
+
+test("canvas pins retain their positions among reviewed publication pins and require a compatible pack", async () => {
+  const id = "4fff2e32-0587-4141-9018-04a6748ad632";
+  const pins = selectPublicationPins(["First.md", "Private.canvas", "Public.canvas", "Second.md", "Public.canvas", "First.md"],
+    new Map([["First.md", a], ["Second.md", b]]), new Map(), new Map([["Public.canvas", id]]));
+  assert.deepEqual(json(pins), {pins: [a, b], canvasPins: [{id, position: 1}]});
+  const canvas = {id, title: "Public layout", entry: "a", cards: [{id: "a", node: a, x: 0, y: 0}], edges: []};
+  const content = {...publication, ...pins, canvases: [canvas]};
+  await assert.rejects(assemblePublicationSite(content, notes, {...pack, elasticCanvases: true}, options), /supports canvas pins/);
+  const {manifest} = await assemblePublicationSite(content, notes, {...pack, elasticCanvases: true, canvasPins: true}, options);
+  assert.deepEqual(json(manifest.canvasPins), json(pins.canvasPins));
+  for (const canvasPins of [[{id: a, position: 1}], [{id, position: 3}], [{id, position: 1.5}], [{id, position: 0}, {id, position: 1}]]) {
+    assert.throws(() => readPublicationManifest({...manifest, canvasPins}), /publication canvas pin/);
+  }
 });
 
 test("the manifest preserves inert icon geometry and bounds its node and note references", async () => {

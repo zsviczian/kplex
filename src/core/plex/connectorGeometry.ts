@@ -2,8 +2,30 @@
 import type {PhysicalPort, ViewPoint} from "./views/contracts";
 
 type ConnectorCardBounds = ViewPoint & Readonly<{width: number; height: number}>;
+type RoundedConnectorCard = ConnectorCardBounds & Readonly<{radius: number}>;
 type EdgeGeometry = {d: string; midpoint: ViewPoint};
 const GATE_GAP = 3;
+
+/** Intersect the outward center ray with the straight sides or rounded corner of a painted card. */
+function cardBoundary(node: RoundedConnectorCard, toward: ViewPoint): ViewPoint {
+  const dx = toward.x - node.x, dy = toward.y - node.y, width = node.width / 2, height = node.height / 2;
+  const x = Math.abs(dx), y = Math.abs(dy), radius = Math.min(width, height, node.radius);
+  let t = Math.min(x ? width / x : Infinity, y ? height / y : Infinity);
+  if (radius > 0 && x * t > width - radius && y * t > height - radius) {
+    const cx = width - radius, cy = height - radius, a = x * x + y * y, b = -2 * (x * cx + y * cy);
+    const c = cx * cx + cy * cy - radius * radius;
+    t = (-b + Math.sqrt(Math.max(0, b * b - 4 * a * c))) / (2 * a);
+  }
+  return {x: node.x + dx * t, y: node.y + dy * t};
+}
+
+/** Clip a center-to-center connector to the card bodies and suppress spans through overlapping cards. */
+export function connectorCenterPoints(source: RoundedConnectorCard, target: RoundedConnectorCard): Readonly<{source: ViewPoint; target: ViewPoint}> | null {
+  const dx = target.x - source.x, dy = target.y - source.y;
+  if (!Number.isFinite(dx + dy) || dx === 0 && dy === 0) return null;
+  const a = cardBoundary(source, target), b = cardBoundary(target, source);
+  return (b.x - a.x) * dx + (b.y - a.y) * dy > 0 ? {source: a, target: b} : null;
+}
 
 /** Position a physical gate from the same center-relative card bounds used for painting. */
 export function connectorGatePoint(node: ConnectorCardBounds, gate: PhysicalPort, diameter: number): ViewPoint {

@@ -29,6 +29,7 @@ function key(value: string, ...modifiers: ShortcutModifier[]): LocalBinding { re
 /** Keep printable defaults tied to their physical keys when Option changes the produced character. */
 function code(value: string, ...modifiers: ShortcutModifier[]): LocalBinding { return {match: "code", value, modifiers}; }
 export const ACTION_BINDING_DEFAULTS: Readonly<Partial<Record<ActionId, readonly LocalBinding[]>>> = {
+  "view.elastic.save": [key("s", "mod")],
   "selection.move.up": [key("ArrowUp")], "selection.move.down": [key("ArrowDown")], "selection.move.left": [key("ArrowLeft")], "selection.move.right": [key("ArrowRight")],
   "selection.section.up": [key("ArrowUp", "alt")], "selection.section.down": [key("ArrowDown", "alt")], "selection.section.left": [key("ArrowLeft", "alt")], "selection.section.right": [key("ArrowRight", "alt")],
   "node.activate": [key("Enter")], "search.focus": [code("Slash", "alt")], "find.focus": [key("f", "mod")], "relationship.create-center.parent": [key("ArrowUp", "mod")], "relationship.create-center.child": [key("ArrowDown", "mod")], "relationship.create-center.left": [key("ArrowLeft", "mod")], "relationship.create-center.right": [key("ArrowRight", "mod")],

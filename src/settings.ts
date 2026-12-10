@@ -44,6 +44,7 @@ import {createRoot, type Root} from "react-dom/client";
 import {FolderPathInput} from "./ui/FolderPathInput";
 import {STARTUP_INDEX_DEFAULTS, sanitizeStartupIndexPreferences, type IndexingMode, type StartupIndexPreferences} from './core/plex/startupIndexPreferences';
 import {PIN_PERIODS, isPeriodicPin, loadSavedPins, type PinPeriod, type SavedPin} from "./core/plex/savedPins";
+import {loadSavedNavigationHistory, type SavedNavigationDestination} from "./core/plex/savedCanvasDestination";
 import {DEFAULT_PERIODIC_PIN_SETTINGS, loadPeriodicPinSettings, type PeriodicPinConfiguration, type PeriodicPinSettings} from "./core/plex/periodicPins";
 import {periodicPinLabel} from "./ui/savedPinPresentation";
 import { readObsidianPresentationEnvironment } from "./adapters/obsidian/presentationEnvironment";
@@ -360,7 +361,7 @@ export interface KplexSettings extends StartupIndexPreferences {
   folderLinkStyle: LinkStyle;
   tagLinkStyle: LinkStyle;
   hierarchyLinkStyles: Record<string, LinkStyle>;
-  navigationHistory: string[];
+  navigationHistory: SavedNavigationDestination[];
   allowOntologySuggester: boolean;
   ontologySuggesterParentTrigger: string;
   ontologySuggesterChildTrigger: string;
@@ -874,7 +875,7 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     noteTypeProperties: loadNoteTypeProperties(old.noteTypeProperties),
     commonNodeProperties: loadCommonNodeProperties(old.commonNodeProperties),
     hierarchyLinkStyles: old.hierarchyLinkStyles ?? {},
-    navigationHistory: old.navigationHistory ?? [],
+    navigationHistory: loadSavedNavigationHistory(old.navigationHistory),
     showDocumentAttachments: old.showAttachments !== false && old.showDocumentAttachments !== false,
     showImageAttachments: old.showAttachments !== false && old.showImageAttachments !== false,
     showMediaAttachments: old.showAttachments !== false && old.showMediaAttachments !== false,
@@ -2988,6 +2989,8 @@ export class KplexSettingTab extends PluginSettingTab {
       if (view) {
         const available = definition && readViewConfiguration(definition, this.kplexPlugin.settings.canvasViewSettings).status === "available";
         if (control.type === "slider") return this.numberControl(item, control, !available);
+        if (definition && control.type === "text" && this.viewSettings.contribution(definition)?.folderFields?.includes(view.field))
+          return this.folderPathControl(item, {...control, disabled: !available || control.disabled});
         return {...item, ...(!available ? {desc: this.kplexPlugin.translator("view.settingsUnavailable")} : {}),
           control: {...control, key: this.receivedControlKey(control.key) as DeclarativeSettingKey, disabled: !available || control.disabled}};
       }
@@ -3070,7 +3073,8 @@ export class KplexSettingTab extends PluginSettingTab {
         const render = (): void => {
           const mount = generation, owner = document;
           const current = (): boolean => active && mount === generation && setting.settingEl.isConnected && setting.settingEl.ownerDocument === owner && !owner.defaultView?.closed;
-          root?.render(createElement(FolderPathInput, {value, folders, translate: this.kplexPlugin.translator, preserveEmpty: true, ariaLabel: item.name,
+          root?.render(createElement(FolderPathInput, {value, folders, translate: this.kplexPlugin.translator, preserveEmpty: !canvasViewControl(control.key), ariaLabel: item.name,
+            disabled: typeof control.disabled === "function" ? control.disabled() : control.disabled,
             onChange: next => {
               if (!current() || !this.receivedControlCurrent(key)) return;
               value = next;render();

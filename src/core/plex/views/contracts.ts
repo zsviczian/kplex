@@ -35,6 +35,10 @@ export type ViewCoverage = "local" | "cached" | "unavailable";
 export type PlexViewScopeRead = Readonly<{coverage: ViewCoverage; prepared: boolean; complete: boolean; pending: boolean}>;
 export type PlexBranch = Readonly<{parent?: OccurrenceId; depth: number; side: -1 | 1; expanded: boolean;
   canExpand: boolean; reference: boolean; status: "ready" | "loading" | "partial" | "unavailable" | "limited"}>;
+/** Disclosure for a persistent exploration; support and movement ancestry live in its document. */
+export type PlexDisclosure = Readonly<{expanded: boolean; canExpand: boolean; status: PlexBranch["status"]; remaining?: number;
+  /** Current bounded reads proved an additional eligible neighbor without determining a total. */
+  hasMore?: boolean}>;
 export type PlexBranchAction = Readonly<{kind: "toggle"; occurrenceId: OccurrenceId} | {kind: "expand-generation" | "collapse-generation"}>;
 export type PlexViewRelation = Readonly<{
   node: GraphNodeView; role: Role; relationType: RelationType; definition?: string; direction: LinkDirection | null;
@@ -68,6 +72,9 @@ export type PlexOccurrence = Readonly<{
   description?: CanvasViewText;
   /** Point rendering is reserved; the current host rejects it explicitly rather than rendering a detailed card. */
   representation: "thought" | "point";
+  /** Stable document coordinates, interpreted by the selected view layout. */
+  position?: ViewPoint;
+  disclosure?: PlexDisclosure;
   /** Optional semantic context for existing styles/lenses. It does not determine physical placement. */
   role?: Role; relation?: PlexViewRelation;
   groupingPartition?: string;
@@ -83,13 +90,19 @@ export type PlexViewEdge = Readonly<{
   id: string; source: OccurrenceId; target: OccurrenceId; sourcePort: PhysicalPort; targetPort: PhysicalPort;
   /** Physical sub-node attachment only; canonical occurrence/evidence endpoints stay intact. */
   sourceSection?: PlexSectionRef;
-} & ({kind: "semantic"; sourceNode: NodeId; targetNode: NodeId; relation: PlexViewRelation}
-  | {kind: "derived" | "decorative"; evidence?: readonly {sourceNode: NodeId; targetNode: NodeId; relation: PlexViewRelation}[]})>;
+} & ({kind: "semantic"; sourceNode: NodeId; targetNode: NodeId; relation: PlexViewRelation;
+  /** Additional evidence edge outside the view's primary discovery topology. */
+  crossLink?: true}
+  | {kind: "derived" | "decorative"; local?: Readonly<{label?: string; direction?: LinkDirection | null}>; evidence?: readonly {sourceNode: NodeId; targetNode: NodeId; relation: PlexViewRelation}[]})>;
 export type PlexProjection = Readonly<{
   attention: NodeId; layoutRoot?: NodeId; root?: OccurrenceId; entry: OccurrenceId; editor?: OccurrenceId; frame?: OccurrenceId;
   occurrences: readonly PlexOccurrence[]; edges: readonly PlexViewEdge[]; truncated: boolean; coverage: ViewCoverage;
   /** View-scoped note presentation; logical ports/evidence remain intact. Decorative guides are unchanged. */
   connectionPresentation?: "node-centers";
+  /** View-scoped route shape. Omission retains the host's default for this presentation. */
+  connectorStyle?: "straight" | "bezier";
+  /** Passive document marks with committed world geometry. Layout passes them through the shared validation/paint boundary. */
+  decorations?: readonly PlexDecoration[];
   /** Undefined inherits normal host presentation; null or an empty literal explicitly hides it. */
   heading?: CanvasViewText | null;
   /** Recoverable presentation status, independent of note/relationship semantics. */
@@ -165,6 +178,8 @@ export type PlexViewInput = Readonly<{
   configuration?: PlexViewConfiguration;
   /** Supplied only for explicitly expanded, current, single-document section presentation. */
   sections?: PlexSectionRead;
+  /** A view-owned, immutable projection input excluded from bounded workspace state. */
+  "document"?: unknown;
 }>;
 /** Bounded dependency declaration, never an acquisition request or property inventory. */
 export type PlexViewPropertyDependencies = Readonly<{fields: readonly string[]; evidence?: boolean}>;
@@ -173,7 +188,7 @@ export interface PlexViewDefinition {
   readonly version: typeof CANVAS_VIEW_API_VERSION;
   readonly labelKey: string;
   readonly icon: string;
-  readonly capabilities: Readonly<{sections?: boolean; descendants?: boolean; editor?: boolean; compact?: boolean; properties?: boolean; badges?: boolean}>;
+  readonly capabilities: Readonly<{sections?: boolean; descendants?: boolean; editor?: boolean; compact?: boolean; properties?: boolean; badges?: boolean; "document"?: boolean}>;
   /** Optional adornment admission within the unchanged 2048-occurrence scene cap; old views retain16. */
   readonly badgeBudget?: number;
   /** Optional retained size-key budget across presets; ordinary views keep64 per dimension. */

@@ -108,10 +108,10 @@ export function createPublicApi(plugin:KplexPlugin,current:()=>boolean,status:()
     pins:/** Keep stable occurrence IDs while resolving only the requested page. */ (pins,offset,limit)=>{
       const ids=savedPinEntries(pins).slice(offset,offset+limit);
       return plugin.readSavedPins(ids.map(row=>row.entry)).map((row,index)=>{
-        const page=row.path?plugin.index.get(row.path):undefined;
+        const page=row.path&&!row.canvas?plugin.index.get(row.path):undefined;
         const label=savedPinPresentation(row,page,page?plugin.index.titleFor(page):undefined,plugin.settings,plugin.translator,'').label;
         return {id:ids[index].id,path:row.path,label,state:row.state,period:row.period,
-          kind:row.period?'periodic':typeof row.entry==='string'?'fixed':'unsupported'};
+          kind:row.canvas?'canvas':row.period?'periodic':typeof row.entry==='string'?'fixed':'unsupported'};
       });
     },
     facts:{

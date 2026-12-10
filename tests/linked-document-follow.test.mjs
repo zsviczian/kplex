@@ -22,7 +22,7 @@ const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, g
 /** Extract a real plugin method or App follow callback without invoking native plugin startup. */
 function production(name, dependencies = {}, filename = "src/main.ts") {
   dependencies = {isEmbeddedMarkdownLeaf: leaf => Boolean(leaf?.embedded), nativeLeafId: (_workspace, leaf) => leaf?.id ?? null,
-    isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE, ...dependencies};
+    isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE, elastic: undefined, ELASTIC_VIEW_ID: "elastic", ...dependencies};
   if(filename === "src/ui/App.tsx" && ["activatePendingDocumentFollow","activateDeletedFilePlaceholder","centerPublication","presentationPublication","reconcileDocumentFollowVisibility"].includes(name)) {
     dependencies.acquirePendingDocumentDemand ??= production("acquirePendingDocumentDemand", dependencies, filename);
   }
@@ -34,8 +34,9 @@ function production(name, dependencies = {}, filename = "src/main.ts") {
   if (name === "activate" && filename === "src/ui/App.tsx") {
     dependencies.environment ??= {device:"desktop"};
     dependencies.pendingEditorNavigation ??= {current:null};
-    if (dependencies.documentSession) {dependencies.documentSession.plexView ??= {};dependencies.documentSession.plexView.editors ??= {bindings:[]};}
+    if (dependencies.documentSession) {dependencies.documentSession.plexView ??= {};dependencies.documentSession.plexView.editors ??= {bindings:[]};dependencies.documentSession.plexView.definition ??= {id:"classic"};}
   }
+  if (filename === "src/ui/App.tsx" && (name === "activate" || name === "goHistory")) dependencies.setHistoryCanvas ??= () => {};
   const source = ts.createSourceFile(filename, readFileSync(new URL(`../${filename}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
   let expression;
   /** Preserve the production implementation and its asynchronous boundaries verbatim. */
@@ -831,7 +832,7 @@ function projectedAppCenter(f){
   const names=new Set(['indexedPage','exactPage','waitingForDocumentHandover','waitingForDocument','trackedCenter','missingFolderCenter','savedCenterPath','movedFolderPath','deletedFolderCenter','fallbackPath','waitingForStartupCenter','page']),declarations=[];
   const app=file.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='KplexApp');
   for(const statement of app.body.statements)if(ts.isVariableStatement(statement))for(const node of statement.declarationList.declarations)if(names.has(node.name.getText(file)))declarations.push('const '+node.getText(file)+';');
-  const dependencies={...f.state,graphFolder,activePath:f.state.renderPath,navigationOrigin:f.state.origin??'user'};
+  const dependencies={...f.state,graphFolder,elasticActive:false,activePath:f.state.renderPath,navigationOrigin:f.state.origin??'user'};
   const code=ts.transpileModule(declarations.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   return Function(...Object.keys(dependencies),code+';return page;')(...Object.values(dependencies));
 }
@@ -1130,7 +1131,7 @@ test("stationary central double taps open in the main tab on a sidepanel and con
   const dependencies = {plugin: {openFileInMainTab: /** Capture the central explicit native destination. */ target => opened.push(target),
     openPage: /** Explicit modifier opening owns its native folder prompt, independent of Sidecar availability. */ (target,doc,options)=>folderPrompts.push({target,doc,options})},
     viewport:{current:{ownerDocument:{}}},hostLeaf:{},
-    activePath: page.path, surface: "sidepanel", graphActionPage: /** Use the graph's accepted exact target in this finite action fixture. */ context => context.page,
+    activePath: page.path, surface: "sidepanel", elastic: undefined, graphActionPage: /** Use the graph's accepted exact target in this finite action fixture. */ context => context.page,
     onActivate: /** Capture the first accepted touch selection/activation. */ target => activated.push(target),
     onOpen: /** Existing unresolved nodes keep their deliberate materialization route. */ target => opened.push(["ghost", target]),
     onOpenInSidecar: /** Noncentral content retains owned Sidecar routing. */ target => opened.push(["sidecar", target]),
@@ -1143,7 +1144,7 @@ test("stationary central double taps open in the main tab on a sidepanel and con
       requests.push(id); if (id === "node.open") { assert(available({page: target,request:{id}})); open({page: target, request:{id}, target: {kind: "node"}}); }
       else dependencies.onActivate(target);
     }};
-  touchDependencies.activateOccurrence=production("activateOccurrence",{viewDefinition:{hierarchy:undefined},runNodeAction:touchDependencies.runNodeAction},"src/ui/PlexGraph.tsx");
+  touchDependencies.activateOccurrence=production("activateOccurrence",{elastic:undefined,viewDefinition:{hierarchy:undefined},runNodeAction:touchDependencies.runNodeAction},"src/ui/PlexGraph.tsx");
   const complete = production("completeTouchTap", touchDependencies, "src/ui/PlexGraph.tsx");
   /** Supply only the owning document hit query consumed by a stationary completed tap. */
   const event = timeStamp => ({timeStamp, clientX: 100, clientY: 120, currentTarget: {ownerDocument: {elementFromPoint: () => null}}});
@@ -1160,9 +1161,27 @@ test("stationary central double taps open in the main tab on a sidepanel and con
   assert.deepEqual(folderPrompts,[{target:ghost,doc:dependencies.viewport.current.ownerDocument,options:{chooseFolder:true,preserveCenter:false,hostLeaf:dependencies.hostLeaf}}]);
 });
 
+test("Elastic opens the current attention in the paired Sidecar except for native phone and sidebar file destinations", () => {
+  const page = {path: "Attention.md", file: {path: "Attention.md"}}, calls = [];
+  const context = {page, target: {kind: "node", occurrenceId: "attention-card"}, request: {id: "node.open"}};
+  const dependencies = {elastic: {}, activePath: page.path, viewport: {current: null}, navigationOccurrence: {current: null},
+    graphActionPage: value => value.page,
+    plugin: {openFileInMainTab: file => calls.push(["native", file])},
+    onOpenInSidecar: target => calls.push(["sidecar", target])};
+  for (const [surface, device, destination] of [["tab", "desktop", "sidecar"], ["popout", "desktop", "sidecar"],
+    ["tab", "phone", "native"], ["sidepanel", "desktop", "native"]]) {
+    const scene = {...dependencies, surface, readObsidianPresentationEnvironment: () => ({device})};
+    const available = production("graphOpenAvailability", scene, "src/ui/PlexGraph.tsx");
+    assert(available(context));
+    production("graphOpen", scene, "src/ui/PlexGraph.tsx")(context);
+    assert.deepEqual(calls.at(-1), [destination, destination === "native" ? page.file : page]);
+  }
+  assert.deepEqual(dependencies.navigationOccurrence.current, {identity: page.path, id: "attention-card"});
+});
+
 test('opt-in activate-editor primary opening captures its exact occurrence and retirement prevents a late editor request',async()=>{
  const page={path:'B.md',file:{path:'B.md'}},requests=[],legacy=[],notices=[];let current=true,eligible=true;
- const dependencies={viewDefinition:{hierarchy:{primary:'activate-editor'}},supportsBoundEditor:()=>eligible,viewSession:{capture:()=>()=>current},actionNodeRef,
+ const dependencies={elastic:undefined,viewDefinition:{hierarchy:{primary:'activate-editor'}},supportsBoundEditor:()=>eligible,viewSession:{capture:()=>()=>current},actionNodeRef,
   actionSurfaceId:'owned-canvas',runNodeAction:(...args)=>legacy.push(args),plugin:{actionManager:{dispatch:async request=>{requests.push(request);return{status:'completed'}}}},
   Notice:class{constructor(message){notices.push(message)}},translate:key=>key,translateActionText:(_translate,key)=>key};
  const primary=production('activateOccurrence',dependencies,'src/ui/PlexGraph.tsx');
@@ -1175,7 +1194,7 @@ test('opt-in activate-editor primary opening captures its exact occurrence and r
 
 test('legacy opt-in expand primary still toggles its exact branch while center policy uses accepted destination action',()=>{
  const page={path:'B.md'},branch={canExpand:true,expanded:false},requests=[],selected=[];
- const dependencies={viewDefinition:{hierarchy:{primary:'expand'}},scene:{nodes:[{page,occurrenceId:'B1',branch}]},occurrenceKey:node=>node.occurrenceId,
+ const dependencies={elastic:undefined,viewDefinition:{hierarchy:{primary:'expand'}},scene:{nodes:[{page,occurrenceId:'B1',branch}]},occurrenceKey:node=>node.occurrenceId,
   selection:{select:id=>selected.push(id)},runNodeAction:(...args)=>requests.push(args)};
  const primary=production('activateOccurrence',dependencies,'src/ui/PlexGraph.tsx');
  primary(page,'B1',true);assert.deepEqual(requests,[['branch.toggle',page,'B1']]);assert.deepEqual(selected,['B1']);
@@ -1192,6 +1211,16 @@ test('history navigation explicitly requests the selected saved node as the root
  const back=production('goHistory',{plugin:{settings:{navigationHistory:['A.md','B.md']},index:{get:path=>path==='A.md'?A:B}},historyCursor:1,setHistoryCursor:value=>cursors.push(value),activate:(...args)=>activations.push(args)},'src/ui/App.tsx');
  back(-1);assert.deepEqual(cursors,[0]);assert.deepEqual(activations,[[A,false,true,'user',true]]);
  const rejected=[];production('goHistory',{plugin:{settings:{navigationHistory:['A.md','B.md']},index:{get:()=>A}},historyCursor:1,setHistoryCursor:value=>rejected.push(value),activate:()=>false},'src/ui/App.tsx')(-1);assert.deepEqual(rejected,[],'An editor-blocked root cannot advance the history cursor');
+});
+
+test('history back routes a Canvas file through exact-document opening and retains its saved slot',()=>{
+ const file={path:'Research.canvas',extension:'canvas'},opens=[];
+ const back=production('goHistory',{
+  plugin:{settings:{navigationHistory:[{kind:'elastic-canvas',path:file.path},'Note.md']},
+   app:{vault:{getFileByPath:path=>path===file.path?file:null}},index:{get:()=>assert.fail('A Canvas destination cannot become a graph node')}},
+  historyCursor:1,openElasticFile:(...args)=>{opens.push(args);return Promise.resolve(true);},
+ },'src/ui/App.tsx');
+ back(-1);assert.deepEqual(opens,[[file,false]]);
 });
 
 test('color publication never promotes a pending native follow or expands its demand',()=>{

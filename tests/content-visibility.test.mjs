@@ -47,7 +47,7 @@ test('native Content visibility exposes explicit Enable all and Disable all acti
   })()`),true);
 });
 
-for(const scope of ['settings','lenses']) test(scope+' bulk writes mixed, all-on/off and repeated states once while retaining unrelated settings',async()=>{
+for(const scope of ['settings','lenses','document']) test(scope+' bulk writes mixed, all-on/off and repeated states once while retaining unrelated settings',async()=>{
   assert.equal(await scenario(`
     const p=await create(),keys=M.contentVisibilityKeys('${scope}');
     p.settings.showPageNodes=false;p.settings.showTagNodes=true;p.settings.excludeFilepaths=['untouched/'];p.settings.excludeFilepathsCsv='untouched/';

@@ -68,6 +68,7 @@ import { registerFileMenus, type FilePlexNode, type FilePlexTarget } from "./ada
 import {installNativeStartupGate} from "./adapters/obsidian/nativeStartupGate";
 import {groupRelationshipSourceOccurrences} from "./ui/features/relationshipSourceOccurrences";
 import {moveSavedPin, savedPinEntries, fixedPinPaths, isPeriodicPin, type PinPeriod, type SavedPinMove} from "./core/plex/savedPins";
+import {isSavedCanvasDestination, isSavedNodeDestination, remapSavedNavigationDestination, sameSavedNavigationDestination, savedNodeHistory, savedNodePath, type SavedCanvasDestination, type SavedNodeDestination} from "./core/plex/savedCanvasDestination";
 import {resolveSavedPins, setPeriodicPinEnabled, type PeriodicPinRuntime, type PeriodicPinConfiguration, type ResolvedSavedPin} from "./core/plex/periodicPins";
 import {MoveNodeModal} from "./ui/MoveNodeModal";
 import {graphFolder} from "./adapters/obsidian/graphFolder";
@@ -126,6 +127,7 @@ import { DEFAULT_SETTINGS, KplexSettingTab, migrateAndMergeSettings, importExcal
 import { STYLE_SETTINGS_KEYS } from "./core/contracts/appearance";
 import { cyclicSemanticColorSlots, migrateColorPreferences } from "./core/plex/colorPreferences";
 import { KPLEX_VIEW_TYPE, KPLEX_SIDEPANEL_VIEW_TYPE, KplexView, KplexSidepanelView } from "./ui/KplexView";
+import {ELASTIC_VIEW_ID} from "./core/plex/views/elastic/configuration";
 import {KPLEX_YOUTUBE_VIEW_TYPE, KplexYouTubePlayerView} from "./ui/KplexYouTubePlayerView";
 import {youtubeEmbed} from "./ui/features/urlEmbed";
 import { nativeLeafId, type KplexDocumentSession, type DocumentFollowIntent } from "./ui/KplexDocumentSession";
@@ -628,7 +630,7 @@ export default class KplexPlugin extends Plugin {
     this.disposePublicApiWindows=publishPublicApiWindows(this.app.workspace,this.api,
       /** Obsidian also owns listener cleanup if initialization fails later. */ event=>this.registerEvent(event));
     this.installPreRestoreChangeFence();
-    this.index.primeSavedNavigation([this.settings.lastActivePath, ...this.settings.navigationHistory.slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
+    this.index.primeSavedNavigation([this.settings.lastActivePath, ...savedNodeHistory(this.settings.navigationHistory).slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
     this.registerSavedPathListeners();
     // URL acquisition is independent of MetadataCache, local graph preparation and full Eager inventory.
     this.registerEvent(this.app.vault.on("modify", /** Retire exact URL facts and cached frames on content edits, including equal-stat writes. */
@@ -753,7 +755,7 @@ export default class KplexPlugin extends Plugin {
         this.installPreRestoreChangeFence();
         // The native tree may have settled since plugin load. Saved navigation must not await
         // appearance persistence, the vault-wide search catalog or semantic cache restoration.
-        this.index.primeSavedNavigation([this.settings.lastActivePath, ...this.settings.navigationHistory.slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
+        this.index.primeSavedNavigation([this.settings.lastActivePath, ...savedNodeHistory(this.settings.navigationHistory).slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
         const legacySettings = !alreadyKplex && !this.externalSettingsReceived ? this.runningKplexSettings() : null;
         // First-use migration follows the actual loaded-data/import state. Never persist pristine
         // factory presets before a running ExcaliBrain appearance has had its existing import path.
@@ -849,7 +851,7 @@ export default class KplexPlugin extends Plugin {
     // Seed recent graph history too. If the last active node disappeared while Obsidian was
     // closed, the preview can immediately recover the previous valid center instead of waiting
     // for the complete snapshot before discovering a usable fallback.
-    paths.push(...this.settings.navigationHistory.slice(-12).reverse());
+    paths.push(...savedNodeHistory(this.settings.navigationHistory).slice(-12).reverse());
     paths.push(...fixedPinPaths(this.settings.pinnedNodes));
     return [...new Set(paths.filter(Boolean))];
   }
@@ -883,7 +885,8 @@ export default class KplexPlugin extends Plugin {
     add(preferredPath);
     add(this.settings.lastActivePath);
     for (let index = this.settings.navigationHistory.length - 1; index >= 0; index -= 1) {
-      add(this.settings.navigationHistory[index]);
+      const entry = this.settings.navigationHistory[index];
+      add(savedNodePath(entry));
     }
 
     const preferred = candidates[0];
@@ -1254,13 +1257,16 @@ export default class KplexPlugin extends Plugin {
       const next = remap(this.settings[key]);
       if (next !== this.settings[key]) { this.settings[key] = next; changed = true; }
     }
-    for (const key of ["navigationHistory"] as const) {
-      const next = this.settings[key].map(remap);
-      if (next.some((path, index) => path !== this.settings[key][index])) {
-        this.settings[key] = [...new Set(next)]; changed = true;
-      }
+    const history = this.settings.navigationHistory.map(/** Preserve the destination kind during a native rename. */
+      entry => typeof entry === "string" ? remap(entry) : remapSavedNavigationDestination(entry, remap));
+    if (history.some((entry, index) => entry !== this.settings.navigationHistory[index])) {
+      this.settings.navigationHistory = history.filter(/** Preserve the original saved slot after a rename collision. */ (entry, index) =>
+        history.findIndex(other => sameSavedNavigationDestination(entry, other)) === index);
+      changed = true;
     }
-    const pins = this.settings.pinnedNodes.map(/** Physical rename never rewrites symbolic or future descriptors. */ entry => typeof entry === "string" ? remap(entry) : entry);
+    const pins = this.settings.pinnedNodes.map(/** Physical rename never rewrites symbolic or future descriptors. */ entry =>
+      typeof entry === "string" ? remap(entry) : isSavedCanvasDestination(entry) || isSavedNodeDestination(entry)
+        ? remapSavedNavigationDestination(entry, remap) : entry);
     if (pins.some((entry, index) => entry !== this.settings.pinnedNodes[index])) {this.settings.pinnedNodes = [...new Set(pins)];changed = true;}
     if (folder) for (const path of [...this.dirtyMarkdownPaths]) {
       const next = remap(path);
@@ -3219,6 +3225,11 @@ export default class KplexPlugin extends Plugin {
     operation("index.rebuild", completed(() => this.rebuildIndex(true)));
     operation("index.copy-diagnostics", completed(() => this.copyIndexDiagnostics()));
     operation("note-type.review", completed(() => {this.openNoteTypeReview();}));
+    operation("view.settings.open", completed(() => this.openSettings()));
+    /** Retain the publication command's existing desktop capability. */
+    const desktopPublication = (): boolean => readObsidianPresentationEnvironment().device === "desktop";
+    operation("view.publish.open", completed(() => this.openPublishModal()),
+      () => desktopPublication() ? enabled : {state: "disabled", reasonKey: "actions.deviceUnavailable"});
     operation("view.sidecar.collapse-plex", /** All surfaces use the graph-independent host toggle and captured pair. */ context => this.executePlexFoldAction(context),
       /** A pure ambiguous check advertises the existing picker without opening it. */ context => context.sidecarFold?.state === "ambiguous"
         ? { state: "preparable", reasonKey: "sidecar.chooseFoldPair" } : context.sidecarFold ? enabled : { state: "disabled", reasonKey: "sidecar.foldUnavailable" });
@@ -3336,7 +3347,17 @@ export default class KplexPlugin extends Plugin {
       /** Transient occurrences are revalidated by their owning surface, persisted pages by exact lookup. */
       validateNode: node => {
         if (node.kind === "section") return true;
-        const page = resolveActionPage(this.index, node);
+        const canonical = resolveActionPage(this.index, node);
+        if (canonical) return !canonical.file || this.app.vault.getFileByPath(canonical.file.path) === canonical.file;
+        if (node.kind !== "url" && (node.kind !== "file" || !node.fileIdentity)) return false;
+        const page = resolveActionPage({get: id => {
+          // Cold documents can render exact captured native files before graph hydration.
+          for (const leaf of this.app.workspace.getLeavesOfType(KPLEX_VIEW_TYPE).concat(this.app.workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE))) {
+            const session = this.documentSession(leaf);
+            if (session?.plexView.definition.id === ELASTIC_VIEW_ID && session.elastic?.hasMember(id)) return session.elastic.page(id);
+          }
+          return undefined;
+        }}, node);
         return Boolean(page && (!page.file || this.app.vault.getFileByPath(page.file.path) === page.file));
       },
       /** Existing services own expected notices; unexpected thrown failures have one localized owner. */
@@ -3346,6 +3367,7 @@ export default class KplexPlugin extends Plugin {
       },
     });
     this.actionPublisher = createActionCommandPublisher({ host: this, manager: this.actionManager,
+      supported: /** Preserve the native command registration policy across devices. */ id => id !== "view.publish.open" || desktopPublication(),
       ambiguousSurface: (request, checking) => this.chooseDocumentActionSurface(request, checking),
       /** Catalog strings cross into typed localization only through the checked assembly helper. */
       translate: key => translateActionText(this.translator, key),
@@ -3360,8 +3382,6 @@ export default class KplexPlugin extends Plugin {
     });
     const publication = this.actionPublisher.sync(this.settings.actionPreferences);
     if (publication.failures.length) { console.error("K-Plex action registration failed", publication.failures); new Notice(this.translator("actions.publicationFailed")); }
-    if (readObsidianPresentationEnvironment().device === "desktop") this.addCommand({id: "kplex-publish-static-site", name: this.translator("publish.command"),
-      callback: () => {void this.openPublishModal();}});
   }
 
   /**
@@ -3399,6 +3419,7 @@ export default class KplexPlugin extends Plugin {
       if (this.unloading) return;
       const modal = new PublishModal(this.app, {translate: this.translator, version: this.manifest.version, hoverSource: KPLEX_VIEW_TYPE, index: this.index,
         revision: () => this.getIndexSourceRevision(), settings: () => this.settings, sitePreview: this.publicationPreview,
+        presentationSettings: () => this.getViewSettings("leaf"),
         pinPaths: () => this.readSavedPins().flatMap(pin => pin.state === "ready" && pin.path ? [pin.path] : []),
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
         saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
@@ -4482,6 +4503,24 @@ export default class KplexPlugin extends Plugin {
   /** Inward observations share this view's effective mode, never mutable global defaults. */
   private syncLeafToKplexEnabled(hostLeaf: WorkspaceLeaf): boolean {return this.getDocumentSyncMode(hostLeaf) !== "off";}
 
+  /** Flush the exact native Markdown destinations before Elastic updates attention or its history. */
+  async prepareElasticDocumentNavigation(host: WorkspaceLeaf, incoming: GraphPage, syncLinked: boolean): Promise<boolean> {
+    const owner = this.documentSession(host);
+    if (!owner || owner.disposed) return false;
+    const linked = syncLinked && this.syncKplexToLeafEnabled(host) ? this.documentSyncTargetLeaf(host) : null;
+    const sidecar = this.sidecarLeaves.get(host);
+    for (const leaf of new Set([linked, sidecar])) {
+      const view = leaf?.view;
+      if (!(view instanceof MarkdownView) || !view.file || view.file === incoming.file || view.getMode() !== "source") continue;
+      const file = view.file;
+      try {await view.save();}
+      catch {new Notice(this.translator("actions.editor-save-failed")); return false;}
+      if (this.documentSession(host) !== owner || owner.disposed || leaf?.view !== view || view.file !== file
+        || this.app.vault.getFileByPath(file.path) !== file) return false;
+    }
+    return this.documentSession(host) === owner && !owner.disposed;
+  }
+
   /** Follow an eligible native file, excluding a known superseded passive Sidecar echo; explicit opens retire that lease. */
   shouldFollowDocumentFile(file: TFile, hostLeaf: WorkspaceLeaf, sourceLeaf?: WorkspaceLeaf): boolean {
     const session = this.documentSession(hostLeaf);
@@ -5260,7 +5299,7 @@ export default class KplexPlugin extends Plugin {
   private navigationHistoryScoreForLeaf(leaf: WorkspaceLeaf): number {
     const file = this.fileForLeaf(leaf);
     if (!file) return -1;
-    return this.settings.navigationHistory.lastIndexOf(file.path);
+    return this.settings.navigationHistory.findLastIndex(entry => savedNodePath(entry) === file.path);
   }
 
   private leafTabIsActive(leaf: WorkspaceLeaf): boolean {
@@ -5812,6 +5851,27 @@ export default class KplexPlugin extends Plugin {
     if (leaf && leaf.view === view && current()) await this.focusInKplex(path, leaf);
   }
 
+  /** Native .canvas files still open normally; this explicit command opens an independent K-Plex document. */
+  async openElasticInKplex(file: TFile): Promise<void> {
+    if (!await this.whenInitialized() || this.unloading || file.extension.toLowerCase() !== "canvas"
+      || this.app.vault.getFileByPath(file.path) !== file) return;
+    if (readObsidianPresentationEnvironment().device === "phone") {
+      await this.activateSidepanel();
+      const leaf = this.app.workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE)[0];
+      if (leaf?.view instanceof KplexSidepanelView) await leaf.view.waitUntilReady();
+      if (leaf && !this.unloading && this.app.vault.getFileByPath(file.path) === file)
+        await this.documentSession(leaf)?.openElasticFile?.(file);
+      return;
+    }
+    await this.createPlexTab("tab", undefined, {plexSession: {version: 1, plexView: {version: 1, id: ELASTIC_VIEW_ID}, elastic: {path: file.path}}});
+  }
+
+  /** Open a separate exploration from this captured canonical node in the invoking tab group. */
+  async openNewElasticFrom(page: GraphPage, host: WorkspaceLeaf): Promise<void> {
+    if (page.transient || page.file && this.app.vault.getFileByPath(page.file.path) !== page.file) return;
+    await this.createPlexTab("tab", host, {plexSession: {version: 1, centerPath: page.path, plexView: {version: 1, id: ELASTIC_VIEW_ID}}});
+  }
+
   /** Generic opening follows device defaults; an explicit tab command reuses this native path. */
   async activateView(explicitSurface?: "leaf"): Promise<void> {
     if (!await this.whenInitialized() || this.unloading) return;
@@ -5974,14 +6034,14 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Create an additional Plex tab at the captured host; commands retain the adjacent-group default. */
-  async createPlexTab(placement: "split" | "tab" = "split", hostLeaf?: WorkspaceLeaf): Promise<void> {
+  async createPlexTab(placement: "split" | "tab" = "split", hostLeaf?: WorkspaceLeaf, state?: Record<string, unknown>): Promise<void> {
     const openingView = hostLeaf?.view, openingDocument = openingView?.containerEl.ownerDocument;
     if (!await this.whenInitialized() || this.unloading || hostLeaf && (!this.leafIsAttached(hostLeaf) || hostLeaf.view !== openingView || hostLeaf.view.containerEl.ownerDocument !== openingDocument)) return;
     this.rememberDocumentLeaf(this.app.workspace.getMostRecentLeaf());
     const leaf = placement === "tab" ? this.createTabInPlexGroup(hostLeaf)
       : hostLeaf && hostLeaf.view.getViewType() !== KPLEX_SIDEPANEL_VIEW_TYPE
         ? this.app.workspace.createLeafBySplit(hostLeaf, "vertical", false) : this.app.workspace.getLeaf("split");
-    await leaf.setViewState({ type: KPLEX_VIEW_TYPE, active: true });
+    await leaf.setViewState({ type: KPLEX_VIEW_TYPE, active: true, ...(state ? {state} : {}) });
     await this.app.workspace.revealLeaf(leaf);
   }
 
@@ -6213,7 +6273,37 @@ export default class KplexPlugin extends Plugin {
     this.index.notifyPresentation();
   }
 
-  isPinned(path: string): boolean { return this.settings.pinnedNodes.includes(path); }
+  isPinned(path: string): boolean { return this.settings.pinnedNodes.some(pin => savedNodePath(pin) === path); }
+
+  /** Canvas bookmarks open the document, even when the same file is also pinned as a graph node. */
+  isElasticCanvasPinned(path: string): boolean {
+    return this.settings.pinnedNodes.some(pin => isSavedCanvasDestination(pin) && pin.path === path);
+  }
+
+  /** Bookmark the captured native Canvas through the existing saved pins and settings owners. */
+  async toggleElasticCanvasPin(file: TFile): Promise<boolean> {
+    const entry: SavedCanvasDestination = {kind: "elastic-canvas", path: file.path};
+    if (!isSavedCanvasDestination(entry) || this.app.vault.getFileByPath(entry.path) !== file) return false;
+    this.settings.pinnedNodes = this.isElasticCanvasPinned(entry.path)
+      ? this.settings.pinnedNodes.filter(pin => !isSavedCanvasDestination(pin) || pin.path !== entry.path)
+      : [...this.settings.pinnedNodes, entry];
+    await this.saveSettings(false, false);
+    this.index.notifyPresentation();
+    return true;
+  }
+
+  /** Register a verified saved document, sharing the bounded history and existing writer.
+   * Restored tabs add a missing entry without reshuffling the user's existing chronology. */
+  async recordElasticCanvasHistory(file: TFile, onlyIfMissing = false): Promise<void> {
+    const entry: SavedCanvasDestination = {kind: "elastic-canvas", path: file.path};
+    if (!isSavedCanvasDestination(entry) || this.app.vault.getFileByPath(entry.path) !== file) return;
+    const history = this.settings.navigationHistory;
+    const current = history.findIndex(other => sameSavedNavigationDestination(entry, other));
+    if (current >= 0 && (onlyIfMissing || current === history.length - 1)) return;
+    this.settings.navigationHistory = [...history.filter(other => !sameSavedNavigationDestination(entry, other)), entry].slice(-40);
+    await this.saveSettings(false, false);
+    this.index.notifyPresentation();
+  }
 
   /** Resolve finite saved entries through one optional calendar/exact-file capability. No
    * symbolic descriptor is passed to source priming or coerced to a graph NodeId. */
@@ -6268,10 +6358,11 @@ export default class KplexPlugin extends Plugin {
     await this.saveSettings(false, false);this.index.notifyPresentation();
   }
 
-  async togglePinned(path: string): Promise<void> {
-    this.settings.pinnedNodes = this.isPinned(path)
-      ? this.settings.pinnedNodes.filter((item) => item !== path)
-      : [...this.settings.pinnedNodes.filter((item) => item !== path), path];
+  /** Capture the invoking view with the note bookmark and remove by its semantic path. */
+  async togglePinned(destination: SavedNodeDestination): Promise<void> {
+    this.settings.pinnedNodes = this.isPinned(destination.path)
+      ? this.settings.pinnedNodes.filter(item => savedNodePath(item) !== destination.path)
+      : [...this.settings.pinnedNodes, destination];
     await this.saveSettings(false, false);
     this.index.notify();
   }
@@ -7983,8 +8074,8 @@ export default class KplexPlugin extends Plugin {
 
   private deletionFallbackPath(deletedPath: string): string | null {
     for (let index = this.settings.navigationHistory.length - 1; index >= 0; index -= 1) {
-      const path = this.settings.navigationHistory[index];
-      if (path !== deletedPath && this.index.get(path)) return path;
+      const path = savedNodePath(this.settings.navigationHistory[index]);
+      if (path !== undefined && path !== deletedPath && this.index.get(path)) return path;
     }
     return this.index.get("folder:/")?.path ?? null;
   }
@@ -7994,8 +8085,11 @@ export default class KplexPlugin extends Plugin {
     const endpoint = folder ? `folder:${path}` : path;
     const matches = (candidate: string): boolean => candidate === endpoint || folder
       && (candidate.startsWith(`${path}/`) || candidate.startsWith(`${endpoint}/`));
-    const history = this.settings.navigationHistory.filter(candidate => !matches(candidate));
-    const pins = this.settings.pinnedNodes.filter(candidate => typeof candidate !== "string" || !matches(candidate));
+    const history = this.settings.navigationHistory.filter(candidate => !matches(typeof candidate === "string" ? candidate : candidate.path));
+    const pins = this.settings.pinnedNodes.filter(candidate => {
+      const path = isSavedCanvasDestination(candidate) ? candidate.path : savedNodePath(candidate);
+      return path === undefined || !matches(path);
+    });
     const historyChanged = history.length !== this.settings.navigationHistory.length;
     const pinsChanged = pins.length !== this.settings.pinnedNodes.length;
     if (historyChanged) this.settings.navigationHistory = history;
@@ -8835,22 +8929,23 @@ export default class KplexPlugin extends Plugin {
     this.actionDialogs.set(dialog, {surfaceId, generation}); dialog.open();
   }
 
-  openCreateInFolderModal(folder: GraphPage, hostLeaf?: WorkspaceLeaf): void {
+  /** Optionally hand a committed shared folder creation back to the captured exploration. */
+  openCreateInFolderModal(folder: GraphPage, hostLeaf?: WorkspaceLeaf, receipt?: {current?: () => boolean; onCreated?: (page: GraphPage) => void}): void {
     if (!folder.isFolder || this.unloading) return;
     const container = hostLeaf?.view.containerEl, doc = container?.ownerDocument;
     const entry = [...this.actionSurfaceHosts].find(/** Match the invoking native canvas, never an unrelated most-recent one. */ ([, host]) => host.leaf === hostLeaf);
     const dialog = new CreateFolderNoteModal(this, folder, hostLeaf, {
       current: /** Native close/migration/unload revokes all unaccepted folder creation. */ () => !this.unloading && (!container || container.isConnected && container.ownerDocument === doc)
-        && (!entry || this.isActionSurfaceCurrent(entry[0], entry[1].generation)),
+        && (!entry || this.isActionSurfaceCurrent(entry[0], entry[1].generation)) && receipt?.current?.() !== false,
       onClosed: /** Release this exact creation shell from plugin lifetime ownership. */ () => this.actionDialogs.delete(dialog),
-    }, true);
+    }, true, receipt?.onCreated);
     this.actionDialogs.set(dialog, entry ? {surfaceId: entry[0], generation: entry[1].generation} : {}); dialog.open();
   }
 
   /** Confirm a bounded external Files payload from one captured canvas. Directory trees require
    * a physical folder parent; oversized inventories are rejected before copying any entry. */
   openExternalFileImports(origin: GraphPage, payload: ExternalImportPayload, role: RelationshipRole,
-    hostLeaf: WorkspaceLeaf, surfaceId: string): void {
+    hostLeaf: WorkspaceLeaf, surfaceId: string, receipt?: {current?: () => boolean; onCopied?: (page: GraphPage) => void}): void {
     if (this.unloading) return;
     if (payload.directory && !origin.isFolder) {new Notice(this.translator("fileImport.folderTargetRequired")); return;}
     const {files} = payload;
@@ -8864,8 +8959,8 @@ export default class KplexPlugin extends Plugin {
     const generation = this.actionSurfaceHosts.get(surfaceId)?.generation;
     const dialog = new ExternalFileImportBatchModal(this, origin, payload, "child", hostLeaf,
       /** The originating canvas and native document, not the active editor, authorize later import acceptance. */ () => !this.unloading && container.isConnected && container.ownerDocument === doc
-        && (generation === undefined || this.isActionSurfaceCurrent(surfaceId, generation)),
-      /** Unload/migration releases the exact batch and all of its per-file child composers. */ () => this.actionDialogs.delete(dialog));
+        && (generation === undefined || this.isActionSurfaceCurrent(surfaceId, generation)) && receipt?.current?.() !== false,
+      /** Unload/migration releases the exact batch and all of its per-file child composers. */ () => this.actionDialogs.delete(dialog), receipt?.onCopied);
     this.actionDialogs.set(dialog, {surfaceId, generation}); dialog.open();
   }
 

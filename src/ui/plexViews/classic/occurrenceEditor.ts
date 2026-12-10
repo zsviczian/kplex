@@ -19,7 +19,8 @@ export function classicEditorKey(node: Pick<PositionedNode, "page" | "role">, ce
 }
 /** Override only this exact occurrence's measured rectangle before existing area packing. */
 export function measureClassicEditor(node: PositionedNode, center: string, editor?: ClassicEditorLayout): void {
-  if (editor && classicEditorKey(node, center) === editor.binding.occurrenceId && node.page.file === editor.page.file)
+  if (editor && classicEditorKey(node, center) === editor.binding.occurrenceId && node.page.file === editor.page.file
+    && node.page.url === editor.page.url)
     Object.assign(node, editor.binding.dimensions);
 }
 /** Bind only an unambiguous real displayed occurrence. Canonical edge paths/evidence remain
@@ -27,7 +28,7 @@ export function measureClassicEditor(node: PositionedNode, center: string, edito
 export function bindClassicEditor(scene: HostPlexScene, center: string, editor?: ClassicEditorLayout): HostPlexScene {
   if (!editor) return scene;
   const candidates = scene.nodes.filter(node => classicEditorKey(node, center) === editor.binding.occurrenceId
-    && classicEditorIdentity(node) === editor.binding.target.nodeId && node.page.file === editor.page.file);
+    && classicEditorIdentity(node) === editor.binding.target.nodeId && node.page.file === editor.page.file && node.page.url === editor.page.url);
   if (candidates.length !== 1) return {...scene, boundEditors: []};
   candidates[0].occurrenceId = editor.binding.occurrenceId;
   const endpoint = (path: string, role?: string): PositionedNode | undefined => {

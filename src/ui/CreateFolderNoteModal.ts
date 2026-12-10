@@ -67,6 +67,7 @@ export class CreateFolderNoteModal extends Modal {
     private readonly hostLeaf?: WorkspaceLeaf,
     private readonly invocation: RelatedNoteInvocation = {},
     private readonly allowSubfolders = false,
+    private readonly onCreated?: (page: GraphPage) => void,
   ) {
     super(plugin.app);
     this.nativeFolder = graphFolder(plugin.app, folder);
@@ -175,6 +176,7 @@ export class CreateFolderNoteModal extends Modal {
       if (!page) return;
       await this.plugin.rememberNewNodeDefaultType(kind);
       if (!this.canComplete()) return;
+      this.onCreated?.(page);
       const action = resolveCreationAfterSaving(intent, this.continuation);
       if (action === "another") {
         this.noteName = "";

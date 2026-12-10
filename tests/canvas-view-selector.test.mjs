@@ -51,10 +51,30 @@ test('a one-definition panel shows labelled disabled Compass and no test definit
  `),true);
 });
 
-test('production selection exposes localized Compass, Mind Map and Wu Xing definitions',async()=>{
+test('Elastic Canvas disables filter choices for automatically arranged areas',async()=>{
+ assert.equal(await scenario(`
+ const owner=session('a',M.builtInPlexViews),ui=mount(owner,document,{showSiblings:true,layoutMode:'reflow',
+  onVisibilitySet:async()=>{},onLayoutModeChange:()=>{writes.settings++},onSortOrderChange:()=>{writes.settings++}});
+ ui.open();await waitFor(ui.select);await ui.change('elastic');
+ const panel=ui.panel();
+ const row=label=>[...panel.querySelectorAll('label')].find(item=>item.querySelector('span')?.textContent===t(label))?.querySelector('input');
+ const sort=panel.querySelector('label > select')?.querySelector('option[value="name-asc"]')?.parentElement
+   ?? [...panel.querySelectorAll('select')].find(element=>element.querySelector('option[value="name-asc"]'));
+ check(sort?.disabled,'Sort within zone is unavailable');
+ check(row('filter.siblings')?.disabled&&!row('filter.siblings').checked,'Siblings are unavailable');
+ check(row('filter.reflow')?.disabled&&!row('filter.reflow').checked,'Reflow is unavailable');
+ check(row('filter.crossLinks')&&!row('filter.crossLinks').disabled,'Cross-link visibility still applies');
+ check(row('filter.visibilityMarkdown')&&!row('filter.visibilityMarkdown').disabled,'Markdown visibility still applies');
+ await ui.change('classic');
+ check(!sort.disabled&&!row('filter.siblings').disabled&&row('filter.siblings').checked&&!row('filter.reflow').disabled&&row('filter.reflow').checked,'Returning restores both existing filter choices');
+ equal(writes.settings,0,'Changing views did not write filter settings');ui.close();
+ `),true);
+});
+
+test('production selection exposes localized Compass, Mind Map, Facets and Elastic Canvas definitions',async()=>{
  assert.equal(await scenario(`
  const owner=session('a',M.builtInPlexViews),ui=mount(owner);ui.open();await waitFor(ui.select);
- equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets']],'Production definitions only');
+ equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets'],['elastic','Elastic Canvas']],'Production definitions only');
  check(!ui.select().disabled,'Implemented second production definition enables selection');await ui.change('mindmap');
  check(ui.select().value==='mindmap'&&owner.definition.navigation==='rooted'&&owner.definition.editorHosting==='occurrence','Actual selected Mind Map contract');
  equal([writes.sources,writes.lenses,writes.filter,writes.settings],[0,0,0,0],'Registration/selection alone never acquires or mutates shared owners');ui.close();
@@ -145,10 +165,10 @@ test('two canvas panels retain owning-document and session identity across focus
 });
 
 
-test('production registry exposes all three accepted definitions through the same captured selector',async()=>{
+test('production registry exposes the four production definitions through the same captured selector',async()=>{
  assert.equal(await scenario(`
  const owner=session('a',M.builtInPlexViews),ui=mount(owner);ui.open();await waitFor(ui.select);
- equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets']],'Production registry options');
- check(!ui.select().disabled,'Implemented definitions selectable');await ui.change('wuxing');check(owner.definition.id==='wuxing','Captured owner selects Wu Xing');ui.close();
+ equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets'],['elastic','Elastic Canvas']],'Production registry options');
+ check(!ui.select().disabled,'Implemented definitions selectable');await ui.change('wuxing');check(owner.definition.id==='wuxing','Captured owner selects Facets');await ui.change('elastic');check(owner.definition.id==='elastic'&&owner.definition.capabilities.document===true,'Captured owner selects Elastic Canvas');ui.close();
  `),true);
 });

@@ -10,7 +10,9 @@
 
 At its heart is the **Compass**: focus on one note, then look **north** for origins and parents, **south** for children and where an idea leads, **west** for friends and supporting connections, and **east** for challengers and transformative connections. As you navigate, these directions retain their meaning, helping you reason about your knowledge in context.
 
-Choose **Compass**, **Mind Map** or **Facets** in **Views and lenses → Canvas view**. Each canvas keeps its own choice. K-Plex canvases are separate from Obsidian Canvas files, which remain ordinary attachment nodes.
+Choose **Compass**, **Mind Map**, **Facets**, or **Elastic Canvas** in **Views and lenses → Canvas view**. Each canvas keeps its own choice.
+
+**Elastic Canvas** lets you explore from a starting note, move branches into place, and save the exploration as an Obsidian Canvas file. See the [Elastic Canvas guide](docs/ELASTIC_CANVAS.md).
 
 **Facets** keeps the current note centered with a category badge and arranges its direct relationships in configurable regions. Start with Wu Xing or Local map roles, [import an optional workflow preset](presets/facets/README.md), or create your own three-to-seven-category preset under **Settings → K-Plex → Canvas behavior → Views → Facets**. Empty categories and Unassigned/Conflicting notes remain reachable. Wu Xing's optional relative labels and generating/regulating guides explain a model; recorded note relationships remain separate. See the [Facets guide and sample vault](docs/FACETS.md).
 
@@ -103,6 +105,8 @@ canvas to that same panel without changing its saved layout.
 K-Plex uses positional animation when navigating: the incoming center glides from its previous position along a gentle arc, while other nodes move to their new locations. Nodes without a visible starting position use a simple entry animation. Animation speed can be changed in **Settings → K-Plex → Canvas behavior**, including turning it off completely.
 
 ### Fullscreen and Zen mode
+
+When K-Plex is active on desktop, it hides Obsidian’s status bar and uses the space below History. The status bar returns when you switch to another Obsidian view.
 
 Use **Maximize** beside **Fit to screen** to cover the Obsidian workspace with K-Plex on desktop. **Minimize** restores the original pane and surrounding workspace. This stays inside Obsidian’s window.
 
@@ -522,7 +526,7 @@ If classic ExcaliBrain is installed and running, K-Plex can import its ontology 
 
 K-Plex and classic ExcaliBrain can coexist while you migrate.
 
-Select **Views and lenses** (the funnel button) to choose **Compass**, **Mind Map** or **Facets** and manage filters. Facets also exposes the current canvas's preset there. Each canvas owns its view choice; saved lenses, filters and unsaved lens drafts remain separate.
+Select **Views and lenses** (the funnel button) to choose the canvas view and manage filters. Facets also exposes the current canvas's preset there. Changing views preserves existing filters and unsaved lens drafts.
 
 Right-click an empty area of the canvas and open **Visibility** to toggle content types, inferred nodes, siblings, and cross-links. **Enable all** and **Disable all** apply to that group of options.
 

@@ -60,6 +60,114 @@ test('Facets saves occurrence intent without native authority and restores it th
  const intent=restored.readEditorIntent();assert.equal(intent.occurrenceId,'exact-phase-note');assert.deepEqual(intent.dimensions,{width:920,height:700});session.dispose();restored.dispose();
 });
 
+test('URL workspace intents require the exact web target and retain no native file token',()=>{
+ const registry=new M.PlexViewRegistry([{...M.wuXingViewDefinition,id:'classic'},M.wuXingViewDefinition]);
+ const session=new M.PlexViewSession(registry,()=>{});session.select('wuxing');
+ const url='https://example.com/source?mode=reader',page={...viewPage(url),file:null,url};
+ const target=M.occurrenceEditorTarget(page);
+ const binding=session.editors.open({viewId:'wuxing',occurrenceId:'link-card',target,dimensions:{width:520,height:340},mode:'preview'}).binding;
+ assert.deepEqual(binding.target,{kind:'url',nodeId:url,path:url});
+ const restored=new M.PlexViewSession(registry,()=>{});restored.restore(JSON.parse(JSON.stringify(session.getState())));
+ assert.deepEqual(restored.editors.bindings,[]);
+ assert.deepEqual(restored.readEditorIntent()?.target,target);
+ assert.deepEqual(M.restoreOccurrenceEditorTarget(restored.readEditorIntent().target,page,()=>true),target);
+ assert.equal(M.resolveOccurrenceEditorPage(binding,{get:()=>page},()=>false),null);
+ assert.equal(M.resolveOccurrenceEditorPage(binding,{get:()=>({...page,url:'https://example.com/other'})},()=>true),null);
+ assert.equal(M.resolveOccurrenceEditorPage(binding,{get:()=>({...page,url:null,file:{path:url}})},()=>true),null);
+ assert.equal(M.resolveOccurrenceEditorPage(binding,{get:()=>page},()=>true),page);
+ session.dispose();restored.dispose();
+});
+
+test('trusted URL corner actions bind the displayed web card in each built-in canvas', async () => {
+ const {canvasSceneFixture}=await import('./support/canvasSceneFixture.mjs');
+ const {chromiumHarness}=await import('./support/browserTypeScript.mjs');
+ const {plexViewBrowserModules}=await import('./support/plexViewBrowser.mjs');
+ const output=await plexViewBrowserModules({captureNotices:true,platform:{isMobile:false,isIosApp:false,isWin:true}});
+ const browser=await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+ try {
+  await browser.command('Emulation.setDeviceMetricsOverride',{width:1450,height:1100,deviceScaleFactor:1,mobile:false});
+  await browser.evaluate(`(async()=>{${canvasSceneFixture}
+   const video='https://youtu.be/dQw4w9WgXcQ',site='https://example.com/kplex';
+   for(const [fixtureId,url] of [['B.md',video],['C.md',site]]){
+    const page={...pages.get(fixtureId),path:url,name:fixtureId,file:null,url};
+    pages.set(fixtureId,page);pages.set(url,page);
+   }
+   let coreEnabled=false,ui,release,unsubscribe,trust=[],delivered=[];
+   plugin.app.viewRegistry={getViewCreatorByType:type=>coreEnabled&&type==='webviewer'?()=>{}:undefined};
+   index.cachedViewRelation=(from,to,role)=>rows(pages.get(from),role).find(row=>row.page.path===to);
+   const card=url=>ui.container.querySelector('[data-kplex-path="'+url+'"]');
+   const button=url=>card(url)?.querySelector('.kplex-thought-corner-action');
+   const close=()=>{release?.();unsubscribe?.();ui?.close();ui=undefined};
+   window.urlButtonProbe={
+    async mount(id){
+     close();coreEnabled=false;trust=[];delivered=[];
+     ui=await mount(M.builtInPlexViews.resolve(id));
+     if(id==='elastic'){
+      const members=new Map([['root',{id:'root',nodeId:'A.md',position:{x:-220,y:-40}}],
+       ['video',{id:'video',nodeId:video,position:{x:50,y:140}}],
+       ['site',{id:'site',nodeId:site,position:{x:315,y:-42}}]]);
+      const document={members,seeds:new Set(members.keys()),frontiers:new Map(),suppressed:new Set(),localEdges:new Map(),suppressedEdges:new Set()};
+      ui.props.elastic={documentKey:'web-cards',readOnly:false,labels:{exportHandle:'Drag or copy link'},
+       projection:()=>({document}),admit:()=>{},toggle:()=>{},startMove:()=>null,page:path=>pages.get(path)};
+     }
+     ui.props.onActivate=()=>{throw Error('Opening an occurrence must not navigate')};
+     ui.render();await wait();
+     await ui.ports.current.implementations['view.fit'].execute({});await wait();
+     check(card(video)&&card(site),'Both URL cards visible in '+id);
+     check(!card(video).classList.contains('is-selected')&&!card(site).classList.contains('is-selected'),'Both cards initially off-attention');
+     check(button(video)&&!button(video).disabled&&!button(site),'Recognized video is active without Web Viewer in '+id);
+     release=plugin.actionManager.registerSurface({id:ui.props.actionSurfaceId,generation:1,
+      get implementations(){return ui.ports.current.implementations},readSnapshot:()=>({mounted:true,visible:true,windowId:'main',
+       center:M.actionNodeRef(pages.get('A.md')),selected:null,focusRegion:'graph',interactionRevision:0,viewRevision:ui.session.getSnapshot()})});
+     unsubscribe=ui.session.subscribe(()=>queueMicrotask(()=>ui?.render()));
+     ui.container.addEventListener('click',event=>{if(event.isTrusted&&event.target.closest('.kplex-thought-corner-action'))
+      trust.push(event.target.closest('[data-kplex-path]').dataset.kplexPath)},true);
+     for(const type of ['pointerdown','pointerup','click'])ui.container.addEventListener(type,event=>
+      delivered.push([type,event.target.className,event.target.closest('[data-kplex-path]')?.dataset.kplexPath]),true);
+     coreEnabled=true;ui.render();await wait();
+     check(button(site)&&!button(site).disabled,'Ordinary web card is active with Web Viewer in '+id);
+     return this.point(id);
+    },
+    point(id){
+     const target=button(site).getBoundingClientRect(),x=Math.round(target.left+target.width/2),y=Math.round(target.top+target.height/2);
+     const hit=document.elementFromPoint(x,y);
+     check(button(site).contains(hit),'Visible URL control can receive native pointer input in '+id+' at '+x+','+y+' over '+hit?.outerHTML.slice(0,200));
+     return {x,y};
+    },
+    async result(){
+     await wait();await wait();
+     const binding=ui.session.editors.bindings[0],overlay=ui.container.querySelector('.kplex-central-editor-overlay');
+     const frame=overlay?.querySelector('webview');
+     return {trust,delivered,attention:ui.props.activePath,target:binding?.target,occurrence:overlay?.dataset.kplexEditorOccurrence,
+      bindingOccurrence:binding?.occurrenceId,web:frame?.getAttribute('src'),body:work.body,scans:work.scans};
+    },
+    async closeEditor(){
+     const binding=ui.session.editors.bindings[0];
+     const result=await plugin.actionManager.dispatch({id:'editor.collapse',source:'toolbar',surfaceId:ui.props.actionSurfaceId,args:{bindingId:binding.id}});
+     await wait();return result.status==='completed'&&!ui.container.querySelector('webview')&&ui.session.editors.bindings.length===0;
+    },close,
+   };
+  })()`);
+  const site='https://example.com/kplex';
+  for(const id of ['classic','wuxing','mindmap','elastic']){
+   const initial=await browser.evaluate('window.urlButtonProbe.mount('+JSON.stringify(id)+')');
+   await browser.command('Input.dispatchMouseEvent',{type:'mouseMoved',...initial});
+   const point=await browser.evaluate('window.urlButtonProbe.point('+JSON.stringify(id)+')');
+   await browser.command('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
+   await browser.command('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+   const result=await browser.evaluate('window.urlButtonProbe.result()');
+   assert.deepEqual(result.trust,[site],id+' '+JSON.stringify(result.delivered));
+   assert.equal(result.attention,'A.md',id);
+   assert.deepEqual(result.target,{kind:'url',nodeId:site,path:site},id);
+   assert(result.occurrence&&result.occurrence===result.bindingOccurrence,id);
+   assert.equal(result.web,site,id);
+   assert.equal(result.body,0,id);assert.equal(result.scans,0,id);
+   assert.equal(await browser.evaluate('window.urlButtonProbe.closeEditor()'),true,id);
+  }
+  await browser.evaluate('window.urlButtonProbe.close()');
+ } finally {await browser.cleanup();}
+});
+
 
 test('expanded native editor frames stay inside the canvas independently of camera and large node geometry',()=>{
  const node={x:10000,y:-10000,width:1400,height:900};

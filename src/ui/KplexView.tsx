@@ -14,6 +14,7 @@ import { KplexApp } from "./App";
 import { KplexDisplayModes, registerDisplayModeUnload } from "./KplexDisplayModes";
 import { KplexCenterPresentation } from "./KplexCenterPresentation";
 import { KplexDocumentSession, nativeLeafId } from "./KplexDocumentSession";
+import {ElasticWorkspaceSession} from "./plexViews/elastic/session";
 
 export const KPLEX_VIEW_TYPE = "k-plex-react-view";
 export const KPLEX_SIDEPANEL_VIEW_TYPE = "k-plex-sidepanel-view";
@@ -47,6 +48,8 @@ abstract class BaseKplexView extends ItemView {
       this.app.workspace.requestSaveLayout();
       this.refreshTitle();
     });
+    const owner = this.documentSession;
+    owner.bindElastic(new ElasticWorkspaceSession(this.plugin, this.leaf, () => owner.persist()));
     this.centerPresentation = new KplexCenterPresentation(this.plugin.settings, () => {this.app.workspace.requestSaveLayout();});
     if (this.pendingState) {this.restorePresentation(this.pendingState);this.pendingState = null;}
   }
@@ -75,6 +78,8 @@ abstract class BaseKplexView extends ItemView {
 
   /** Return the localized native-view title without changing the view registration ID. */
   getDisplayText(): string {
+    const elastic = this.documentSession;
+    if (elastic?.plexView.definition.id === "elastic" && elastic.elastic?.file) return elastic.elastic.file.basename;
     const pendingSession = this.pendingState?.plexSession;
     const pendingPath: unknown = pendingSession && typeof pendingSession === "object" ? Reflect.get(pendingSession, "centerPath") : null;
     const path = this.documentSession?.centerPath ?? (typeof pendingPath === "string" ? pendingPath : null);

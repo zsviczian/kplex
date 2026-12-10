@@ -13,7 +13,10 @@ const source=ts.createSourceFile('graph.tsx',readFileSync('src/ui/PlexGraph.tsx'
 
 /** Run production callbacks with explicit finite composition dependencies, without a second policy. */
 function callback(name, dependencies) {
-  dependencies = {wheelCamera, trackpadPinchSensitivity, restoredViewportCamera, ...dependencies};
+  dependencies = {wheelCamera, trackpadPinchSensitivity, restoredViewportCamera,
+    elastic: undefined, previousSpatialDocument: {current: undefined}, retainedSpatialDocument: {current: null},
+    updateSpatialWindow: () => {}, spatialPointer: {current: null}, updateSpatialPointer: () => false,
+    viewDefinition: {capabilities: {}}, ...dependencies};
   let selected;
   /** Select the actual declaration or layout callback, preserving its complete body. */
   const visit=node=>{
@@ -25,7 +28,7 @@ function callback(name, dependencies) {
     if(name==='sidecar'&&ts.isCallExpression(node)&&node.expression.getText(source)==='useEffect'
       &&node.arguments[0]?.getText(source).includes('previousSidecarOpen.current === sidecarOpen'))selected=node.arguments[0].getText(source);
     if(name==='restoreCamera'&&ts.isCallExpression(node)&&node.expression.getText(source)==='useLayoutEffect'
-      &&node.arguments[0]?.getText(source).includes('const restored = viewSession.readTransient'))selected=node.arguments[0].getText(source);
+      &&node.arguments[0]?.getText(source).includes('const restored = sameDocument ? viewSession.readTransient'))selected=node.arguments[0].getText(source);
     if(name==='reframeSidecarViewport'&&ts.isBinaryExpression(node)&&node.left.getText(source)==='reframeSidecarViewport.current')selected=node.right.getText(source);
     if(name==='hierarchyInitialFrame'&&ts.isCallExpression(node)&&node.expression.getText(source)==='useLayoutEffect'
       &&node.arguments[0]?.getText(source).includes('hierarchyInitialFrame.current'))selected=node.arguments[0].getText(source);
@@ -206,7 +209,7 @@ test('passive follow retires a deliberate transition through its original owning
   const cleared=[],created=[],prior={clearTimeout:id=>cleared.push(['prior',id])},owner={
     clearTimeout:id=>cleared.push(['owner',id]),setTimeout(fn,ms){created.push({fn,ms});return 9}};
   const ctx={navigationOrigin:'follow',transitionScene:'Current.md',lastTransitionScene:{current:null},settings:{animationSpeed:1},viewport:{current:{ownerDocument:{defaultView:owner}}},window:owner,
-    sceneTransitionTimer:{current:4},sceneTransitionTimerWindow:{current:prior},setSceneTransitioning:value=>{ctx.transitioning=value}};
+    viewDefinition:{capabilities:{}},sceneTransitionTimer:{current:4},sceneTransitionTimerWindow:{current:prior},setSceneTransitioning:value=>{ctx.transitioning=value}};
   const js=ts.transpileModule(`const selected=${selected};`,{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText;
   const run=()=>Function(...Object.keys(ctx),`${js}\nreturn selected();`)(...Object.values(ctx));
   run();assert.deepEqual(cleared,[['prior',4]]);assert.equal(created.length,0);assert.equal(ctx.transitioning,false);assert.equal(ctx.sceneTransitionTimerWindow.current,null);

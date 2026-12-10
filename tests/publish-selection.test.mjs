@@ -1,5 +1,6 @@
 /** Observable publication scope, two-phase consent, native authority and recovery contracts. */
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import {build} from 'esbuild';
@@ -21,12 +22,13 @@ export const getFrontMatterInfo = text => {
 const entry=await build({stdin:{contents:`
   export {parsePublishProfile, publishUuid} from './src/application/publish/selection';
   export {createPublishSelection} from './src/adapters/obsidian/publishSelection';
+  export {inspectPublicationCanvases} from './src/adapters/obsidian/publishCanvases';
   export {TextFileView, getFrontMatterInfo} from 'obsidian';`, resolveDir:process.cwd()},
   bundle:true,write:false,format:'esm',platform:'node',plugins:[{name:'native-boundary',setup(plugin){
     plugin.onResolve({filter:/^obsidian$/},()=>({path:'obsidian',namespace:'native-boundary'}));
     plugin.onLoad({filter:/^obsidian$/,namespace:'native-boundary'},()=>({contents:obsidian}));
   }}]});
-const {parsePublishProfile, createPublishSelection, publishUuid, TextFileView, getFrontMatterInfo} = await import(
+const {parsePublishProfile, createPublishSelection, inspectPublicationCanvases, publishUuid, TextFileView, getFrontMatterInfo} = await import(
   'data:text/javascript;base64,'+Buffer.from(entry.outputFiles[0].text).toString('base64'));
 globalThis.window = {setTimeout, clearTimeout, crypto: globalThis.crypto};
 
@@ -39,6 +41,86 @@ test('existing profiles leave web link nodes off and a saved opt-in survives par
   assert.equal(profile().includeWebLinks, false);
   assert.equal(parsePublishProfile(profile({includeWebLinks:true})).includeWebLinks, true);
   assert.throws(() => profile({includeWebLinks:'yes'}), /invalid-publish-profile/);
+});
+
+test('publication profiles retain only explicitly chosen exact canvas paths', () => {
+  assert.equal(profile().canvasPaths, undefined);
+  assert.deepEqual(parsePublishProfile(profile({canvasPaths:['Maps/One.canvas','Maps/One.canvas','Maps/Two.CANVAS']})).canvasPaths,
+    ['Maps/One.canvas','Maps/Two.CANVAS']);
+  for (const canvasPaths of [['Maps/../One.canvas'],['Maps/One.md'],['Maps\\One.canvas'],Array.from({length:33}, (_, i)=>`${i}.canvas`)])
+    assert.throws(() => profile({canvasPaths}), /invalid-publish-profile/);
+});
+
+/** Use real JSON Canvas records while modeling only native file handles and exact reads. */
+function canvasFixture() {
+  const fileCard = (id, file, x = 0, kplex) => ({id,type:'file',file,x,y:5,width:400,height:300,kplex});
+  const edge = (id, fromNode, toNode, label, kplex) => ({id,fromNode,toNode,label,kplex,toEnd:'arrow'});
+  const id = '68b47146-6360-4077-9e7a-76786a0d798b';
+  const root = {
+    nodes:[fileCard('note-private-id','Public/Home.md',10), {...fileCard('link-private-id','',420),type:'link',url:'https://EXAMPLE.com/'},
+      fileCard('omitted','Private/Hidden.md'), fileCard('duplicate-note','Public/Home.md'),
+      {...fileCard('raw-text',''),type:'text',text:'Sensitive annotation'}],
+    edges:[edge('manual-edge','note-private-id','link-private-id','Public local connection'),
+      edge('projected-edge','note-private-id','link-private-id','Private old label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'child'}),
+      edge('stale-edge','note-private-id','link-private-id','Private stale label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'right'}),
+      edge('suppressed-edge','note-private-id','link-private-id','Private suppressed label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'child'}),
+      edge('omitted-edge','note-private-id','omitted','Sensitive boundary')],
+    kplex:{view:'elastic',version:1,id,scale:2,attention:'link-private-id',suppressedEdges:['suppressed-edge'],
+      hiddenCards:[fileCard('folded','Public/Folded.md',920,{parent:'note-private-id'})],
+      hiddenEdges:[edge('hidden-edge','note-private-id','link-private-id','Private hidden label')]},
+    vendor:{secret:'Private extension state'},
+  };
+  const rows = new Map(), reads = [];
+  /** Expose exact physical files, keeping raw bytes independently changeable like native storage. */
+  function add(path,value) {
+    const bytes=JSON.stringify(value), name=path.split('/').at(-1);
+    rows.set(path,{file:{path,basename:name.slice(0,-7),extension:'canvas',stat:{mtime:1,size:Buffer.byteLength(bytes)}},bytes});
+  }
+  const app = {vault:{getFileByPath:path=>rows.get(path)?.file,async read(file){reads.push(file.path);return rows.get(file.path).bytes;}}};
+  const thirdId = '4e1e4d15-cb4a-4ab5-8f3f-ce8ec1c15e53';
+  const scope = {notes:new Map([['Public/Home.md',aId],['Public/Folded.md',thirdId]]),web:new Map([['https://example.com',bId]]),
+    relations:[{source:aId,target:bId,role:'child',definition:'Approved relation'}]};
+  const controller = new AbortController();
+  const work = {signal:controller.signal,current:()=>true};
+  /** Compare publication bytes using an independent implementation of SHA-256. */
+  const digest = async bytes=>createHash('sha256').update(bytes).digest('hex');
+  return {id, root, add, rows, reads, controller, work,
+    inspect:(paths, override=scope)=>inspectPublicationCanvases(app,paths,override,work,digest)};
+}
+
+test('canvas capture includes only approved visible cards and their eligible saved connections', async () => {
+  const fixture = canvasFixture(), path = 'Private folder/Approved canvas.canvas';
+  fixture.add(path,fixture.root);
+  fixture.add('Never selected.canvas',fixture.root);
+  const review = await fixture.inspect([path]);
+  assert.deepEqual(fixture.reads,[path]);
+  assert.deepEqual(review.findings,[{path,included:2,omitted:4}]);
+  assert.deepEqual(review.canvases,[{id:fixture.id,title:'Approved canvas',entry:'card-2',cards:[
+    {id:'card-1',node:aId,x:105,y:77.5},{id:'card-2',node:bId,x:310,y:77.5},
+  ],edges:[{id:'edge-1',from:'card-1',to:'card-2',label:'Public local connection',toEnd:'arrow'},
+    {id:'edge-2',from:'card-1',to:'card-2',label:'Approved relation',role:'child',crossLink:true,toEnd:'arrow'}]}]);
+  assert.equal(await review.verify(fixture.work),true);
+  const file = fixture.rows.get(path);
+  file.bytes=file.bytes.replace('Public local connection','Edited local connection');
+  assert.equal(review.isCurrent(),true,'The fixture did not deliver a file notification or change the native stamp');
+  assert.equal(await review.verify(fixture.work),false,'The output boundary still detects different saved bytes');
+});
+
+test('canvas review reports duplicates and unsupported input and rejects retired native files', async () => {
+  const fixture = canvasFixture(), a='First.canvas', b='Duplicate.canvas', c='Native.canvas', d='Missing.canvas';
+  fixture.add(a,fixture.root);
+  fixture.add(b,fixture.root);
+  fixture.add(c,{nodes:[]});
+  const review = await fixture.inspect([a,b,c,d]);
+  assert.deepEqual(review.findings,[{path:a,included:2,omitted:4},{path:b,issue:'duplicate'},
+    {path:c,issue:'unavailable'},{path:d,issue:'unavailable'}]);
+  assert.equal(review.canvases.length,1);
+  fixture.add(a,fixture.root);
+  assert.equal(review.isCurrent(),false);
+  const empty = await fixture.inspect([a],{notes:new Map(),web:new Map(),relations:[]});
+  assert.deepEqual(empty.findings,[{path:a,issue:'empty'}]);
+  fixture.controller.abort();
+  assert.equal(await fixture.inspect([a]),null);
 });
 
 /** Event leases model Obsidian object identity, independent native edit and metadata convergence. */
@@ -107,11 +189,31 @@ function fixture(initial, options = {}) {
     selection:createPublishSelection(app,{createId:()=>[aId,bId][created++],yield:async()=>{}, ...options}),
     replace(path){return rowFor(path).file;},
     add(path,frontmatter){const row=rowFor(path,frontmatter);vaultEvents.emit('create',row.file);},
+    canvasEvent(name,path,oldPath){vaultEvents.emit(name,{path,extension:'canvas'},oldPath);},
     listeners:()=>vaultEvents.count()+metadataEvents.count(),
     stored:path=>{const info=getFrontMatterInfo(files.get(path).text);return info.exists?yaml.load(info.frontmatter):{};},
   });
   return f;
 }
+
+test('only exact selected canvas edits and renames retire the publication review', async () => {
+  const f=fixture([['Public/Home.md',{'kplex-id':aId}]]);
+  try {
+    const p=profile({canvasPaths:['Chosen.canvas']});
+    let review=await f.selection.preview(p);
+    const scope=f.selection.capture(review.reviewId);
+    assert(scope);
+    f.canvasEvent('modify','Unrelated.canvas');
+    assert.equal(scope.isCurrent(),true);
+    f.canvasEvent('rename','Moved.canvas','Chosen.canvas');
+    assert.equal(scope.isCurrent(),false);
+    review=await f.selection.preview(p);
+    const renewed=f.selection.capture(review.reviewId);
+    assert(renewed);
+    f.canvasEvent('modify','Chosen.canvas');
+    assert.equal(renewed.isCurrent(),false);
+  } finally {f.selection.dispose();}
+});
 
 test('profiles validate their version and exact local paths, reserving native bookkeeping keys', () => {
   assert.equal(profile({}).uuidProperty,'kplex-id');

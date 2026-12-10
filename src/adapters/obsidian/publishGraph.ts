@@ -23,6 +23,7 @@ import {webUrlOrigin} from "./urlIdentity";
 type GraphPorts = Readonly<{
   app: App; index: GraphIndex; settings: () => KplexSettings; revision: () => number;
   owner: Window; document: Document; scope: NativePublishSelection; signal: AbortSignal; allowPreparation: boolean;
+  presentationSettings?: () => KplexSettings;
 }>;
 
 export class PublishGraphError extends Error {
@@ -69,10 +70,14 @@ function publicationAppearance(settings: KplexSettings): PublicationAppearance {
 
 /** Project an effective native card style to bounded renderer fields and resolved colors. */
 function cardStyle(style: NodeStyle, color: ReturnType<typeof publicationColors>, icon: ReturnType<typeof publicationIcons>["capture"]): PublishedStyle {
-  const {fontSize, gateRadius} = style;
+  const {fontSize, gateRadius, maxLabelLength, maxWidth, strokeWidth} = style;
   return {fill: color.resolve(style.backgroundColor), stroke: color.resolve(style.borderColor), color: color.resolve(style.textColor),
     gate: color.resolve(style.gateBackgroundColor), fontSize: fontSize !== undefined && fontSize >= 6 && fontSize <= 96 ? fontSize : undefined,
-    gateRadius: gateRadius !== undefined && gateRadius >= 0 && gateRadius <= 40 ? gateRadius : undefined, icon: icon(style.icon)};
+    gateRadius: gateRadius !== undefined && gateRadius >= 0 && gateRadius <= 40 ? gateRadius : undefined, icon: icon(style.icon),
+    maxLabelLength: maxLabelLength !== undefined && maxLabelLength >= 0 && maxLabelLength <= 4096 ? maxLabelLength : undefined,
+    maxWidth: maxWidth !== undefined && maxWidth >= 0 && maxWidth <= 4096 ? maxWidth : undefined,
+    strokeWidth: strokeWidth !== undefined && strokeWidth >= 0 && strokeWidth <= 40 ? strokeWidth : undefined,
+    sharp: style.strokeShaprness === "sharp" || undefined};
 }
 
 /** Give an authored web destination a profile-scoped, repeatable public UUID without writing source files. */
@@ -98,6 +103,7 @@ async function awaitPublicationAuthority(index: GraphIndex, owner: Window, signa
 export async function capturePublishGraph(ports: GraphPorts) {
   const {app, index, scope, signal, owner, document} = ports;
   const settings = ports.settings(), sourceRevision = ports.revision(), policy = JSON.stringify(captureSettingsPolicy(settings));
+  const presentation = ports.presentationSettings?.() ?? settings;
   const color = publicationColors(document, settings);
   const {icons, capture: icon} = publicationIcons();
   const {profile, identities: approvedIdentities} = scope.selection;
@@ -116,13 +122,13 @@ export async function capturePublishGraph(ports: GraphPorts) {
   };
   /** Apply the same node type and role choices to notes, web links, pins and history. */
   const stylesFor = (page: GraphPage) => {
-    const style = cardStyle(resolveNodeStyle(page, null, "child", settings), color, icon);
+    const style = cardStyle(resolveNodeStyle(page, null, "child", presentation), color, icon);
     const trailIcon = style.icon == null
       ? icon(searchResultIconName({kind: graphNodeKindFromLegacy(page), file: page.file})) ?? undefined : undefined;
     return {style, trailIcon, roleStyles: {
-      center: cardStyle(resolveNodeStyle(page, null, "center", settings), color, icon),
-      sibling: cardStyle(resolveNodeStyle(page, null, "sibling", settings), color, icon),
-      inferred: cardStyle(resolveNodeStyle(page, {page, role: "child", relationType: RelationType.INFERRED, linkDirection: null}, "child", settings), color, icon),
+      center: cardStyle(resolveNodeStyle(page, null, "center", presentation), color, icon),
+      sibling: cardStyle(resolveNodeStyle(page, null, "sibling", presentation), color, icon),
+      inferred: cardStyle(resolveNodeStyle(page, {page, role: "child", relationType: RelationType.INFERRED, linkDirection: null}, "child", presentation), color, icon),
     }};
   };
   /** Admit only opted-in web destinations attached to the reviewed Markdown selection. */
@@ -238,6 +244,6 @@ export async function capturePublishGraph(ports: GraphPorts) {
   const entry = identities.get(profile.entryPath);
   if (!entry) throw new PublishGraphError("incomplete");
   const webIds = new Map([...webPages].map(([path, row]) => [path, row.id]));
-  return {id: profile.id, title: profile.title, entry, nodes, relations, icons, webIds, appearance: publicationAppearance(settings), isCurrent,
+  return {id: profile.id, title: profile.title, entry, nodes, relations, icons, webIds, appearance: publicationAppearance(presentation), isCurrent,
     theme: profile.theme ? color.stylesheet() : undefined};
 }
