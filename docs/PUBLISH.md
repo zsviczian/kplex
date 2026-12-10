@@ -161,7 +161,9 @@ A publication containing Elastic Canvas bundles a compatible reader with the
 static site, offline folder, or single-file HTML export. Choose a reader pack
 with Elastic Canvas support to enable these exports. In the browser, open a
 named canvas from **Graph options** to see its saved layout and use each card
-to open its published content. Drag cards to arrange them, use **Show published
+to open its published content. Drag a card to move it. Shift-drag moves the
+card and its direct connections. Hold Ctrl (Command on Mac) and Shift while
+dragging to move cards up to two connections away. Use **Show published
 connections** to expand into other published notes, or open a card's menu to
 hide it. These changes last until you reload or close the page. **Reset canvas
 layout** restores the exported arrangement.

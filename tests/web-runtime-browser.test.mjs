@@ -75,9 +75,12 @@ test("published Elastic Canvas supports temporary card dragging, expansion, hidi
   const entry = "10000000-0000-4000-8000-000000000001";
   const neighbor = "10000000-0000-4000-8000-000000000002";
   const next = "10000000-0000-4000-8000-000000000003";
+  const secondHop = "10000000-0000-4000-8000-000000000004";
+  const thirdHop = "10000000-0000-4000-8000-000000000005";
   const canvas = "20000000-0000-4000-8000-000000000001";
   const files = new Map(raw.files.map(({path, text}) => [path, text]));
-  const resources = [entry, neighbor, next].map(id => {
+  const nodes = [entry, neighbor, next, secondHop, thirdHop];
+  const resources = nodes.map(id => {
     const path = `notes/${id}.html`, text = "<p>Public fixture.</p>";
     files.set(path, text);
     return {path, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex")};
@@ -86,13 +89,16 @@ test("published Elastic Canvas supports temporary card dragging, expansion, hidi
   files.set("publication.json", JSON.stringify({version: 2, runtimeVersion: raw.version, id: "30000000-0000-4000-8000-000000000001",
     title: "Test publication", entry, fullText: false, resources,
     canvasDefaults: {view: "elastic", canvas, sidecar: false},
-    nodes: [entry, neighbor, next].map((id, index) => ({id, title: index ? `Neighbor ${index}` : "A longer label without clipping",
+    nodes: nodes.map((id, index) => ({id, title: index ? `Neighbor ${index}` : "A longer label without clipping",
       kind: "document", style: {maxLabelLength: 100, maxWidth: 370}})),
     relations: [{source: entry, target: next, role: "child", relationType: 1, direction: 1}],
     canvases: [{id: canvas, title: "Elastic", entry: "one",
-      cards: [{id: "one", node: entry, x: -145, y: 0, width: 100, height: 75},
-        {id: "two", node: neighbor, x: 145, y: 0, width: 100, height: 75}],
-      edges: [{id: "wire", from: "one", to: "two", toEnd: "arrow"}]}],
+      cards: [{id: "one", node: entry, x: -290, y: -70, width: 100, height: 75},
+        {id: "two", node: neighbor, x: -70, y: -20, width: 100, height: 75},
+        {id: "three", node: secondHop, x: 120, y: 65},
+        {id: "four", node: thirdHop, x: 310, y: 105}],
+      edges: [{id: "wire", from: "one", to: "two", toEnd: "arrow"}, {id: "wire-two", from: "two", to: "three"},
+        {id: "wire-three", from: "three", to: "four"}]}],
   }));
   const site = await localPublication(files);
   let host;
@@ -106,19 +112,44 @@ test("published Elastic Canvas supports temporary card dragging, expansion, hidi
       const state = await host.evaluate("({text:document.body?.textContent?.slice(0,300),error:window.readerTestError})");
       throw new Error(JSON.stringify(state), {cause: error});
     });
-    const start = await host.evaluate(`(() => {const node = ${node}, box = node.getBoundingClientRect();
-      return {x: box.x + box.width / 2, y: box.y + box.height / 2, left: node.style.left, height: parseFloat(node.style.height),
-        label: node.textContent, shadow: getComputedStyle(node).boxShadow, path: ${path}};})()`);
+    const start = await host.evaluate(`(() => {const node = ${node};
+      return {left: node.style.left, height: parseFloat(node.style.height),
+        label: node.textContent, shadow: getComputedStyle(node).boxShadow};})()`);
     assert(start.height < 40);
     assert(start.label.includes("A longer label without clipping"));
     assert.notEqual(start.shadow, "none");
-    const mouse = (type, x, y, buttons) => host.command("Input.dispatchMouseEvent", {type, x, y, button: "left", buttons, clickCount: 1});
-    await mouse("mousePressed", start.x, start.y, 1);
-    await mouse("mouseMoved", start.x + 55, start.y + 35, 1);
-    await waitFor(host, `Boolean(${node}.style.translate) && ${path} !== ${JSON.stringify(start.path)}`);
-    await mouse("mouseReleased", start.x + 55, start.y + 35, 0);
-    await waitFor(host, `${node}.style.left !== ${JSON.stringify(start.left)} && !${node}.style.translate`);
-    assert.equal(await host.evaluate(`${node}.getAttribute('aria-current')`), "true");
+    const mouse = (type, x, y, buttons, modifiers) =>
+      host.command("Input.dispatchMouseEvent", {type, x, y, button: "left", buttons, modifiers, clickCount: 1});
+    const card = id => `document.querySelector('[data-publication-occurrence=${id}]')`;
+    const ids = ["one", "two", "three", "four"];
+    const positions = () => host.evaluate(`[${ids.map(id => `[${card(id)}.offsetLeft, ${card(id)}.offsetTop]`).join(",")}]`);
+    const drag = async (modifiers, dx, dy, count) => {
+      const before = await positions();
+      const {x, y, wire} = await host.evaluate(`(() => {const box = ${node}.getBoundingClientRect();
+        return {x: box.x + box.width / 2, y: box.y + box.height / 2, wire: ${path}};})()`);
+      await mouse("mousePressed", x, y, 1, modifiers);
+      await mouse("mouseMoved", x + dx, y + dy, 1, modifiers);
+      await waitFor(host, `${ids.slice(0, count).map(id => `Boolean(${card(id)}.style.translate)`).join(" && ")}
+        && ${path} !== ${JSON.stringify(wire)}`);
+      assert.deepEqual(await positions(), before, "Preview leaves committed positions intact");
+      for (const id of ids.slice(count)) assert.equal(await host.evaluate(`${card(id)}.style.translate`), "");
+      await mouse("mouseReleased", x + dx, y + dy, 0, modifiers);
+      await waitFor(host, `${node}.offsetLeft !== ${before[0][0]} && !${node}.style.translate`);
+      const after = await positions();
+      const [anchorX, anchorY] = [after[0][0] - before[0][0], after[0][1] - before[0][1]];
+      for (const [index, [px, py]] of after.entries()) {
+        if (index >= count) assert.deepEqual(after[index], before[index]);
+        else {
+          assert(Math.abs(px - before[index][0] - anchorX) <= 1);
+          assert(Math.abs(py - before[index][1] - anchorY) <= 1);
+        }
+      }
+      assert.equal(await host.evaluate(`${node}.getAttribute('aria-current')`), "true");
+    };
+    await drag(0, 40, 30, 1);
+    await drag(8, -31, -15, 2);
+    await drag(8 | 2, 35, -22, 3);
+    await drag(8 | 4, -26, 20, 3);
     await host.evaluate("document.querySelector('[data-publication-expand-card=one]').click()");
     await waitFor(host, `Boolean(document.querySelector('[data-publication-node="${next}"]'))`);
     await host.evaluate(`document.querySelector('[data-publication-occurrence=two] + [data-publication-card-controls] [aria-haspopup=menu]').click()`);
