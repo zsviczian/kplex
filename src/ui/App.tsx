@@ -1667,6 +1667,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     canvasMenu: appendElasticFileMenu,
     editingTextCard: elastic.editingTextCard, textSourcePath: elastic.file?.path,
     editTextCard: id => elastic.editTextCard(id), changeTextCard: (id, value) => elastic.changeTextCard(id, value),
+    foldTextCard: (id, folded) => elastic.foldTextCard(id, folded), resizeTextCard: (id, bounds) => elastic.resizeTextCard(id, bounds),
+    textCardMaximumSize: elastic.textCardMaximumSize,
+    connectCards: (from, to, fromSide, toSide) => elastic.connect(from, to, fromSide, toSide),
     textCardMenu: (menu, id, current) => {
       const card = elastic.member(id);
       if (!card?.textCard) return;

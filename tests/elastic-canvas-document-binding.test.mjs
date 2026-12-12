@@ -257,3 +257,29 @@ test("native round-trip keeps edited Markdown, card geometry and remaining local
   const second = elastic.promoteElasticTextCard(first, "two", "C.md", new Set(["between-cards"]));
   assert.equal(second.localEdges.has("between-cards"), false);
 });
+
+test("resized folded text retains expanded native dimensions and explicit gate sides across reopening", () => {
+  const env = host();
+  const source = JSON.stringify({nodes: [fileCard("a", A, 0), {
+    id: "text", type: "text", x: 300, y: 120, width: 400, height: 280, text: "# Plan\n\n![[image.png]]",
+    vendor: {color: "yellow"},
+  }], edges: [], kplex: {view: "elastic", version: 1, id: UUID, scale: 2}});
+  const base = elastic.decodeElasticCanvas(source);
+  const binding = elastic.readElasticDocument(env.app, env.page, base);
+  let graph = elastic.updateElasticTextCardLayout(binding.document, "text", {position: {x: 280, y: 150}, width: 260, height: 180});
+  graph = elastic.updateElasticTextCardLayout(graph, "text", {folded: true});
+  graph = elastic.addElasticLocalEdge(graph, {id: "local", from: "text", to: "a", fromSide: "bottom", toSide: "right"});
+  const saved = elastic.encodeElasticCanvasWithPlacement(elastic.writeElasticDocument(graph, UUID, binding.records, binding.byNode, base, env.read), base);
+  const raw = JSON.parse(saved.bytes), card = raw.nodes.find(node => node.id === "text");
+  assert.deepEqual([card.width, card.height, card.kplex.folded, card.vendor], [520, 360, true, {color: "yellow"}]);
+  assert.equal(card.text, "# Plan\n\n![[image.png]]");
+  assert.deepEqual(raw.edges.map(({fromSide, toSide}) => [fromSide, toSide]), [["bottom", "right"]]);
+  const restored = elastic.readElasticDocument(env.app, env.page, elastic.decodeElasticCanvas(saved.bytes)).document;
+  const member = restored.members.get("text");
+  assert.deepEqual(elastic.elasticTextCardSize(member.textCard), {width: 260, height: 40});
+  assert.deepEqual(member.position, {x: 280, y: 150});
+  const scene = elastic.projectElastic({attention: A, read: env.read, maximum: 10, document: {document: restored}});
+  assert.deepEqual(scene.edges.map(({sourcePort, targetPort}) => [sourcePort, targetPort]), [["bottom", "right"]]);
+  const expanded = elastic.updateElasticTextCardLayout(restored, "text", {folded: false});
+  assert.equal(expanded.members.get("text").textCard.height, 180);
+});

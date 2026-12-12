@@ -2409,6 +2409,11 @@ const traditionalChineseTranslations = {
   "publish.canvasText": "包含畫布專用筆記",
   "publish.canvasTextHelp": "文字卡片及其可見連接將公開。請在匯出前檢查內容。",
   "publish.canvasTextReader": "請選擇支援畫布專用筆記的網頁閱讀器套件。",
+  "elastic.foldText": "摺疊畫布筆記",
+  "elastic.unfoldText": "展開畫布筆記",
+  "elastic.resizeText": "調整畫布筆記大小。拖曳或使用方向鍵。",
+  "elastic.textEditorFailed": "Obsidian 無法開啟畫布筆記編輯器。",
+  "elastic.imageInsertFailed": "無法在畫布筆記中插入圖片。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(traditionalChineseTranslations);

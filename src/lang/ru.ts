@@ -2421,6 +2421,11 @@ const russianTranslations = {
   "publish.canvasText": "Включить заметки холста",
   "publish.canvasTextHelp": "Текстовые карточки и их видимые связи станут общедоступны. Проверьте содержимое перед экспортом.",
   "publish.canvasTextReader": "Выберите пакет веб-просмотра с поддержкой заметок холста.",
+  "elastic.foldText": "Свернуть заметку холста",
+  "elastic.unfoldText": "Развернуть заметку холста",
+  "elastic.resizeText": "Изменить размер заметки. Перетащите угол или используйте стрелки.",
+  "elastic.textEditorFailed": "Obsidian не удалось открыть редактор заметки холста.",
+  "elastic.imageInsertFailed": "Не удалось вставить изображение в заметку холста.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(russianTranslations);

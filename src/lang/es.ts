@@ -2417,6 +2417,11 @@ const spanishTranslations = {
   "publish.canvasText": "Incluir notas del lienzo",
   "publish.canvasTextHelp": "Las tarjetas de texto y sus conexiones visibles serán públicas. Revisa su contenido antes de exportar.",
   "publish.canvasTextReader": "Elige un paquete del lector web compatible con las notas del lienzo.",
+  "elastic.foldText": "Plegar nota del lienzo",
+  "elastic.unfoldText": "Desplegar nota del lienzo",
+  "elastic.resizeText": "Cambiar tamaño de la nota. Arrastra o usa las flechas.",
+  "elastic.textEditorFailed": "Obsidian no pudo abrir el editor de la nota del lienzo.",
+  "elastic.imageInsertFailed": "No se pudo insertar la imagen en la nota del lienzo.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(spanishTranslations);

@@ -139,7 +139,7 @@ export function readElasticDocument(app: App, lookup: PageLookup, saved: Elastic
     const canonical = resolveReference(app, lookup, card.reference);
     const scale = savedDocument.scale ?? 1, annotation = nativeAnnotation(card, scale);
     const textCard = card.reference.kind === "text" ? {markdown: card.reference.text,
-      width: (card.width ?? 280) / scale, height: (card.height ?? 280) / scale} : undefined;
+      width: (card.width ?? 280) / scale, height: (card.height ?? 280) / scale, ...(card.folded ? {folded: true} : {})} : undefined;
     members.set(card.id, {id: card.id, nodeId: canonical, position: {x: card.x, y: card.y}, parent: card.parent,
       anchored: card.anchored, ...(annotation ? {annotation} : {}), ...(textCard ? {textCard} : {})});
     records.set(card.id, card);
@@ -154,7 +154,8 @@ export function readElasticDocument(app: App, lookup: PageLookup, saved: Elastic
   }
   const localEdges = new Map<string, ElasticLocalEdge>();
   for (const edge of savedDocument.edges) if (edge.kind === "local") {
-    localEdges.set(edge.id, {id: edge.id, from: edge.from, to: edge.to, label: edge.label, direction: localDirection(edge)});
+    localEdges.set(edge.id, {id: edge.id, from: edge.from, to: edge.to, label: edge.label, direction: localDirection(edge),
+      fromSide: edge.fromSide, toSide: edge.toSide});
   }
   const suppressed = new Set<NodeId>();
   for (const ref of savedDocument.suppressed) {
@@ -178,14 +179,16 @@ function currentReference(reference: ElasticCanvasReference, binding?: Binding):
 /** Save exact file dimensions and subpaths from the last admitted native record. A missing
  * binding with no prior record fails the save instead of silently omitting a card. */
 function savedCard(member: ElasticMember, visible: boolean, records: ReadonlyMap<string, ElasticCanvasCard>,
-  bindings: ReadonlyMap<NodeId, Binding>): ElasticCanvasCard {
+  bindings: ReadonlyMap<NodeId, Binding>, scale: number): ElasticCanvasCard {
   const prior = records.get(member.id), bound = member.nodeId === null ? undefined : bindings.get(member.nodeId);
   const text = member.textCard;
+  const resized = text && (!prior || text.width * scale !== prior.width || text.height * scale !== prior.height);
   const reference = text ? {kind: "text" as const, text: text.markdown}
     : prior?.reference.kind === "text" && bound ? bound.reference : prior?.reference ?? bound?.reference;
   if (!reference) throw new ElasticCanvasFormatError("format");
   return {id: member.id, reference: currentReference(reference, bound), x: member.position.x, y: member.position.y,
-    width: prior?.width, height: prior?.height, ...(!prior && text ? {worldSize: {width: text.width, height: text.height}} : {}),
+    width: prior?.width, height: prior?.height, folded: text?.folded,
+    ...(resized ? {worldSize: {width: text.width, height: text.height}} : {}),
     parent: member.parent, anchored: member.anchored, visible};
 }
 
@@ -200,7 +203,8 @@ function nativeArrows(direction?: LinkDirection | null): Pick<ElasticCanvasEdge,
 function savedLocalEdge(edge: ElasticLocalEdge, prior?: ElasticCanvasEdge): ElasticCanvasEdge {
   const base = prior?.kind === "local" ? prior : undefined;
   const arrows = base && localDirection(base) === (edge.direction ?? null) ? {} : nativeArrows(edge.direction);
-  return {...base, id: edge.id, from: edge.from, to: edge.to, kind: "local", label: edge.label, ...arrows};
+  return {...base, id: edge.id, from: edge.from, to: edge.to, kind: "local", label: edge.label,
+    fromSide: edge.fromSide, toSide: edge.toSide, ...arrows};
 }
 
 /** Preserve native edge order, folded standard records and stable projection direction.
@@ -271,7 +275,7 @@ function savedSuppressions(document: ElasticDocument, bindings: ReadonlyMap<Node
 export function writeElasticDocument(document: ElasticDocument, id: string, records: ReadonlyMap<string, ElasticCanvasCard>,
   bindings: ReadonlyMap<NodeId, Binding>, base: ElasticCanvasDecoded | undefined, read: PlexViewRead, attention?: string): ElasticCanvasDocument {
   const visible = elasticVisibleMembers(document), cards: ElasticCanvasCard[] = [];
-  for (const row of document.members.values()) cards.push(savedCard(row, visible.has(row.id), records, bindings));
+  for (const row of document.members.values()) cards.push(savedCard(row, visible.has(row.id), records, bindings, base?.document.scale ?? 1));
   return {id, scale: base?.document.scale, cards, edges: savedEdges(document, visible, base, read),
     seeds: [...document.seeds],
     frontiers: [...document.frontiers].map(/** Only authored and existing discovery support is serialized. */ ([id, frontier]) => ({id, active: frontier.active,

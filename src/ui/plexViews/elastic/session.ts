@@ -1,10 +1,10 @@
 /** The mounted Elastic view owns one exploration, native file lease and vault-local recovery. */
 import {Notice, type TFile, type WorkspaceLeaf} from "obsidian";
+import {LinkDirection, type Role} from "../../../core/graph/relations";
 import type KplexPlugin from "../../../main";
 import {nodeId, type NodeId} from "../../../core/graph/model";
-import type {Role} from "../../../core/graph/relations";
 import type {GraphPage} from "../../../types";
-import type {ViewPoint, ViewRect} from "../../../core/plex/views/contracts";
+import type {PhysicalPort, ViewPoint, ViewRect} from "../../../core/plex/views/contracts";
 import {readViewConfiguration} from "../../../core/plex/views/configuration";
 import {configuredElasticFolder, ELASTIC_DEFAULT_FOLDER, ELASTIC_VIEW_ID} from "../../../core/plex/views/elastic/configuration";
 import {elasticViewDefinition, type ElasticFrontierStatus, type ElasticProjectionInput} from "../../../core/plex/views/elastic/definition";
@@ -14,7 +14,7 @@ import {createElasticDocument, elasticMemberByNodeId, elasticFrontier, elasticRo
   moveElasticMembers, planElasticMovement, elasticMovementPositions, setElasticAnchor, addElasticLocalEdge, nearestElasticSurvivor,
   admitElasticGateTarget, ELASTIC_RELATION_ROLES, ELASTIC_LIMITS, type ElasticDocument, type ElasticRole,
   type ElasticMember, type ElasticExpansionPage, type ElasticMeasurements, type ElasticMovementConnections, type ElasticMovementDepth,
-  removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode, addElasticTextCard, editElasticTextCard, promoteElasticTextCard}
+  removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode, addElasticTextCard, editElasticTextCard, promoteElasticTextCard, updateElasticTextCardLayout}
   from "../../../core/plex/views/elastic/document";
 import {PlexHierarchyDemand} from "../../../application/PlexHierarchyDemand";
 import {elasticCanvasFolderPath, ElasticCanvasFileSession, type ElasticCanvasFileChange, type ElasticCanvasSave} from "../../../adapters/obsidian/elasticCanvasFiles";
@@ -389,7 +389,25 @@ export class ElasticWorkspaceSession {
     if (id && (!this.isEditable() || !this.model.members.get(id)?.textCard) || id === this.textEditor) return;
     this.textEditor = id;
     this.textUndoStarted = false;
-    this.notify();
+    const next = id ? updateElasticTextCardLayout(this.model, id, {folded: false}) : this.model;
+    if (next !== this.model) this.replaceModel(next);
+    else this.notify();
+  }
+
+  /** Folding retains the whole native Markdown source and expanded geometry. */
+  foldTextCard(id: string, folded: boolean): void {
+    if (!this.isEditable()) return;
+    if (folded && this.textEditor === id) {this.textEditor = undefined; this.textUndoStarted = false;}
+    this.replaceModel(updateElasticTextCardLayout(this.model, id, {folded}));
+  }
+
+  /** Use the file's scale when limiting a world-space resize to valid native dimensions. */
+  get textCardMaximumSize(): number {return ELASTIC_CANVAS_LIMITS.dimension / (this.baseline?.document.scale ?? 8);}
+
+  resizeTextCard(id: string, bounds: ViewRect): void {
+    if (!this.isEditable() || bounds.width > this.textCardMaximumSize || bounds.height > this.textCardMaximumSize) return;
+    this.replaceModel(updateElasticTextCardLayout(this.model, id, {width: bounds.width, height: bounds.height,
+      position: {x: bounds.x, y: bounds.y}}));
   }
 
   /** Each editor turn owns one Undo entry; recovery and save use the latest accepted source. */
@@ -597,8 +615,9 @@ export class ElasticWorkspaceSession {
   }
 
   /** Local edge creation never invokes the ontology writer. */
-  connect(from: string, to: string): void {
-    if (this.isEditable()) this.replaceModel(addElasticLocalEdge(this.model, {id: window.crypto.randomUUID(), from, to}));
+  connect(from: string, to: string, fromSide?: PhysicalPort, toSide?: PhysicalPort): void {
+    if (this.isEditable()) this.replaceModel(addElasticLocalEdge(this.model, {id: window.crypto.randomUUID(), from, to,
+      ...(fromSide ? {fromSide, direction: LinkDirection.TO} : {}), ...(toSide ? {toSide} : {})}));
   }
 
   /** Local removal and semantic projection suppression affect only the saved exploration. */
@@ -628,7 +647,8 @@ export class ElasticWorkspaceSession {
       if (this.history.length > 32) this.history.shift();
     }
     this.model = next;
-    if (this.textEditor && !next.members.get(this.textEditor)?.textCard) {
+    const openCard = this.textEditor ? next.members.get(this.textEditor)?.textCard : undefined;
+    if (this.textEditor && (!openCard || openCard.folded)) {
       this.textEditor = undefined;
       this.textUndoStarted = false;
     }

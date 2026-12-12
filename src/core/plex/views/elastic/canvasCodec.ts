@@ -6,7 +6,7 @@
 import type {Role} from "../../../graph/relations";
 import {
   closestCanvasSide, elasticCardCenter, nativeCanvasPlacement,
-  type CanvasPlacementInput, type CanvasRectangle,
+  type CanvasPlacementInput, type CanvasRectangle, type CanvasSide,
 } from "./canvasGeometry";
 
 type JsonRecord = Record<string, unknown>;
@@ -28,6 +28,7 @@ export interface ElasticCanvasCard {
   readonly height?: number;
   /** New text-card dimensions in Elastic coordinates. Standard dimensions stay native. */
   readonly worldSize?: Readonly<{width: number; height: number}>;
+  readonly folded?: boolean;
   readonly parent?: string;
   readonly anchored?: boolean;
   readonly visible: boolean;
@@ -44,6 +45,8 @@ export interface ElasticCanvasEdge {
   readonly color?: string;
   readonly fromEnd?: CanvasEdgeEnd;
   readonly toEnd?: CanvasEdgeEnd;
+  readonly fromSide?: CanvasSide;
+  readonly toSide?: CanvasSide;
   readonly role?: Role;
   readonly ontology?: string;
 }
@@ -271,6 +274,7 @@ function readCard(raw: JsonRecord, scale: number, visible: boolean, owned: boole
     height: native.height,
     parent: metadata?.parent === undefined ? undefined : identifier(metadata.parent),
     anchored: metadata?.anchored === true || undefined,
+    ...(metadata?.folded === true && raw.type === "text" ? {folded: true} : {}),
     visible,
   };
 }
@@ -280,18 +284,25 @@ function edgeEnd(value: unknown): CanvasEdgeEnd | undefined {
   return edgeEnds.find(end => end === value);
 }
 
+/** Retain only standard Canvas sides as physical gate hints. */
+function edgeSide(value: unknown): CanvasSide | undefined {
+  return value === "top" || value === "right" || value === "bottom" || value === "left" ? value : undefined;
+}
+
 /** A projected edge retains provenance as a hint only if both endpoints stayed exact. */
 function readEdge(raw: JsonRecord, owned: boolean): ElasticCanvasEdge {
   const meta = owned ? record(raw.kplex) : undefined;
   const from = identifier(raw.fromNode);
   const to = identifier(raw.toNode);
   const projected = meta?.kind === "projected" && meta.from === from && meta.to === to;
+  const fromSide = edgeSide(raw.fromSide), toSide = edgeSide(raw.toSide);
   return {
     id: identifier(raw.id), from, to, kind: projected ? "projected" : "local",
     label: optionalString(raw.label, ELASTIC_CANVAS_LIMITS.characters),
     color: optionalString(raw.color, maximumIdentifier),
     fromEnd: edgeEnd(raw.fromEnd),
     toEnd: edgeEnd(raw.toEnd),
+    ...(fromSide ? {fromSide} : {}), ...(toSide ? {toSide} : {}),
     role: projected && meta.role !== undefined ? relationshipRole(meta.role) : undefined,
     ontology: projected ? optionalString(meta.ontology, maximumReference) : undefined,
   };
@@ -517,7 +528,7 @@ function cardSize(card: ElasticCanvasCard, previous: Readonly<JsonRecord> | unde
 
 const rootKeys = ["view", "version", "id", "scale", "seeds", "frontiers", "suppressed", "suppressedEdges",
   "attention", "lens", "hiddenCards", "hiddenEdges", "projectedEdges"];
-const cardKeys = ["parent", "anchored", "reference"];
+const cardKeys = ["parent", "anchored", "reference", "folded"];
 const edgeKeys = ["kind", "from", "to", "role", "ontology"];
 
 /** An optional owned standard field should not survive after its explicit removal. */
@@ -572,6 +583,7 @@ function writeCard(card: ElasticCanvasCard, geometry: CanvasRectangle, base: Ela
   }
   optionalField(row, "kplex", mergeNamespace(previous?.kplex, {
     parent: card.parent, anchored: card.anchored || undefined, reference: customReference,
+    folded: ref.kind === "text" && card.folded || undefined,
   }, cardKeys, base?.source === "elastic"));
   return row;
 }
@@ -589,8 +601,11 @@ function writeEdge(
   const sameEndpoints = previous?.fromNode === edge.from && previous.toNode === edge.to;
   const row: JsonRecord = {...previous, id: edge.id, fromNode: edge.from, toNode: edge.to};
   if (!sameEndpoints) {
-    row.fromSide = closestCanvasSide(from, to);
-    row.toSide = closestCanvasSide(to, from);
+    row.fromSide = edge.fromSide ?? closestCanvasSide(from, to);
+    row.toSide = edge.toSide ?? closestCanvasSide(to, from);
+  } else {
+    if (edge.fromSide) row.fromSide = edge.fromSide;
+    if (edge.toSide) row.toSide = edge.toSide;
   }
   if (!sameEndpoints || edge.kind !== "projected") {
     optionalField(row, "label", edge.label ?? previous?.label);

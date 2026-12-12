@@ -3,7 +3,7 @@
  * may use unchanged references for no-op detection and retain prior revisions for Undo. */
 import type {NodeId} from "../../../graph/model";
 import type {LinkDirection, Role} from "../../../graph/relations";
-import type {ViewPoint} from "../contracts";
+import type {PhysicalPort, ViewPoint} from "../contracts";
 import {ELASTIC_WORLD_BOUND, ElasticPlacementIndex, placeElasticCard, validElasticPosition,
   type ElasticSize, type ElasticSpatialIndex} from "./spatial";
 
@@ -16,7 +16,17 @@ export const ELASTIC_SUPPORT_ROLES = [...ELASTIC_RELATION_ROLES, "sibling"] as c
 /** Passive native Canvas groups have no canonical identity or interaction authority. */
 export type ElasticAnnotation = Readonly<ElasticSize & {label: string; description?: string}>;
 /** Markdown and dimensions are owned solely by the Canvas document. */
-export type ElasticTextCard = Readonly<ElasticSize & {markdown: string}>;
+export type ElasticTextCard = Readonly<ElasticSize & {markdown: string; folded?: boolean}>;
+
+/** Folding changes the card's footprint, while native Canvas keeps its full dimensions. */
+export function elasticTextCardSize(card: ElasticTextCard): ElasticSize {
+  return card.folded ? {width: card.width, height: Math.min(card.height, 40)} : card;
+}
+
+/** The header uses the first nonempty Markdown line, without a leading heading marker. */
+export function elasticTextCardSummary(markdown: string): string {
+  return markdown.trimStart().split(/\r?\n/, 1)[0].replace(/^#{1,6}\s+/, "").trim().slice(0, 160);
+}
 
 /** A card retains its stable identity, position and independently resolved canonical binding. */
 export type ElasticMember = Readonly<{
@@ -30,7 +40,8 @@ export type ElasticMember = Readonly<{
 }>;
 export type ElasticRoleFrontier = Readonly<{children: readonly string[]; cursor: number; complete: boolean}>;
 export type ElasticFrontier = Readonly<{active: boolean; roles: ReadonlyMap<Role, ElasticRoleFrontier>}>;
-export type ElasticLocalEdge = Readonly<{id: string; from: string; to: string; label?: string; direction?: LinkDirection | null}>;
+export type ElasticLocalEdge = Readonly<{id: string; from: string; to: string; label?: string; direction?: LinkDirection | null;
+  fromSide?: PhysicalPort; toSide?: PhysicalPort}>;
 export type ElasticDocument = Readonly<{
   members: ReadonlyMap<string, ElasticMember>;
   seeds: ReadonlySet<string>;
@@ -162,7 +173,8 @@ function placementIndex(exploration: ElasticDocument, measurements?: ElasticMeas
     if (member) rows.push(member);
   }
   return new ElasticPlacementIndex(rows.map(/** Use visible measured geometry, including large editor cards. */
-    member => ({id: member.id, position: member.position, size: measurements?.get(member.id) ?? member.textCard ?? member.annotation})));
+    member => ({id: member.id, position: member.position,
+      size: measurements?.get(member.id) ?? (member.textCard ? elasticTextCardSize(member.textCard) : member.annotation)})));
 }
 
 /** Place a document-local Markdown card without admitting a semantic node or scope. */
@@ -182,6 +194,22 @@ export function editElasticTextCard(exploration: ElasticDocument, id: string, ma
   const members = new Map(exploration.members);
   members.set(id, {...member, textCard: {...member.textCard, markdown}});
   return {...exploration, members};
+}
+
+/** Commit one document-local size or fold change without affecting membership or connections. */
+export function updateElasticTextCardLayout(exploration: ElasticDocument, id: string,
+  change: Pick<ElasticTextCard, "folded"> | (ElasticSize & {position: ViewPoint})): ElasticDocument {
+  const member = exploration.members.get(id);
+  if (!member?.textCard) return exploration;
+  const {textCard} = member;
+  if ("position" in change) {
+    const {position, width, height} = change;
+    if (!validElasticPosition(position) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0
+      || (width === textCard.width && height === textCard.height)) return exploration;
+    return {...exploration, members: new Map(exploration.members).set(id, {...member, position, textCard: {...textCard, width, height}})};
+  }
+  if (Boolean(textCard.folded) === Boolean(change.folded)) return exploration;
+  return {...exploration, members: new Map(exploration.members).set(id, {...member, textCard: {...textCard, folded: change.folded}})};
 }
 
 /** Change the exact card to a file and retire only connections already saved as relationships. */

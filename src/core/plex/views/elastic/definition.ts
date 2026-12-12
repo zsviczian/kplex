@@ -118,7 +118,8 @@ export function collectElasticEdges(exploration: ElasticDocument, admittedCards:
     if (!from || !to || from.id === to.id) continue;
     if (edges.size >= maximum) { truncated = true; break; }
     const [sourcePort, targetPort] = nearestElasticPorts(from.position, to.position);
-    edges.set(edge.id, {id: edge.id, kind: "derived", source: edge.from, target: edge.to, sourcePort, targetPort,
+    edges.set(edge.id, {id: edge.id, kind: "derived", source: edge.from, target: edge.to, sourcePort: edge.fromSide ?? sourcePort,
+      targetPort: edge.toSide ?? targetPort,
       local: {label: edge.label, direction: edge.direction}});
   }
   let exactReads = 0, remainingReads = readLimit;

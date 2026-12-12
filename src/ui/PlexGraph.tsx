@@ -198,6 +198,8 @@ type EdgeGates = { source: GateSide; target: GateSide };
 type ConnectDrag = {
   originPath: string;
   originOccurrenceId?: string;
+  documentKey?: string;
+  localText?: boolean;
   sourceGateElement: HTMLSpanElement;
   gate: GateSide;
   semanticRole?: GateRole;
@@ -3515,7 +3517,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   /** Begin gate connection ownership; touch gate gestures cancel a pending node double-tap. */
   const startGateDrag = (node: PositionedNode, gate: GateSide, event: PointerEvent<HTMLSpanElement>) => {
     if (elastic && !canEditElastic()) { event.stopPropagation(); return; }
-    if (event.button !== 0 || node.page.transient) return;
+    if (event.button !== 0 || node.page.transient && !node.canvasText) return;
     if (node.physicalPorts && !node.physicalPorts[gate]) return;
     cancelSpatialActionsHover();
     areaOutline.current?.clear();
@@ -3541,6 +3543,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         setConnectDrag({
           originPath: pending.nodePath,
           originOccurrenceId: elastic ? occurrenceKey(node) : undefined,
+          documentKey: elastic?.documentKey, localText: Boolean(node.canvasText),
           sourceGateElement: pending.element,
           gate: pending.gate,
           semanticRole: sourceGateRole(pending.gate, node.physicalPorts, flipEastWest) ?? undefined,
@@ -3563,6 +3566,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     setConnectDrag({
       originPath: node.page.path,
       originOccurrenceId: elastic ? occurrenceKey(node) : undefined,
+      documentKey: elastic?.documentKey, localText: Boolean(node.canvasText),
       sourceGateElement: event.currentTarget,
       gate,
       semanticRole: sourceGateRole(gate, node.physicalPorts, flipEastWest) ?? undefined,
@@ -4506,7 +4510,20 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (pendingGateLongPress.current?.pointerId === e.pointerId) cancelPendingGateLongPress();
     if (connectDrag && e.pointerId === connectDrag.pointerId) {
       const drag = connectDrag;
-      if (elastic && !canEditElastic()) {setConnectDrag(null);clearHoverIntent(true);return;}
+      if (drag.documentKey && !canEditElastic(drag.documentKey)) {setConnectDrag(null);clearHoverIntent(true);return;}
+      const hit = e.currentTarget.ownerDocument.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const targetCard = hit?.closest<HTMLElement>("[data-kplex-spatial-id]");
+      if (drag.localText || targetCard?.classList.contains("kplex-elastic-text-card")) {
+        const from = drag.originOccurrenceId, to = targetCard?.dataset.kplexSpatialId;
+        const gate = hit?.closest<HTMLElement>("[data-kplex-gate]")?.dataset.kplexGate as GateSide | undefined;
+        if (drag.moved && from && to && from !== to && targetCard && viewport.current?.contains(targetCard)) {
+          elastic?.connectCards?.(from, to, drag.gate, gate);
+        }
+        setConnectDrag(null);
+        clearHoverIntent(true);
+        suppressActivateUntil.current = Date.now() + 180;
+        return;
+      }
       const origin = index.get(drag.originPath);
       const semanticRole = gateCreationRole(drag.semanticRole ?? semanticRoleForGate(drag.gate), e, plugin.settings.lateralCreationRoles);
       if (origin && drag.moved && (openHistoryRelationshipMenu(origin, e.clientX, e.clientY, e.currentTarget.ownerDocument, semanticRole, e.altKey) || relationshipChip)) {
@@ -4519,7 +4536,6 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         }
         return;
       }
-      const hit = e.currentTarget.ownerDocument.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
       const targetEl = hit?.closest<HTMLElement>("[data-kplex-path]") ?? null;
       const targetPath = targetEl?.dataset.kplexPath ?? null;
       const target = targetPath ? index.get(targetPath) : null;
@@ -5582,6 +5598,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const connectionStateFor = (node: PositionedNode): ConnectionDragState => {
     if (!connectDrag) return "normal";
     if (node.page.path === connectDrag.originPath) return "origin";
+    if (elastic && (connectDrag.localText || node.canvasText)) return "candidate";
     return connectBlockedPaths.has(node.page.path) ? "blocked" : "candidate";
   };
 
@@ -6115,12 +6132,34 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     clearHoverIntent(true);
   };
 
+  const connectedTextPorts = useMemo(() => {
+    const ports = new Map<string, Set<GateSide>>();
+    const textPaths = new Set(scene.nodes.flatMap(node => node.canvasText ? [node.page.path] : []));
+    for (const edge of visibleEdges) {
+      const gates = gatesForEdge(edge);
+      for (const [path, gate] of [[edge.sourcePath, gates.source], [edge.targetPath, gates.target]] as const) {
+        if (!textPaths.has(path)) continue;
+        const set = ports.get(path) ?? new Set<GateSide>();
+        set.add(gate);
+        ports.set(path, set);
+      }
+    }
+    return ports;
+  }, [scene.nodes, visibleEdges]);
+
   /** Render live counts only for viewport-intersecting regular rows with captured scene keys, retaining transient section gate ownership. */
   const renderNode = (baseNode: PositionedNode, displayNode: PositionedNode, hydrateCounts = true) => {
     const spatialId = elastic ? occurrenceKey(baseNode) : undefined;
-    if (spatialId && elastic && baseNode.canvasText) return <ElasticTextCardView key={spatialId} app={plugin.app}
-      id={spatialId} bounds={displayNode} markdown={baseNode.canvasText.markdown} sourcePath={elastic.textSourcePath ?? ""} labels={translate}
+    if (spatialId && elastic && baseNode.canvasText) return <ElasticTextCardView key={spatialId} app={plugin.app} hostLeaf={hostLeaf}
+      id={spatialId} bounds={displayNode} card={baseNode.canvasText} sourcePath={elastic.textSourcePath ?? ""} labels={translate}
       editing={elastic.editingTextCard === spatialId} editable={!elastic.readOnly} anchored={elastic.isAnchored?.(spatialId) ?? false}
+      alwaysShowGates={elastic.alwaysShowGates || scene.projection?.connectionPresentation !== "node-centers"}
+      ports={connectedTextPorts.get(baseNode.page.path)} connecting={connectionStateFor(baseNode)}
+      onGate={(side, event) => startGateDrag(baseNode, side, event)}
+      scale={() => camera.current.scale} maximumSize={elastic.textCardMaximumSize}
+      onResizePending={pending => elastic.setMovementPending?.(pending)}
+      onResize={bounds => {if (canEditElastic(elastic.documentKey)) elastic.resizeTextCard?.(spatialId, bounds);}}
+      onFold={folded => elastic.foldTextCard?.(spatialId, folded)}
       onEdit={() => {if (Date.now() >= suppressActivateUntil.current) elastic.editTextCard?.(spatialId);}}
       onDone={() => elastic.editTextCard?.(undefined)} onChange={value => elastic.changeTextCard?.(spatialId, value)}
       onDrag={event => startNodeDrag(baseNode, event)}
@@ -6318,9 +6357,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const gateElement = hit?.closest<HTMLElement>("[data-kplex-gate]");
     const path = target?.dataset.kplexPath;
     const page = path ? index.get(path) : null;
+    const spatialTarget = hit?.closest<HTMLElement>("[data-kplex-spatial-id]");
+    const localTarget = spatialTarget?.dataset.kplexSpatialId !== drag.originOccurrenceId
+      && (spatialTarget?.classList.contains("kplex-elastic-text-card") || drag.localText && spatialTarget);
     let end = drag.current, targetGate = oppositeGate(drag.gate);
-    if (gateElement && root.contains(gateElement) && page && !page.isTag
-      && page.path !== drag.originPath && !connectBlockedPaths.has(page.path)) {
+    if (gateElement && root.contains(gateElement) && (localTarget || page && !page.isTag
+      && page.path !== drag.originPath && !connectBlockedPaths.has(page.path))) {
       const gate = gateElement.dataset.kplexGate;
       if (gate === "top" || gate === "bottom" || gate === "left" || gate === "right") {
         const rect = gateElement.getBoundingClientRect();

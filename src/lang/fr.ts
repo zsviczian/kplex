@@ -2417,6 +2417,11 @@ const frenchTranslations = {
   "publish.canvasText": "Inclure les notes du canevas",
   "publish.canvasTextHelp": "Les cartes de texte et leurs connexions visibles seront publiques. Vérifiez leur contenu avant l’export.",
   "publish.canvasTextReader": "Choisissez un lecteur web compatible avec les notes du canevas.",
+  "elastic.foldText": "Replier la note du canevas",
+  "elastic.unfoldText": "Déplier la note du canevas",
+  "elastic.resizeText": "Redimensionner la note. Faites glisser ou utilisez les flèches.",
+  "elastic.textEditorFailed": "Obsidian n’a pas pu ouvrir l’éditeur de la note du canevas.",
+  "elastic.imageInsertFailed": "Impossible d’insérer l’image dans la note du canevas.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(frenchTranslations);

@@ -794,15 +794,38 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
 
     if (runTextCards) {
       controller.phase = "edit and convert canvas-only notes";
-      async function addText(markdown) {
+      await setField("connectFromGates", true);
+      const bitmap = new window.OffscreenCanvas(104, 48);
+      const paint = bitmap.getContext("2d");
+      paint.fillStyle = "#1e6463";
+      paint.fillRect(0, 0, 104, 48);
+      paint.fillStyle = "#f3ca69";
+      paint.fillRect(14, 14, 76, 20);
+      const pixels = new Uint8Array(await (await bitmap.convertToBlob({type: "image/png"})).arrayBuffer());
+      const image = await app.vault.createBinary(folder.path + "/Card image.png", pixels.buffer);
+      owned.push(image);
+      async function addText(markdown, pasteImage = false) {
         await click(await ready(() => root().querySelector(".kplex-topbar .kplex-elastic-document button"), "Canvas menu button missing"));
         await click(await ready(() => [...window.document.querySelectorAll(".menu-item")].find(item =>
           item.querySelector(".menu-item-title")?.textContent === translator("actions.view.elastic.text-card.add") && hitPoint(item)), "Add Canvas note missing"));
-        const editor = await ready(() => root().querySelector(".kplex-elastic-text-card textarea"), "Canvas Markdown editor missing");
+        const editor = await ready(() => root().querySelector(".kplex-elastic-text-card .cm-content[contenteditable=true]"), "Native Canvas Markdown editor missing");
         const card = editor.closest("[data-kplex-spatial-id]");
         await win.webContents.insertText(markdown);
         const id = card.dataset.kplexSpatialId;
         await ready(() => session().member(id)?.textCard?.markdown === markdown, "Typing did not update the Canvas Markdown source");
+        if (pasteImage) {
+          const filename = name + "-pasted.png";
+          const path = await app.fileManager.getAvailablePathForAttachment(filename, saved.path);
+          const transfer = new window.DataTransfer();
+          transfer.items.add(new window.File([pixels], filename, {type: "image/png"}));
+          try {
+            editor.dispatchEvent(new window.ClipboardEvent("paste", {clipboardData: transfer, bubbles: true, cancelable: true}));
+            await ready(() => session().member(id)?.textCard?.markdown.includes(filename), "Pasting an image did not insert an embed");
+          } finally {
+            const attached = app.vault.getFileByPath(path);
+            if (attached) owned.push(attached);
+          }
+        }
         const preview = await ready(() => {
           const button = card.querySelector("header button:first-of-type");
           return hitPoint(button) && button;
@@ -812,20 +835,53 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         return id;
       }
       const firstText = "First **canvas-only** note";
-      const first = await addText(firstText);
+      const firstWithImage = firstText + "\n\n![[" + image.path + "]]\n\n";
+      const first = await addText(firstWithImage, true);
       const second = await addText("Second **canvas-only** note");
       const originCard = session().visibleMembers().find(card => card.nodeId === origin.path);
-      session().connect(first, originCard.id);
-      session().connect(first, second);
-      check(await session().save(), "Text cards did not save");
-      const before = JSON.parse(await app.vault.read(saved));
-      check(before.nodes.find(card => card.id === first)?.text === firstText && before.edges.length === 2, "Native Canvas text and edges missing");
       const fitGraph = async () => {
         const fit = [...root().querySelectorAll("button")].find(button => button.getAttribute("aria-label") === translator("graph.fitGraph") && hitPoint(button));
         check(fit, "Fit Graph control unavailable");
         await click(fit);
       };
       await fitGraph();
+      const card = id => root().querySelector(`[data-kplex-spatial-id="${id}"]`);
+      const gate = (id, side) => card(id)?.querySelector(`[data-kplex-gate="${side}"]`);
+      await ready(() => card(first)?.querySelector(".markdown-rendered img[src]")?.naturalWidth === 104,
+        "Native Markdown embed did not load the Canvas image");
+      check([...card(first).querySelectorAll("[data-kplex-gate]")].filter(element => getComputedStyle(element).visibility === "visible").length === 4,
+        "With gates enabled the text card did not show all four connection points");
+      async function link(from, fromSide, to, toSide) {
+        const a = await ready(() => hitPoint(gate(from, fromSide)), "Source gate cannot be hit");
+        const b = await ready(() => hitPoint(gate(to, toSide)), "Target gate cannot be hit");
+        await drag(gate(from, fromSide), b.x - a.x, b.y - a.y);
+        return ready(() => session().textCardConnections(from).find(({edge}) =>
+          edge.from === from && edge.to === to && edge.fromSide === fromSide && edge.toSide === toSide)?.edge, "Gate drag did not create its exact local connection");
+      }
+      const incoming = await link(originCard.id, "top", first, "bottom");
+      session().removeConnection(incoming.id, true);
+      await link(first, "bottom", originCard.id, "top");
+      await link(first, "right", second, "left");
+      const width = session().member(first).textCard.width;
+      const resize = await ready(() => card(first)?.querySelector(".kplex-elastic-text-resize"), "Text card resize handle missing");
+      await drag(resize, 22, 30);
+      await ready(() => session().member(first).textCard.width > width, "Resize did not change the stored card width");
+      const toggle = () => card(first).querySelector("header button[aria-expanded]");
+      await click(toggle());
+      await ready(() => card(first).classList.contains("is-text-folded"), "Fold did not replace the card body");
+      check(card(first).querySelector(".kplex-elastic-text-heading")?.textContent.endsWith("…"), "Folded card omitted its first-line summary");
+      check(await session().save(), "Text cards did not save");
+      const before = JSON.parse(await app.vault.read(saved));
+      const firstRecord = before.nodes.find(node => node.id === first);
+      check(firstRecord?.text.startsWith(firstWithImage) && firstRecord.text.includes(name + "-pasted.png")
+        && firstRecord.kplex?.folded === true && before.edges.length === 2, "Native Canvas text, fold state or edges missing");
+      check(before.edges.some(edge => edge.fromNode === first && edge.fromSide === "right" && edge.toNode === second && edge.toSide === "left"),
+        "Native Canvas did not preserve the exact selected connection sides");
+      await click(toggle());
+      await ready(() => !card(first).classList.contains("is-text-folded"), "Unfold did not restore the card");
+      check(await session().save(), "Canvas did not save the unfolded layout");
+      await ready(() => !session().busy && !root().querySelector(".kplex-elastic-document")?.textContent.includes(translator("elastic.dirty")),
+        "The unfolded canvas did not present its saved status");
       await captureElement("canvas-only-notes.png");
       async function reviewPublishing(hasText) {
         let publisher;
@@ -903,6 +959,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       controller.phase = "review publication consent after both conversions";
       await reviewPublishing(false);
       controller.cases.push({id: "canvas-only-text", formatted: true, exactNativeRecords: true, convertedTwoSteps: true, yaml: true,
+        fourGates: true, nativeMarkdownEditor: true, imageEmbed: true, imagePaste: true, resized: true, folded: true,
         conditionalPublishingOptIn: true, screenshot: "canvas-only-notes.png"});
       controller.status = "passed";
       return;

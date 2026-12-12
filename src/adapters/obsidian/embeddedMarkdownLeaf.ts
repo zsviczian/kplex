@@ -251,17 +251,7 @@ function markdownLinkTargetAt(sourceLine: string, sourceOffset: number): string 
  * controller owns the leaf and must be disposed when the React host unmounts.
  * @param preferEmbeddedDrawingFit Live normal-node opening/untouched-reading resize intent; omit to follow companion opening policy.
  */
-export function mountEmbeddedMarkdownLeaf(
-  app: App,
-  hostLeaf: WorkspaceLeaf,
-  mountEl: HTMLElement,
-  onFileChange?: (file: TFile) => void,
-  onExcalidrawVersionMismatch?: (requiredVersion: string) => void,
-  onDocumentViewChange?: (view: EmbeddedDocumentView) => void,
-  activateHostLeafOnInteraction: () => boolean = () => false,
-  preferEmbeddedDrawingFit?: () => boolean,
-  onBoundLinkNavigate?: (file: TFile, subpath: string) => void,
-): EmbeddedMarkdownLeafController {
+export function mountEmbeddedWorkspaceLeaf(app: App, hostLeaf: WorkspaceLeaf, mountEl: HTMLElement) {
   const SplitConstructor = WorkspaceSplit as unknown as WorkspaceSplitConstructor;
   const LeafConstructor = WorkspaceLeaf as unknown as WorkspaceLeafConstructor;
   const split = new SplitConstructor(app.workspace, "vertical");
@@ -288,10 +278,34 @@ export function mountEmbeddedMarkdownLeaf(
   split.insertChild(0, leaf);
   split.containerEl.classList.remove("workspace-split");
   embeddedMarkdownLeaves.add(leaf);
+  const scope = () => leaf.view.scope ?? null;
+  embeddedScopeOwners.set(mountEl, scope);
+  return {leaf, split, dispose() {
+    if (embeddedScopeOwners.get(mountEl) === scope) embeddedScopeOwners.delete(mountEl);
+    if (app.workspace.getActiveViewOfType(FileView)?.leaf === leaf) app.workspace.setActiveLeaf(hostLeaf, {focus: false});
+    try {leaf.detach();} catch { /* The owning workspace may have detached first. */ }
+    embeddedMarkdownLeaves.delete(leaf);
+    split.containerEl.remove();
+  }};
+}
+
+/** Mount one file editor in an isolated leaf owned by the real K-Plex surface. */
+export function mountEmbeddedMarkdownLeaf(
+  app: App,
+  hostLeaf: WorkspaceLeaf,
+  mountEl: HTMLElement,
+  onFileChange?: (file: TFile) => void,
+  onExcalidrawVersionMismatch?: (requiredVersion: string) => void,
+  onDocumentViewChange?: (view: EmbeddedDocumentView) => void,
+  activateHostLeafOnInteraction: () => boolean = () => false,
+  preferEmbeddedDrawingFit?: () => boolean,
+  onBoundLinkNavigate?: (file: TFile, subpath: string) => void,
+): EmbeddedMarkdownLeafController {
+  const embedded = mountEmbeddedWorkspaceLeaf(app, hostLeaf, mountEl);
+  const {leaf, split} = embedded;
   let owned: Set<WorkspaceLeaf> | null = null;
   let disposed = false;
   let closePromise: Promise<void> | null = null;
-  embeddedScopeOwners.set(mountEl, /** Native view replacements retain the mount but change its actual parent Scope. */ () => disposed ? null : leaf.view.scope ?? null);
   let currentFile: TFile | null = null;
   let openSequence = 0;
   let documentViewTransitionDepth = 0;
@@ -887,7 +901,6 @@ export function mountEmbeddedMarkdownLeaf(
     mountEl.removeEventListener("keydown", onDrawingInteraction, true);
     releaseFocus();
     releaseFocusTarget();
-    embeddedScopeOwners.delete(mountEl);
     openSequence += 1;
     fullscreenObserver?.disconnect();
     documentViewObserver.disconnect();
@@ -901,15 +914,8 @@ export function mountEmbeddedMarkdownLeaf(
     viewWindow.document.removeEventListener("click", onEmbeddedLinkClick, true);
     // Detaching an active synthetic leaf lets Obsidian reactivate the preceding document.
     // Return command ownership to the real Plex host before that teardown can emit navigation.
-    if (app.workspace.getActiveViewOfType(FileView)?.leaf === leaf) app.workspace.setActiveLeaf(hostLeaf, { focus: false });
-    try {
-      leaf.detach();
-    } catch {
-      // The host may already have detached the leaf during window/workspace teardown.
-    }
-    embeddedMarkdownLeaves.delete(leaf);
+    embedded.dispose();
     if (owned) {owned.delete(leaf);if (!owned.size && embeddedLeavesByApp.get(app) === owned) embeddedLeavesByApp.delete(app);owned = null;}
-    split.containerEl.remove();
     if (mountEl.isConnected) mountEl.replaceChildren();
   };
 

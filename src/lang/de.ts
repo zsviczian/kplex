@@ -2413,6 +2413,11 @@ const germanTranslations = {
   "publish.canvasText": "Leinwandnotizen einschließen",
   "publish.canvasTextHelp": "Textkarten und ihre sichtbaren Verbindungen werden öffentlich. Prüfe ihren Inhalt vor dem Export.",
   "publish.canvasTextReader": "Wähle ein Webreader-Paket, das Leinwandnotizen unterstützt.",
+  "elastic.foldText": "Leinwandnotiz einklappen",
+  "elastic.unfoldText": "Leinwandnotiz ausklappen",
+  "elastic.resizeText": "Leinwandnotiz skalieren. Ziehen oder Pfeiltasten verwenden.",
+  "elastic.textEditorFailed": "Obsidian konnte den Editor der Leinwandnotiz nicht öffnen.",
+  "elastic.imageInsertFailed": "Das Bild konnte nicht in die Leinwandnotiz eingefügt werden.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(germanTranslations);

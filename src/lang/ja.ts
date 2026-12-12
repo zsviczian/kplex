@@ -2409,6 +2409,11 @@ const japaneseTranslations = {
   "publish.canvasText": "キャンバス専用ノートを含める",
   "publish.canvasTextHelp": "テキストカードと表示中の接続が公開されます。エクスポートの前に内容を確認してください。",
   "publish.canvasTextReader": "キャンバス専用ノートに対応した Web リーダーパッケージを選んでください。",
+  "elastic.foldText": "キャンバスノートを折りたたむ",
+  "elastic.unfoldText": "キャンバスノートを展開",
+  "elastic.resizeText": "キャンバスノートのサイズを変更。ドラッグまたは矢印キーを使用します。",
+  "elastic.textEditorFailed": "Obsidian でキャンバスノートのエディタを開けませんでした。",
+  "elastic.imageInsertFailed": "キャンバスノートに画像を挿入できませんでした。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(japaneseTranslations);

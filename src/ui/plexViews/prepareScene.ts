@@ -1,5 +1,6 @@
 /** Bind internal pure view policies to admitted host facts, shared measurement and existing presentation. No acquisition. */
 import type {GraphIndex} from "../../index/GraphIndex";
+import {elasticTextCardSize} from "../../core/plex/views/elastic/document";
 import type {KplexSettings} from "../../settings";
 import {graphNodeViewFromLegacy} from "../../adapters/obsidian/graphContracts";
 import {nodeId, type NodeId, type GraphNodeView} from "../../core/graph/model";
@@ -250,18 +251,19 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
     const occurrences = new Map(projection.occurrences.map(row => [row.id, row])), matched = new Set<string>();
     for (const occurrence of projection.occurrences) {
       if (occurrence.synthetic?.kind === "document-text") {
-        const {id} = occurrence, {width, height, markdown} = occurrence.synthetic;
+        const {id} = occurrence, {width, height, markdown, folded} = occurrence.synthetic;
+        const {height: displayedHeight} = elasticTextCardSize({markdown, width, height, folded});
         const path = "canvas-text:" + id;
         const label = grouping?.translate("elastic.textCard") ?? "Canvas-only note";
         const page: GraphPage = {path, name: label, file: null, url: null, isFolder: false, isTag: false, mtime: null,
           neighbours: new Map(), aliases: [], tags: [], noteType: null, primaryStyleTag: null, styleTags: [], maxLabelLength: 0,
           transient: {kind: "canvas-text", sourcePath: "", sectionId: id}};
-        const node: PositionedNode = {page, label, occurrenceId: id, canvasText: {width, height, markdown}, role: "child",
-          x: 0, y: 0, width, height, style: {strokeShaprness: "sharp"}, ...deferredNodeCounts()};
+        const node: PositionedNode = {page, label, occurrenceId: id, canvasText: {width, height, markdown, folded}, role: "child",
+          x: 0, y: 0, width, height: displayedHeight, style: {strokeShaprness: "sharp"}, ...deferredNodeCounts()};
         pages.set(id, page);
         nodes.set(id, node);
         matched.add(id);
-        measurements.push({id, width, height, expandedWidth: width, expandedReserve: 0, mini: null, envelope: null});
+        measurements.push({id, width, height: displayedHeight, expandedWidth: width, expandedReserve: 0, mini: null, envelope: null});
         continue;
       }
       const canonical = occurrence.nodeId && read.node(occurrence.nodeId) ? source.get(occurrence.nodeId) : null;

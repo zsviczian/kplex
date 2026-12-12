@@ -2413,6 +2413,11 @@ const dutchTranslations = {
   "publish.canvasText": "Canvasnotities opnemen",
   "publish.canvasTextHelp": "Tekstkaarten en hun zichtbare verbindingen worden openbaar. Controleer de inhoud voor je exporteert.",
   "publish.canvasTextReader": "Kies een weblezerpakket dat canvasnotities ondersteunt.",
+  "elastic.foldText": "Canvasnotitie invouwen",
+  "elastic.unfoldText": "Canvasnotitie uitvouwen",
+  "elastic.resizeText": "Canvasnotitie schalen. Sleep of gebruik de pijltjestoetsen.",
+  "elastic.textEditorFailed": "Obsidian kon de editor voor de canvasnotitie niet openen.",
+  "elastic.imageInsertFailed": "Kon geen afbeelding in de canvasnotitie invoegen.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(dutchTranslations);

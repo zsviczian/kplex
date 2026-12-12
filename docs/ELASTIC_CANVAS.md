@@ -19,7 +19,11 @@ Under **Views and lenses**, **Cross-links** controls additional relationships be
 
 ## Canvas-only notes
 
-Choose **Add canvas-only note** in the canvas menu. Click the square card to edit its Markdown and select **Done** to return to the formatted view. Drag its header on a touch screen. The text, placement and local connections save with the canvas and are available in Obsidian Canvas.
+Choose **Add canvas-only note** in the canvas menu. Click the body to open Obsidian's Markdown editor, then select **Done** to return to the formatted view. Use Markdown embeds such as `![[diagram.png]]`, or paste or drop an image into the editor to save it to Obsidian's attachment folder and insert an embed.
+
+Drag the lower-right handle to resize the card. Use the chevron to fold the card to its first line and retain its expanded size. Drag from any of its four gates to a card or gate to make a connection. Drags to or from a canvas-only note create a connection on the canvas. Drag the header to move the card on a touch screen.
+
+Markdown, expanded dimensions, placement, and connections are saved in standard JSON Canvas fields. K-Plex stores the fold in its own card metadata.
 
 Open the card’s **Card actions** menu to connect it to another card or choose **Convert to Markdown file**. Choose a filename, a vault folder and an optional Note Type. For each connected Markdown file, choose the relationship property to write in the new note’s YAML or explicitly keep the connection on the canvas. A connection to another canvas-only note stays on the canvas until you convert that second note. Other notes are left untouched.
 

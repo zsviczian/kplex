@@ -1,7 +1,7 @@
 /** One mounted document's interaction capabilities for the shared Plex graph and host menus. */
 import type {Menu} from "obsidian";
 import type {Role} from "../../../core/graph/relations";
-import type {ViewPoint, ViewRect} from "../../../core/plex/views/contracts";
+import type {PhysicalPort, ViewPoint, ViewRect} from "../../../core/plex/views/contracts";
 import type {ElasticProjectionInput} from "../../../core/plex/views/elastic/definition";
 import type {ElasticMovementConnections, ElasticMovementDepth} from "../../../core/plex/views/elastic/document";
 import type {GraphPage, PositionedEdge, PositionedNode} from "../../../types";
@@ -29,6 +29,10 @@ export type ElasticGraphPort = Readonly<{
   textSourcePath?: string;
   editTextCard?: (id: string | undefined) => void;
   changeTextCard?: (id: string, value: string) => void;
+  foldTextCard?: (id: string, folded: boolean) => void;
+  resizeTextCard?: (id: string, bounds: ViewRect) => void;
+  textCardMaximumSize?: number;
+  connectCards?: (from: string, to: string, fromSide: PhysicalPort, toSide?: PhysicalPort) => void;
   textCardMenu?: (menu: Menu, id: string, current: () => boolean) => void;
   labels: Readonly<{exportHandle: string; expand: string; collapse: string; expandRole: string}>;
   toggle: (occurrenceId: string, role?: Role, options?: Readonly<{prepareAttentionRemoval?: () => Promise<boolean>; loadMore?: boolean;

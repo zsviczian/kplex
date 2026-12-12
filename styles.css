@@ -402,7 +402,16 @@ button.kplex-sidecar-unfold-plex:hover,
   color: var(--text-muted);
   background: var(--background-secondary-alt);
 }
-.kplex-elastic-text-header > span:nth-child(2) { flex: 1; }
+.kplex-elastic-text-heading {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kplex-elastic-text-card.is-text-folded .kplex-elastic-text-header { flex: 1; border-bottom: 0; min-height: 0; }
+.kplex-elastic-text-card .kplex-gate { background-color: var(--background-secondary); border-color: var(--text-muted); }
+.kplex-elastic-text-card .kplex-gate.has-connections { background-color: var(--interactive-accent); }
 .kplex-elastic-text-content {
   flex: 1;
   min-height: 0;
@@ -410,11 +419,20 @@ button.kplex-sidecar-unfold-plex:hover,
   padding: 10px 12px;
   overflow: auto;
   overflow-wrap: anywhere;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
-textarea.kplex-elastic-text-content {
-  box-sizing: border-box;
-  resize: none;
-  font-family: var(--font-monospace);
+.kplex-elastic-text-editor { padding: 0; overflow: hidden; }
+.kplex-elastic-fragment-mount { position: relative; height: 100%; }
+.kplex-elastic-fragment-mount :is(.view-header, .inline-title, .metadata-container) { display: none; }
+.kplex-elastic-fragment-mount .cm-scroller { padding: 8px; }
+.kplex-elastic-text-resize {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 19;
 }
 .kplex-elastic-text-empty { color: var(--text-muted); }
 .kplex-thought.is-spatial-card.is-selected {
