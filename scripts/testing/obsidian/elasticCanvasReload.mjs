@@ -37,10 +37,20 @@ async function prepareElasticReload(folder, token) {
     const page = p.index.getVaultSearchPage(neighbor.path, neighbor);
     if (!page) throw Error("Detached exact file could not be resolved");
     session.admit(page, {x: 400, y: 180});
+    const markdown = "A **draft** that belongs to this canvas.";
+    session.addTextCard({x: 100, y: 350});
+    const textId = session.editingTextCard;
+    if (!textId) throw Error("The draft text editor did not open");
+    session.changeTextCard(textId, markdown);
+    session.editTextCard(undefined);
+    const neighborId = session.visibleMembers().find(member => member.nodeId === neighbor.path)?.id;
+    if (!neighborId) throw Error("The draft's connection target is missing");
+    session.connect(textId, neighborId);
     const key = session.getIntent().draft;
     if (!key || !session.dirty || session.visibleMembers().length !== 2) throw Error("Elastic draft was not committed");
-    await until(async () => (await session.drafts.read(key))?.bytes);
+    await until(async () => (await session.drafts.read(key))?.bytes.includes(markdown));
     marker.facts = {draft: key, exactCenter: seed.path, added: neighbor.path, leaf: Reflect.get(host, "id"),
+      text: {id: textId, markdown, neighbor: neighborId},
       members: session.visibleMembers().map(node => [node.nodeId, node.position]), workspaceType: host.getViewState().type};
     marker.visited = true;
   } catch (error) {
@@ -55,7 +65,9 @@ function restoredElasticReload(folder, baseline) {
   if (!leaf) return null;
   const session = leaf.view.documentSession?.elastic;
   if (!session?.dirty || session.busy) return null;
+  const {id} = baseline.facts.text;
   return {timeOrigin: performance.timeOrigin, center: leaf.view.documentSession.centerPath, key: session.getIntent().draft,
+    text: {id, markdown: session.member(id)?.textCard?.markdown, neighbor: session.textCardConnections(id)[0]?.member.id},
     members: session.visibleMembers().map(node => [node.nodeId, node.position]), leaf: Reflect.get(leaf, "id"),
     domCount: leaf.view.containerEl.querySelectorAll(".kplex-node").length, fixtureExists: Boolean(app.vault.getFolderByPath(folder))};
 }
@@ -129,6 +141,7 @@ export async function runElasticVaultReload({evaluate, target}) {
     assert.equal(aftermath.leaf, baseline.facts.leaf);
     assert(aftermath.fixtureExists);
     assert.deepEqual(aftermath.members, baseline.facts.members);
+    assert.deepEqual(aftermath.text, baseline.facts.text);
   } finally {
     evaluate("void (" + cleanElasticReload.toString() + ")(" + JSON.stringify(folder) + "," + JSON.stringify(baseline ?? null) + "); JSON.stringify(true)");
     cleanup = await until(() => {
@@ -138,6 +151,6 @@ export async function runElasticVaultReload({evaluate, target}) {
     assert(!cleanup.error, cleanup.error);
     evaluate("JSON.stringify(delete window.__kplexElasticVaultReloadCleanup)");
   }
-  return {status: "passed", rendererReloaded: true, electronProcessRetained: true, draftCards: aftermath.members.length,
+  return {status: "passed", rendererReloaded: true, electronProcessRetained: true, draftCards: aftermath.members.length + 1, textDraftRestored: true,
     workspaceLeafPreserved: true, cleanup: cleanup.complete};
 }
