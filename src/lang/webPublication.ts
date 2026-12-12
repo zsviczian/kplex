@@ -5,6 +5,7 @@ export const compassControls = {
   elastic: "Elastic Canvas",
   elasticAddNeighbors: "Show published connections", elasticHideCard: "Hide card", elasticReset: "Reset canvas layout",
   elasticCardActions: "Card actions",
+  elasticTextCard: "Canvas-only note",
   graphOptions: "Graph options", crossLinks: "Show crosslinks", linkOntology: "Show link ontology",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",
   loadFailed: "Could not open this publication", retry: "Retry", loading: "Opening publication…", loadingNote: "Opening note…",

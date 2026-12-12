@@ -47,7 +47,11 @@ export type PublicationAppearance = Readonly<{
 }>;
 export type PublicationResource = Readonly<{path: string; bytes: number; sha256: string}>;
 /** A saved camera-independent card uses a public graph identity and center coordinates. */
-export type PublishedElasticCard = Readonly<{id: string; node: string; x: number; y: number; width?: number; height?: number}>;
+export const PUBLICATION_MAX_CANVAS_TEXT_CHARS = 256 * 1024;
+export type PublishedElasticCard = Readonly<{id: string; x: number; y: number}> & (
+  Readonly<{node: string; html?: never; width?: number; height?: number}> |
+  Readonly<{node?: never; html: string; width: number; height: number}>
+);
 export type PublishedElasticEdge = Readonly<{id: string; from: string; to: string; label?: string; fromEnd?: "none" | "arrow"; toEnd?: "none" | "arrow";
   role?: RelationshipRole; style?: PublishedLinkStyle; crossLink?: boolean}>;
 export type PublishedElasticCanvas = Readonly<{id: string; title: string; entry: string;
@@ -131,7 +135,7 @@ function canvasItemId(raw: unknown): raw is string {
 function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): PublishedElasticCanvas[] {
   if (!Array.isArray(raw) || raw.length > PUBLICATION_MAX_CANVASES) throw new Error("Invalid publication canvases");
   const ids = new Set<string>();
-  let totalCards = 0, totalEdges = 0;
+  let totalCards = 0, totalEdges = 0, totalText = 0;
   return (raw as unknown[]).map(value => {
     const {id, title, entry, cards, edges, connectFromGates, curvedConnectors, alwaysShowGates} = record(value);
     if (!isPublicationId(id) || ids.has(id) || !text(title, 240) || !canvasItemId(entry)
@@ -146,13 +150,20 @@ function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): Publis
     if (totalCards > PUBLICATION_MAX_CANVAS_CARDS * 4 || totalEdges > PUBLICATION_MAX_CANVAS_EDGES * 4) throw new Error("Publication canvas limit exceeded");
     const cardIds = new Set<string>();
     const publicCards = (cards as unknown[]).map((value): PublishedElasticCard => {
-      const {id, node, x, y, width, height} = record(value);
-      if (!canvasItemId(id) || cardIds.has(id) || typeof node !== "string" || !nodes.has(node)
+      const {id, node, html, x, y, width, height} = record(value);
+      if (!canvasItemId(id) || cardIds.has(id)
         || !numeric(x, -1_000_040_000, 1_000_040_000) || !numeric(y, -1_000_040_000, 1_000_040_000)
         || (width !== undefined && !numeric(width, 1 / 64, 65536)) || (height !== undefined && !numeric(height, 1 / 64, 65536))) {
         throw new Error("Invalid publication canvas card");
       }
       cardIds.add(id);
+      if (typeof html === "string" && node === undefined && width !== undefined && height !== undefined) {
+        totalText += html.length;
+        if (html.length > PUBLICATION_MAX_CANVAS_TEXT_CHARS || totalText > PUBLICATION_MAX_CANVAS_TEXT_CHARS * 4)
+          throw new Error("Publication canvas text limit exceeded");
+        return {id, html, x, y, width, height};
+      }
+      if (html !== undefined || typeof node !== "string" || !nodes.has(node)) throw new Error("Invalid publication canvas card");
       return {id, node, x, y, ...(width === undefined ? {} : {width}), ...(height === undefined ? {} : {height})};
     });
     if (!cardIds.has(entry)) throw new Error("Missing publication canvas entry card");

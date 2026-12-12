@@ -2408,6 +2408,19 @@ const russianTranslations = {
   "delete.folderConfirm": "Переместить «{name}» и всё содержимое в корзину, настроенную в Obsidian?",
   "delete.folderFailed": "Не удалось удалить папку. {error}",
   "graph.deleteFolder": "Удалить папку",
+  "elastic.textCard": "Заметка на холсте",
+  "elastic.textMarkdown": "Markdown заметки на холсте",
+  "elastic.editText": "Изменить заметку на холсте",
+  "elastic.emptyText": "Нажмите, чтобы написать",
+  "elastic.convertText": "Преобразовать в файл Markdown",
+  "elastic.convertTextHelp": "Сохраните эту карточку как заметку в хранилище. Для каждого связанного файла Markdown выберите свойство новой заметки. Связи с заметками холста останутся на холсте.",
+  "elastic.convertFilename": "Имя файла",
+  "elastic.convertProperty": "Свойство связи в новой заметке",
+  "elastic.chooseProperty": "Выберите способ сохранения связи",
+  "elastic.keepOnCanvas": "Оставить на этом холсте",
+  "publish.canvasText": "Включить заметки холста",
+  "publish.canvasTextHelp": "Текстовые карточки и их видимые связи станут общедоступны. Проверьте содержимое перед экспортом.",
+  "publish.canvasTextReader": "Выберите пакет веб-просмотра с поддержкой заметок холста.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(russianTranslations);

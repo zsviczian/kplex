@@ -127,6 +127,7 @@ export class PublishModal extends KplexModal {
   private graph: PreviewGraph | null = null;
   private media: PreviewContent | null = null;
   private canvases: PublicationCanvasReview | null = null;
+  private includeCanvasText = false;
   private pack: RuntimePack | null = null;
   private packFilename = "";
   private approvedMedia = new Set<string>();
@@ -250,6 +251,7 @@ export class PublishModal extends KplexModal {
     this.#selection.invalidate();
     this.review = this.graph = this.media = null;
     this.canvases = null;
+    this.includeCanvasText = false;
     this.ids = null;
     this.approvedMedia.clear();
     this.approvedDrawingBacks.clear();
@@ -830,14 +832,7 @@ export class PublishModal extends KplexModal {
       this.graph = graph;
       const canvasPaths = profile.canvasPaths ?? [];
       if (canvasPaths.length) {
-        const layout = readViewConfiguration(elasticViewDefinition, this.ports.settings().canvasViewSettings);
-        const presentation = layout.status === "available" ? {
-          connectFromGates: layout.values.connectFromGates === true, curvedConnectors: layout.values.curvedConnectors === true,
-          alwaysShowGates: layout.values.alwaysShowGates === true,
-        } : undefined;
-        const canvases = await inspectPublicationCanvases(this.app, canvasPaths, {
-          notes: new Map(review.identities.map(({path, id}) => [path, id])), web: graph.webIds, relations: graph.relations, presentation,
-        }, {signal: work.signal, current: () => work.current() && graph.isCurrent()}, this.digest());
+        const canvases = await this.captureCanvases(review, graph, work, false);
         if (!work.current()) return;
         if (!canvases?.isCurrent()) {this.status(t("publish.stale"));return;}
         this.canvases = canvases;
@@ -845,6 +840,36 @@ export class PublishModal extends KplexModal {
       }
       await this.reviewContent(review, graph, work, this.approvedDrawingBacks);
     }, "");
+  }
+
+  /** Review the selected saved canvases against the same approved public note and link scope. */
+  private captureCanvases(review: PublishSelectionPreview, graph: PreviewGraph, work: Work, includeTextCards: boolean) {
+    const layout = readViewConfiguration(elasticViewDefinition, this.ports.settings().canvasViewSettings);
+    const presentation = layout.status === "available" ? {
+      connectFromGates: layout.values.connectFromGates === true, curvedConnectors: layout.values.curvedConnectors === true,
+      alwaysShowGates: layout.values.alwaysShowGates === true,
+    } : undefined;
+    return inspectPublicationCanvases(this.app, review.profile.canvasPaths ?? [], {
+      notes: new Map(review.identities.map(({path, id}) => [path, id])), web: graph.webIds, relations: graph.relations, presentation,
+      includeTextCards,
+    }, {signal: work.signal, current: () => work.current() && graph.isCurrent()}, this.digest());
+  }
+
+  /** A text opt-in belongs to this review and the exact saved files already inspected. */
+  private async setCanvasText(value: boolean): Promise<void> {
+    const {review, graph, canvases} = this;
+    if (!review || !graph || !canvases?.textCardCount || value === this.includeCanvasText) return;
+    await this.run(async work => {
+      const updated = await this.captureCanvases(review, graph, work, value);
+      if (!work.current()) return;
+      if (!updated?.isCurrent() || !await canvases.verify(work)) {
+        this.canvases = null; this.media = null; this.includeCanvasText = false;
+        this.status(this.ports.translate("publish.stale")); return;
+      }
+      this.canvases = updated;
+      this.includeCanvasText = value;
+      this.status(updated.findings.some(row => "issue" in row) ? this.ports.translate("publish.resolveBeforeExport") : "");
+    });
   }
 
   /** Inspect content for the exact selection and opt-ins. Keep prior approvals if a refresh is cancelled. */
@@ -1115,6 +1140,9 @@ export class PublishModal extends KplexModal {
       this.renderList(group, `${t("publish.elasticCanvases")} · ${canvases.findings.length}`, canvases.findings.map(row => [
         {link: row.path}, " · ", "issue" in row ? t(canvasFindingMessages[row.issue]) : t("publish.elasticCanvasSummary", {included: row.included, omitted: row.omitted}),
       ]));
+      if (canvases.textCardCount) new FormSetting(group).setName(t("publish.canvasText")).setDesc(t("publish.canvasTextHelp"))
+        .addToggle(toggle => toggle.setValue(this.includeCanvasText).setDisabled(Boolean(this.work))
+          .onChange(value => {void this.setCanvasText(value);}));
     }
     if (media && review) {
       if (media.drawingBacks.length) {
@@ -1496,13 +1524,15 @@ export class PublishModal extends KplexModal {
 
   /** Reviewed resources become exportable only while their exact source scope is current. */
   private hasReadyPreview(): boolean {
-    return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent() && this.canvases?.isCurrent() !== false);
+    return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent() && this.canvases?.isCurrent() !== false
+      && !this.canvases?.findings.some(row => "issue" in row));
   }
 
   /** Older packs can still export the options they support without losing a reviewed pin. */
   private readerPackWarning(pack: RuntimePack | null): PlainTranslationKey | undefined {
     const ids = this.canvases?.idsByPath;
     if (ids?.size && !pack?.elasticCanvases) return "publish.elasticCanvasReader";
+    if (this.canvases?.canvases.some(canvas => canvas.cards.some(card => card.html !== undefined)) && !pack?.canvasText) return "publish.canvasTextReader";
     if (pack && !pack.canvasPins && this.preferences.includePins && ids?.size && this.ports.pinPaths().some(path => ids.has(path))) {
       return "publish.canvasPinsPack";
     }

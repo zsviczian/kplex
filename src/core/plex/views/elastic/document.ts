@@ -13,8 +13,10 @@ export type ElasticRole = typeof ELASTIC_RELATION_ROLES[number];
 /** Preserve the legacy derived role in imported support without admitting it as a new semantic relation. */
 export const ELASTIC_SUPPORT_ROLES = [...ELASTIC_RELATION_ROLES, "sibling"] as const;
 
-/** Passive native text/group previews have no canonical identity or interaction authority. */
+/** Passive native Canvas groups have no canonical identity or interaction authority. */
 export type ElasticAnnotation = Readonly<ElasticSize & {label: string; description?: string}>;
+/** Markdown and dimensions are owned solely by the Canvas document. */
+export type ElasticTextCard = Readonly<ElasticSize & {markdown: string}>;
 
 /** A card retains its stable identity, position and independently resolved canonical binding. */
 export type ElasticMember = Readonly<{
@@ -24,6 +26,7 @@ export type ElasticMember = Readonly<{
   parent?: string;
   anchored?: boolean;
   annotation?: ElasticAnnotation;
+  textCard?: ElasticTextCard;
 }>;
 export type ElasticRoleFrontier = Readonly<{children: readonly string[]; cursor: number; complete: boolean}>;
 export type ElasticFrontier = Readonly<{active: boolean; roles: ReadonlyMap<Role, ElasticRoleFrontier>}>;
@@ -159,7 +162,43 @@ function placementIndex(exploration: ElasticDocument, measurements?: ElasticMeas
     if (member) rows.push(member);
   }
   return new ElasticPlacementIndex(rows.map(/** Use visible measured geometry, including large editor cards. */
-    member => ({id: member.id, position: member.position, size: measurements?.get(member.id) ?? member.annotation})));
+    member => ({id: member.id, position: member.position, size: measurements?.get(member.id) ?? member.textCard ?? member.annotation})));
+}
+
+/** Place a document-local Markdown card without admitting a semantic node or scope. */
+export function addElasticTextCard(exploration: ElasticDocument, id: string, origin: ViewPoint,
+  measurements?: ElasticMeasurements, exact = false): ElasticDocument {
+  if (!id || exploration.members.has(id) || exploration.members.size >= ELASTIC_LIMITS.members || !validElasticPosition(origin)) return exploration;
+  const textCard: ElasticTextCard = {markdown: "", width: 280, height: 280};
+  const position = exact ? origin : placeElasticCard(elasticSpatialIndex(exploration, measurements), origin, textCard);
+  return {...exploration, members: new Map([...exploration.members, [id, {id, nodeId: null, position, textCard}]]),
+    seeds: new Set([...exploration.seeds, id])};
+}
+
+/** Keep the same card and geometry while updating its authored source. */
+export function editElasticTextCard(exploration: ElasticDocument, id: string, markdown: string): ElasticDocument {
+  const member = exploration.members.get(id);
+  if (!member?.textCard || member.textCard.markdown === markdown) return exploration;
+  const members = new Map(exploration.members);
+  members.set(id, {...member, textCard: {...member.textCard, markdown}});
+  return {...exploration, members};
+}
+
+/** Change the exact card to a file and retire only connections already saved as relationships. */
+export function promoteElasticTextCard(exploration: ElasticDocument, id: string, nodeId: NodeId,
+  savedEdges: ReadonlySet<string>): ElasticDocument {
+  const member = exploration.members.get(id);
+  if (!member?.textCard || elasticMemberByNodeId(exploration, nodeId)) return exploration;
+  const members = new Map(exploration.members);
+  members.set(id, {...member, nodeId, textCard: undefined});
+  const localEdges = new Map(exploration.localEdges);
+  for (const edgeId of savedEdges) {
+    const edge = localEdges.get(edgeId);
+    if (edge && (edge.from === id || edge.to === id)) localEdges.delete(edgeId);
+  }
+  const suppressed = new Set(exploration.suppressed);
+  suppressed.delete(nodeId);
+  return {...exploration, members, localEdges, suppressed};
 }
 
 /** Update only explicitly selected disclosure state. Existing discovery and positions survive folds. */
@@ -455,7 +494,7 @@ export function planElasticMovement(exploration: ElasticDocument, origin: string
       if (visited.has(neighbour)) continue;
       visited.add(neighbour);
       const card = exploration.members.get(neighbour);
-      if (!card || card.anchored || connections && (!card.nodeId || !connections.presents(card.nodeId))) continue;
+      if (!card || card.anchored || connections && !card.textCard && (!card.nodeId || !connections.presents(card.nodeId))) continue;
       planned.push({id: card.id, position: card.position, weight: factor ** step});
       next.push(card.id);
     }

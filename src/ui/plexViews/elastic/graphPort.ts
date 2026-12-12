@@ -25,6 +25,11 @@ export type ElasticGraphPort = Readonly<{
   readOnly: boolean;
   isEditable?: () => boolean;
   alwaysShowGates?: boolean;
+  editingTextCard?: string;
+  textSourcePath?: string;
+  editTextCard?: (id: string | undefined) => void;
+  changeTextCard?: (id: string, value: string) => void;
+  textCardMenu?: (menu: Menu, id: string, current: () => boolean) => void;
   labels: Readonly<{exportHandle: string; expand: string; collapse: string; expandRole: string}>;
   toggle: (occurrenceId: string, role?: Role, options?: Readonly<{prepareAttentionRemoval?: () => Promise<boolean>; loadMore?: boolean;
     accepts?: (page: GraphPage) => boolean}>) => void;

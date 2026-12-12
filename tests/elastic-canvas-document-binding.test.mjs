@@ -203,7 +203,7 @@ test("saved HTTP links bind canonical document-local identities before discovery
 });
 
 
-test("mixed Canvas annotations use bounded passive regions and retain untouched native source text", () => {
+test("native text cards enter the scene with full content while groups remain passive", () => {
   const env = host();
   const text = "# Read this\n<br>literal preview\n" + "Long stored content ".repeat(120);
   const placeholderCount = 70;
@@ -214,19 +214,46 @@ test("mixed Canvas annotations use bounded passive regions and retain untouched 
   const base = elastic.decodeElasticCanvas(source);
   const binding = elastic.readElasticDocument(env.app, env.page, base);
   const projection = elastic.projectElastic({attention: A, read: env.read, maximum: 2048, document: {document: binding.document}});
-  assert.equal(projection.occurrences.length, 1, "Passive regions never enter the canonical node scene");
+  assert.equal(projection.occurrences.length, placeholderCount + 1);
+  assert.equal(projection.occurrences.filter(row => row.nodeId !== undefined).length, 1, "Text cards have no vault node identity");
   assert.equal(projection.edges.length, 0);
-  assert.equal(projection.decorations.length, 64);
-  assert.equal(projection.truncated, true);
+  assert.equal(projection.decorations.length, 1);
   assert.deepEqual(projection.decorations[0], {id: "elastic-annotation:group", kind: "region", labelKey: "elastic.view", label: "Research",
     bounds: {x: -180, y: -180, width: 600, height: 800}});
-  const model = elastic.elasticViewDefinition.layout(projection, [{id: "a", width: 140, height: 110}]);
-  assert.deepEqual(model.decorations[1].description, {literal: "<br>literal preview"});
-  assert.equal(model.decorations[1].label, "# Read this");
-  assert.deepEqual(model.decorations[1].bounds, {x: 500, y: 80, width: 140, height: 110});
+  assert.deepEqual(projection.occurrences.find(row => row.id === "label-0").synthetic,
+    {kind: "document-text", markdown: text, width: 140, height: 110});
   const serialized = elastic.writeElasticDocument(binding.document, UUID, binding.records, binding.byNode, base, env.read);
   const saved = JSON.parse(elastic.encodeElasticCanvasWithPlacement(serialized, base).bytes);
   assert.equal(saved.nodes.length, placeholderCount + 2);
   assert.equal(saved.nodes[1].background, "Keep exact.png");
   assert.equal(saved.nodes[2].text, text);
+});
+
+test("native round-trip keeps edited Markdown, card geometry and remaining local edges during promotion", () => {
+  const env = host();
+  let graph = elastic.createElasticDocument({id: "a", nodeId: A, position: {x: 0, y: 0}});
+  graph = elastic.addElasticTextCard(graph, "one", {x: 400, y: 60}, undefined, true);
+  graph = elastic.addElasticTextCard(graph, "two", {x: 750, y: 60}, undefined, true);
+  graph = elastic.editElasticTextCard(graph, "one", "## Canvas source\n\nFull **Markdown**.");
+  graph = elastic.addElasticLocalEdge(graph, {id: "to-file", from: "one", to: "a"});
+  graph = elastic.addElasticLocalEdge(graph, {id: "between-cards", from: "one", to: "two"});
+  const bindings = new Map([[A, {reference: {kind: "file", path: A}}]]);
+  const encoded = elastic.encodeElasticCanvasWithPlacement(elastic.writeElasticDocument(graph, UUID, new Map(), bindings, undefined, env.read));
+  const saved = elastic.decodeElasticCanvas(encoded.bytes);
+  const reopened = elastic.readElasticDocument(env.app, env.page, saved);
+  assert.deepEqual(reopened.document.members.get("one").textCard, {markdown: "## Canvas source\n\nFull **Markdown**.", width: 280, height: 280});
+  assert.deepEqual(elastic.planElasticMovement(reopened.document, "two", 2, 1).map(row => row.id).sort(), ["a", "one", "two"]);
+  const first = elastic.promoteElasticTextCard(reopened.document, "one", B, new Set(["to-file"]));
+  reopened.byNode.set(B, {reference: {kind: "file", path: B}});
+  const converted = JSON.parse(elastic.encodeElasticCanvasWithPlacement(
+    elastic.writeElasticDocument(first, UUID, reopened.records, reopened.byNode, saved, env.read), saved).bytes);
+  const convertedCard = converted.nodes.find(card => card.id === "one");
+  assert.equal(convertedCard.file, B);
+  assert.equal(convertedCard.type, "file");
+  assert.equal("text" in convertedCard, false);
+  assert.deepEqual(first.members.get("one").position, reopened.document.members.get("one").position);
+  assert.equal(first.localEdges.has("between-cards"), true);
+  assert.equal(first.localEdges.has("to-file"), false);
+  const second = elastic.promoteElasticTextCard(first, "two", "C.md", new Set(["between-cards"]));
+  assert.equal(second.localEdges.has("between-cards"), false);
 });

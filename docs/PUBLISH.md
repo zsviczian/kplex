@@ -159,7 +159,14 @@ pack. Re-export a site that uses an older reader URL to switch it to the
 
 A publication containing Elastic Canvas bundles a compatible reader with the
 static site, offline folder, or single-file HTML export. Choose a reader pack
-with Elastic Canvas support to enable these exports. In the browser, open a
+with Elastic Canvas support to enable these exports. If any selected saved
+canvas has visible canvas-only notes, the **Review** step offers **Include
+canvas-only notes**. It starts off for each review. Turn it on to publish the
+formatted text and connections between included cards. Canvas text does not add
+embedded files, media, or link destinations to the publication. Choose a reader
+pack that supports canvas-only notes when you include them.
+
+In the browser, open a
 named canvas from **Graph options** to see its saved layout and use each card
 to open its published content. Drag a card to move it. Shift-drag moves the
 card and its direct connections. Hold Ctrl (Command on Mac) and Shift while

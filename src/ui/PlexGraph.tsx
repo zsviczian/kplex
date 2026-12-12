@@ -175,6 +175,7 @@ import {CanvasUsageTips} from "./components/CanvasUsageTips";
 import {formatShortcut} from "../core/plex/shortcutPresentation";
 import { hasClickModifier, matchesSourceModifier } from "./components/modifierClick";
 import type {ElasticGraphPort, PlexSpatialMove} from "./plexViews/elastic/graphPort";
+import {ElasticTextCardView} from "./plexViews/elastic/TextCard";
 import type {ElasticMovementDepth} from "../core/plex/views/elastic/document";
 import {preparePlexSpatialPreview, type PlexSpatialPreview} from "./plexSpatialPreview";
 import type {ViewRect} from "../core/plex/views/contracts";
@@ -2560,7 +2561,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const target = e.target as Element | null;
       // Editors and bounded lists keep native scrolling; the canvas uses the selected navigation mode.
       if (target?.closest?.(".kplex-central-editor-content, .modal-container")) return;
-      if (!e.ctrlKey && !e.metaKey && target?.closest?.(".kplex-zone-scroll, .kplex-expanded-scroll")) return;
+      if (!e.ctrlKey && !e.metaKey && target?.closest?.(".kplex-zone-scroll, .kplex-expanded-scroll, .kplex-elastic-text-content")) return;
       e.preventDefault();
       if (centralEditorMaximized || spatialPointer.current?.moved) return;
       const rect = el.getBoundingClientRect();
@@ -2666,7 +2667,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (hierarchyMatchedOccurrences) return new Set(scene.nodes.filter(node => hierarchyMatchedOccurrences.has(occurrenceKey(node))).map(node => node.page.path));
     const matches = new Set<string>();
     for (const node of scene.nodes) {
-      if (!globalFiltering || node.role === "center" || node.page.transient?.kind === "group" || (matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter) && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter))) matches.add(node.page.path);
+      if (!globalFiltering || node.role === "center" || node.canvasText || node.page.transient?.kind === "group" || (matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter) && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter))) matches.add(node.page.path);
     }
     // Section headings are structural containers. If a section-level relationship matches the
     // global filter, retain its heading node so the matching result is not visually orphaned.
@@ -3087,13 +3088,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const findPaths = [...findOccurrences.keys()];
   const finding = !centralEditorMaximized && Boolean(findQuery.trim());
   const findHitKey = JSON.stringify(findPaths);
-  /** Reveal a projected hit through its own overflow list and this surface's camera. */
-  const revealFindHit = (path: string, keyboardId?: string): void => {
-    const root = viewport.current;
-    if (!root) return;
-    const target = Array.from(root.querySelectorAll<HTMLElement>("[data-kplex-path]")).find((element) =>
-      keyboardId ? element.dataset.kplexKeyboardId === keyboardId : element.dataset.kplexPath === path);
-    if (!target) return;
+  /** Reveal a displayed card without transferring attention or document ownership. */
+  const revealCardElement = (root: HTMLElement, target: HTMLElement): void => {
     const scroll = target.closest<HTMLElement>(".kplex-zone-scroll, .kplex-expanded-scroll");
     if (scroll) {
       const nodeRect = target.getBoundingClientRect(), scrollRect = scroll.getBoundingClientRect();
@@ -3102,10 +3098,26 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       }
     }
     const rect = target.getBoundingClientRect(), bounds = root.getBoundingClientRect();
-    const dx = rect.left < bounds.left + 32 ? bounds.left + 32 - rect.left : rect.right > bounds.right - 32 ? bounds.right - 32 - rect.right : 0;
-    const dy = rect.top < bounds.top + 48 ? bounds.top + 48 - rect.top : rect.bottom > bounds.bottom - 32 ? bounds.bottom - 32 - rect.bottom : 0;
+    const dx = rect.width > bounds.width - 64 ? (bounds.left + bounds.right - rect.left - rect.right) / 2
+      : rect.left < bounds.left + 32 ? bounds.left + 32 - rect.left : rect.right > bounds.right - 32 ? bounds.right - 32 - rect.right : 0;
+    const dy = rect.height > bounds.height - 80 ? (bounds.top + bounds.bottom - rect.top - rect.bottom) / 2
+      : rect.top < bounds.top + 48 ? bounds.top + 48 - rect.top : rect.bottom > bounds.bottom - 32 ? bounds.bottom - 32 - rect.bottom : 0;
     if (dx || dy) applyCamera((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
   };
+  /** Find reuses the camera framing applied to an explicitly opened card editor. */
+  const revealFindHit = (path: string, keyboardId?: string): void => {
+    const root = viewport.current;
+    if (!root) return;
+    const target = Array.from(root.querySelectorAll<HTMLElement>("[data-kplex-path]")).find((element) =>
+      keyboardId ? element.dataset.kplexKeyboardId === keyboardId : element.dataset.kplexPath === path);
+    if (target) revealCardElement(root, target);
+  };
+  useLayoutEffect(/** A collision-free insertion can land outside the current aperture. Reveal the editor once. */ () => {
+    const root = viewport.current, id = elastic?.editingTextCard;
+    if (!root || !id) return;
+    const target = Array.from(root.querySelectorAll<HTMLElement>(".kplex-elastic-text-card")).find(element => element.dataset.kplexSpatialId === id);
+    if (target) revealCardElement(root, target);
+  }, [elastic?.documentKey, elastic?.editingTextCard]);
   const keyboardNodes = useMemo<PlexKeyboardNode[]>(/** Select displayed rows, retaining overflow positions but excluding filtered-out nodes. */ () => {
     const nodes: PlexKeyboardNode[] = [];
     for (const node of scene.nodes) {
@@ -3583,7 +3595,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         cancelSpatialActionsHover();
         event.preventDefault();
         root.classList.add("is-touch-gesturing");
-        pointer.hold = owner.setTimeout(/** A stationary touch opens the same captured context menu as mouse and keyboard. */ () => {
+        if (!node.canvasText) pointer.hold = owner.setTimeout(/** A stationary touch opens the same captured context menu as mouse and keyboard. */ () => {
           if (spatialPointer.current !== pointer || pointer.moved || touchPointers.current.size !== 1) return;
           retireSpatialPointer();
           suppressActivateUntil.current = Date.now() + 650;
@@ -6106,6 +6118,19 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   /** Render live counts only for viewport-intersecting regular rows with captured scene keys, retaining transient section gate ownership. */
   const renderNode = (baseNode: PositionedNode, displayNode: PositionedNode, hydrateCounts = true) => {
     const spatialId = elastic ? occurrenceKey(baseNode) : undefined;
+    if (spatialId && elastic && baseNode.canvasText) return <ElasticTextCardView key={spatialId} app={plugin.app}
+      id={spatialId} bounds={displayNode} markdown={baseNode.canvasText.markdown} sourcePath={elastic.textSourcePath ?? ""} labels={translate}
+      editing={elastic.editingTextCard === spatialId} editable={!elastic.readOnly} anchored={elastic.isAnchored?.(spatialId) ?? false}
+      onEdit={() => {if (Date.now() >= suppressActivateUntil.current) elastic.editTextCard?.(spatialId);}}
+      onDone={() => elastic.editTextCard?.(undefined)} onChange={value => elastic.changeTextCard?.(spatialId, value)}
+      onDrag={event => startNodeDrag(baseNode, event)}
+      onMenu={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const key = elastic.documentKey, menu = new Menu();
+        elastic.textCardMenu?.(menu, spatialId, () => viewport.current?.isConnected === true && currentElastic.current?.documentKey === key);
+        plugin.showKplexMenuAtMouseEvent(menu, event.nativeEvent, hostLeaf);
+      }} />;
     const disclosure = spatialId ? spatialDisclosures.get(spatialId) : undefined;
     const highlightedGates = new Set<GateSide>();
     for (const gate of ["top", "bottom", "left", "right"] as GateSide[]) {

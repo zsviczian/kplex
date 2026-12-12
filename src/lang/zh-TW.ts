@@ -2396,6 +2396,19 @@ const traditionalChineseTranslations = {
   "delete.folderConfirm": "要將「{name}」及其所有內容移至 Obsidian 設定的垃圾桶嗎？",
   "delete.folderFailed": "無法刪除資料夾。{error}",
   "graph.deleteFolder": "刪除資料夾",
+  "elastic.textCard": "畫布專用筆記",
+  "elastic.textMarkdown": "畫布專用筆記的 Markdown",
+  "elastic.editText": "編輯畫布專用筆記",
+  "elastic.emptyText": "點擊開始撰寫",
+  "elastic.convertText": "轉換成 Markdown 檔案",
+  "elastic.convertTextHelp": "將此卡片存成保存庫筆記。為每個連接的 Markdown 檔案選擇新筆記的屬性。連接至畫布專用筆記的線條將留在畫布。",
+  "elastic.convertFilename": "檔案名稱",
+  "elastic.convertProperty": "新筆記的關係屬性",
+  "elastic.chooseProperty": "選擇保留連接的方式",
+  "elastic.keepOnCanvas": "保留在此畫布",
+  "publish.canvasText": "包含畫布專用筆記",
+  "publish.canvasTextHelp": "文字卡片及其可見連接將公開。請在匯出前檢查內容。",
+  "publish.canvasTextReader": "請選擇支援畫布專用筆記的網頁閱讀器套件。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(traditionalChineseTranslations);

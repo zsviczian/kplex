@@ -59,12 +59,12 @@ function canvasFixture() {
   const root = {
     nodes:[fileCard('note-private-id','Public/Home.md',10), {...fileCard('link-private-id','',420),type:'link',url:'https://EXAMPLE.com/'},
       fileCard('omitted','Private/Hidden.md'), fileCard('duplicate-note','Public/Home.md'),
-      {...fileCard('raw-text',''),type:'text',text:'Sensitive annotation'}],
+      {...fileCard('raw-text',''),type:'text',text:'## Canvas commentary\n\n%%Private comment%%\n\n![[Hidden image.png]]\n\n**Shared text**'}],
     edges:[edge('manual-edge','note-private-id','link-private-id','Public local connection'),
       edge('projected-edge','note-private-id','link-private-id','Private old label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'child'}),
       edge('stale-edge','note-private-id','link-private-id','Private stale label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'right'}),
       edge('suppressed-edge','note-private-id','link-private-id','Private suppressed label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'child'}),
-      edge('omitted-edge','note-private-id','omitted','Sensitive boundary')],
+      edge('omitted-edge','note-private-id','omitted','Sensitive boundary'), edge('text-edge','raw-text','note-private-id','Comment')],
     kplex:{view:'elastic',version:1,id,scale:2,attention:'link-private-id',suppressedEdges:['suppressed-edge'],
       hiddenCards:[fileCard('folded','Public/Folded.md',920,{parent:'note-private-id'})],
       hiddenEdges:[edge('hidden-edge','note-private-id','link-private-id','Private hidden label')]},
@@ -84,7 +84,7 @@ function canvasFixture() {
   const work = {signal:controller.signal,current:()=>true};
   /** Compare publication bytes using an independent implementation of SHA-256. */
   const digest = async bytes=>createHash('sha256').update(bytes).digest('hex');
-  return {id, root, add, rows, reads, controller, work,
+  return {id, root, add, rows, reads, controller, work, scope,
     inspect:(paths, override=scope)=>inspectPublicationCanvases(app,paths,override,work,digest)};
 }
 
@@ -93,6 +93,7 @@ test('canvas capture includes only approved visible cards and their eligible sav
   fixture.add(path,fixture.root);
   fixture.add('Never selected.canvas',fixture.root);
   const review = await fixture.inspect([path]);
+  assert.equal(review.textCardCount, 1);
   assert.deepEqual(fixture.reads,[path]);
   assert.deepEqual(review.findings,[{path,included:2,omitted:4}]);
   assert.deepEqual(review.canvases,[{id:fixture.id,title:'Approved canvas',entry:'card-2',cards:[
@@ -118,9 +119,22 @@ test('canvas review reports duplicates and unsupported input and rejects retired
   fixture.add(a,fixture.root);
   assert.equal(review.isCurrent(),false);
   const empty = await fixture.inspect([a],{notes:new Map(),web:new Map(),relations:[]});
-  assert.deepEqual(empty.findings,[{path:a,issue:'empty'}]);
+  assert.deepEqual(empty.findings,[{path:a,included:0,omitted:6}]);
   fixture.controller.abort();
   assert.equal(await fixture.inspect([a]),null);
+});
+
+test('only opt-in includes approved canvas prose and visible incident connectors', async () => {
+  const fixture = canvasFixture(), path = 'Selected.canvas';
+  fixture.add(path, fixture.root);
+  const review = await fixture.inspect([path], {...fixture.scope, includeTextCards:true});
+  const canvas = review.canvases[0], text = canvas.cards.find(card => card.html !== undefined);
+  assert.match(text.html, /<h2>Canvas commentary<\/h2>/);
+  assert.match(text.html, /<strong>Shared text<\/strong>/);
+  assert.doesNotMatch(JSON.stringify(canvas), /Private comment|Hidden image|raw-text/);
+  assert.equal(text.width, 200);
+  assert.equal(text.node, undefined);
+  assert.ok(canvas.edges.some(edge => edge.from === text.id && edge.label === 'Comment'));
 });
 
 /** Event leases model Obsidian object identity, independent native edit and metadata convergence. */

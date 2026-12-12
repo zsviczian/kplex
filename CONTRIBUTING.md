@@ -1718,6 +1718,8 @@ Run `npm run test:elastic` for the Elastic exploration, document codec, save con
 
 Run `npm run verify:obsidian:elastic -- --stage-local --web-editor` to verify off-attention web cards in native Obsidian. This isolated check temporarily enables Web Viewer in Small, opens and closes an inline URL guest, and restores the core plugin's original state.
 
+Run `npm run verify:obsidian:elastic -- --stage-local --text-cards` to edit and save native Canvas text cards, convert two connected cards into Markdown files, and verify that the publishing opt-in appears only while the selected canvas contains text cards.
+
 Compass, Mind Map and Wu Xing are registered production views. Their validation reports retain exact source/runtime attribution and host limits. `wuxing` and `wuxing-browser` cover classification, property lifetime, measured regions and production rendering; `plex-view-classic` protects the
 pre-extraction membership/caps and 16-case exact geometry golden; contract/session
 checks exercise bounded cached reads, malformed output, unknown state, independent

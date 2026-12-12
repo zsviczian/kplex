@@ -15,6 +15,7 @@ export interface CanvasRectangle extends CanvasCenter {
 
 export interface CanvasPlacementInput extends CanvasRectangle {
   readonly id: string;
+  readonly worldSize?: boolean;
 }
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
@@ -30,12 +31,14 @@ export function elasticCardCenter(card: CanvasRectangle, scale: number): CanvasC
 }
 
 /** Round once from an Elastic center and retain the standard native dimensions. */
-function nativeRectangle(card: CanvasRectangle, scale: number): CanvasRectangle {
+function nativeRectangle(card: CanvasPlacementInput, scale: number): CanvasRectangle {
+  const width = card.worldSize ? Math.round(card.width * scale) : card.width;
+  const height = card.worldSize ? Math.round(card.height * scale) : card.height;
   return {
-    x: Math.round(scale * card.x - card.width / 2),
-    y: Math.round(scale * card.y - card.height / 2),
-    width: card.width,
-    height: card.height,
+    x: Math.round(scale * card.x - width / 2),
+    y: Math.round(scale * card.y - height / 2),
+    width,
+    height,
   };
 }
 
@@ -110,7 +113,10 @@ export function nativeCanvasPlacement(
 ): {scale: number; rectangles: ReadonlyMap<string, CanvasRectangle>; adjusted: number; overlapping: number} {
   const scale = existingScale ?? initialScale(cards);
   const rectangles = new Map<string, CanvasRectangle>();
-  if (existingScale !== undefined || cards.some(card => card.width > cellSize * 4 || card.height > cellSize * 4)) {
+  if (existingScale !== undefined || cards.some(card => {
+    const size = nativeRectangle(card, scale);
+    return size.width > cellSize * 4 || size.height > cellSize * 4;
+  })) {
     for (const card of cards) rectangles.set(card.id, nativeRectangle(card, scale));
     return {scale, rectangles, adjusted: 0, overlapping: 0};
   }
@@ -133,8 +139,8 @@ export function nativeCanvasPlacement(
     const desired = nativeRectangle(card, scale);
     let at = desired;
     if (occupied(at)) {
-      const stepX = Math.ceil(card.width / 2);
-      const stepY = Math.ceil(card.height / 2);
+      const stepX = Math.ceil(desired.width / 2);
+      const stepY = Math.ceil(desired.height / 2);
 
       // A malformed or dense scene cannot force an unbounded search for a native slot.
       for (const offset of offsets) {

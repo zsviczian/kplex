@@ -215,7 +215,10 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
     {id: first, title: "Research map", entry: "map-home", cards: [
       {id: "map-home", node: home, x: -210, y: 65, width: 140, height: 48},
       {id: "map-atlas", node: map, x: 235, y: -85, width: 160, height: 48},
-    ], edges: [{id: "trail", from: "map-home", to: "map-atlas", label: "Public research route", toEnd: "arrow"}]},
+      {id: "map-comment", html: "<h2>Field notes</h2><p><strong>Published commentary</strong></p><script>window.unsafeCanvasText = true</script><img src=\"https://example.invalid/private.png\" />",
+        x: 20, y: 250, width: 280, height: 160},
+    ], edges: [{id: "trail", from: "map-home", to: "map-atlas", label: "Public research route", toEnd: "arrow"},
+      {id: "annotation", from: "map-comment", to: "map-home", toEnd: "arrow"}]},
     {id: second, title: "Reading list", entry: "list-atlas", cards: [{id: "list-atlas", node: map, x: 350, y: -180}], edges: []},
   ];
   const run = createValidationRun("publish-elastic-canvases-browser");
@@ -253,6 +256,14 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
       assert.deepEqual(positions, [445, -150]);
       assert.equal(await host.evaluate(`${find(`${viewport(first)} .kplex-edge-label`)}?.textContent`), "Public research route");
       assert.equal(await host.evaluate(`${find(viewport(first))}.querySelectorAll('[data-publication-node]').length`), 2);
+      const commentary = card("map-comment");
+      assert.equal(await host.evaluate(`${find(`${commentary} strong`)}?.textContent`), "Published commentary");
+      assert.equal(await host.evaluate(`${find(commentary)}?.style.width`), "280px");
+      assert.equal(await host.evaluate(`!!window.unsafeCanvasText || !!${find(`${commentary} img[src]`)}`), false);
+      await click(host, `${commentary} button[aria-label="Card actions"]`);
+      await waitFor(host, `!!${find(".kplex-publication-canvas-menu")}`);
+      await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button => button.textContent.trim() === "Hide card").click()`);
+      await waitFor(host, `!${find(commentary)}`);
       await click(host, card("map-atlas"));
       await waitFor(host, `!!${find(viewport(first))} && ${center(map)} && ${bodyContains("shared topology")}`);
       const directAddress = await host.evaluate("location.href");
@@ -266,6 +277,7 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
   } finally {
     await host?.cleanup();
     await site.close();
+    run.complete();
   }
 });
 

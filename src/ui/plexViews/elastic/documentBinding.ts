@@ -113,16 +113,11 @@ function localDirection(edge: ElasticCanvasEdge): LinkDirection | null {
   return edge.toEnd === "arrow" ? LinkDirection.TO : null;
 }
 
-/** Plain native text and groups can be displayed as passive regions. Keep only a few
- * literal lines in the scene description. The codec still owns the untouched full text. */
+/** Native Canvas groups are passive regions. */
 function nativeAnnotation(card: ElasticCanvasCard, scale: number): ElasticAnnotation | undefined {
   const {reference} = card;
-  if (reference.kind !== "group" && reference.kind !== "text") return undefined;
-  const lines = reference.kind === "text"
-    ? reference.text.slice(0, 512).split(/\r?\n/).map(/** Keep native preview lines literal. */ line => line.trim()).filter(Boolean)
-    : [reference.label ?? ""];
-  const [first, second] = lines;
-  return {label: first?.slice(0, 128) ?? "", ...(second ? {description: second.slice(0, 128)} : {}),
+  if (reference.kind !== "group") return undefined;
+  return {label: reference.label?.slice(0, 128) ?? "",
     width: (card.width ?? 260) / scale, height: (card.height ?? 100) / scale};
 }
 
@@ -142,9 +137,11 @@ export function readElasticDocument(app: App, lookup: PageLookup, saved: Elastic
   const savedDocument = saved.document;
   for (const card of savedDocument.cards) {
     const canonical = resolveReference(app, lookup, card.reference);
-    const annotation = nativeAnnotation(card, savedDocument.scale ?? 1);
+    const scale = savedDocument.scale ?? 1, annotation = nativeAnnotation(card, scale);
+    const textCard = card.reference.kind === "text" ? {markdown: card.reference.text,
+      width: (card.width ?? 280) / scale, height: (card.height ?? 280) / scale} : undefined;
     members.set(card.id, {id: card.id, nodeId: canonical, position: {x: card.x, y: card.y}, parent: card.parent,
-      anchored: card.anchored, ...(annotation ? {annotation} : {})});
+      anchored: card.anchored, ...(annotation ? {annotation} : {}), ...(textCard ? {textCard} : {})});
     records.set(card.id, card);
     if (canonical !== null && !byNode.has(canonical)) byNode.set(canonical, admittedCanvasBinding(app, card.reference));
   }
@@ -183,10 +180,13 @@ function currentReference(reference: ElasticCanvasReference, binding?: Binding):
 function savedCard(member: ElasticMember, visible: boolean, records: ReadonlyMap<string, ElasticCanvasCard>,
   bindings: ReadonlyMap<NodeId, Binding>): ElasticCanvasCard {
   const prior = records.get(member.id), bound = member.nodeId === null ? undefined : bindings.get(member.nodeId);
-  const reference = prior?.reference ?? bound?.reference;
+  const text = member.textCard;
+  const reference = text ? {kind: "text" as const, text: text.markdown}
+    : prior?.reference.kind === "text" && bound ? bound.reference : prior?.reference ?? bound?.reference;
   if (!reference) throw new ElasticCanvasFormatError("format");
   return {id: member.id, reference: currentReference(reference, bound), x: member.position.x, y: member.position.y,
-    width: prior?.width, height: prior?.height, parent: member.parent, anchored: member.anchored, visible};
+    width: prior?.width, height: prior?.height, ...(!prior && text ? {worldSize: {width: text.width, height: text.height}} : {}),
+    parent: member.parent, anchored: member.anchored, visible};
 }
 
 /** Canvas arrow endpoints are mapped from actual relation/local arrow direction. */

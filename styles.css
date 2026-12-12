@@ -379,6 +379,44 @@ button.kplex-sidecar-unfold-plex:hover,
 .kplex-thought.is-dimmed { opacity: .24; filter: saturate(.55) brightness(.72); }
 .kplex-thought.is-selected { box-shadow: 0 0 0 2px var(--interactive-accent), var(--shadow-s); }
 .kplex-thought.is-spatial-card { cursor: grab; }
+.kplex-thought.kplex-elastic-text-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  gap: 0;
+  text-align: start;
+  font-size: var(--font-ui-small, 14px);
+  color: var(--text-normal);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+}
+.kplex-elastic-text-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  background: var(--background-secondary-alt);
+}
+.kplex-elastic-text-header > span:nth-child(2) { flex: 1; }
+.kplex-elastic-text-content {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 10px 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+textarea.kplex-elastic-text-content {
+  box-sizing: border-box;
+  resize: none;
+  font-family: var(--font-monospace);
+}
+.kplex-elastic-text-empty { color: var(--text-muted); }
 .kplex-thought.is-spatial-card.is-selected {
   box-shadow: 0 0 0 2px var(--interactive-accent), 0 0 16px 3px var(--interactive-accent), var(--shadow-s);
   z-index: 13;

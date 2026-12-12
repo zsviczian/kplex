@@ -8758,7 +8758,7 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Native creation and existing drawing-template ownership stay intact behind one automation barrier. */
-  private async createNativeFileInFolder(leafName: string, kind: GhostMaterializationKind, configuredFolder: string, parentCurrent?: () => boolean, templatePath?: string): Promise<TFile | null> {
+  private async createNativeFileInFolder(leafName: string, kind: GhostMaterializationKind, configuredFolder: string, parentCurrent?: () => boolean, templatePath?: string, markdown = ""): Promise<TFile | null> {
     const normalizedFolder = configuredFolder ? normalizePath(configuredFolder) : "";
     if (parentCurrent && !parentCurrent()) throw new Error(this.translator("addRelated.endpointChanged"));
     await this.ensureFolderPath(normalizedFolder);
@@ -8876,12 +8876,58 @@ export default class KplexPlugin extends Plugin {
     }
 
     try {
-      const file = await this.app.vault.create(destination, "");
+      const file = await this.app.vault.create(destination, markdown);
       return this.rememberManagedCreatedFile(file);
     } catch (error) {
       this.managedCreatedPaths.delete(destination);
       throw error;
     }
+  }
+
+  /** Use native creation and retain the exact file before template automation can fail. */
+  async createConvertedCanvasNote(name: string, folder: string, markdown: string,
+    retain: (file: TFile) => void, current: () => boolean): Promise<TFile> {
+    const destination = this.validateNoteFolderPath(folder);
+    if (destination.error) throw new Error(destination.error);
+    const validation = this.validateRelatedNoteName(name, destination.folderPath);
+    if (!validation.valid) throw new Error(validation.error ?? this.translator("note.validation.enterValid"));
+    if (validation.existing) throw new Error(this.translator("note.existsNamed", {name: validation.stem}));
+    const file = await this.createFileWithAutomation(async () => {
+      const created = await this.createNativeFileInFolder(validation.stem, "markdown", destination.folderPath, current, undefined, markdown);
+      if (created) retain(created);
+      return created;
+    });
+    if (!file) throw new Error(this.translator("note.existsNamed", {name: validation.stem}));
+    return file;
+  }
+
+  /** Attach approved properties to the newly created file in one native metadata write. */
+  async completeConvertedCanvasNote(file: TFile, noteType: string | null, links: readonly Readonly<{target: GraphPage; file: TFile; field: string}>[],
+    current: () => boolean): Promise<GraphPage> {
+    const path = file.path, typeField = this.settings.noteTypeField;
+    const valid = (): boolean => current() && !this.unloading && file.path === path && this.app.vault.getFileByPath(path) === file
+      && this.settings.noteTypeField === typeField && links.every(link => this.ontologyRoleForField(link.field)
+        && link.file.path === link.target.path && this.app.vault.getFileByPath(link.target.path) === link.file);
+    if (!valid()) throw new Error(this.translator("addRelated.endpointChanged"));
+    const fields = new Set(links.map(link => normalizeFieldName(link.field)));
+    if (noteType !== null) {fields.add(normalizeFieldName(typeField)); fields.add("tags");}
+    return this.index.withForegroundPriority(async () => {
+      if (fields.size) {
+        try {
+          await this.mutateCreatedNodeMetadata(file, fields, frontmatter => {
+            if (!valid()) throw new Error(this.translator("addRelated.endpointChanged"));
+            const staged = {...frontmatter};
+            applyCreationProperties(staged, {noteType, properties: []}, typeField, this.translator("creation.propertiesInvalid"));
+            for (const {target, field} of links) this.appendRelationshipReference(staged, file, target, field, this.referenceForPage(target, file), true);
+            Object.assign(frontmatter, staged);
+          });
+        } catch (error) {
+          if (!(error instanceof SavedRelationshipPendingError)) throw error;
+        }
+      }
+      if (!valid()) throw new Error(this.translator("addRelated.endpointChanged"));
+      return this.index.insertCreatedFile(file);
+    });
   }
 
   /** Create a child with exact destination collision checks and existing optimistic/index reconciliation. */

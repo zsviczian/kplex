@@ -8,13 +8,13 @@ import type {ViewPoint, ViewRect} from "../../../core/plex/views/contracts";
 import {readViewConfiguration} from "../../../core/plex/views/configuration";
 import {configuredElasticFolder, ELASTIC_DEFAULT_FOLDER, ELASTIC_VIEW_ID} from "../../../core/plex/views/elastic/configuration";
 import {elasticViewDefinition, type ElasticFrontierStatus, type ElasticProjectionInput} from "../../../core/plex/views/elastic/definition";
-import {decodeElasticCanvas, encodeElasticCanvas, type ElasticCanvasDecoded, type ElasticCanvasCard} from "../../../core/plex/views/elastic/canvasCodec";
+import {decodeElasticCanvas, encodeElasticCanvas, ELASTIC_CANVAS_LIMITS, type ElasticCanvasDecoded, type ElasticCanvasCard} from "../../../core/plex/views/elastic/canvasCodec";
 import {createElasticDocument, elasticMemberByNodeId, elasticFrontier, elasticRoleFrontier, elasticVisibleMembers,
   elasticSpatialIndex, setElasticFrontierOpen, revealElasticMember, addElasticSeed, expandElasticFrontier, removeElasticMember,
   moveElasticMembers, planElasticMovement, elasticMovementPositions, setElasticAnchor, addElasticLocalEdge, nearestElasticSurvivor,
   admitElasticGateTarget, ELASTIC_RELATION_ROLES, ELASTIC_LIMITS, type ElasticDocument, type ElasticRole,
   type ElasticMember, type ElasticExpansionPage, type ElasticMeasurements, type ElasticMovementConnections, type ElasticMovementDepth,
-  removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode}
+  removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode, addElasticTextCard, editElasticTextCard, promoteElasticTextCard}
   from "../../../core/plex/views/elastic/document";
 import {PlexHierarchyDemand} from "../../../application/PlexHierarchyDemand";
 import {elasticCanvasFolderPath, ElasticCanvasFileSession, type ElasticCanvasFileChange, type ElasticCanvasSave} from "../../../adapters/obsidian/elasticCanvasFiles";
@@ -75,6 +75,8 @@ export class ElasticWorkspaceSession {
   private workspaceAttention?: string;
   private viewCenter: ViewPoint = {x: 0, y: 0};
   private pendingAttention?: string;
+  private textEditor?: string;
+  private textUndoStarted = false;
 
   /** The session retains its state across selection changes and React popout remounts. */
   constructor(private readonly plugin: KplexPlugin, readonly leaf: WorkspaceLeaf, private readonly persist: () => void) {
@@ -124,7 +126,7 @@ export class ElasticWorkspaceSession {
     const known = new Set<NodeId>();
     for (const member of this.model.members.values()) {
       if (member.nodeId === null) {
-        if (!member.annotation) return true;
+        if (!member.annotation && !member.textCard) return true;
         continue;
       }
       if (known.has(member.nodeId)) return true;
@@ -167,6 +169,7 @@ export class ElasticWorkspaceSession {
 
   /** Reflect only the native file/draft key in Obsidian workspace state. */
   getIntent(): ElasticWorkspaceIntent {return {path: this.file?.path ?? this.missingPath, draft: this.recoveryKey};}
+  get editingTextCard(): string | undefined {return this.textEditor;}
 
   /** Activate shared source demand only for this displayed Elastic view. */
   setActive(value: boolean): void {
@@ -290,7 +293,8 @@ export class ElasticWorkspaceSession {
   projection = (bounds?: ViewRect, selected?: string, accepts?: (page: GraphPage) => boolean): ElasticProjectionInput => {
     if (bounds) this.viewCenter = {x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2};
     const document = this.model, budget = {sources: FRONTIER_PREVIEW_SOURCES, rows: FRONTIER_PREVIEW_ROWS};
-    return {document, viewport: bounds, retained: selected ? [selected] : undefined, frontierStatus: this.frontierStatus,
+    const retained = [selected, this.textEditor].filter((id): id is string => id !== undefined);
+    return {document, viewport: bounds, retained, frontierStatus: this.frontierStatus,
       spatial: elasticSpatialIndex(document),
       hasMoreNeighbours: /** Report only known extra neighbors within this frame's finite published-read budget. */ id => {
         const source = document.members.get(id);
@@ -336,6 +340,64 @@ export class ElasticWorkspaceSession {
       const member = this.model.members.get(id);
       return member?.nodeId ? [member] : [];
     });
+  }
+
+  /** Offer exact document occurrences to local connection actions without index lookups. */
+  visibleConnectableMembers(): readonly ElasticMember[] {
+    return [...elasticVisibleMembers(this.model)].flatMap(id => {
+      const member = this.model.members.get(id);
+      return member && (member.nodeId || member.textCard) ? [member] : [];
+    });
+  }
+
+  /** Add a document-local Markdown note at the pointer or near the current camera. */
+  addTextCard(point?: ViewPoint): void {
+    if (!this.isEditable()) return;
+    const id = window.crypto.randomUUID(), next = addElasticTextCard(this.model, id, point ?? this.viewCenter, this.measures, !!point);
+    if (next === this.model) return;
+    this.textEditor = id;
+    this.textUndoStarted = false;
+    this.replaceModel(next);
+  }
+
+  /** A canvas-only editor does not change note attention or the Sidecar. */
+  editTextCard(id: string | undefined): void {
+    if (id && (!this.isEditable() || !this.model.members.get(id)?.textCard) || id === this.textEditor) return;
+    this.textEditor = id;
+    this.textUndoStarted = false;
+    this.notify();
+  }
+
+  /** Each editor turn owns one Undo entry; recovery and save use the latest accepted source. */
+  changeTextCard(id: string, markdown: string): void {
+    if (id !== this.textEditor || !this.isEditable() || markdown.length > ELASTIC_CANVAS_LIMITS.characters) return;
+    const next = editElasticTextCard(this.model, id, markdown);
+    if (next === this.model) return;
+    this.replaceModel(next, !this.textUndoStarted);
+    this.textUndoStarted = true;
+  }
+
+  /** Project only incident edges of the captured card. Pending local counterparts stay in the document. */
+  textCardConnections(id: string) {
+    return [...this.model.localEdges.values()].flatMap(edge => {
+      const other = edge.from === id ? edge.to : edge.to === id ? edge.from : undefined;
+      const member = other && this.model.members.get(other);
+      return member ? [{edge, member, page: member.nodeId ? this.page(member.nodeId) : undefined}] : [];
+    });
+  }
+
+  /** Keep the occurrence and remaining local edges after a successful native file write. */
+  promoteTextCard(id: string, expected: ElasticMember, page: GraphPage, savedEdges: ReadonlySet<string>): boolean {
+    if (!this.isEditable() || this.model.members.get(id) !== expected) return false;
+    const candidate = this.ownPage(page);
+    if (!candidate) return false;
+    const next = promoteElasticTextCard(this.model, id, candidate.nodeId, savedEdges);
+    if (next === this.model) return false;
+    if (this.textEditor === id) {this.textEditor = undefined; this.textUndoStarted = false;}
+    // The persistent file and YAML now own the promoted content. Canvas Undo cannot roll back those writes.
+    this.history = [];
+    this.replaceModel(next, false);
+    return true;
   }
 
   /** Admit a typed native graph entity independent of derived ontology. */
@@ -542,6 +604,10 @@ export class ElasticWorkspaceSession {
       if (this.history.length > 32) this.history.shift();
     }
     this.model = next;
+    if (this.textEditor && !next.members.get(this.textEditor)?.textCard) {
+      this.textEditor = undefined;
+      this.textUndoStarted = false;
+    }
     this.needsSave = true;
     this.queueDraft();
     this.syncDemand();
@@ -632,6 +698,8 @@ export class ElasticWorkspaceSession {
     this.workspaceAttention = undefined;
     this.pendingAttention = undefined;
     this.passivePending = undefined;
+    this.textEditor = undefined;
+    this.textUndoStarted = false;
   }
 
   /** Preflight an explicit replacement or native handoff using the same draft prompt. */

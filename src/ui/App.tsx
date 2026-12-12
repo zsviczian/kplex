@@ -121,6 +121,7 @@ import {footprintsMarkdownSession} from "./footprintsMarkdown";
 import {ClipboardSession} from "../application/ClipboardSession";
 import { ObsidianIcon } from "./ObsidianIcon";
 import { VaultStatsModal } from "./VaultStatsModal";
+import {ConvertTextCardModal} from "./plexViews/elastic/ConvertTextCardModal";
 import { EMPTY_PLEX_FILTER, PlexFilter, type GraphFilterLayoutMode, type PlexFilterState, type PlexVisibilitySetting } from "./PlexFilter";
 import { compilePlexFilter } from "../lens/SimplePlexFilter";
 import { compileGraphLensDefinitions, type GraphLensDefinition } from "../lens/GraphLens";
@@ -1585,9 +1586,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     if (!elastic?.isEditable()) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
     const model = elastic.key;
     const current = captureSurfaceContinuation(() => rootRef.current, () => actions.readSnapshot(), {checkInteraction: false});
-    const rows = elastic.visibleMembers().flatMap(member => {
+    const rows = elastic.visibleConnectableMembers().flatMap(member => {
+      if (member.id === from) return [];
+      if (member.textCard) return [{label: member.textCard.markdown.trim().split(/\r?\n/, 1)[0].slice(0, 100) || translate("elastic.textCard"),
+        detail: translate("elastic.textCard"), value: member.id, icon: "notebook-pen"}];
       const target = member.nodeId && elastic.page(member.nodeId);
-      return target && member.id !== from ? [{label: plugin.index.titleFor(target), detail: target.path, value: member.id}] : [];
+      return target ? [{label: plugin.index.titleFor(target), detail: target.path, value: member.id, icon: "file-text"}] : [];
     });
     if (!rows.length) return {status: "unavailable", reasonKey: "actions.target-unavailable"};
     const sessionId = `${actions.surfaceId}:elastic-local:${++dialogSerial.current}`;
@@ -1634,6 +1638,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     const current = (): boolean => ownsView() && elastic.key === documentKey;
     const entries = [
       ["view.elastic.new", "file-plus"], ["view.elastic.open", "folder-open"],
+      ["view.elastic.text-card.add", "notebook-pen"],
       ["view.elastic.save", "save"], ["view.elastic.save-as", "copy-plus"], ["view.elastic.native", "external-link"],
     ] as const;
     for (const [id, icon] of entries) menu.addItem(item => item.setTitle(translate(`actions.${id}`))
@@ -1660,6 +1665,43 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     toggle: (id, role, options) => {void elastic.toggle(id, role,
       path => activateElasticSurvivor(path, options?.prepareAttentionRemoval), options?.loadMore, options?.accepts);},
     canvasMenu: appendElasticFileMenu,
+    editingTextCard: elastic.editingTextCard, textSourcePath: elastic.file?.path,
+    editTextCard: id => elastic.editTextCard(id), changeTextCard: (id, value) => elastic.changeTextCard(id, value),
+    textCardMenu: (menu, id, current) => {
+      const card = elastic.member(id);
+      if (!card?.textCard) return;
+      const enabled = elastic.isEditable();
+      menu.addItem(item => item.setTitle(translate("elastic.editText")).setIcon("pencil").setDisabled(!enabled)
+        .onClick(() => {if (current()) elastic.editTextCard(id);}));
+      menu.addItem(item => item.setTitle(translate("actions.node.elastic.connect-local")).setIcon("link-2")
+        .setDisabled(!enabled || elastic.visibleConnectableMembers().length < 2)
+        .onClick(() => {if (current()) connectElasticLocal(id);}));
+      menu.addItem(item => item.setTitle(translate("elastic.convertText")).setIcon("file-text").setDisabled(!enabled)
+        .onClick(() => {
+          const expected = elastic.member(id);
+          if (!current() || !elastic.isEditable() || !expected?.textCard) return;
+          const documentKey = elastic.key, connections = elastic.textCardConnections(id);
+          const eligible = connections.flatMap(({edge, page}) => {
+            const file = page && plugin.app.vault.getFileByPath(page.path);
+            return page && file?.extension === "md" ? [{id: edge.id, label: edge.label ? `${page.path} · ${edge.label}` : page.path, target: page, file}] : [];
+          });
+          const ownsDocument = documentSession.plexView.capture();
+          const valid = (): boolean => {
+            if (!ownsDocument() || elastic.key !== documentKey || !elastic.isEditable() || elastic.member(id) !== expected) return false;
+            const latest = elastic.textCardConnections(id);
+            return latest.length === connections.length && latest.every(({edge}, index) => edge === connections[index].edge);
+          };
+          elastic.editTextCard(undefined);
+          const dialog = new ConvertTextCardModal(plugin, expected.textCard.markdown, eligible, valid,
+            (page, edges) => elastic.promoteTextCard(id, expected, page, edges), () => actionDialogs.current.delete(dialog));
+          actionDialogs.current.add(dialog);
+          dialog.open();
+        }));
+      menu.addItem(item => item.setTitle(translate(card.anchored ? "elastic.unanchor" : "elastic.anchor")).setIcon("anchor").setDisabled(!enabled)
+        .onClick(() => {if (current()) elastic.anchor(id, !card.anchored);}));
+      menu.addItem(item => item.setTitle(translate("elastic.remove")).setIcon("minus-circle").setDisabled(!enabled)
+        .onClick(() => {if (current()) void elastic.remove(id, activateElasticSurvivor);}));
+    },
     nodeMenu: (menu, node, current) => {
       const id = node.occurrenceId, member = id && elastic.member(id);
       if (!id || !member) return;
@@ -1703,11 +1745,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     "node.elastic.connect-local": uiAction(/** Choose a target without writing a semantic relationship to a note. */ context => {
       const member = elasticActionMember(context);
       return member ? connectElasticLocal(member.id) : {status: "unavailable", reasonKey: "actions.target-unavailable"};
-    }, context => Boolean(elasticActionMember(context) && elastic && elastic.visibleMembers().length > 1)),
+    }, context => Boolean(elasticActionMember(context) && elastic && elastic.visibleConnectableMembers().length > 1)),
     "view.elastic.undo": uiAction(/** Undo only the current canvas's presentation edits, respecting its editor guard. */ async () => {
       if (elasticActive && elastic?.isEditable()) await elastic.undo(activateElasticSurvivor);
     }, () => Boolean(elasticActive && elastic?.isEditable() && elastic.hasUndo)),
     "view.elastic.new": uiAction(/** The command and canvas menu open the same explicit seed choice. */ () => promptNewElastic(), () => Boolean(page && elastic)),
+    "view.elastic.text-card.add": uiAction(() => elastic?.addTextCard(), () => Boolean(elasticActive && elastic?.isEditable())),
     "view.elastic.open": uiAction(/** Choose a saved file in the invoking tab. */ () => pickElasticFile(), () => Boolean(elastic && !elastic.busy)),
     "view.elastic.save": uiAction(/** Graph-focus shortcuts share the explicit file save and conflict guards. */ async () => {await elastic?.save();}, canSaveElastic),
     "view.elastic.save-as": uiAction(/** A separate copy remains available while a native editor owns the original. */ async () => {await elastic?.save(true);},

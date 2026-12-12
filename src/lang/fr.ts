@@ -2404,6 +2404,19 @@ const frenchTranslations = {
   "delete.folderConfirm": "Déplacer « {name} » et tout son contenu vers la corbeille configurée dans Obsidian ?",
   "delete.folderFailed": "Impossible de supprimer le dossier. {error}",
   "graph.deleteFolder": "Supprimer le dossier",
+  "elastic.textCard": "Note du canevas",
+  "elastic.textMarkdown": "Markdown de la note du canevas",
+  "elastic.editText": "Modifier la note du canevas",
+  "elastic.emptyText": "Cliquez pour écrire",
+  "elastic.convertText": "Convertir en fichier Markdown",
+  "elastic.convertTextHelp": "Enregistrez cette carte comme note du coffre. Choisissez une propriété de la nouvelle note pour chaque fichier Markdown connecté. Les liens vers les notes du canevas restent sur le canevas.",
+  "elastic.convertFilename": "Nom du fichier",
+  "elastic.convertProperty": "Propriété de relation de la nouvelle note",
+  "elastic.chooseProperty": "Choisissez comment conserver cette connexion",
+  "elastic.keepOnCanvas": "Garder sur ce canevas",
+  "publish.canvasText": "Inclure les notes du canevas",
+  "publish.canvasTextHelp": "Les cartes de texte et leurs connexions visibles seront publiques. Vérifiez leur contenu avant l’export.",
+  "publish.canvasTextReader": "Choisissez un lecteur web compatible avec les notes du canevas.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(frenchTranslations);

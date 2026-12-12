@@ -85,7 +85,8 @@ export type PlexOccurrence = Readonly<{
   ports?: Partial<Record<PhysicalPort, "parent" | "child" | "left" | "right">>;
   /** Bounded available peer incidence shares one physical port; its lower-bound count never grants relation-edit authority. */
   peerPort?: Readonly<{side: PhysicalPort; count: number; complete: boolean}>;
-} & ({nodeId: NodeId; synthetic?: never} | {nodeId?: never; synthetic: {kind: "group"; members: readonly OccurrenceId[]}})>;
+} & ({nodeId: NodeId; synthetic?: never} | {nodeId?: never; synthetic:
+  {kind: "group"; members: readonly OccurrenceId[]} | {kind: "document-text"; markdown: string; width: number; height: number}})>;
 export type PlexViewEdge = Readonly<{
   id: string; source: OccurrenceId; target: OccurrenceId; sourcePort: PhysicalPort; targetPort: PhysicalPort;
   /** Physical sub-node attachment only; canonical occurrence/evidence endpoints stay intact. */

@@ -2396,6 +2396,19 @@ const japaneseTranslations = {
   "delete.folderConfirm": "「{name}」とそのすべての内容を Obsidian で設定されたゴミ箱に移動しますか？",
   "delete.folderFailed": "フォルダーを削除できませんでした。{error}",
   "graph.deleteFolder": "フォルダーを削除",
+  "elastic.textCard": "キャンバス専用ノート",
+  "elastic.textMarkdown": "キャンバス専用ノートの Markdown",
+  "elastic.editText": "キャンバス専用ノートを編集",
+  "elastic.emptyText": "クリックして入力",
+  "elastic.convertText": "Markdown ファイルに変換",
+  "elastic.convertTextHelp": "このカードを保管庫のノートとして保存します。接続先の各 Markdown ファイルについて、新規ノートのプロパティを選んでください。キャンバス専用ノートへの接続はキャンバスに残ります。",
+  "elastic.convertFilename": "ファイル名",
+  "elastic.convertProperty": "新規ノートの関係プロパティ",
+  "elastic.chooseProperty": "接続の保持方法を選択",
+  "elastic.keepOnCanvas": "このキャンバスに残す",
+  "publish.canvasText": "キャンバス専用ノートを含める",
+  "publish.canvasTextHelp": "テキストカードと表示中の接続が公開されます。エクスポートの前に内容を確認してください。",
+  "publish.canvasTextReader": "キャンバス専用ノートに対応した Web リーダーパッケージを選んでください。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(japaneseTranslations);

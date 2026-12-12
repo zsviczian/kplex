@@ -2,12 +2,13 @@
 import type {App, TFile} from "obsidian";
 import type {PublicationDigest} from "../../application/publish/runtimePack";
 import {
-  isPublicationId, isPublicationWebUrl, PUBLICATION_MAX_BYTES,
+  isPublicationId, isPublicationWebUrl, PUBLICATION_MAX_BYTES, PUBLICATION_MAX_CANVAS_TEXT_CHARS,
   type PublishedElasticCanvas, type PublishedElasticCard, type PublishedElasticEdge, type PublishedRelation,
 } from "../../core/plex/publication";
 import {decodeElasticCanvas, ELASTIC_CANVAS_LIMITS, ElasticCanvasFormatError, type ElasticCanvasDecoded, type ElasticCanvasReference} from "../../core/plex/views/elastic/canvasCodec";
 import {elasticSemanticEdgeId} from "../../core/plex/views/elastic/definition";
 import {canonicalWebUrl} from "./urlIdentity";
+import {createPublicationCanvasTextRenderer} from "./publishContent";
 
 type CanvasIssue = "unavailable" | "empty" | "duplicate" | "limit";
 type CanvasFinding = Readonly<{path: string} & ({issue: CanvasIssue} | {included: number; omitted: number})>;
@@ -16,12 +17,14 @@ type CanvasReceipt = CanvasSource & Readonly<{hash: string}>;
 type CanvasWork = Readonly<{signal: AbortSignal; current(): boolean}>;
 type CanvasScope = Readonly<{
   notes: ReadonlyMap<string, string>; web: ReadonlyMap<string, string>; relations: readonly PublishedRelation[];
+  includeTextCards?: boolean;
   presentation?: Pick<PublishedElasticCanvas, "connectFromGates" | "curvedConnectors" | "alwaysShowGates">;
 }>;
 export type PublicationCanvasReview = Readonly<{
   canvases: readonly PublishedElasticCanvas[];
   idsByPath: ReadonlyMap<string, string>;
   findings: readonly CanvasFinding[];
+  textCardCount: number;
   isCurrent(): boolean;
   verify(work: CanvasWork): Promise<boolean>;
 }>;
@@ -52,19 +55,26 @@ function relationKey(from: string, to: string, role: string): string {
 
 /** Publish a new, opaque drawing of the visible subset rather than copying authoring metadata. */
 function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: CanvasScope,
-  relations: ReadonlyMap<string, PublishedRelation>): PublishedElasticCanvas | undefined {
-  const {id, cards, edges, attention, frontiers, suppressedEdges} = saved.document;
+  relations: ReadonlyMap<string, PublishedRelation>, renderText?: (markdown: string) => string): PublishedElasticCanvas | undefined {
+  const {id, cards, edges, attention, frontiers, suppressedEdges, scale = 1} = saved.document;
   const publishedCards: PublishedElasticCard[] = [], publishedEdges: PublishedElasticEdge[] = [];
   const cardIds = new Map<string, PublishedElasticCard>(), admitted = new Set<string>();
   for (const card of cards) {
-    const node = card.visible ? nodeFor(card.reference, scope) : undefined;
-    if (!node || admitted.has(node)) continue;
-    // The reader measures K-Plex thoughts with the shared layout. Native Canvas
-    // dimensions describe document previews and groups.
-    const published = {id: `card-${publishedCards.length + 1}`, node, x: card.x, y: card.y};
+    if (!card.visible) continue;
+    const position = {id: `card-${publishedCards.length + 1}`, x: card.x, y: card.y};
+    let published: PublishedElasticCard;
+    if (renderText && card.reference.kind === "text") {
+      const html = renderText(card.reference.text);
+      if (html.length > PUBLICATION_MAX_CANVAS_TEXT_CHARS) throw new ElasticCanvasFormatError("limit");
+      published = {...position, html, width: (card.width ?? 280) / scale, height: (card.height ?? 280) / scale};
+    } else {
+      const node = nodeFor(card.reference, scope);
+      if (!node || admitted.has(node)) continue;
+      admitted.add(node);
+      published = {...position, node};
+    }
     publishedCards.push(published);
     cardIds.set(card.id, published);
-    admitted.add(node);
   }
   const entry = (attention ? cardIds.get(attention) : undefined) ?? publishedCards[0];
   if (!entry) return;
@@ -78,7 +88,7 @@ function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: Canvas
     if (!visible.has(saved.edgeRecords.get(edge.id))) continue;
     const from = cardIds.get(edge.from), to = cardIds.get(edge.to);
     if (!from || !to || from === to) continue;
-    const approved = edge.role && relations.get(relationKey(from.node, to.node, edge.role));
+    const approved = edge.role && from.node && to.node && relations.get(relationKey(from.node, to.node, edge.role));
     if (edge.kind === "projected" && (!approved || suppressed.has(edge.id))) continue;
     const label = edge.kind === "local" ? edge.label : approved ? approved.definition : undefined;
     const semantic = edge.kind === "projected" && approved;
@@ -100,7 +110,8 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
   // Use only supplied, approved relations and avoid copying the site's graph or acquiring sources.
   const relations = new Map<string, PublishedRelation>();
   for (const row of scope.relations) relations.set(relationKey(row.source, row.target, row.role), row);
-  let total = 0;
+  let total = 0, textCardCount = 0, totalText = 0;
+  const renderText = scope.includeTextCards ? await createPublicationCanvasTextRenderer() : undefined;
   /** Observe both the review owner and the exact native revision after every awaited read. */
   const isCurrent = (): boolean => work.current() && !work.signal.aborted && receipts.every(source => sourceCurrent(app, source));
   for (const path of paths) {
@@ -130,14 +141,19 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
         findings.push({path, issue: "duplicate"});
         continue;
       }
-      const canvas = projectCanvas(saved, title, scope, relations);
-      if (!canvas) {
-        findings.push({path, issue: "empty"});
-        continue;
-      }
+      const textCards = saved.document.cards.filter(card => card.visible && card.reference.kind === "text").length;
+      textCardCount += textCards;
+      const canvas = projectCanvas(saved, title, scope, relations, renderText);
+      totalText += canvas?.cards.reduce((size, card) => size + (card.html?.length ?? 0), 0) ?? 0;
+      if (totalText > PUBLICATION_MAX_CANVAS_TEXT_CHARS * 4) throw new ElasticCanvasFormatError("limit");
       const hash = await digest(encoder.encode(bytes));
       if (!isCurrent() || !sourceCurrent(app, source)) return null;
       receipts.push({...source, hash});
+      if (!canvas) {
+        // A text-only selection is intentionally omitted until its contents are approved.
+        findings.push(textCards && !renderText ? {path, included: 0, omitted: saved.document.cards.length} : {path, issue: "empty"});
+        continue;
+      }
       admitted.add(canvas.id);
       canvases.push(canvas);
       idsByPath.set(path, canvas.id);
@@ -147,7 +163,7 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
       findings.push({path, issue: error instanceof ElasticCanvasFormatError && error.code === "limit" ? "limit" : "unavailable"});
     }
   }
-  return {canvases, idsByPath, findings, isCurrent,
+  return {canvases, idsByPath, findings, textCardCount, isCurrent,
     /** Recheck reviewed bytes at the output boundary, including saves with equal stamps. */
     async verify(owner) {
       for (const {file, hash} of receipts) {

@@ -26,6 +26,8 @@ export interface ElasticCanvasCard {
   readonly y: number;
   readonly width?: number;
   readonly height?: number;
+  /** New text-card dimensions in Elastic coordinates. Standard dimensions stay native. */
+  readonly worldSize?: Readonly<{width: number; height: number}>;
   readonly parent?: string;
   readonly anchored?: boolean;
   readonly visible: boolean;
@@ -639,7 +641,9 @@ export function encodeElasticCanvasWithPlacement(
       throw new ElasticCanvasFormatError("format");
     }
     unique.set(card.id, card);
-    placement.push({id: card.id, x: card.x, y: card.y, ...cardSize(card, base?.cardRecords.get(card.id))});
+    const size = card.reference.kind === "text" ? card.worldSize : undefined;
+    placement.push({id: card.id, x: card.x, y: card.y,
+      ...(size ? {...size, worldSize: true} : cardSize(card, base?.cardRecords.get(card.id)))});
   }
   const storedScale = canvasDoc.scale ?? base?.document.scale;
   if (storedScale !== undefined) integer(storedScale, 1, 64);

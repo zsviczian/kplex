@@ -2400,6 +2400,19 @@ const dutchTranslations = {
   "delete.folderConfirm": "‘{name}’ en alle inhoud verplaatsen naar de in Obsidian ingestelde prullenbak?",
   "delete.folderFailed": "De map kon niet worden verwijderd. {error}",
   "graph.deleteFolder": "Map verwijderen",
+  "elastic.textCard": "Canvasnotitie",
+  "elastic.textMarkdown": "Markdown van de canvasnotitie",
+  "elastic.editText": "Canvasnotitie bewerken",
+  "elastic.emptyText": "Klik om te schrijven",
+  "elastic.convertText": "Omzetten naar Markdown-bestand",
+  "elastic.convertTextHelp": "Sla deze kaart op als kluisnotitie. Kies per verbonden Markdown-bestand een eigenschap van de nieuwe notitie. Verbindingen met canvasnotities blijven op het canvas.",
+  "elastic.convertFilename": "Bestandsnaam",
+  "elastic.convertProperty": "Relatie-eigenschap op de nieuwe notitie",
+  "elastic.chooseProperty": "Kies hoe je deze verbinding bewaart",
+  "elastic.keepOnCanvas": "Op dit canvas behouden",
+  "publish.canvasText": "Canvasnotities opnemen",
+  "publish.canvasTextHelp": "Tekstkaarten en hun zichtbare verbindingen worden openbaar. Controleer de inhoud voor je exporteert.",
+  "publish.canvasTextReader": "Kies een weblezerpakket dat canvasnotities ondersteunt.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(dutchTranslations);

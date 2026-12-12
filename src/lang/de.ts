@@ -2400,6 +2400,19 @@ const germanTranslations = {
   "delete.folderConfirm": "„{name}“ und den gesamten Inhalt in den von Obsidian konfigurierten Papierkorb verschieben?",
   "delete.folderFailed": "Ordner konnte nicht gelöscht werden. {error}",
   "graph.deleteFolder": "Ordner löschen",
+  "elastic.textCard": "Leinwandnotiz",
+  "elastic.textMarkdown": "Markdown der Leinwandnotiz",
+  "elastic.editText": "Leinwandnotiz bearbeiten",
+  "elastic.emptyText": "Zum Schreiben klicken",
+  "elastic.convertText": "In Markdown-Datei umwandeln",
+  "elastic.convertTextHelp": "Speichere diese Karte als Tresornotiz. Wähle für jede verbundene Markdown-Datei eine Eigenschaft der neuen Notiz. Verbindungen zu Leinwandnotizen bleiben auf der Leinwand.",
+  "elastic.convertFilename": "Dateiname",
+  "elastic.convertProperty": "Beziehungseigenschaft der neuen Notiz",
+  "elastic.chooseProperty": "Wähle, wie diese Verbindung erhalten bleibt",
+  "elastic.keepOnCanvas": "Auf dieser Leinwand behalten",
+  "publish.canvasText": "Leinwandnotizen einschließen",
+  "publish.canvasTextHelp": "Textkarten und ihre sichtbaren Verbindungen werden öffentlich. Prüfe ihren Inhalt vor dem Export.",
+  "publish.canvasTextReader": "Wähle ein Webreader-Paket, das Leinwandnotizen unterstützt.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(germanTranslations);

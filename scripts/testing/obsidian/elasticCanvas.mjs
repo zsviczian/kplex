@@ -33,6 +33,7 @@ const scale = process.argv.includes("--scale");
 const handoffOnly = process.argv.includes("--handoff-only");
 const webEditorOnly = process.argv.includes("--web-editor");
 const bookmarksAndProfile = process.argv.includes("--bookmarks-and-profile");
+const textCards = process.argv.includes("--text-cards");
 const source = resolve(process.env.KPLEX_ELASTIC_ARTIFACTS ?? join(projectRoot, "dist"));
 const lock = acquireHostLock({userDataPath: userData});
 let run;
@@ -43,7 +44,7 @@ let beforeHashes;
 let stageBackup;
 const snapshots = {settings: join(target.pluginDir, "data.json"), enablement: join(target.config, "community-plugins.json")};
 const report = {status: "running", node: process.version, os: process.platform, fixture: fixtureName,
-  mode: scale ? "scale" : webEditorOnly ? "web-editor" : bookmarksAndProfile ? "bookmarks-and-profile" : handoffOnly ? "handoff-only" : "handoff-and-gestures"};
+  mode: textCards ? "text-cards" : scale ? "scale" : webEditorOnly ? "web-editor" : bookmarksAndProfile ? "bookmarks-and-profile" : handoffOnly ? "handoff-only" : "handoff-and-gestures"};
 
 /** Execute only against the verified selected vault and report native transport errors. */
 function cli(command, ...args) {
@@ -81,7 +82,7 @@ async function until(get, message, timeout = 120000) {
 }
 
 /** Run only against the installed production view and fixture-owned native leaves/files. */
-async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly, runWebEditor, runBookmarksAndProfile) {
+async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly, runWebEditor, runBookmarksAndProfile, runTextCards) {
   const controller = {phase: "preflight", cases: [], done: false, cancelled: false, draftOwners: new Map()};
   window[key] = controller;
   const p = app.plugins.plugins["k-plex"];
@@ -691,7 +692,9 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       await ready(() => win.isMaximized(), "Disposable native window did not maximize");
     }
     const originTitle = "Elastic fixture " + name.slice(-10);
-    const origin = await app.vault.create(folder.path + "/" + originTitle + ".md", "# " + originTitle + "\n\nNative Canvas fixture.\n");
+    const publicId = runTextCards ? window.crypto.randomUUID() : null;
+    const origin = await app.vault.create(folder.path + "/" + originTitle + ".md",
+      (publicId ? "---\nkplex-id: " + publicId + "\n---\n\n" : "") + "# " + originTitle + "\n\nNative Canvas fixture.\n");
     owned.push(origin);
     await p.updateCanvasViewConfiguration("elastic", {field: "folder"}, {kind: "remove"});
     await p.settingsWriteQueue;
@@ -788,6 +791,122 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       "New Elastic document was not a standard one-seed Canvas");
     const initialGeometry = await geometry(saved, origin.path);
     controller.cases.push({id: "registered-selector-and-save", file: saved.path, geometry: initialGeometry});
+
+    if (runTextCards) {
+      controller.phase = "edit and convert canvas-only notes";
+      async function addText(markdown) {
+        await click(await ready(() => root().querySelector(".kplex-topbar .kplex-elastic-document button"), "Canvas menu button missing"));
+        await click(await ready(() => [...window.document.querySelectorAll(".menu-item")].find(item =>
+          item.querySelector(".menu-item-title")?.textContent === translator("actions.view.elastic.text-card.add") && hitPoint(item)), "Add Canvas note missing"));
+        const editor = await ready(() => root().querySelector(".kplex-elastic-text-card textarea"), "Canvas Markdown editor missing");
+        const card = editor.closest("[data-kplex-spatial-id]");
+        await win.webContents.insertText(markdown);
+        const id = card.dataset.kplexSpatialId;
+        await ready(() => session().member(id)?.textCard?.markdown === markdown, "Typing did not update the Canvas Markdown source");
+        const preview = await ready(() => {
+          const button = card.querySelector("header button:first-of-type");
+          return hitPoint(button) && button;
+        }, "Canvas text editor's Done button never entered the viewport");
+        await click(preview);
+        await ready(() => card.querySelector("strong"), "Markdown preview did not render");
+        return id;
+      }
+      const firstText = "First **canvas-only** note";
+      const first = await addText(firstText);
+      const second = await addText("Second **canvas-only** note");
+      const originCard = session().visibleMembers().find(card => card.nodeId === origin.path);
+      session().connect(first, originCard.id);
+      session().connect(first, second);
+      check(await session().save(), "Text cards did not save");
+      const before = JSON.parse(await app.vault.read(saved));
+      check(before.nodes.find(card => card.id === first)?.text === firstText && before.edges.length === 2, "Native Canvas text and edges missing");
+      const fitGraph = async () => {
+        const fit = [...root().querySelectorAll("button")].find(button => button.getAttribute("aria-label") === translator("graph.fitGraph") && hitPoint(button));
+        check(fit, "Fit Graph control unavailable");
+        await click(fit);
+      };
+      await fitGraph();
+      await captureElement("canvas-only-notes.png");
+      async function reviewPublishing(hasText) {
+        let publisher;
+        try {
+          await p.openPublishModal();
+          publisher = await ready(() => p.publishModal, "Publish did not open its native modal");
+          publisher.showStep("content");
+          publisher.update({title: name, entryPath: origin.path, include: [],
+            includePaths: [origin.path], exclude: [], excludePaths: [], canvasPaths: [saved.path], uuidProperty: "kplex-id"});
+          // A newly written fixture note can still be entering Obsidian's global ID inventory.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            await publisher.preview(true);
+            if (!publisher.review?.issues.some(issue => issue.code === "metadata-unavailable")) break;
+            await new Promise(resolve => window.setTimeout(resolve, 300));
+          }
+          if (publisher.review?.changes?.length) {
+            await publisher.applyIds();
+            await publisher.preview(true);
+          }
+          const review = await ready(() => publisher.contentEl.querySelector('[data-publish-review="elastic-canvases"]'),
+            "The selected canvas did not reach publication review: " + publisher.statusText + " "
+              + JSON.stringify(publisher.review?.issues.map(issue => issue.code)));
+          const row = [...review.querySelectorAll(".setting-item")].find(item => item.querySelector(".setting-item-name")?.textContent === translator("publish.canvasText"));
+          check(Boolean(row) === hasText, "The canvas-only opt-in did not reflect the selected canvas");
+          if (row) {
+            check(!publisher.includeCanvasText && publisher.canvases.canvases.every(canvas => canvas.cards.every(card => card.html === undefined)),
+              "Private Canvas text was present before opt-in");
+            row.scrollIntoView({block: "nearest"});
+            await click(row.querySelector(".checkbox-container"));
+            await ready(() => publisher.includeCanvasText && publisher.canvases.canvases.some(canvas =>
+              canvas.cards.some(card => card.html?.includes("<strong>canvas-only</strong>"))), "Review did not include opted-in Canvas Markdown");
+          }
+        } finally {publisher?.close();}
+      }
+      controller.phase = "review publication consent with canvas-only notes";
+      await reviewPublishing(true);
+      controller.phase = "convert canvas-only notes to Markdown";
+      async function convert(id, filename) {
+        const menu = () => root().querySelector(`[data-kplex-spatial-id="${id}"] header button:last-child`);
+        if (!hitPoint(menu())) await fitGraph();
+        await click(await ready(() => hitPoint(menu()) && menu(), "Card menu missing"));
+        await click(await ready(() => [...window.document.querySelectorAll(".menu-item")].find(item =>
+          item.querySelector(".menu-item-title")?.textContent === translator("elastic.convertText") && hitPoint(item)), "Convert to Markdown menu action missing"));
+        const modal = (await ready(() => field("elastic.convertFilename"), "Conversion filename missing")).closest(".modal");
+        const name = modal.querySelector(`input[aria-label="${translator("elastic.convertFilename")}"]`);
+        await click(name);
+        await win.webContents.insertText(filename);
+        const destination = modal.querySelector(".kplex-folder-path-input input");
+        await click(destination);
+        await win.webContents.insertText(folder.path);
+        const relationship = modal.querySelector("select");
+        check(relationship?.options.length > 2, "Conversion did not offer relationship properties");
+        relationship.selectedIndex = 2;
+        relationship.dispatchEvent(new window.Event("change", {bubbles: true}));
+        const property = relationship.options[relationship.selectedIndex].textContent;
+        const createdPath = folder.path + "/" + filename + ".md";
+        const submit = [...modal.querySelectorAll("button")].find(button => button.textContent === translator("elastic.convertText"));
+        await click(submit);
+        const created = await ready(() => app.vault.getFileByPath(createdPath), "Conversion did not create its exact Markdown file");
+        owned.push(created);
+        await ready(() => session().member(id)?.nodeId === created.path, "Conversion did not replace the exact Canvas card");
+        return {created, property};
+      }
+      const firstResult = await convert(first, "Converted first");
+      const firstMarkdown = await app.vault.read(firstResult.created);
+      check(firstMarkdown.includes(firstText) && firstMarkdown.includes(firstResult.property + ":") && firstMarkdown.includes(origin.basename),
+        "Conversion did not preserve Markdown and the selected YAML relationship");
+      check(session().textCardConnections(first).some(({member}) => member.id === second), "First conversion lost the local text-to-text connection");
+      const secondResult = await convert(second, "Converted second");
+      check((await app.vault.read(secondResult.created)).includes(firstResult.created.basename), "Second conversion did not write the former canvas-only connection");
+      check(await session().save(), "Canvas conversion did not save");
+      const after = JSON.parse(await app.vault.read(saved));
+      check(after.nodes.find(card => card.id === first)?.file === firstResult.created.path
+        && after.nodes.find(card => card.id === second)?.file === secondResult.created.path, "Promoted cards did not save as native file records");
+      controller.phase = "review publication consent after both conversions";
+      await reviewPublishing(false);
+      controller.cases.push({id: "canvas-only-text", formatted: true, exactNativeRecords: true, convertedTwoSteps: true, yaml: true,
+        conditionalPublishingOptIn: true, screenshot: "canvas-only-notes.png"});
+      controller.status = "passed";
+      return;
+    }
 
     controller.phase = "saved Canvas bookmarks and history";
     /** Read this destination by the document marker, independently of node chips with the same path. */
@@ -1324,7 +1443,7 @@ try {
   writeFileSync(join(run.directory, "previous-settings.json"), settingsBefore);
   report.artifacts = beforeHashes;
   report.host = cli("version");
-  evaluate("void (" + nativeAcceptance.toString() + ")(" + [controllerKey, fixtureName, run.directory, scale, handoffOnly, webEditorOnly, bookmarksAndProfile].map(value => JSON.stringify(value)).join(",")
+  evaluate("void (" + nativeAcceptance.toString() + ")(" + [controllerKey, fixtureName, run.directory, scale, handoffOnly, webEditorOnly, bookmarksAndProfile, textCards].map(value => JSON.stringify(value)).join(",")
     + "); JSON.stringify(true)");
   started = true;
   const status = await until(() => {

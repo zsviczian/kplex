@@ -17,6 +17,12 @@ Open **Canvas layout** to choose **Connect through gates** and **Curved connecto
 
 Under **Views and lenses**, **Cross-links** controls additional relationships between displayed cards. Discovery connections and links drawn on the canvas form its primary links. Filters hide and restore cards at their saved positions. When a filter makes **Add more neighbors** available, its icon briefly lights up. Hover over the icon for a reminder of what it does. The current card stays visible while you work. Reflow, Siblings and Sort within zone are unavailable in this view.
 
+## Canvas-only notes
+
+Choose **Add canvas-only note** in the canvas menu. Click the square card to edit its Markdown and select **Done** to return to the formatted view. Drag its header on a touch screen. The text, placement and local connections save with the canvas and are available in Obsidian Canvas.
+
+Open the card’s **Card actions** menu to connect it to another card or choose **Convert to Markdown file**. Choose a filename, a vault folder and an optional Note Type. For each connected Markdown file, choose the relationship property to write in the new note’s YAML or explicitly keep the connection on the canvas. A connection to another canvas-only note stays on the canvas until you convert that second note. Other notes are left untouched.
+
 ## Save and reopen
 
 Share a saved exploration by choosing it in [Publish a static K-Plex site](PUBLISH.md). Readers can move cards, hide them, and explore connections to other published notes. **Reset canvas layout** restores the published arrangement.

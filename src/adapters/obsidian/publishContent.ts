@@ -96,6 +96,28 @@ function escape(text: string): string {
     .replace(/[\p{Cc}\ufffe\uffff]/gu, value => ["\t", "\n", "\r"].includes(value) ? value : "");
 }
 
+/** Canvas prose is explicitly approved. References do not acquire any new document or media sources. */
+export async function createPublicationCanvasTextRenderer() {
+  const parser = await markdownConverter();
+  return (markdown: string): string => {
+    const tokens = parser.parse(publicBody(markdown), {});
+    for (const token of tokens) for (const [index, child] of (token.children ?? []).entries()) {
+      if (child.type === "publication_reference") {
+        const reference = child.meta as Reference;
+        child.content = reference.target ? "" : escape(reference.label);
+      } else if (child.type === "image") {
+        child.type = "text";
+      } else if (child.type === "link_open") {
+        child.attrs = [];
+        child.tag = "span";
+        const label = token.children?.[index + 1];
+        if (child.markup === "autolink" && label?.type === "text") label.content = "";
+      } else if (child.type === "link_close") child.tag = "span";
+    }
+    return parser.renderer.render(tokens, parser.options, {}).replaceAll("\r\n", "\n");
+  };
+}
+
 /** Preserve note and SVG label text for search without indexing embedded font bytes. */
 function searchableText(node: Node): string {
   if (node.nodeType === 1) {

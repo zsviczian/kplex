@@ -2404,6 +2404,19 @@ const spanishTranslations = {
   "delete.folderConfirm": "¿Mover «{name}» y todo su contenido a la papelera configurada en Obsidian?",
   "delete.folderFailed": "No se pudo eliminar la carpeta. {error}",
   "graph.deleteFolder": "Eliminar carpeta",
+  "elastic.textCard": "Nota del lienzo",
+  "elastic.textMarkdown": "Markdown de la nota del lienzo",
+  "elastic.editText": "Editar nota del lienzo",
+  "elastic.emptyText": "Haz clic para escribir",
+  "elastic.convertText": "Convertir en archivo Markdown",
+  "elastic.convertTextHelp": "Guarda esta tarjeta como nota de la bóveda. Elige una propiedad de la nueva nota para cada archivo Markdown conectado. Los enlaces a notas del lienzo permanecen en el lienzo.",
+  "elastic.convertFilename": "Nombre de archivo",
+  "elastic.convertProperty": "Propiedad de relación en la nota nueva",
+  "elastic.chooseProperty": "Elige cómo conservar esta conexión",
+  "elastic.keepOnCanvas": "Conservar en este lienzo",
+  "publish.canvasText": "Incluir notas del lienzo",
+  "publish.canvasTextHelp": "Las tarjetas de texto y sus conexiones visibles serán públicas. Revisa su contenido antes de exportar.",
+  "publish.canvasTextReader": "Elige un paquete del lector web compatible con las notas del lienzo.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(spanishTranslations);

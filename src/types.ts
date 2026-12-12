@@ -87,7 +87,7 @@ export type GraphPage = {
   maxLabelLength: number;
   /** Runtime-only visual identity for section expansion and relation groups. Never persisted in GraphIndex. */
   transient?: {
-    kind: "section" | "section-target" | "group";
+    kind: "section" | "section-target" | "group" | "canvas-text";
     sourcePath: string;
     actualPath?: string;
     sectionId: string;
@@ -150,6 +150,8 @@ export type NodeVisual = {
 };
 
 export type PositionedNode = {
+  /** Document-local Markdown presentation, never a graph or native file identity. */
+  canvasText?: import("./core/plex/views/elastic/document").ElasticTextCard;
   /** Selected cached document fields, measured before layout; never part of semantic state. */
   propertyLines?: readonly import("./core/plex/nodeProperties").NodePropertyLine[];
   /** Shared measured decoration, with no semantic gate/drop authority. */

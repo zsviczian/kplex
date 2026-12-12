@@ -146,8 +146,11 @@ function validateProjection(projection: PlexProjection, maximum: number, definit
   for (const occurrence of projection.occurrences) {
     if (occurrence.badge && (definition.capabilities.badges !== true || !validPlexNodeBadge(occurrence.badge))
       || occurrence.description !== undefined && !validCanvasViewText(occurrence.description)) throw new Error("Invalid node decoration");
-    if (!occurrence.id || occurrence.id.length > 4096 || occurrence.synthetic || occurrence.representation !== "thought"
+    const text = occurrence.synthetic?.kind === "document-text" ? occurrence.synthetic : undefined;
+    if (!occurrence.id || occurrence.id.length > 4096 || occurrence.synthetic && !text || occurrence.representation !== "thought"
       || occurrence.areaId && ["__proto__", "constructor", "prototype"].includes(occurrence.areaId)) throw new Error("Unsupported view occurrence");
+    if (text && (!definition.capabilities.document || !occurrence.position || typeof text.markdown !== "string"
+      || !Number.isFinite(text.width) || !Number.isFinite(text.height) || text.width <= 0 || text.height <= 0)) throw new Error("Invalid text card");
     const disclosure = occurrence.disclosure;
     if (occurrence.position && (!definition.capabilities.document || !Number.isFinite(occurrence.position.x) || !Number.isFinite(occurrence.position.y))
       || disclosure && (!definition.capabilities.document || typeof disclosure.expanded !== "boolean" || typeof disclosure.canExpand !== "boolean"
@@ -246,6 +249,21 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
     const nodes = new Map<string, PositionedNode>();
     const occurrences = new Map(projection.occurrences.map(row => [row.id, row])), matched = new Set<string>();
     for (const occurrence of projection.occurrences) {
+      if (occurrence.synthetic?.kind === "document-text") {
+        const {id} = occurrence, {width, height, markdown} = occurrence.synthetic;
+        const path = "canvas-text:" + id;
+        const label = grouping?.translate("elastic.textCard") ?? "Canvas-only note";
+        const page: GraphPage = {path, name: label, file: null, url: null, isFolder: false, isTag: false, mtime: null,
+          neighbours: new Map(), aliases: [], tags: [], noteType: null, primaryStyleTag: null, styleTags: [], maxLabelLength: 0,
+          transient: {kind: "canvas-text", sourcePath: "", sectionId: id}};
+        const node: PositionedNode = {page, label, occurrenceId: id, canvasText: {width, height, markdown}, role: "child",
+          x: 0, y: 0, width, height, style: {strokeShaprness: "sharp"}, ...deferredNodeCounts()};
+        pages.set(id, page);
+        nodes.set(id, node);
+        matched.add(id);
+        measurements.push({id, width, height, expandedWidth: width, expandedReserve: 0, mini: null, envelope: null});
+        continue;
+      }
       const canonical = occurrence.nodeId && read.node(occurrence.nodeId) ? source.get(occurrence.nodeId) : null;
       const page = canonical && occurrence.section ? sectionHost?.page(occurrence.section) : canonical;
       if (!page || page.transient && !occurrence.section) continue;

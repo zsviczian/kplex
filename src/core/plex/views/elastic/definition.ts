@@ -92,13 +92,15 @@ type ElasticEdgeProjection = Readonly<{edges: readonly PlexViewEdge[]; truncated
  * edit authority. A read exhausted by a stale owner is handled by the scene adapter.
  */
 export function collectElasticEdges(exploration: ElasticDocument, admittedCards: readonly CanonicalMember[],
-  read: PlexViewRead, maximum: number, readLimit = DEFAULT_EDGE_READ_LIMIT, showCrossLinks = true): ElasticEdgeProjection {
-  if (admittedCards.length < 2) return {edges: [], truncated: false};
+  read: PlexViewRead, maximum: number, readLimit = DEFAULT_EDGE_READ_LIMIT, showCrossLinks = true,
+  textCards: readonly ElasticMember[] = []): ElasticEdgeProjection {
+  if (admittedCards.length + textCards.length < 2) return {edges: [], truncated: false};
   const byId = new Map<string, CanonicalMember>(), byNodeId = new Map<NodeId, CanonicalMember>();
   for (const card of admittedCards) {
     byId.set(card.id, card);
     byNodeId.set(card.nodeId, card);
   }
+  const endpoints = textCards.length ? new Map<string, ElasticMember>([...byId, ...textCards.map(card => [card.id, card] as const)]) : byId;
   const edges = new Map<string, PlexViewEdge>();
   let truncated = false;
   /** Reject invalid/duplicate/cross-scope endpoints and preserve document-local suppressions. */
@@ -112,7 +114,7 @@ export function collectElasticEdges(exploration: ElasticDocument, admittedCards:
   };
   // Explicit local associations retain their opportunity to render in a dense semantic scene.
   for (const edge of exploration.localEdges.values()) {
-    const from = byId.get(edge.from), to = byId.get(edge.to);
+    const from = endpoints.get(edge.from), to = endpoints.get(edge.to);
     if (!from || !to || from.id === to.id) continue;
     if (edges.size >= maximum) { truncated = true; break; }
     const [sourcePort, targetPort] = nearestElasticPorts(from.position, to.position);
@@ -229,14 +231,16 @@ export function projectElastic(input: PlexViewInput): PlexProjection | null {
   const maximum = Number.isFinite(input.maximum) ? Math.max(1, Math.min(ELASTIC_LIMITS.scene, Math.floor(input.maximum))) : 1;
   const retainedIds = [focus?.id, ...(input.editors ?? []).map(/** Keep a live native buffer in its actual occurrence. */
     editor => editor.occurrenceId), ...(retained ?? []).slice(0, 64)];
-  const admitted: CanonicalMember[] = [], memberIds = new Set<string>(), nodeIds = new Set<NodeId>();
+  const admitted: CanonicalMember[] = [], textCards: (ElasticMember & {textCard: NonNullable<ElasticMember["textCard"]>})[] = [];
+  const memberIds = new Set<string>(), nodeIds = new Set<NodeId>();
   let admissionReads = 0;
   /** Admit each visible, resolved canonical member once. Preserved native duplicates share
    * the file on disk without creating ambiguous normal navigation targets in this scene. */
   const admit = (id: string | undefined): void => {
-    if (!id || admitted.length >= maximum || memberIds.has(id) || !visible.has(id)) return;
+    if (!id || admitted.length + textCards.length >= maximum || memberIds.has(id) || !visible.has(id)) return;
     memberIds.add(id);
     const member = exploration.members.get(id);
+    if (member?.textCard) {textCards.push({...member, textCard: member.textCard}); return;}
     if (!canonicalMember(member) || nodeIds.has(member.nodeId)) return;
     admissionReads++;
     if (!input.read.node(member.nodeId)) return;
@@ -248,23 +252,26 @@ export function projectElastic(input: PlexViewInput): PlexProjection | null {
     ? (spatial ?? elasticSpatialIndex(exploration)).within(expandedViewport(viewport))
     : visible;
   for (const id of candidates) {
-    if (admitted.length >= maximum) break;
+    if (admitted.length + textCards.length >= maximum) break;
     admit(id);
   }
-  if (!admitted.length) for (const id of visible) { admit(id); if (admitted.length > 0) break; }
+  if (!admitted.length && !textCards.length) for (const id of visible) { admit(id); if (admitted.length || textCards.length) break; }
   const attention = admitted.find(/** Attention is independent of the view's seed and camera. */ member => member.nodeId === input.attention);
-  const entry = attention ?? admitted[0];
+  const entry = attention ?? admitted[0] ?? textCards[0];
   if (!entry || !input.read.isCurrent()) return null;
   const occurrences: PlexOccurrence[] = admitted.map(/** Port positions are presentation and each gate retains the established semantic role. */
     member => ({id: member.id, nodeId: member.nodeId, position: member.position, representation: "thought", ports: PORTS,
       disclosure: disclosure(exploration, member.id, frontierStatus?.get(member.id), hasMoreNeighbours)}));
+  for (const {id, position, textCard} of textCards) {
+    occurrences.push({id, position, representation: "thought", synthetic: {kind: "document-text", ...textCard}});
+  }
   // The host still needs to authenticate and measure each admitted node after projection.
   const edgeLimit = Math.max(0, SCENE_READ_CAP - admissionReads - admitted.length - 64);
-  const edgeProjection = collectElasticEdges(exploration, admitted, input.read, maximum * 8, edgeLimit, payload.showCrossLinks !== false);
+  const edgeProjection = collectElasticEdges(exploration, admitted, input.read, maximum * 8, edgeLimit, payload.showCrossLinks !== false, textCards);
   const presentation = connectorPresentation(input);
   const edges = presentation.connectionPresentation === "node-centers" ? edgeProjection.edges : edgeProjection.edges.map(atRelationshipGates);
   const {decorations, truncated: marksLimited} = passiveRegions(exploration, candidates);
-  const truncated = marksLimited || edgeProjection.truncated || admitted.length >= maximum && visible.size > maximum;
+  const truncated = marksLimited || edgeProjection.truncated || admitted.length + textCards.length >= maximum && visible.size > maximum;
   return {attention: input.attention, entry: entry.id, ...(attention ? {editor: attention.id} : {}), frame: entry.id,
     occurrences, edges, decorations, coverage: input.read.coverage, truncated, ...presentation,
     ...(truncated ? {status: {key: "elastic.limit"}} : {})};
