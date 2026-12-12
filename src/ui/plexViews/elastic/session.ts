@@ -165,7 +165,10 @@ export class ElasticWorkspaceSession {
   }
 
   /** Recheck present native editors and writer status synchronously at each mutation boundary. */
-  isEditable = (): boolean => this.active && !this.disposed && !this.inFlight && !this.readOnly && !this.locked;
+  isEditable = (): boolean => this.active && this.canWrite();
+
+  /** A settled edit can save even after the user switches away from its view. */
+  private canWrite(): boolean {return !this.disposed && !this.inFlight && !this.readOnly && !this.locked;}
 
   /** Reflect only the native file/draft key in Obsidian workspace state. */
   getIntent(): ElasticWorkspaceIntent {return {path: this.file?.path ?? this.missingPath, draft: this.recoveryKey};}
@@ -183,7 +186,6 @@ export class ElasticWorkspaceSession {
       this.releaseIndex?.();
       this.releaseIndex = undefined;
       this.clearExpansionRequests();
-      this.cancelAutosave();
     }
     this.syncDemand();
   }
@@ -224,6 +226,11 @@ export class ElasticWorkspaceSession {
     this.inFlight = true;
     this.notify();
     try {
+      // Resolve recovery first so the comparison uses a fresh snapshot of the named file.
+      this.recoveryKey = intent.draft;
+      const recovery = intent.draft ? await this.drafts.read(intent.draft).then(
+        draft => ({draft}), (error: unknown) => ({error})) : undefined;
+      if (this.disposed) return;
       const file = intent.path && this.plugin.app.vault.getFileByPath(intent.path);
       let base: ElasticCanvasDecoded | undefined;
       if (file) {
@@ -233,10 +240,21 @@ export class ElasticWorkspaceSession {
       if (this.disposed) return;
       if (base) this.adopt(base, this.files.file);
       else this.missingPath = intent.path;
-      if (intent.draft) {
-        this.recoveryKey = intent.draft;
-        const recovered = await this.drafts.read(intent.draft);
-        if (!recovered || this.disposed) return;
+      if (recovery) {
+        if ("error" in recovery) throw recovery.error;
+        const recovered = recovery.draft;
+        if (!recovered) {
+          this.recoveryKey = undefined;
+          this.persist();
+          return;
+        }
+        if (recovered.bytes === base?.bytes) {
+          // A vault save can complete before IndexedDB and Obsidian retire the old pointer.
+          // Exact equality proves all recovered content is already durable.
+          this.retireRecovery();
+          this.persist();
+          return;
+        }
         this.adopt(decodeElasticCanvas(recovered.bytes), undefined);
         this.baseline = recovered.baseBytes ? decodeElasticCanvas(recovered.baseBytes) : base;
         this.needsSave = true;
@@ -244,7 +262,13 @@ export class ElasticWorkspaceSession {
         this.missingPath = recovered.filePath ?? intent.path;
       }
     } catch (error) {this.report("elastic.openFailed", error);}
-    finally {if (!this.disposed) {this.inFlight = false; this.notify();}}
+    finally {
+      if (!this.disposed) {
+        this.inFlight = false;
+        this.scheduleAutosave();
+        this.notify();
+      }
+    }
   }
 
   /** A first-entry seed is created once. Navigation never replaces the exploration. */
@@ -706,6 +730,7 @@ export class ElasticWorkspaceSession {
   async prepareLeave(): Promise<boolean> {
     if (this.inFlight) return false;
     if (!this.dirty) return true;
+    if (this.canAutosave()) return this.save();
     const before = this.model, t = this.plugin.translator;
     const modal = new ElasticChoiceModal(this.plugin.app, t, t("elastic.dirty"), t("elastic.saveBefore"), [
       {value: "discard", label: t("elastic.discard")},
@@ -748,15 +773,20 @@ export class ElasticWorkspaceSession {
     }
     this.inFlight = true;
     this.notify();
+    let saved = false;
     try {
       const document = this.serialize();
       const result = destination ? await this.files.saveAs(document, destination.folder, destination.name, this.baseline)
         : await this.files.save(document, this.allowsParallel);
-      const saved = this.finishSave(result, before);
+      saved = this.finishSave(result, before);
       if (saved && destination && configuredFolder === undefined) await this.rememberFolder(destination.folder);
       return saved;
     } catch (error) {this.report("elastic.saveFailed", error); return false;}
-    finally {this.inFlight = false; this.notify();}
+    finally {
+      this.inFlight = false;
+      if (saved && this.dirty) this.scheduleAutosave();
+      this.notify();
+    }
   }
 
   /** Commit the accepted first-save folder after the Canvas file is durable, preserving any
@@ -940,13 +970,13 @@ export class ElasticWorkspaceSession {
     }, 1200);
   }
 
-  /** Only a named, conflict-free file owned by the active Elastic view can autosave. */
+  /** Only an owned, conflict-free named file can autosave. */
   private canAutosave(): boolean {
     return this.config().autosave === true && this.baseline?.source === "elastic" && !!this.file
-      && this.dirty && !this.movementPending && this.isEditable() && !this.conflict && !this.nativeOpen && this.modals.size === 0;
+      && this.dirty && !this.movementPending && this.canWrite() && !this.conflict && !this.nativeOpen && this.modals.size === 0;
   }
 
-  /** Retire the pending file write when leaving its document or switching views. */
+  /** Retire the pending file write when replacing or disposing of its document. */
   private cancelAutosave(): void {
     if (this.autosaveTimer !== undefined) window.clearTimeout(this.autosaveTimer);
     this.autosaveTimer = undefined;

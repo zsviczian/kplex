@@ -48,7 +48,7 @@ export const englishCatalog = {
   "actions.view.elastic.native.description": {"message":"Hand the saved file to the native Obsidian Canvas editor.","context":"Action help describing what this Elastic Canvas operation does.","params":[]},
   "elastic.view": {"message":"Elastic Canvas","context":"Elastic Canvas view, document workflow or exploration action.","params":[]},
   "elastic.folder": {"message":"Saved canvas folder","context":"Elastic Canvas view, document workflow or exploration action.","params":[]},
-  "elastic.autosave": {"message":"Automatically save named canvases","context":"Opt-in Elastic Canvas setting for automatic writes to named files.","params":[]},
+  "elastic.autosave": {"message":"Automatically save named canvases","context":"Elastic Canvas setting for automatic writes after the first Save. On by default.","params":[]},
   "elastic.parallel": {"message":"When also open in Obsidian Canvas","context":"Elastic Canvas view, document workflow or exploration action.","params":[]},
   "elastic.ask": {"message":"Ask","context":"Elastic Canvas view, document workflow or exploration action.","params":[]},
   "elastic.lockAlways": {"message":"Always lock","context":"Elastic Canvas view, document workflow or exploration action.","params":[]},

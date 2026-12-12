@@ -338,6 +338,16 @@ test("A suggested first-save folder differs from an explicitly saved default or 
   assert.equal(configuredElasticFolder({elastic: {version: 2, values: {folder: "/"}}}), undefined);
 });
 
+test("Named Canvas autosave defaults on while an explicit manual-save preference is retained", () => {
+  const definition = {id: "elastic", configuration: elasticConfigurationSchema};
+  const address = {field: "autosave"};
+  assert.equal(readViewConfigurationAt(definition, {}, address).value, true);
+  const stored = editViewConfigurationAt(definition, {}, address, {kind: "set", value: false});
+  assert.equal(readViewConfigurationAt(definition, JSON.parse(JSON.stringify(stored)), address).value, false);
+  const inherited = editViewConfigurationAt(definition, stored, address, {kind: "remove"});
+  assert.equal(readViewConfigurationAt(definition, inherited, address).value, true);
+});
+
 test("Save As creates only selected vault paths and never recreates a vanished file implicitly", async t => {
   const f = fixture(t), owner = f.session();
   const loaded = await owner.open(f.file);

@@ -29,7 +29,7 @@ export function configuredElasticFolder(stored: unknown): string | undefined {
 /** These settings alter coordination or scene presentation without invalidating the index. */
 export const elasticConfigurationSchema: PlexViewConfigurationSchema = {version: 1, fields: {
   folder: {defaultValue: ELASTIC_DEFAULT_FOLDER, validate: validElasticFolder},
-  autosave: {defaultValue: false, validate: /** Named drafts require an explicit opt-in before writing their Canvas file. */
+  autosave: {defaultValue: true, validate: /** Honor an explicitly saved preference for manual-only writes. */
     value => typeof value === "boolean"},
   parallelEditing: {defaultValue: "ask", validate: /** Remember exactly the selected overlap behavior. */
     value => value === "ask" || value === "lock" || value === "allow"},

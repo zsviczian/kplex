@@ -18,22 +18,48 @@ async function prepareElasticReload(folder, token) {
     await app.vault.createFolder(folder);
     const seed = await app.vault.create(folder + "/Starting point.md", "# Starting point\n");
     const neighbor = await app.vault.create(folder + "/Draft addition.md", "# Draft addition\n");
-    const host = workspace.getLeaf("tab");
-    await host.setViewState({type: "k-plex-react-view", active: true,
-      state: {plexSession: {version: 1, centerPath: seed.path, plexView: {version: 1, id: "elastic"}}}});
-    await host.view.waitUntilReady();
-    await workspace.revealLeaf(host);
-    const session = host.view.documentSession.elastic;
-    const until = async (probe, limit = 12000) => {
+    const namedPath = folder + "/Named exploration.canvas";
+    const original = JSON.stringify({nodes: [{id: "seed", type: "file", file: seed.path, x: -100, y: -75, width: 200, height: 150}],
+      edges: [], kplex: {view: "elastic", version: 1, id: window.crypto.randomUUID(), scale: 2, attention: "seed"}});
+    const namedFile = await app.vault.create(namedPath, original);
+    const namedLeaf = workspace.getLeaf("tab");
+    await namedLeaf.setViewState({type: "k-plex-react-view", active: true,
+      state: {plexSession: {version: 1, centerPath: seed.path, plexView: {version: 1, id: "elastic"}, elastic: {path: namedPath}}}});
+    await namedLeaf.view.waitUntilReady();
+    const namedSession = namedLeaf.view.documentSession.elastic;
+    const until = async (probe, label, limit = 12000) => {
       const end = Date.now() + limit;
       while (Date.now() < end) {
         const result = await probe();
         if (result) return result;
         await new Promise(resolve => window.setTimeout(resolve, 50));
       }
-      throw Error("Elastic draft did not become durable before reload");
+      throw Error(label);
     };
-    await until(() => session?.visibleMembers().length === 1 && session.isEditable());
+    await until(() => namedSession.file === namedFile && namedSession.isEditable(), "Named Canvas did not open for editing");
+    const move = namedSession.startMove("seed", 0);
+    if (!move) throw Error("Named Canvas move was unavailable");
+    move.commit({x: 40, y: 30});
+    if (!namedSession.dirty || await app.vault.read(namedFile) !== original) throw Error("Named Canvas wrote before the edit settled");
+    const namedBytes = await until(async () => {
+      if (namedSession.dirty || namedSession.busy || namedSession.getIntent().draft) return false;
+      const saved = await app.vault.read(namedFile);
+      return saved !== original && saved;
+    }, "Named Canvas did not autosave without an opt-in or manual Save");
+
+    // Reproduce an interruption after the vault write but before recovery retirement.
+    const staleKey = window.crypto.randomUUID();
+    await namedSession.drafts.write(staleKey, {filePath: namedPath, baseBytes: original, bytes: namedBytes});
+    namedSession.recoveryKey = staleKey;
+    namedLeaf.view.documentSession.persist();
+    marker.named = {path: namedPath, staleKey, leaf: Reflect.get(namedLeaf, "id"), bytes: namedBytes};
+    const host = workspace.getLeaf("tab");
+    await host.setViewState({type: "k-plex-react-view", active: true,
+      state: {plexSession: {version: 1, centerPath: seed.path, plexView: {version: 1, id: "elastic"}}}});
+    await host.view.waitUntilReady();
+    await workspace.revealLeaf(host);
+    const session = host.view.documentSession.elastic;
+    await until(() => session?.visibleMembers().length === 1 && session.isEditable(), "Untitled Canvas did not become editable");
     const page = p.index.getVaultSearchPage(neighbor.path, neighbor);
     if (!page) throw Error("Detached exact file could not be resolved");
     session.admit(page, {x: 400, y: 180});
@@ -48,7 +74,7 @@ async function prepareElasticReload(folder, token) {
     session.connect(textId, neighborId);
     const key = session.getIntent().draft;
     if (!key || !session.dirty || session.visibleMembers().length !== 2) throw Error("Elastic draft was not committed");
-    await until(async () => (await session.drafts.read(key))?.bytes.includes(markdown));
+    await until(async () => (await session.drafts.read(key))?.bytes.includes(markdown), "Elastic draft did not become durable before reload");
     marker.facts = {draft: key, exactCenter: seed.path, added: neighbor.path, leaf: Reflect.get(host, "id"),
       text: {id: textId, markdown, neighbor: neighborId},
       members: session.visibleMembers().map(node => [node.nodeId, node.position]), workspaceType: host.getViewState().type};
@@ -64,9 +90,21 @@ function restoredElasticReload(folder, baseline) {
     candidate.getViewState().state?.plexSession?.elastic?.draft === baseline.facts.draft);
   if (!leaf) return null;
   const session = leaf.view.documentSession?.elastic;
-  if (!session?.dirty || session.busy) return null;
+  if (!session?.dirty || session.busy) {
+    if (app.workspace.activeLeaf !== leaf) void app.workspace.revealLeaf(leaf);
+    return null;
+  }
+  const namedLeaf = app.workspace.getLeafById(baseline.named.leaf), named = namedLeaf?.view.documentSession?.elastic;
+  // A nonselected tab is deferred on some Obsidian versions. Activate only the owned test tab.
+  if (!named?.file) {
+    if (namedLeaf && app.workspace.activeLeaf !== namedLeaf) void app.workspace.revealLeaf(namedLeaf);
+    return null;
+  }
+  if (named.busy) return null;
   const {id} = baseline.facts.text;
   return {timeOrigin: performance.timeOrigin, center: leaf.view.documentSession.centerPath, key: session.getIntent().draft,
+    named: {path: named.file.path, dirty: named.dirty, draft: named.getIntent().draft ?? null, conflict: named.conflict,
+      position: named.member("seed")?.position},
     text: {id, markdown: session.member(id)?.textCard?.markdown, neighbor: session.textCardConnections(id)[0]?.member.id},
     members: session.visibleMembers().map(node => [node.nodeId, node.position]), leaf: Reflect.get(leaf, "id"),
     domCount: leaf.view.containerEl.querySelectorAll(".kplex-node").length, fixtureExists: Boolean(app.vault.getFolderByPath(folder))};
@@ -87,6 +125,7 @@ async function cleanElasticReload(folder, baseline) {
       leaf.detach();
       await session?.draftWork;
       if (key && store) await store.remove(key);
+      if (baseline?.named?.staleKey && store) await store.remove(baseline.named.staleKey);
     }
     const root = vault.getFolderByPath(folder);
     if (root && root.path === folder) await vault.delete(root, true);
@@ -124,8 +163,9 @@ export async function runElasticVaultReload({evaluate, target}) {
     }, "Draft setup did not finish");
     assert(!baseline.error, baseline.error);
     assert.equal(baseline.token, token);
-    await until(() => readFileSync(join(target.config, "workspace.json"), "utf8").includes(baseline.facts.draft),
-      "Obsidian workspace file did not retain the draft pointer");
+    const workspaceBytes = () => readFileSync(join(target.config, "workspace.json"), "utf8");
+    await until(() => workspaceBytes().includes(baseline.facts.draft) && workspaceBytes().includes(baseline.named.staleKey),
+      "Obsidian workspace file did not retain both recovery pointers");
     const prepare = "(()=>{const w=require('@electron/remote').getCurrentWindow();"
       + "if(w.id!==" + JSON.stringify(baseline.nativeWindow) + "||window.__kplexElasticVaultReload?.token!==" + JSON.stringify(token)
       + ")throw Error('Wrong native window or fixture');"
@@ -142,6 +182,23 @@ export async function runElasticVaultReload({evaluate, target}) {
     assert(aftermath.fixtureExists);
     assert.deepEqual(aftermath.members, baseline.facts.members);
     assert.deepEqual(aftermath.text, baseline.facts.text);
+    const named = {path: baseline.named.path, dirty: false, draft: null, conflict: false, position: {x: 40, y: 30}};
+    assert.deepEqual(aftermath.named, named, "The committed named Canvas should reopen clean");
+    const storedCanvas = () => readFileSync(join(target.vault, baseline.named.path), "utf8");
+    assert.equal(storedCanvas(), baseline.named.bytes);
+    await until(() => !workspaceBytes().includes(baseline.named.staleKey), "The stale workspace recovery pointer was not retired");
+    const reloadAgain = "(()=>{const w=require('@electron/remote').getCurrentWindow();"
+      + "if(w.id!==" + JSON.stringify(baseline.nativeWindow) + ")throw Error('Wrong native window');"
+      + "window.setTimeout(()=>w.webContents.reload(),100);return JSON.stringify(true)})()";
+    assert(evaluate(reloadAgain));
+    const settledAgain = await until(() => {
+      const result = evaluate("JSON.stringify((" + restoredElasticReload.toString() + ")("
+        + JSON.stringify(folder) + "," + JSON.stringify(baseline) + "))");
+      return result?.timeOrigin !== aftermath.timeOrigin && result;
+    }, "Named Canvas did not restore across the second unchanged reload", 45000);
+    assert.deepEqual(settledAgain.named, named);
+    assert.deepEqual(settledAgain.text, baseline.facts.text);
+    assert.equal(storedCanvas(), baseline.named.bytes);
   } finally {
     evaluate("void (" + cleanElasticReload.toString() + ")(" + JSON.stringify(folder) + "," + JSON.stringify(baseline ?? null) + "); JSON.stringify(true)");
     cleanup = await until(() => {
@@ -152,5 +209,6 @@ export async function runElasticVaultReload({evaluate, target}) {
     evaluate("JSON.stringify(delete window.__kplexElasticVaultReloadCleanup)");
   }
   return {status: "passed", rendererReloaded: true, electronProcessRetained: true, draftCards: aftermath.members.length + 1, textDraftRestored: true,
+    namedAutosaved: true, staleRecoveryCleared: true, cleanReloads: 2,
     workspaceLeafPreserved: true, cleanup: cleanup.complete};
 }

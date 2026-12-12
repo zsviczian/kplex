@@ -31,7 +31,7 @@ Use **Save canvas** next to the canvas name for quick access. The canvas file me
 
 The file keeps your visible arrangement, folded branches, anchors, and canvas connections. Newly saved folder, tag, and unresolved-note cards have type labels in Obsidian Canvas. K-Plex previews native annotations and groups. If K-Plex reports that some cards could not be displayed, use **Open in Obsidian Canvas** to inspect the saved cards.
 
-Enable **Automatically save named canvases** to save settled edits after the first manual save. Autosave pauses while the file is open in Obsidian Canvas. K-Plex keeps unsaved changes in this vault's local recovery storage.
+After the first **Save canvas**, K-Plex automatically saves settled edits. Turn off **Automatically save named canvases** in Elastic Canvas settings if you prefer manual saves. Autosave pauses while the file is open in Obsidian Canvas or when a conflicting change is detected. K-Plex keeps edits awaiting a save in this vault's local recovery storage.
 
 Use **Pin this canvas** in the canvas file menu to bookmark the saved exploration. Canvas pins and History entries have their own icon and reopen the saved layout. A note pin remembers the view where you pinned it. A note in History reopens its last visited view. Legacy note bookmarks open in Compass. An untitled canvas appears in its tab's History until it is saved or replaced.
 
