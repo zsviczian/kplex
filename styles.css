@@ -426,13 +426,24 @@ button.kplex-sidecar-unfold-plex:hover,
 .kplex-elastic-fragment-mount { position: relative; height: 100%; }
 .kplex-elastic-fragment-mount :is(.view-header, .inline-title, .metadata-container) { display: none; }
 .kplex-elastic-fragment-mount .cm-scroller { padding: 8px; }
-.kplex-elastic-text-resize {
+.kplex-thought button.kplex-elastic-text-resize {
   position: absolute;
   inset-inline-end: 0;
   bottom: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-faint);
   cursor: nwse-resize;
   touch-action: none;
   z-index: 19;
+}
+.kplex-thought button.kplex-elastic-text-resize:is(:hover, :focus-visible, :active) {
+  color: var(--text-normal);
+}
+.kplex-thought button.kplex-elastic-text-resize:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -3px;
 }
 .kplex-elastic-text-empty { color: var(--text-muted); }
 .kplex-thought.is-spatial-card.is-selected {
