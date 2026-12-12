@@ -6153,6 +6153,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (spatialId && elastic && baseNode.canvasText) return <ElasticTextCardView key={spatialId} app={plugin.app} hostLeaf={hostLeaf}
       id={spatialId} bounds={displayNode} card={baseNode.canvasText} sourcePath={elastic.textSourcePath ?? ""} labels={translate}
       editing={elastic.editingTextCard === spatialId} editable={!elastic.readOnly} anchored={elastic.isAnchored?.(spatialId) ?? false}
+      editorWritable={elastic.textEditorWritable ?? !elastic.readOnly}
       alwaysShowGates={elastic.alwaysShowGates || scene.projection?.connectionPresentation !== "node-centers"}
       ports={connectedTextPorts.get(baseNode.page.path)} connecting={connectionStateFor(baseNode)}
       onGate={(side, event) => startGateDrag(baseNode, side, event)}

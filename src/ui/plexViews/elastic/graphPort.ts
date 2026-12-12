@@ -26,6 +26,7 @@ export type ElasticGraphPort = Readonly<{
   isEditable?: () => boolean;
   alwaysShowGates?: boolean;
   editingTextCard?: string;
+  textEditorWritable?: boolean;
   textSourcePath?: string;
   editTextCard?: (id: string | undefined) => void;
   changeTextCard?: (id: string, value: string) => void;

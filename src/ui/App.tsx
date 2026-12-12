@@ -1665,7 +1665,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     toggle: (id, role, options) => {void elastic.toggle(id, role,
       path => activateElasticSurvivor(path, options?.prepareAttentionRemoval), options?.loadMore, options?.accepts);},
     canvasMenu: appendElasticFileMenu,
-    editingTextCard: elastic.editingTextCard, textSourcePath: elastic.file?.path,
+    editingTextCard: elastic.editingTextCard, textEditorWritable: elastic.textEditorWritable, textSourcePath: elastic.file?.path,
     editTextCard: id => elastic.editTextCard(id), changeTextCard: (id, value) => elastic.changeTextCard(id, value),
     foldTextCard: (id, folded) => elastic.foldTextCard(id, folded), resizeTextCard: (id, bounds) => elastic.resizeTextCard(id, bounds),
     textCardMaximumSize: elastic.textCardMaximumSize,

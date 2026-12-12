@@ -14,7 +14,7 @@ const resizeSteps = new Map([["ArrowLeft", [-12, 0]], ["ArrowRight", [12, 0]], [
 
 type Props = Readonly<{
   app: App; hostLeaf: WorkspaceLeaf; id: string; bounds: ViewRect; card: ElasticTextCard; sourcePath: string; labels: Translator;
-  editing: boolean; editable: boolean; anchored: boolean; alwaysShowGates?: boolean; ports?: ReadonlySet<PhysicalPort>;
+  editing: boolean; editable: boolean; editorWritable: boolean; anchored: boolean; alwaysShowGates?: boolean; ports?: ReadonlySet<PhysicalPort>;
   connecting: "normal" | "origin" | "candidate" | "blocked";
   onEdit: () => void; onDone: () => void; onChange: (markdown: string) => void; onFold: (folded: boolean) => void;
   onDrag: (event: PointerEvent<HTMLDivElement>) => void;
@@ -76,8 +76,8 @@ export function ElasticTextCardView(props: Props) {
   const insertImages = (files: FileList | undefined): boolean => {
     const owner = editor.current;
     const images = Array.from(files ?? []).filter(file => file.type.startsWith("image/"));
-    if (!owner || !editable || !images.length) return false;
-    const current = () => editor.current === owner && latest.current.editable;
+    if (!owner || !props.editorWritable || !images.length) return false;
+    const current = () => editor.current === owner && latest.current.editorWritable;
     void (async () => {
       for (const image of images) await owner.insertImage(image, latest.current.sourcePath, current);
     })().catch((error: unknown) => {
@@ -131,7 +131,7 @@ export function ElasticTextCardView(props: Props) {
       onPasteCapture={event => {if (insertImages(event.clipboardData.files)) {event.preventDefault(); event.stopPropagation();}}}
       onDropCapture={event => {if (insertImages(event.dataTransfer.files)) {event.preventDefault(); event.stopPropagation();}}}
       onDragOver={event => {if (event.dataTransfer.types.includes("Files")) event.preventDefault();}}>
-        <div ref={editorHost} className="kplex-elastic-fragment-mount" inert={!editable} aria-label={labels("elastic.textMarkdown")} />
+        <div ref={editorHost} className="kplex-elastic-fragment-mount" inert={!props.editorWritable} aria-label={labels("elastic.textMarkdown")} />
         {editorError && <p role="status">{labels("elastic.textEditorFailed")}</p>}
       </div>
       : <div className="kplex-elastic-text-content kplex-elastic-text-preview" tabIndex={0}

@@ -71,6 +71,7 @@ export class ElasticWorkspaceSession {
   private needsSave = false;
   private showingConflict = false;
   private inFlight = false;
+  private savingInPlace = false;
   private passivePending?: TFile;
   private workspaceAttention?: string;
   private viewCenter: ViewPoint = {x: 0, y: 0};
@@ -168,11 +169,18 @@ export class ElasticWorkspaceSession {
   isEditable = (): boolean => this.active && this.canWrite();
 
   /** A settled edit can save even after the user switches away from its view. */
-  private canWrite(): boolean {return !this.disposed && !this.inFlight && !this.readOnly && !this.locked;}
+  private canWrite(): boolean {return !this.inFlight && this.hasWriteAccess();}
+
+  /** Keep native writer and overlap checks independent of snapshot write progress. */
+  private hasWriteAccess(): boolean {return !this.disposed && !this.readOnly && !this.locked;}
 
   /** Reflect only the native file/draft key in Obsidian workspace state. */
   getIntent(): ElasticWorkspaceIntent {return {path: this.file?.path ?? this.missingPath, draft: this.recoveryKey};}
   get editingTextCard(): string | undefined {return this.textEditor;}
+  /** An in-place save owns a settled snapshot. New editor input belongs to the next revision. */
+  get textEditorWritable(): boolean {
+    return this.active && this.textEditor !== undefined && (!this.inFlight || this.savingInPlace) && this.hasWriteAccess();
+  }
 
   /** Activate shared source demand only for this displayed Elastic view. */
   setActive(value: boolean): void {
@@ -412,7 +420,7 @@ export class ElasticWorkspaceSession {
 
   /** Each editor turn owns one Undo entry; recovery and save use the latest accepted source. */
   changeTextCard(id: string, markdown: string): void {
-    if (id !== this.textEditor || !this.isEditable() || markdown.length > ELASTIC_CANVAS_LIMITS.characters) return;
+    if (id !== this.textEditor || !this.textEditorWritable || markdown.length > ELASTIC_CANVAS_LIMITS.characters) return;
     const next = editElasticTextCard(this.model, id, markdown);
     if (next === this.model) return;
     this.replaceModel(next, !this.textUndoStarted);
@@ -792,6 +800,7 @@ export class ElasticWorkspaceSession {
       if (!destination || this.disposed || before !== this.model || this.inFlight) return false;
     }
     this.inFlight = true;
+    this.savingInPlace = !as;
     this.notify();
     let saved = false;
     try {
@@ -804,6 +813,7 @@ export class ElasticWorkspaceSession {
     } catch (error) {this.report("elastic.saveFailed", error); return false;}
     finally {
       this.inFlight = false;
+      this.savingInPlace = false;
       if (saved && this.dirty) this.scheduleAutosave();
       this.notify();
     }

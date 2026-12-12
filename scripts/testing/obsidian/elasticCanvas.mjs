@@ -804,6 +804,45 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       const pixels = new Uint8Array(await (await bitmap.convertToBlob({type: "image/png"})).arrayBuffer());
       const image = await app.vault.createBinary(folder.path + "/Card image.png", pixels.buffer);
       owned.push(image);
+      /** Hold one real Canvas write so the link suggester is observed throughout its busy state. */
+      async function linkDuringAutosave(editor, id) {
+        controller.phase = "keep the native Markdown link suggester open during autosave";
+        const processFile = app.vault.process;
+        const descriptor = Object.getOwnPropertyDescriptor(app.vault, "process");
+        let started = false, release;
+        const pending = new Promise(resolve => {release = resolve;});
+        intercepted = () => {
+          if (descriptor) Object.defineProperty(app.vault, "process", descriptor);
+          else delete app.vault.process;
+          intercepted = undefined;
+          release();
+        };
+        app.vault.process = function(file, change, options) {
+          if (file !== saved || started) return processFile.call(this, file, change, options);
+          started = true;
+          return pending.then(() => processFile.call(this, file, change, options));
+        };
+        const suggestions = () => [...window.document.querySelectorAll(".suggestion-container .suggestion-item")]
+          .find(item => hitPoint(item) && item.textContent.includes(origin.basename));
+        try {
+          await win.webContents.insertText("\n\n[[");
+          await win.webContents.insertText(origin.basename.slice(0, -3));
+          await ready(suggestions, "Typing [[ did not open Obsidian's link suggester");
+          await ready(() => started && session().busy, "The named Canvas did not begin autosaving the link draft");
+          await wait(180);
+          check(editor.contains(window.document.activeElement) && suggestions(),
+            "The Canvas autosave moved focus or closed the open Obsidian link suggester");
+          await click(suggestions());
+          await ready(() => session().member(id)?.textCard?.markdown.includes(origin.basename + "]]") && !suggestions(),
+            "The live editor did not accept a suggested link while saving");
+        } finally {intercepted?.();}
+        const committed = session().member(id).textCard.markdown;
+        await ready(async () => !session().dirty && !session().busy && JSON.parse(await app.vault.read(saved)).nodes
+          .some(node => node.id === id && node.text === committed), "The newer link edit did not autosave after the first write");
+        controller.cases.push({id: "canvas-text-suggester-autosave", editorFocusRetained: true, suggestionAcceptedWhileSaving: true,
+          newerEditPersisted: true});
+        controller.phase = "edit and convert canvas-only notes";
+      }
       async function addText(markdown, pasteImage = false) {
         await click(await ready(() => root().querySelector(".kplex-topbar .kplex-elastic-document button"), "Canvas menu button missing"));
         await click(await ready(() => [...window.document.querySelectorAll(".menu-item")].find(item =>
@@ -825,7 +864,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
             const attached = app.vault.getFileByPath(path);
             if (attached) owned.push(attached);
           }
-        }
+        } else await linkDuringAutosave(editor, id);
         const preview = await ready(() => {
           const button = card.querySelector("header button:first-of-type");
           return hitPoint(button) && button;
