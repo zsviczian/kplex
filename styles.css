@@ -21,9 +21,22 @@
   font-size: calc(var(--font-ui-smaller) - 1px);
   text-align: center;
   pointer-events: none;
+  opacity: 0.2;
   overflow-wrap: anywhere;
 }
+.kplex-canvas-usage-tips[data-hovered],
+.kplex-canvas-usage-tips.is-contextual { opacity: 1; }
 .kplex-canvas-usage-tips.is-contextual { color: var(--text-normal); }
+/* The delay belongs to the mode, so typing and ordinary re-renders never restart it. */
+.kplex-canvas-usage-tips.is-introductory {
+  animation: kplex-hint-introduction 200ms ease-out 4s backwards;
+}
+@keyframes kplex-hint-introduction {
+  from { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kplex-canvas-usage-tips.is-introductory { animation-duration: 0s; }
+}
 
 .kplex-app {
   position: relative;

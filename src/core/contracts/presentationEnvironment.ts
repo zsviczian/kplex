@@ -1,6 +1,7 @@
+/** Portable host facts keep device layout, keyboard conventions and independent input capabilities distinct. */
 export type PresentationDeviceClass = "desktop" | "tablet" | "phone";
 
-export type KeyConvention = "macos" | "windows" | "ios" | "android" | "unknown";
+export type KeyConvention = "macos" | "windows" | "linux" | "ios" | "android" | "unknown";
 
 export type PresentationInputMode = "keyboard" | "pointer" | "touch";
 

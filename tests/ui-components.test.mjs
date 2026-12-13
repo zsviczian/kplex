@@ -1,6 +1,6 @@
 /**
  * Bundles K-Plex UI components into real browser fixtures for interaction, portal and cleanup
- * assertions. Fixtures supply current scene/editor/viewport capabilities and navigation contracts;
+ * assertions. Fixtures supply current scene/editor/viewport capabilities, hint refs and navigation contracts;
  * canonical CSS selectors are shared with production and fixtures are removed after each run.
  */
 import assert from "node:assert/strict";
@@ -1920,7 +1920,9 @@ test("External file areas and pinned relationship targets use shared production 
 
 /** Verify painted gate coordinates and approach directions through real zoomed, scrolled DOM. */
 function draftConnectorBrowserEntry() {
-  const callbacks = uiDefinitions("src/ui/PlexGraph.tsx", ["oppositeGate", "toWorld", "connectionDragPath"]);
+  const callbacks = uiDefinitions("src/ui/structuralConnectionActions.ts", ["tagMembershipPair"])
+    + uiDefinitions("src/ui/StructuralNodeDropActions.ts", ["structuralDropKind"])
+    + uiDefinitions("src/ui/PlexGraph.tsx", ["oppositeGate", "semanticRoleForGate", "toWorld", "connectionPreview"]);
   return `
 import {edgeGeometry} from ${JSON.stringify(join(root,"src/core/plex/connectorGeometry.ts"))};
 const result=document.querySelector("#result"),check=(ok,message)=>{if(!ok)throw Error(message)};
@@ -1932,7 +1934,7 @@ try{
  const content=scroll.appendChild(document.createElement("div"));content.style.cssText="position:relative;height:800px";
  const make=(path,left,top)=>{const node=content.appendChild(document.createElement("div"));node.dataset.kplexPath=path;node.style.cssText="position:absolute;width:44px;height:28px;left:"+left+"px;top:"+top+"px";const gate=node.appendChild(document.createElement("span"));gate.dataset.kplexGate="left";gate.style.cssText="position:absolute;left:-14px;top:7px;width:14px;height:14px";return gate};
  const source=make("Source.md",36,200),target=make("Target.md",330,240),page={path:"Target.md"};
- const index={get:path=>path===page.path?page:null},connectBlockedPaths=new Set();
+ const origin={path:"Source.md"},index={get:path=>path===page.path?page:origin},connectBlockedPaths=new Set();
  const scene={};
  let connectDrag={originPath:"Source.md",sourceGateElement:source,gate:"left",current:{x:0,y:0}};
  ${callbacks}
@@ -1942,13 +1944,24 @@ try{
   // Deliberately hover away from the port center; snapping must select its actual painted center.
   connectDrag.current=toWorld(b.left+2,b.top+2);
   check(surface.ownerDocument.elementFromPoint(b.left+2,b.top+2)===target,"Fixture target is clipped/covered");
-  const values=connectionDragPath().match(/-?\\d+(?:\\.\\d+)?/g).map(Number),start=toWorld(a.left+a.width/2,a.top+a.height/2),end=toWorld(b.left+b.width/2,b.top+b.height/2);
+  const preview=connectionPreview();
+  check(preview.tip==="left","Destination geometry changed the source gate hint");
+  const values=preview.path.match(/-?\\d+(?:\\.\\d+)?/g).map(Number),start=toWorld(a.left+a.width/2,a.top+a.height/2),end=toWorld(b.left+b.width/2,b.top+b.height/2);
   check(Math.abs(values[0]-start.x)<0.001&&Math.abs(values[1]-start.y)<0.001,"draft origin escaped the visible scrolled gate");
   check(Math.abs(values[6]-end.x)<0.001&&Math.abs(values[7]-end.y)<0.001,"draft failed to snap to target gate center");
   const [dx,dy]=({left:[-1,0],right:[1,0],top:[0,-1],bottom:[0,1]})[side];
   check((values[4]-end.x)*dx+(values[5]-end.y)*dy>0,"target gate approach is reversed: "+side);
  }
- source.remove();check(connectionDragPath()===null,"detached gate retained a draft connector");
+ origin.isTag=true;
+ check(connectionPreview().tip==="tips.tag","Tag drag promised a drop on a placeholder");
+ page.file={extension:"md"};
+ check(connectionPreview().tip==="tips.dropTag","Tag drag missed a Markdown target");
+ connectDrag.current=toWorld(20,30);
+ check(connectionPreview().tip==="tips.tag","Tag drag promised a drop on empty space");
+ index.get=()=>undefined;
+ connectDrag.documentKey="canvas";
+ check(connectionPreview().tip==="tips.linkToText","A canvas-only URL promised a semantic connection");
+ source.remove();check(connectionPreview()===null,"detached gate retained a draft connector");
  result.dataset.status="passed";result.textContent="Draft connector gate geometry passed";
 }catch(error){result.dataset.status="failed";result.textContent=String(error.stack||error)}
 `;
@@ -2705,7 +2718,7 @@ class PeekBoundary extends React.Component{state={error:null};static getDerivedS
 function Graph(){
  const preparedDefinitionScene=null,elastic=undefined;
  const viewport=useRef(null),hoverHighlight=useRef(null),hoverPreview=useRef(null),[hover,setHover]=useState(null),[crossLinkPeek,setCrossLinkPeek]=useState(null),[required,setRequired]=useState(true),[showCrossLinks,setShown]=useState(false),[hidden,setHidden]=useState([]);
- const viewSettings={hoverHighlightRequiresAlt:required},clearEdgeTooltip=()=>{};
+ const viewSettings={hoverHighlightRequiresAlt:required},clearEdgeTooltip=()=>{},hints=useRef(null);
  const readNodeProperties=useMemo(()=>nodePropertyReader({},{}),[]),nodePropertyRevision=0;
  ${uiDefinitions('src/ui/PlexGraph.tsx',['classicRead','expandedChildRelations','classicLayoutRead','scenePolicyKey','sceneGeometryKey','sceneGeometry','scene','clearHoverIntent','scheduleHoverIntent'])}
  const visibleNodePaths=useMemo(()=>new Set(scene.nodes.filter(node=>!hidden.includes(node.page.path)).map(node=>node.page.path)),[scene.nodes,hidden]);

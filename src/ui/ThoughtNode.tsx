@@ -1,7 +1,8 @@
 /**
  * Plex node and gate presentation with localized accessibility and interaction hints. Uncertified
  * counts display lower bounds; count completeness never grants relationship editing coverage. Physical gate
- * labels are layout copy; semantic roles, coverage and drag effects belong to callers. Keyboard selection
+ * labels are layout copy. Restore node hover only on an actual return from its gate.
+ * Semantic roles, coverage and drag effects belong to callers. Keyboard selection
  * is distinct from the central node and uses caller-supplied occurrence identity. Visible text shares
  * the density-independent geometry limit, preserving prefixes, ellipsis and center allowance.
  * The final image boundary rechecks consent before producing a src, including retained cached props.
@@ -47,7 +48,8 @@ type ThoughtDisclosure = {kind?: "branch" | "spatial" | "more"; hasChildren: boo
 const GATES: GateSide[] = ["top", "bottom", "left", "right"];
 export type ConnectionDragState = "normal" | "candidate" | "blocked" | "origin";
 
-/** Render localized nodes/gates, withholding denied image destinations before any DOM src assignment. */
+/** Render localized nodes and gates, preserving hover boundaries across pointer capture and
+ * withholding denied image destinations before any DOM src assignment. */
 export function ThoughtNode({
   node,
   settings,
@@ -360,7 +362,13 @@ export function ThoughtNode({
       return <PlexGate key={gate} side={gate} connected={stat.hasAny} highlighted={highlightedGates.has(gate)}
           disabled={gateDisabled} count={gateLabels[gate].text}
           onPointerEnter={(e: ReactPointerEvent<HTMLSpanElement>) => { e.stopPropagation(); onHoverGate(node, gate, e); }}
-          onPointerLeave={(e: ReactPointerEvent<HTMLSpanElement>) => { e.stopPropagation(); onHoverNode(node, e); }}
+          onPointerLeave={/** A captured gate can release directly over empty canvas or another node. */ (e: ReactPointerEvent<HTMLSpanElement>) => {
+            const next = e.relatedTarget;
+            if (next && "nodeType" in next && e.currentTarget.closest("[data-kplex-path]")?.contains(next as Node)) {
+              e.stopPropagation();
+              onHoverNode(node, e);
+            }
+          }}
           onPointerDown={(e: ReactPointerEvent<HTMLSpanElement>) => { onGatePointerDown(node, gate, e); }}
           onClick={(e: MouseEvent<HTMLSpanElement>) => e.stopPropagation()}
           aria-label={gateTitle}

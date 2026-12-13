@@ -1,5 +1,5 @@
 /**
- * Exact-build desktop acceptance for Elastic Canvas native handoff and file conflicts.
+ * Exact-build desktop acceptance for Elastic Canvas native handoff, editing hints and file conflicts.
  * Run after staging build:local in the explicit Small vault. Uses real Obsidian UI,
  * the public Vault port and trusted renderer input. Reports and captures stay private.
  */
@@ -84,7 +84,8 @@ async function until(get, message, timeout = 120000) {
   throw Error(message);
 }
 
-/** Run only against the installed production view and fixture-owned native leaves/files. */
+/** Run only against the installed production view and fixture-owned native leaves/files.
+ * Inspect the actual hint strip during native card editing and captured gate gestures. */
 async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly, runWebEditor, runBookmarksAndProfile,
   runTextCards, runSaveMenu, runTextSizing) {
   const controller = {phase: "preflight", cases: [], done: false, cancelled: false, draftOwners: new Map()};
@@ -1007,12 +1008,16 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
           newerEditPersisted: true});
         controller.phase = "edit and convert canvas-only notes";
       }
+      /** Verify the local editor replaces ordinary navigation hints and retires them on Done. */
       async function addText(markdown, pasteImage = false) {
         await click(await ready(() => root().querySelector(".kplex-topbar .kplex-elastic-document button"), "Canvas menu button missing"));
         await click(await ready(() => [...window.document.querySelectorAll(".menu-item")].find(item =>
           item.querySelector(".menu-item-title")?.textContent === translator("actions.view.elastic.text-card.add") && hitPoint(item)), "Add Canvas note missing"));
         const editor = await ready(() => root().querySelector(".kplex-elastic-text-card .cm-content[contenteditable=true]"), "Native Canvas Markdown editor missing");
         const card = editor.closest("[data-kplex-spatial-id]");
+        const hint = root().querySelector(".kplex-canvas-usage-tips");
+        check(p.settings.showCanvasHints ? hint?.textContent === translator("tips.editCard") : !hint,
+          "The native editor did not respect canvas editing hints");
         await win.webContents.insertText(markdown);
         const id = card.dataset.kplexSpatialId;
         await ready(() => session().member(id)?.textCard?.markdown === markdown, "Typing did not update the Canvas Markdown source");
@@ -1035,6 +1040,8 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         }, "Canvas text editor's Done button never entered the viewport");
         await click(preview);
         await ready(() => card.querySelector("strong"), "Markdown preview did not render");
+        check(root().querySelector(".kplex-canvas-usage-tips")?.textContent !== translator("tips.editCard"),
+          "The editing hint survived Done");
         return id;
       }
       const firstText = "First **canvas-only** note";
@@ -1054,10 +1061,16 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         "Native Markdown embed did not load the Canvas image");
       check([...card(first).querySelectorAll("[data-kplex-gate]")].filter(element => getComputedStyle(element).visibility === "visible").length === 4,
         "With gates enabled the text card did not show all four connection points");
+      /** During capture a local connection must be legible without hovering away from the destination. */
       async function link(from, fromSide, to, toSide) {
         const a = await ready(() => hitPoint(gate(from, fromSide)), "Source gate cannot be hit");
         const b = await ready(() => hitPoint(gate(to, toSide)), "Target gate cannot be hit");
-        await drag(gate(from, fromSide), b.x - a.x, b.y - a.y);
+        const feedback = await drag(gate(from, fromSide), b.x - a.x, b.y - a.y, /** Sample before pointer release. */ () => {
+          const hint = root().querySelector(".kplex-canvas-usage-tips");
+          return hint && {text: hint.textContent, opacity: getComputedStyle(hint).opacity};
+        });
+        check(p.settings.showCanvasHints ? feedback?.text === translator("tips.localLink") && feedback.opacity === "1" : !feedback,
+          "The local link gesture did not show its full-strength canvas hint");
         return ready(() => session().textCardConnections(from).find(({edge}) =>
           edge.from === from && edge.to === to && edge.fromSide === fromSide && edge.toSide === toSide)?.edge, "Gate drag did not create its exact local connection");
       }

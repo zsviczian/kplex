@@ -1,4 +1,5 @@
-/** Render and edit an exact canvas occurrence without opening a native note. */
+/** Render and edit an exact canvas occurrence. Report pointer presence for local editing hints
+ * independently of native note previews and semantic node highlighting. */
 import {Component, MarkdownRenderer, Notice, type App, type WorkspaceLeaf} from "obsidian";
 import {useEffect, useRef, useState, type MouseEvent, type PointerEvent} from "react";
 import type {PhysicalPort, ViewRect} from "../../../core/plex/views/contracts";
@@ -23,6 +24,7 @@ type Props = Readonly<{
   connecting: "normal" | "origin" | "candidate" | "blocked";
   onEdit: () => void; onDone: () => void; onChange: (markdown: string) => void; onFold: (folded: boolean) => void;
   onDrag: (event: PointerEvent<HTMLDivElement>) => void;
+  onHover?: (active: boolean) => void;
   onGate: (side: PhysicalPort, event: PointerEvent<HTMLSpanElement>) => void;
   onMenu: (event: MouseEvent<HTMLElement>) => void;
   scale: () => number; maximumSize?: number; onResizePending: (pending: boolean) => void; onResize: (bounds: ViewRect) => void;
@@ -35,7 +37,7 @@ function resizedBounds(start: ViewRect, dx: number, dy: number, direction: {x: n
   return {x: start.x + direction.x * (width - start.width) / 2, y: start.y + direction.y * (height - start.height) / 2, width, height};
 }
 
-/** Native preview and an isolated Markdown source editor share the Canvas text buffer. */
+/** Native preview and an isolated Markdown source editor share the Canvas text buffer and hover target. */
 export function ElasticTextCardView(props: Props) {
   const {app, hostLeaf, id, card, bounds, sourcePath, labels, editing, editable, anchored, onDrag, onMenu} = props;
   const {markdown, folded} = card;
@@ -148,6 +150,10 @@ export function ElasticTextCardView(props: Props) {
       folded && "is-text-folded", !props.alwaysShowGates && props.connecting === "normal" && "has-contextual-gates",
       props.connecting !== "normal" && `is-connect-${props.connecting}`].filter(Boolean).join(" ")}
     data-kplex-spatial-id={id} role="group" aria-label={labels("elastic.textCard")}
+    onPointerEnter={/** Touch taps must not leave sticky hover instructions. */ event => {
+      if (event.pointerType !== "touch") props.onHover?.(true);
+    }}
+    onPointerLeave={/** Return to the current tool's hint. */ () => props.onHover?.(false)}
     onPointerDown={onDrag} onContextMenu={event => {
       if (editorHost.current?.contains(event.target as Node)) {event.stopPropagation(); return;}
       onMenu(event);
