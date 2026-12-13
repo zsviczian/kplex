@@ -9,6 +9,7 @@
  * streams current durable source facts through the same compiler without retaining relationships.
  * On-demand owners reuse this patch boundary and durable body records; independent background URL
  * discovery uses canonical source patches in an independent graph without unrelated document relationships.
+ * Both patch paths consume ordered contributions and resolve pairs after merging other owners.
  * Compiler and collector CPU slices dispatch host event tasks, then retain the existing caller-owned
  * cancellation and optional foreground-priority checkpoints before continuing private preparation.
  * URL-only commits may adopt bounded evidence deltas only after their caller confirms exclusive
@@ -40,9 +41,9 @@ import { resolveEvidencePair } from "./RelationResolver";
 import { createGraphState, getGraphPage, type GraphState } from "./GraphState";
 import { isUrlAdjacencyMap, UrlAdjacencyMap } from "./UrlAdjacencyMap";
 import { perfNow } from "../util/perf";
-import { NormalizedGraphCompiler, type CompiledGraphNode, type CompiledRelationEvidence, type GraphCompilerSourceRead, type PortableGraphCompilation, type PortableNodeCompilation } from "../core/graph/compiler";
+import { NormalizedGraphCompiler, type CompiledNodeFacets, type CompiledRelationEvidence, type GraphCompilerSourceRead, type PortableGraphCompilation, type PortableNodeCompilation } from "../core/graph/compiler";
 import { graphCompilerSettingsFromLegacy } from "../adapters/obsidian/graphContracts";
-import { NormalizedSourcePatchPreparer, type PreparedSourcePatch, type SourcePatchReadPort } from "../core/graph/patch";
+import { NormalizedSourcePatchPreparer, type PreparedSourceContribution, type SourcePatchReadPort } from "../core/graph/patch";
 import type { ReferencePolicySelector } from "../core/graph/sourcePolicy";
 import { nodeId, type NodeId } from "../core/graph/model";
 import { entityFactForFile, ObsidianStructuralPatchSourceCollector, ObsidianStructuralSourceCollector } from "../adapters/obsidian/structuralSourceCollector";
@@ -328,11 +329,11 @@ export class GraphBuilder {
    * newer native/cache observations retain their journal entry through the receipt guard.
    * Call only after the owning private graph becomes live; failed/cancelled builders discard it.
    */
-  acknowledgePublishedSources(onCommitted?: (path: string) => void): void {
+  acknowledgePublishedSources(onCommitted?: (path: string) => void, completeEagerGraph = false): void {
     for (const receipt of this.sourcePublications.values()) {
       // Retire the coordinator's matching observation at the same synchronous publication.
       // A later edit/cache replacement must survive even when an unrelated source was covered.
-      if (receipt.isCurrent()) onCommitted?.(receipt.sourcePath);
+      if (receipt.isCurrent() || (completeEagerGraph && receipt.hasOnlyQueuedDependency())) onCommitted?.(receipt.sourcePath);
       this.sourceAcquisition?.acknowledgeGraphSource(receipt);
     }
     this.sourcePublications.clear();
@@ -515,7 +516,8 @@ export class GraphBuilder {
     }
   }
 
-  private materializePreparedNode(state: GraphState, node: CompiledGraphNode): boolean {
+  /** Bind new synthetic nodes from their facets only. Merged evidence supplies their neighbours. */
+  private materializePreparedNode(state: GraphState, node: CompiledNodeFacets): boolean {
     const path = node.semanticPath;
     if (!path) return false;
     if (state.pages.has(path)) return true;
@@ -568,7 +570,7 @@ export class GraphBuilder {
   private async applyPreparedSourcePatch(
     state: GraphState,
     sourcePath: string,
-    patch: PreparedSourcePatch,
+    patch: PreparedSourceContribution,
     affected: Set<string>,
     desiredUrlOrigins: Map<string, string>,
     discoveryMode: "patch" | "rebuild",
@@ -846,7 +848,7 @@ export class GraphBuilder {
         { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => 0 }, file,
         mergeFileMetadata(this.app.metadataCache.getFileCache(file) ?? (cachedFrontmatter ? { frontmatter: cachedFrontmatter } : null), body), { externalOnly: true });
       if (!(await this.collectPatchFinalSource(preparer, references))) return null;
-      const result = await preparer.finish();
+      const result = await preparer.finishForMerge();
       if (result.outcome !== "prepared" || !this.fileRevisionMatches(file, revision)) return null;
       const affected = new Set<string>([sourcePath]), urls = new Set<string>();
       for (const item of staged.evidence.declarationsTouchingIterator(sourcePath)) {
@@ -1127,7 +1129,7 @@ export class GraphBuilder {
     state: GraphState,
     file: TFile,
     meta: ParsedFileMetadata,
-  ): Promise<Readonly<{ outcome: "prepared"; patch: PreparedSourcePatch }> | Readonly<{ outcome: "cancelled" | "rejected" | "rebuild-required" }>> {
+  ): Promise<Readonly<{ outcome: "prepared"; patch: PreparedSourceContribution }> | Readonly<{ outcome: "cancelled" | "rejected" | "rebuild-required" }>> {
     const preparer = new NormalizedSourcePatchPreparer(
       nodeId(file.path),
       this.fullCompilerSettings(),
@@ -1158,7 +1160,7 @@ export class GraphBuilder {
     );
     if (!(await this.collectPatchFinalSource(preparer, relations))) return { outcome: "cancelled" };
 
-    const prepared = await preparer.finish();
+    const prepared = await preparer.finishForMerge();
     if (prepared.outcome === "prepared") return prepared;
     return { outcome: prepared.outcome };
   }
@@ -1738,37 +1740,34 @@ export class GraphBuilder {
       }
       const preparedPatch = preparation.patch;
 
-      let processed = 0;
-      for (const item of stagedState.evidence.declarationsTouchingIterator(sourcePath)) {
-        const ownedByFile = item.declaredByPath === sourcePath && FILE_OWNED_EVIDENCE.has(item.sourceKind);
-        const tagMembership = item.sourceKind === "tag-tree" && item.declaredTargetPath === sourcePath && item.declaredByPath.startsWith("tag:");
-        if (ownedByFile || tagMembership) {
+      // Capture the removed endpoints in the cooperative filter itself. This avoids collecting
+      // every incident pair key twice before replacement, including unchanged incoming owners.
+      const removed = await stagedState.evidence.removeDeclarationsTouchingCooperative(sourcePath,
+        /** Keep incoming evidence and track the synthetic endpoints whose support may disappear. */ (item) => {
+          const ownedByFile = item.declaredByPath === sourcePath && FILE_OWNED_EVIDENCE.has(item.sourceKind);
+          const tagMembership = item.sourceKind === "tag-tree" && item.declaredTargetPath === sourcePath && item.declaredByPath.startsWith("tag:");
+          if (!ownedByFile && !tagMembership) return false;
           affected.add(item.declaredByPath);
           affected.add(item.declaredTargetPath);
           if (tagMembership) oldTagPaths.add(item.declaredByPath);
-          if (stagedState.pages.get(item.declaredTargetPath)?.url && (item.sourceKind === "body-url"
-            || item.sourceKind === "property-url" || item.sourceKind === "frontmatter-ontology" || item.sourceKind === "inline-ontology")) oldUrlPaths.add(item.declaredTargetPath);
-        }
-        processed += 1;
-        if ((processed & 127) === 0 && !(await this.yieldToHost())) {
-          return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
-        }
-      }
-      const removed = await stagedState.evidence.removeDeclarationsTouchingCooperative(sourcePath, (item) => {
-        if (item.declaredByPath === sourcePath && FILE_OWNED_EVIDENCE.has(item.sourceKind)) return true;
-        return item.sourceKind === "tag-tree" && item.declaredTargetPath === sourcePath && item.declaredByPath.startsWith("tag:");
-      }, () => this.yieldToHost());
+          if (stagedState.pages.get(item.declaredTargetPath)?.url && URL_ORIGIN_REFERENCE_KINDS.has(item.sourceKind)) {
+            oldUrlPaths.add(item.declaredTargetPath);
+          }
+          return true;
+        }, /** Yield and recheck lifetime while the mutated evidence fork is still private. */ () => this.yieldToHost());
       if (removed === null) return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
 
       if (!(await this.applyPreparedSourcePatch(stagedState, sourcePath, preparedPatch, affected, desiredUrlOrigins, discoveryMode))) {
         return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
       }
       stagedPage.mtime = revision.mtime;
+      let processed = 0;
       for (const item of stagedState.evidence.declarationsTouchingIterator(sourcePath)) {
         affected.add(item.declaredByPath);
         affected.add(item.declaredTargetPath);
-        if (stagedState.pages.get(item.declaredTargetPath)?.url && (item.sourceKind === "body-url"
-            || item.sourceKind === "property-url" || item.sourceKind === "frontmatter-ontology" || item.sourceKind === "inline-ontology")) oldUrlPaths.add(item.declaredTargetPath);
+        if (stagedState.pages.get(item.declaredTargetPath)?.url && URL_ORIGIN_REFERENCE_KINDS.has(item.sourceKind)) {
+          oldUrlPaths.add(item.declaredTargetPath);
+        }
         processed += 1;
         if ((processed & 127) === 0 && !(await this.yieldToHost())) return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
       }

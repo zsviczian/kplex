@@ -1,7 +1,8 @@
 /**
  * Ordinary source no-ops preserve publication/freshness while avoiding unrelated evidence and
- * adjacency maintenance. Real production builders run against finite native inputs; browser
- * regressions additionally exercise durable source acquisition and actual IndexedDB transactions.
+ * adjacency maintenance. Real changes resolve only after merging the retained contributions.
+ * Real production builders run against finite native inputs. Browser regressions additionally
+ * exercise durable source acquisition and actual IndexedDB transactions.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -11,6 +12,102 @@ import { chromiumHarness } from './support/browserTypeScript.mjs';
 import { contributorBrowserInitialize } from './support/contributorBrowserFixture.mjs';
 
 const bundle = await noopPatchBundle();
+
+/** Count standalone resolver perspectives and ordinary source scans in this fixture's private VM.
+ * Exact-pair resolution after the merge still uses between() and must remain observable. */
+function observePatchWork(f) {
+  const proto = Object.getPrototypeOf(f.state.evidence);
+  const { entries, declarationsTouchingIterator } = proto;
+  const counts = { standalone: 0, sourceVisits: 0 };
+  /** The full resolver alone enumerates both perspectives of the standalone evidence. */
+  proto.entries = function* () {
+    for (const row of entries.call(this)) { counts.standalone++; yield row; }
+  };
+  /** Count the declaration visits outside the cooperative removal predicate. */
+  proto.declarationsTouchingIterator = function* (path) {
+    for (const item of declarationsTouchingIterator.call(this, path)) {
+      if (path === f.file.path) counts.sourceVisits++;
+      yield item;
+    }
+  };
+  return { counts,
+    /** Restore the original methods even if the builder rejects its input. */
+    restore() { proto.entries = entries; proto.declarationsTouchingIterator = declarationsTouchingIterator; },
+  };
+}
+
+for (const mode of ['patch', 'rebuild']) {
+  test(`a dense ${mode} resolves the combined contribution only once`, async /** Exercise real publication and retained incoming ownership. */ () => {
+    const f = portableNoopFixture(bundle, 512), { M, state, page, file } = f;
+    const incoming = state.pages.get('Target-0.md');
+    for (const line of [1, 2]) state.evidence.addPair(incoming.path, file.path, 'child', M.RelationType.DEFINED, M.LinkDirection.TO,
+      { sourceKind: 'inline-ontology', definition: 'Child', line });
+    f.fields.Child = Array.from({ length: 512 }, /** Replace all old outgoing declarations. */ (_, i) => `[[Replacement-${i}]]`);
+    const probe = observePatchWork(f);
+    try {
+      const result = await f.builder.patchMarkdownFiles(state, [file], { discoveryMode: mode });
+      assert(result.ok); assert.equal(result.semanticChanges, 1);
+      assert.equal(state.pages.get(file.path), page);
+      assert.equal(page.neighbours.get(incoming.path).target, incoming);
+      assert.equal(incoming.neighbours.get(file.path).target, page);
+      assert(!page.neighbours.has('Target-1.md'));
+      assert.equal(state.evidence.declarationsForPair(incoming.path, file.path).length, 2);
+      assert.equal(page.neighbours.size, 513);
+      for (const [path, { target }] of page.neighbours) {
+        assert.equal(target, state.pages.get(path));
+        assert.equal(target.neighbours.get(file.path).target, page);
+      }
+      assert.equal(probe.counts.standalone, 0);
+      assert(probe.counts.sourceVisits <= 514, 'At most one pass over the surviving declarations');
+    } finally { probe.restore(); }
+  });
+}
+
+test('cancellation during cooperative removal discards partial endpoint bookkeeping', async /** Retire at the first filter checkpoint. */ () => {
+  const f = portableNoopFixture(bundle, 512);
+  // Isolate filter retirement from the independent depth-eight maintenance that precedes staging.
+  f.state.evidence = await f.state.evidence.compactCooperative(/** Finish fixture setup before capturing identity. */ async () => true);
+  const before = retainedValue(f);
+  f.fields.Child = [];
+  const proto = Object.getPrototypeOf(f.state.evidence);
+  const remove = proto.removeDeclarationsTouchingCooperative;
+  let interrupted = false;
+  /** Interrupt the private fork after it has already removed some source-owned declarations. */
+  proto.removeDeclarationsTouchingCooperative = function (path, predicate, checkpoint) {
+    return remove.call(this, path, predicate, /** The original lifetime check must observe retirement. */ () => {
+      interrupted = true; f.retire();
+      return checkpoint();
+    });
+  };
+  try {
+    const result = await f.builder.patchMarkdownFiles(f.state, [f.file], {
+      publishFileCommit: /** Cancellation cannot enter the synchronous publisher. */ () => assert.fail('Unexpected commit'),
+    });
+    assert(interrupted); assert.equal(result.cancelled, true); assert.equal(result.rebuildRequired, false);
+    assertRetained(f, before);
+    assert.equal(f.fingerprints.get(f.file.path), f.signature);
+  } finally { proto.removeDeclarationsTouchingCooperative = remove; }
+});
+
+test('URL discovery resolves the canonical source and origin pairs without a temporary graph', async /** Cover the independent owner. */ () => {
+  const f = portableNoopFixture(bundle, 0), state = f.M.createGraphState();
+  const body = f.M.parseBodyMetadata('[First](https://example.com/a)\n[Second](https://example.com/b)');
+  const probe = observePatchWork(f);
+  try {
+    assert(await f.builder.patchUrlReferences(state, f.file, body,
+      /** Apply the actual prepared graph once at the synchronous boundary. */ (_commit, publish) => publish()));
+    const owner = state.pages.get(f.file.path), origin = state.pages.get('https://example.com');
+    assert.equal(origin.neighbours.size, 2);
+    for (const path of ['https://example.com/a', 'https://example.com/b']) {
+      const url = state.pages.get(path);
+      assert.equal(owner.neighbours.get(path).target, url);
+      assert.equal(url.neighbours.get(owner.path).target, owner);
+      assert.equal(origin.neighbours.get(path).target, url);
+      assert.equal(url.neighbours.get(origin.path).target, origin);
+    }
+    assert.equal(probe.counts.standalone, 0);
+  } finally { probe.restore(); }
+});
 
 /** Include exact declaration IDs/order and canonical neighbor identities in the retained oracle. */
 function retainedValue(f) {

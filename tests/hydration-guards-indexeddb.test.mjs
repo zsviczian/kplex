@@ -2,15 +2,69 @@
  * Hydration lifetime/value/publication regressions through the production index and real Chromium
  * IndexedDB. Only explicit reentry/await holds are injected; snapshot decoding, graph semantics and
  * cancellation ownership remain production behavior. Complete warm-cache work counts preserve exact
- * ordered records without granting new source authority. Fixtures/wrappers retire on failure.
+ * ordered records without granting new source authority. Exercise sparse structured clones and
+ * the lifetime of private evidence ingestion. Fixtures/wrappers retire on failure.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromiumHarness } from './support/browserTypeScript.mjs';
 import { hydrationWorkBundle, contributorBrowserInitialize, initializeHydrationWork } from './support/hydrationWorkFixture.mjs';
 import {indexPacingHintSource} from './support/indexPacingHost.mjs';
+import {probeEvidenceAppends} from './support/evidenceAppendProbe.mjs';
 
 const bundle = await hydrationWorkBundle({}, ['src/index/SectionExpansion.ts', 'src/ui/plexViews/sections.ts', 'src/core/plex/views/sections.ts']);
+
+/** Exercise real stored rows, including a mixed old/new page and a pair spanning evidence chunks. */
+test('snapshot storage omits absent fields and restores repeated evidence without copying prefixes', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    const result = await browser.evaluate(`(async () => {
+      const M = sourceModules, q = await hydrationWorkFixture('compact-snapshot', 1, 4);
+      const {state, index, f, settings} = q;
+      const count = 2049;
+      let probe;
+      try {
+        const pages = [...state.pages.values()].map(/** Serialize each page without a fabricated fingerprint. */ page => M.persistedPageFromGraphPage(page));
+        const hub = pages.find(page => page.path === 'Hub.md'), ghost = pages.find(page => page.path === 'Ghost-0');
+        // Previously stored relations can have own properties whose value is undefined.
+        ghost.relations[0].childTypeDefinition = undefined;
+        const original = state.evidence.declarations().next().value;
+        const declarations = Array.from({length: count}, /** Zero offsets and empty values are real input. */
+          (_, line) => M.persistedDeclarationFromEvidence({...original, definition: '', line, start: 0, end: 0}));
+        ok(await f.cache.writeSnapshot({createdAt: Date.now(), urlAliasVersion: M.URL_ALIAS_FACET_VERSION,
+          vaultSignature: M.computeVaultSignature(f.app), settingsSignature: M.computeIndexSettingsSignature(settings),
+          discoveredFields: []}, pages, declarations), 'Replacement activated');
+        const meta = await f.cache.readSnapshotMeta();
+        let absentKeys = 0;
+        /** Count serialized properties after IndexedDB structured cloning, where JSON would hide them. */
+        const inspect = row => { absentKeys += Object.values(row).filter(value => value === undefined).length; };
+        ok(await f.cache.iterateSnapshotPages(meta, page => {
+          if (page.path === hub.path) inspect(page.relations[0]);
+        }), 'Stored relation');
+        ok(await f.cache.iterateSnapshotEvidence(meta, inspect), 'Stored declarations');
+        probe = (${probeEvidenceAppends.toString()})(Object.getPrototypeOf(state.evidence));
+        await index.restoreIndexedDbSnapshot([hub.path]);
+        const restored = await index.waitForSnapshotHydration();
+        ok(restored.restored && restored.fresh, 'Complete current graph accepted');
+        const store = index.state.evidence;
+        ok(!store.privateCompilerAppend, 'Publication seals evidence before any iterator can do so');
+        equal([store.pairCount, store.declarationCount], [1, count], 'Exact multiplicity');
+        const source = index.state.pages.get(hub.path), target = index.state.pages.get(ghost.path);
+        ok(source.neighbours.get(ghost.path).target === target && target.neighbours.get(hub.path).target === source,
+          'Sparse and legacy relations both bind canonical targets');
+        let n = 0;
+        for (const row of store.declarations()) {
+          ok(row.line === n++ && row.start === 0 && row.end === 0 && row.definition === '', 'Exact ordered provenance');
+        }
+        equal([n, f.reads.length, f.parses.length], [count, 0, 0], 'No restart body work');
+        return {absentKeys, copies: probe.counts.priorEntriesCopied, appends: probe.counts.appends};
+      } finally { probe?.restore(); q.close(); }
+    })()`);
+    assert.deepEqual(result, {absentKeys: 0, copies: 0, appends: 2049});
+  } finally { await browser.cleanup(); }
+});
 
 test('cache saves wait for focus then finish after switching away even with optional indexing paused',async()=>{
  const browser=await chromiumHarness(bundle);

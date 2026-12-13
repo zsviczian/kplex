@@ -1,15 +1,17 @@
 /**
  * Portable per-source preparation using the full compiler and its canonical reference-policy gate.
  * Published identities are read lazily ONLY after selection; dormant candidates cannot seed targets
- * or demand a rebuild. Host revision fencing and synchronous publication remain caller-owned.
+ * or demand a rebuild. Source merges use finalized declarations, while standalone scopes request
+ * resolved neighbours. Host revision fencing and synchronous publication remain caller-owned.
  */
 import {
   NormalizedGraphCompiler,
-  type CompiledGraphNode,
+  type CompiledNodeFacets,
   type CompiledRelationEvidence,
   type GraphCompilerRuntime,
   type GraphCompilerSettings,
   type GraphCompilerSourceRead,
+  type PortableDeclarationCompilation,
   type PortableGraphCompilation,
 } from "./compiler";
 import type { NodeId } from "./model";
@@ -29,8 +31,8 @@ export interface SourcePatchReadPort {
   entity(ref: SourceEntityRef): SourceEntityFact | undefined;
 }
 
-export type SourcePatchPreparationOutcome =
-  | Readonly<{ outcome: "prepared"; patch: PreparedSourcePatch }>
+export type SourcePatchPreparationOutcome<Compilation extends PortableDeclarationCompilation = PortableGraphCompilation> =
+  | Readonly<{ outcome: "prepared"; patch: PreparedSourcePatch<Compilation> }>
   | Readonly<{ outcome: "cancelled" }>
   | Readonly<{ outcome: "rebuild-required"; reason: "source-not-published" | "materialized-entity-not-published" }>
   | Readonly<{ outcome: "rejected" }>;
@@ -39,17 +41,19 @@ export type SourcePatchPreparationOutcome =
  * Host-free semantic result for one existing normalized source. Publication is intentionally not
  * part of this object: the host binds nodes/files and commits only after its current-revision fence.
  */
-export class PreparedSourcePatch {
+export class PreparedSourcePatch<Compilation extends PortableDeclarationCompilation = PortableGraphCompilation> {
+  /** Capture the exact seeded membership so newly materialized endpoints can be streamed later. */
   constructor(
     readonly sourceId: NodeId,
-    readonly compilation: PortableGraphCompilation,
+    readonly compilation: Compilation,
     private readonly seededIds: ReadonlySet<NodeId>,
   ) {}
 
-  get sourceNode(): CompiledGraphNode | undefined { return this.compilation.node(this.sourceId); }
+  /** The source's replacement facets are independent of any standalone neighbour resolution. */
+  get sourceNode(): CompiledNodeFacets | undefined { return this.compilation.node(this.sourceId); }
 
   /** Nodes absent from the stable published read are semantic materialization candidates. */
-  *newNodes(): IterableIterator<CompiledGraphNode> {
+  *newNodes(): IterableIterator<CompiledNodeFacets> {
     for (const node of this.compilation.nodes.values()) {
       if (!this.seededIds.has(node.id)) yield node;
     }
@@ -62,6 +66,9 @@ export class PreparedSourcePatch {
     }
   }
 }
+
+/** A contribution cannot supply a resolved graph to scoped semantic readers. */
+export type PreparedSourceContribution = PreparedSourcePatch<PortableDeclarationCompilation>;
 
 /**
  * Per-source semantic preparation reusing the accepted full compiler. Normalized producer reads
@@ -110,14 +117,27 @@ export class NormalizedSourcePatchPreparer {
     return true;
   }
 
-  async finish(): Promise<SourcePatchPreparationOutcome> {
+  /** Complete the fully resolved output required by standalone source scopes. */
+  finish(): Promise<SourcePatchPreparationOutcome> {
+    return this.finalize(/** Resolve every pair in the standalone scope. */ () => this.compiler.finish());
+  }
+
+  /** Defer resolution to the owner merging this contribution with other sources. */
+  finishForMerge(): Promise<SourcePatchPreparationOutcome<PortableDeclarationCompilation>> {
+    return this.finalize(/** Preserve declarations without producing unused neighbours. */ () => this.compiler.finishForMerge());
+  }
+
+  /** Both outcomes require closed reads and exact materialized identities under a live revision. */
+  private async finalize<Compilation extends PortableDeclarationCompilation>(
+    compile: () => Promise<Compilation | null>,
+  ): Promise<SourcePatchPreparationOutcome<Compilation>> {
     if (!this.runtime.isCurrent()) return { outcome: "cancelled" };
     if (this.rejected || this.reads.size) return { outcome: "rejected" };
     if (!this.seededIds.has(this.sourceId)) return { outcome: "rebuild-required", reason: "source-not-published" };
     if (this.missingRequiredMaterializedEntity) {
       return { outcome: "rebuild-required", reason: "materialized-entity-not-published" };
     }
-    const compilation = await this.compiler.finish();
+    const compilation = await compile();
     if (!compilation) return this.runtime.isCurrent() ? { outcome: "rejected" } : { outcome: "cancelled" };
     if (!compilation.node(this.sourceId)) return { outcome: "rebuild-required", reason: "source-not-published" };
     return { outcome: "prepared", patch: new PreparedSourcePatch(this.sourceId, compilation, new Set(this.seededIds)) };

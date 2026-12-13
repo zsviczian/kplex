@@ -10,6 +10,7 @@
  * Date-registry changes use the existing closed field-membership projection for affected owners;
  * Daily Notes interpretation drift and unprovable local scope retain ordinary broad recovery.
  * Complete eager graphs consume its coalesced affected-owner journal through exact publication receipts.
+ * A queued referrer check can outlive the coordinator's covered startup discovery for that note.
  * Fresh complete warm graphs authenticate persisted dependency headers once. Their local edits may
  * then close through the same per-source owner at foreground priority while the metadata audit runs.
  * Its read-only cached semantic capability supplies missing host facts without changing live routing.
@@ -98,7 +99,7 @@ import { entityFactForFile, entityFactForFolder, ObsidianStructuralPatchSourceCo
 import { hostLinkRecord } from "./hostLinkSourceCollector";
 import { resolveObsidianReferenceTarget } from "./ontologySourceCollector";
 
-type FileObservation = { identity: string | null; observation?: SourceObservation; validatedHostRevision?: number; revision: number; dirty: boolean; bodyDirty: boolean; resolutionDirty: boolean; initialResolutionRevision?: number; path: string; oldPath?: string; created: boolean; impact: Promise<void> | null; graphInputCurrent?: () => boolean };
+type FileObservation = { identity: string | null; observation?: SourceObservation; validatedHostRevision?: number; revision: number; dirty: boolean; bodyDirty: boolean; resolutionDirty: boolean; dependentRevision?: number; initialResolutionRevision?: number; path: string; oldPath?: string; created: boolean; impact: Promise<void> | null; graphInputCurrent?: () => boolean };
 type SourceCoordinates = Readonly<{ order: number; markdownOrder: number }>;
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
   endCause: SourceInventoryEndCause | null; phase: string; outcome: string; visited: number; total: number;
@@ -110,7 +111,8 @@ type BodyInputReceipt = { inputToken: string; parserVersion: number; physical: S
 /** Caller completion accepts one full parse; later optional persistence retains only native validity. */
 export type SourceBodyInput = BodyCacheStamp & { accept(): boolean };
 /** One graph commit may acknowledge only the exact native/source observation it compiled. */
-export type SourceGraphPublication = Readonly<{ sourcePath: string; sequence: number; isCurrent: () => boolean; rememberNativeInput: () => void }>;
+export type SourceGraphPublication = Readonly<{ sourcePath: string; sequence: number; isCurrent: () => boolean;
+  hasOnlyQueuedDependency: () => boolean; rememberNativeInput: () => void }>;
 /** Exact native folder observation, independently qualified by the complete physical graph owner. */
 type NativeFolderWitness = {
   folder: TFolder; path: string; parent: TFolder; parentPath: string; oldPath?: string;
@@ -1307,7 +1309,8 @@ export class ObsidianSourceAcquisition {
         if (!(file instanceof TFile) || file.extension !== "md") continue;
         const state = this.state(file);
         if (!state.resolutionDirty) {
-          state.resolutionDirty = true; state.revision += 1; this.repository.cancelSource(sourceId);
+          state.resolutionDirty = true; state.revision += 1; state.dependentRevision = state.revision;
+          this.repository.cancelSource(sourceId);
           if (!state.graphInputCurrent?.()) this.noteGraphSourceChange(sourceId);
         }
         this.pendingKnownFiles.add(file);
@@ -2137,13 +2140,20 @@ export class ObsidianSourceAcquisition {
       && (this.bodyInputEpochs.get(file) ?? 0) === inputEpoch;
     /** Storage-only resolution refreshes may advance the source revision after compilation. Native
      * edits/topology, replacement, cache changes and environment drift still retire this input. */
-    const nativeCurrent = (): boolean => !this.closed && inputCurrent() && observation === this.contributorObservation
+    const nativeCurrent = (checkContributors = true): boolean => !this.closed && inputCurrent()
+      && (!checkContributors || observation === this.contributorObservation)
       && capture.hostRevision === this.hostRevision && this.app.vault.getFileByPath(capture.physical.path) === file
       && file.path === capture.physical.path && file.stat.mtime === capture.physical.mtime
       && file.stat.size === capture.physical.size && file.stat.ctime === capture.physical.ctime
       && this.app.metadataCache.getFileCache(file) === metadata && (metadata ? this.environment(metadata) : null) === environment;
-    return { sourcePath: file.path, sequence: this.graphChangeSequence,
+    const sequence = this.graphChangeSequence;
+    return { sourcePath: file.path, sequence,
       isCurrent: () => inputCurrent() && this.current(capture, () => true) && this.app.metadataCache.getFileCache(file) === metadata,
+      /** Only the eager coordinator can retire its direct discovery. The newer journal entry
+       * still owns resolution. A second event, even with identical native stats, disqualifies it. */
+      hasOnlyQueuedDependency: () => nativeCurrent(false) && capture.state.revision === capture.revision + 1
+        && capture.state.dependentRevision === capture.state.revision && capture.state.resolutionDirty
+        && (this.graphChanges?.get(capture.physical.path) ?? 0) > sequence,
       /** Install only after graph publication; failed private compilation establishes no coverage. */
       rememberNativeInput: () => { if (nativeCurrent()) capture.state.graphInputCurrent = nativeCurrent; } };
   }

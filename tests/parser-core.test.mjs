@@ -1,3 +1,7 @@
+/**
+ * Validate the portable metadata grammar, its serialized worker and its cancellable fallback.
+ * The isolated worker realm also measures string work without modifying host intrinsics.
+ */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -186,6 +190,53 @@ test("cooperative runtime owns budget, awaited-yield cancellation, and dense-sca
     parser.parseBodyMetadataCooperativeCore("x", undefined, 4),
     /K-Plex cooperative metadata parse runtime is required/,
   );
+});
+
+/** Prose without candidate syntax must not allocate case-folded prefixes for each letter. */
+test("worker case folding depends on the matched syntax, independent of prose length", () => {
+  const worker = vm.runInNewContext(`
+    const lower = String.prototype.toLowerCase;
+    let calls = 0;
+    /** Count case conversions only in the isolated worker. */
+    String.prototype.toLowerCase = function () { calls++; return lower.call(this); };
+    const parse = ${parser.parseBodyMetadataCore.toString()};
+    /** Return the incremental conversion count for one real parser invocation. */
+    (input) => { calls = 0; parse(input); return calls; }
+  `, Object.create(null));
+  for (const suffix of ["", " [Label](HtTPs://example.com)"]) {
+    const prose = "How often do the hours change? ";
+    assert.equal(worker(prose.repeat(4096) + suffix), worker(prose + suffix));
+  }
+});
+
+/** Exercise URL boundaries and masked lines before a field with historical CRLF coordinates. */
+test("sparse prose preserves exact URL boundaries, masked regions and field offsets", async () => {
+  const lines = [
+    "Ordinary prose <!--", "Parent:: hidden http://hidden", "-->",
+    "`https://hidden` xhttp://word _OBSIdian://word ftp://other https://",
+    "How often? ".repeat(2048) + " [Label](hTtPs://site/path?q=http://nested) ObSiDiAn://open?vault=A!",
+    "HTTP://last.", "  Parent:: [[A]]",
+  ];
+  const start = lines.slice(0, -1).join("\n").length + 3;
+  const expected = {
+    inlineFields: { parent: ["[[A]]"] },
+    inlineFieldOccurrences: [{ name: "Parent", normalizedName: "parent", value: "[[A]]", line: 7,
+      start, end: start + 14, syntax: "line" }],
+    urls: [{ url: "hTtPs://site/path?q=http://nested", label: "Label", line: 5 },
+      { url: "ObSiDiAn://open?vault=A", line: 5 }, { url: "HTTP://last", line: 6 }],
+  };
+  const input = lines.join("\r\n");
+  const worker = vm.runInNewContext(`(${parser.parseBodyMetadataCore.toString()})`, Object.create(null));
+  assert.deepEqual(parser.parseBodyMetadataCore(input), expected);
+  assert.deepEqual(JSON.parse(JSON.stringify(worker(input))), expected);
+  assert.deepEqual(await parser.parseBodyMetadataCooperativeCore(input, noTimerRuntime()), expected);
+  for (const scan of ["line-feature-scan", "url-scan"]) {
+    let checks = 0;
+    await assert.rejects(parser.parseBodyMetadataCooperativeCore(lines[4], noTimerRuntime({
+      /** Cancel during the prose prefix even before the first genuine URL. */
+      shouldContinue: (phase) => phase !== scan || ++checks < 3,
+    })), /cancelled/);
+  }
 });
 
 test("serialized worker core has no module closure and exactly matches the frozen grammar", () => {
