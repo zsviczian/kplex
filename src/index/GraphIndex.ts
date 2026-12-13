@@ -3,6 +3,8 @@
  * New snapshots await actual host focus before capture; admitted writes keep their normal pace.
  * Short background rests use a main-window cancellable idle capability so hidden-renderer timer
  * clamping cannot multiply source-audit, snapshot-write and cache-reclamation pacing delays.
+ * Snapshot hydration compares physical paths against the captured inventory and appends evidence
+ * in a private store that is sealed before resolution or publication.
  * Warm eager views can compile finite visible owners through the same local compiler at P1,
  * Trusted public reads inspect finite work budgets before canonical composition, reuse existing
  * role/evidence/search owners and expose passive coverage without source acquisition or demand.
@@ -6007,6 +6009,7 @@ export class GraphIndex {
 
   /**
    * Hydrate a candidate privately, adapt its facade and retain the existing reconciliation plan.
+   * Evidence decoding owns its buckets exclusively until the stream ends, including cancellation.
    * A separate record guard avoids serializing settings in synchronous private decoding. Full
    * value checks remain at storage/yield boundaries and publication; legacy callers default to them.
    * Optional foreground proof must match saved owner fingerprints before even page-only publication.
@@ -6191,20 +6194,28 @@ export class GraphIndex {
         }
       }
 
-      const currentPhysicalPaths = new Set(inventory.filesByPath.keys());
-      let structuralMismatch = currentPhysicalPaths.size !== persistedPhysicalPaths.size;
-      if (!structuralMismatch) {
-        for (const path of currentPhysicalPaths) {
-          if (!persistedPhysicalPaths.has(path)) { structuralMismatch = true; break; }
+      // The inventory is already keyed by exact path. If every current path is present and
+      // cardinalities agree, there can be no removals. Only materialize the actual differences.
+      const addedPaths: string[] = [], removedPaths: string[] = [];
+      for (const path of inventory.filesByPath.keys()) {
+        if (!persistedPhysicalPaths.has(path)) addedPaths.push(path);
+      }
+      const structuralMismatch = addedPaths.length > 0 || inventory.filesByPath.size !== persistedPhysicalPaths.size;
+      if (structuralMismatch) {
+        for (const path of persistedPhysicalPaths) {
+          if (!inventory.filesByPath.has(path)) removedPaths.push(path);
         }
       }
-
-      const addedPaths = [...currentPhysicalPaths].filter((path) => !persistedPhysicalPaths.has(path));
-      const removedPaths = [...persistedPhysicalPaths].filter((path) => !currentPhysicalPaths.has(path));
-      const savedFolders = new Set([...next.pages.values()].filter((page) => page.isFolder)
-        .map((page) => page.path === "folder:/" ? "" : page.path.slice("folder:".length)));
-      const foldersMatch = savedFolders.size === inventory.folderPaths.size &&
-        [...inventory.folderPaths].every((path) => savedFolders.has(path));
+      const savedFolders = new Set<string>();
+      for (const page of next.pages.values()) {
+        if (page.isFolder) savedFolders.add(page.path === "folder:/" ? "" : page.path.slice("folder:".length));
+      }
+      let foldersMatch = savedFolders.size === inventory.folderPaths.size;
+      if (foldersMatch) {
+        for (const path of inventory.folderPaths) {
+          if (!savedFolders.has(path)) { foldersMatch = false; break; }
+        }
+      }
       // Mixed note deltas require the readonly source-fenced repair path: inbound resolution
       // can change even when a declaring note's physical timestamp did not change.
       const mixedMarkdownDelta = addedPaths.length > 0 && removedPaths.length > 0;
@@ -6212,7 +6223,8 @@ export class GraphIndex {
         || !semanticCurrent() && patchPolicyCurrent() && addedPaths.length + removedPaths.length <= 256) &&
         addedPaths.every((path) => inventory.filesByPath.get(path)?.extension === "md") &&
         removedPaths.every((path) => path.toLowerCase().endsWith(".md")) &&
-        [...missingFileBindings].every((path) => removedPaths.includes(path));
+        [...missingFileBindings].every(/** Check exact removed-set membership without a scan per deletion. */
+          (path) => persistedPhysicalPaths.has(path) && !inventory.filesByPath.has(path));
       const recoverableStructuralDelta = structuralMismatch && markdownDelta;
 
       // A bounded startup preview may already be visible, but never promote/retain a known-invalid
@@ -6292,13 +6304,21 @@ export class GraphIndex {
 
       this.plugin.startupDiagnostics?.mark("evidence-hydration-start");
       this.setSnapshotHydrationPhase(run, "evidence");
-      const evidenceOk = await this.indexedDb.iterateSnapshotEvidence(meta, /** Keep provenance private until the final fenced promotion. */ (item) => {
-        if (!recordProgress("evidence")) return;
-        addPersistedEvidenceToState(next, item);
-      }, isCurrent, /** Attribute only a current-generation evidence failure. */ (reason) => {
-        this.recordSnapshotHydrationFailure(run, reason, "chunk", expectedPublicationRevision);
-        if (isCurrent()) this.recordIndexDiagnostic("restore", `${meta.key}-evidence-${reason}`);
-      }, isRecordCurrent);
+      // The preview has a separate empty evidence store. Reuse the compiler's exclusive append
+      // lifetime so repeated occurrences of one pair never copy the growing prefix of its bucket.
+      next.evidence = RelationEvidenceStore.createPrivateCompilation();
+      let evidenceOk: boolean;
+      try {
+        evidenceOk = await this.indexedDb.iterateSnapshotEvidence(meta, /** Decode into this candidate alone. */ (item) => {
+          if (!recordProgress("evidence")) return;
+          addPersistedEvidenceToState(next, item);
+        }, isCurrent, /** Attribute only a current-generation evidence failure. */ (reason) => {
+          this.recordSnapshotHydrationFailure(run, reason, "chunk", expectedPublicationRevision);
+          if (isCurrent()) this.recordIndexDiagnostic("restore", `${meta.key}-evidence-${reason}`);
+        }, isRecordCurrent);
+      } finally {
+        next.evidence.sealPrivateCompilation();
+      }
       if (!evidenceOk || !isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
       this.plugin.startupDiagnostics?.mark("evidence-hydration-end");
       next.discoveredFields = new Map(meta.discoveredFields);
@@ -8228,7 +8248,7 @@ export class GraphIndex {
         this.fullSemanticMaintenanceRevision = graphMaintenance;
         // Preserve events that arrived during the build as unacknowledged host observations.
         this.fullSemanticSourceRevision = sourceRevision;
-        builder.acknowledgePublishedSources(options.onCommitted);
+        builder.acknowledgePublishedSources(options.onCommitted, !this.isOnDemandMode());
         this.sourceAcquisition.acknowledgeGraphPublication(graphPublication, graphMaintenance);
         const retainLocalChanges = Boolean(this.sourceAcquisition.pendingGraphSources()?.size)
           || sourceRevision !== this.plugin.getIndexSourceRevision();

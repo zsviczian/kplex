@@ -12,7 +12,7 @@
  * Ordinary sparse positive replacements may compact bounded overrides above one unchanged root.
  * Tombstones, activated facts and large/unknown payload retain full standalone compaction; no
  * intermediate generation chain or unbounded shadowed payload is retained by the sparse path.
- * A newly created private compiler store alone may append to owned arrays. Finalization/rejection,
+ * A fresh store exclusively owned by compilation or snapshot decoding may append to its arrays. Finalization/rejection,
  * forks, retained original iterators, ordering, compaction and derived-index activation revoke that
  * permission irreversibly; normal stores and all published generations retain copy-on-write.
  */
@@ -225,7 +225,7 @@ export class RelationEvidenceStore {
   /** Explicit creation ownership only; neither standalone shape nor inactive metadata grants it. */
   private privateCompilerAppend = false;
 
-  /** Create an empty store owned only by one compiler until sealing; never publish it unsealed. */
+  /** Give one compiler or private snapshot decoder exclusive append access until sealing. Never publish unsealed. */
   static createPrivateCompilation(): RelationEvidenceStore {
     const store = new RelationEvidenceStore();
     store.privateCompilerAppend = true;
@@ -902,7 +902,7 @@ export class RelationEvidenceStore {
     return keys;
   }
 
-  /** Append one original; only explicit unshared compiler ownership permits mutating its bucket.
+  /** Append one original. Only explicit private ingestion ownership permits mutating its bucket.
    * Capture the old length before push so counts/first-pair admission remain exact. All published,
    * forked, enumerated or indexed stores retain the ordinary prefix-copy path. */
   private addDeclarationRecord(evidence: RelationEvidence): void {

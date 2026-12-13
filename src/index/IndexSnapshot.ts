@@ -1,7 +1,9 @@
 /**
  * Serializes K-Plex semantic snapshots and captures physical vault inventory for startup
  * reconciliation. Cached direction rows carry the canonical resolver policy marker; legacy rows
- * reuse their retained evidence through cooperative resolution. Callers own storage, hydration and publication lifetimes.
+ * reuse their retained evidence through cooperative resolution. Optional row fields are sparse
+ * because IndexedDB clones even undefined own properties. Readers accept both representations.
+ * Callers own storage, hydration and publication lifetimes.
  */
 import { TFile, TFolder, type App } from "obsidian";
 import { encodeIndexSettingsSignature } from "../core/graph/settingsPolicy";
@@ -152,8 +154,9 @@ export function computeIndexSettingsSignature(settings: KplexSettings): string {
   return encodeIndexSettingsSignature(settings);
 }
 
+/** Persist the original perspective and any supplied provenance, including zero offsets and empty values. */
 export function persistedDeclarationFromEvidence(item: RelationEvidence): PersistedEvidenceDeclaration {
-  return {
+  const row: PersistedEvidenceDeclaration = {
     sourcePath: item.declaredByPath,
     targetPath: item.declaredTargetPath,
     role: item.declaredRole,
@@ -163,41 +166,48 @@ export function persistedDeclarationFromEvidence(item: RelationEvidence): Persis
         item.direction === LinkDirection.TO ? LinkDirection.FROM : item.direction
     ),
     sourceKind: item.sourceKind,
-    definition: item.definition,
-    fieldName: item.fieldName,
-    rawValue: item.rawValue,
-    line: item.line,
-    start: item.start,
-    end: item.end,
   };
+  if (item.definition !== undefined) row.definition = item.definition;
+  if (item.fieldName !== undefined) row.fieldName = item.fieldName;
+  if (item.rawValue !== undefined) row.rawValue = item.rawValue;
+  if (item.line !== undefined) row.line = item.line;
+  if (item.start !== undefined) row.start = item.start;
+  if (item.end !== undefined) row.end = item.end;
+  return row;
 }
 
-const persistedRelationFromRelation = (targetPath: string, relation: Relation): PersistedRelation => ({
-  targetPath,
-  direction: relation.direction,
-  isHidden: relation.isHidden,
-  isParent: relation.isParent,
-  parentType: relation.parentType,
-  parentTypeDefinition: relation.parentTypeDefinition,
-  isChild: relation.isChild,
-  childType: relation.childType,
-  childTypeDefinition: relation.childTypeDefinition,
-  isLeftFriend: relation.isLeftFriend,
-  leftFriendType: relation.leftFriendType,
-  leftFriendTypeDefinition: relation.leftFriendTypeDefinition,
-  isRightFriend: relation.isRightFriend,
-  rightFriendType: relation.rightFriendType,
-  rightFriendTypeDefinition: relation.rightFriendTypeDefinition,
-  isNextFriend: relation.isNextFriend,
-  nextFriendType: relation.nextFriendType,
-  nextFriendTypeDefinition: relation.nextFriendTypeDefinition,
-  isPreviousFriend: relation.isPreviousFriend,
-  previousFriendType: relation.previousFriendType,
-  previousFriendTypeDefinition: relation.previousFriendTypeDefinition,
-});
+/** Keep all role flags and independently defined metadata. Both preview and chunk stores clone this row. */
+function persistedRelationFromRelation(targetPath: string, relation: Relation): PersistedRelation {
+  const row: PersistedRelation = {
+    targetPath,
+    direction: relation.direction,
+    isHidden: relation.isHidden,
+    isParent: relation.isParent,
+    isChild: relation.isChild,
+    isLeftFriend: relation.isLeftFriend,
+    isRightFriend: relation.isRightFriend,
+    isNextFriend: relation.isNextFriend,
+    isPreviousFriend: relation.isPreviousFriend,
+  };
+  if (relation.parentType !== undefined) row.parentType = relation.parentType;
+  if (relation.parentTypeDefinition !== undefined) row.parentTypeDefinition = relation.parentTypeDefinition;
+  if (relation.childType !== undefined) row.childType = relation.childType;
+  if (relation.childTypeDefinition !== undefined) row.childTypeDefinition = relation.childTypeDefinition;
+  if (relation.leftFriendType !== undefined) row.leftFriendType = relation.leftFriendType;
+  if (relation.leftFriendTypeDefinition !== undefined) row.leftFriendTypeDefinition = relation.leftFriendTypeDefinition;
+  if (relation.rightFriendType !== undefined) row.rightFriendType = relation.rightFriendType;
+  if (relation.rightFriendTypeDefinition !== undefined) row.rightFriendTypeDefinition = relation.rightFriendTypeDefinition;
+  if (relation.nextFriendType !== undefined) row.nextFriendType = relation.nextFriendType;
+  if (relation.nextFriendTypeDefinition !== undefined) row.nextFriendTypeDefinition = relation.nextFriendTypeDefinition;
+  if (relation.previousFriendType !== undefined) row.previousFriendType = relation.previousFriendType;
+  if (relation.previousFriendTypeDefinition !== undefined) row.previousFriendTypeDefinition = relation.previousFriendTypeDefinition;
+  return row;
+}
 
-/** Serialize current-policy relations with their direction marker; physical metadata and neutral evidence retain their existing formats. */
+/** Preserve neighbour order without retaining a second array of entries for high-degree pages. */
 export function persistedPageFromGraphPage(page: GraphPage, semanticSignature?: string): PersistedPage {
+  const relations: PersistedRelation[] = [];
+  for (const [path, relation] of page.neighbours) relations.push(persistedRelationFromRelation(path, relation));
   return {
     path: page.path,
     filePath: page.file?.path ?? null,
@@ -214,7 +224,7 @@ export function persistedPageFromGraphPage(page: GraphPage, semanticSignature?: 
     maxLabelLength: page.maxLabelLength,
     ...(semanticSignature ? { semanticSignature } : {}),
     resolvedDirectionPolicyVersion: RESOLVED_DIRECTION_POLICY_VERSION,
-    relations: [...page.neighbours.entries()].map(([targetPath, relation]) => persistedRelationFromRelation(targetPath, relation)),
+    relations,
   };
 }
 

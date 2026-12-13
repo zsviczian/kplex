@@ -1,5 +1,7 @@
 /**
  * Canonical host-free body/property grammar shared by workers, cooperative parsing and literal edits.
+ * The worker uses native searches over masked lines. The renderer bounds the same searches so
+ * cancellation remains observable even in prose with a single trailing URL.
  * Versioned parser DTOs retain primary URL provenance while additional labels feed search facets.
  * Explicit cooperative inspection can observe original-string key ranges without enlarging indexed
  * records or changing the historical evidence offsets used by normal parser/worker consumers.
@@ -56,7 +58,8 @@ export type ParsedFileMetadata = {
 /**
  * CPU-only parser intentionally kept as one self-contained function. MetadataParser serializes
  * this exact function into its Web Worker without a module closure; frozen parity tests keep the
- * synchronous worker grammar aligned with the cooperative implementation below.
+ * synchronous worker grammar aligned with the cooperative implementation below. Each masked line
+ * is searched for field delimiters and URL schemes without case-folding every possible prefix.
  */
 export function parseBodyMetadataCore(content: string): ParsedBodyMetadata {
   const normalize = (name: string): string => name.toLowerCase().replace(/\s+/g, "-").trim();
@@ -242,31 +245,17 @@ export function parseBodyMetadataCore(content: string): ParsedBodyMetadata {
     }
     visible = maskRanges(visible, commentRanges);
 
-    let firstFieldSeparator = -1;
-    let firstNonSpace = -1;
-    let hasRoundOpen = false;
-    let hasRoundClose = false;
-    let hasSquareOpen = false;
-    let hasSquareClose = false;
-    let hasExternalUrl = false;
+    // Comment and code state must be settled even on lines containing no field or URL syntax.
+    const hasFieldSyntax = visible.includes("::");
+    const firstNonSpace = hasFieldSyntax ? visible.search(/\S/) : -1;
+    const hasInlineFieldSyntax = hasFieldSyntax && ((visible.includes("(") && visible.includes(")"))
+      || (visible.includes("[") && visible.includes("]")));
+    const schemes = /(?:https?|obsidian):\/\//gi;
+    const firstScheme = visible.includes("://") ? schemes.exec(visible) : null;
     const isWhitespace = (ch: string | undefined): boolean => Boolean(ch && /\s/.test(ch));
     const isWord = (ch: string | undefined): boolean => Boolean(ch && /[A-Za-z0-9_]/.test(ch));
     const isUrlChar = (ch: string | undefined): boolean => Boolean(ch && !/[\s<>()[\]{}"']/.test(ch));
     const isTrailingUrlPunctuation = (ch: string | undefined): boolean => Boolean(ch && ".,;:!?".includes(ch));
-    for (let i = 0; i < visible.length; i += 1) {
-      const ch = visible[i];
-      if (firstNonSpace < 0 && !isWhitespace(ch)) firstNonSpace = i;
-      if (firstFieldSeparator < 0 && ch === ":" && visible[i + 1] === ":") firstFieldSeparator = i;
-      if (ch === "(") hasRoundOpen = true;
-      else if (ch === ")") hasRoundClose = true;
-      else if (ch === "[") hasSquareOpen = true;
-      else if (ch === "]") hasSquareClose = true;
-      else if (((ch === "h" || ch === "H") && (visible.slice(i, i + 7).toLowerCase() === "http://" || visible.slice(i, i + 8).toLowerCase() === "https://"))
-        || (ch === "o" || ch === "O") && visible.slice(i, i + 11).toLowerCase() === "obsidian://") hasExternalUrl = true;
-    }
-
-    const hasFieldSyntax = firstFieldSeparator >= 0;
-    const hasInlineFieldSyntax = hasFieldSyntax && ((hasRoundOpen && hasRoundClose) || (hasSquareOpen && hasSquareClose));
     const delimiterCloses = hasInlineFieldSyntax ? matchingDelimiterCloses(visible) : null;
     let firstClaimed = false;
 
@@ -315,7 +304,7 @@ export function parseBodyMetadataCore(content: string): ParsedBodyMetadata {
     // External URLs use the same explicit scanner as the cooperative fallback. Incomplete schemes
     // such as `https://` are deliberately ignored; a URL must contain at least one URL character
     // after the scheme. This also keeps malformed partially typed Markdown grammar deterministic.
-    if (hasExternalUrl) {
+    if (firstScheme) {
       const aliasByUrl = new Map<string, string>();
       let markdownCursor = 0;
       while (markdownCursor < visible.length) {
@@ -382,13 +371,14 @@ export function parseBodyMetadataCore(content: string): ParsedBodyMetadata {
         markdownCursor = closeUrl + 1;
       }
 
-      for (let i = 0; i < visible.length; i += 1) {
-        const lower = visible.slice(i, i + 11).toLowerCase();
-        const schemeLength = lower.startsWith("https://") ? 8 : lower.startsWith("http://") ? 7 : lower.startsWith("obsidian://") ? 11 : 0;
-        if (!schemeLength || isWord(visible[i - 1])) continue;
+      // Reuse the first match. A scheme inside a consumed destination is part of that URL.
+      for (let match: RegExpExecArray | null = firstScheme; match; match = schemes.exec(visible)) {
+        const i = match.index;
+        if (isWord(visible[i - 1])) continue;
+        const schemeLength = match[0].length;
         let end = i + schemeLength;
         while (end < visible.length && isUrlChar(visible[end])) end += 1;
-        if (end === i + schemeLength) { i = Math.max(i, end - 1); continue; }
+        if (end === i + schemeLength) continue;
         while (end > i + schemeLength && isTrailingUrlPunctuation(visible[end - 1])) end -= 1;
         if (end > i + schemeLength) {
           const raw = visible.slice(i, end);
@@ -398,7 +388,7 @@ export function parseBodyMetadataCore(content: string): ParsedBodyMetadata {
             urls.push(label ? { url: raw, label, line: lineNumber } : { url: raw, line: lineNumber });
           }
         }
-        i = Math.max(i, end - 1);
+        schemes.lastIndex = end;
       }
     }
 
@@ -442,6 +432,10 @@ export type InlineFieldKeyOccurrence = Readonly<{
   keyRange: Readonly<{start: number; end: number}> | null;
 }>;
 
+/**
+ * Parse the same fields and URLs with bounded lookahead and injected cancellation checkpoints.
+ * Every long line remains interruptible during both feature detection and URL extraction.
+ */
 export async function parseBodyMetadataCooperativeCore(
   content: string,
   runtime: CooperativeMetadataParseRuntime,
@@ -484,6 +478,17 @@ export async function parseBodyMetadataCooperativeCore(
   const isWord = (ch: string | undefined): boolean => Boolean(ch && /[A-Za-z0-9_]/.test(ch));
   const isUrlChar = (ch: string | undefined): boolean => Boolean(ch && !/[\s<>()[\]{}"']/.test(ch));
   const isTrailingUrlPunctuation = (ch: string | undefined): boolean => Boolean(ch && ".,;:!?".includes(ch));
+
+  /** Check only the current offset. Most prose fails the cheap colon check before any allocation. */
+  const schemeLengthAt = (text: string, index: number): number => {
+    const ch = text[index];
+    if (ch === "h" || ch === "H") {
+      if (text[index + 4] === ":" && text.slice(index, index + 7).toLowerCase() === "http://") return 7;
+      if (text[index + 5] === ":" && text.slice(index, index + 8).toLowerCase() === "https://") return 8;
+    }
+    return (ch === "o" || ch === "O") && text[index + 8] === ":"
+      && text.slice(index, index + 11).toLowerCase() === "obsidian://" ? 11 : 0;
+  };
 
   const trimBounds = async (text: string, start = 0, end = text.length): Promise<[number, number]> => {
     let left = Math.max(0, start);
@@ -750,8 +755,7 @@ export async function parseBodyMetadataCooperativeCore(
       else if (ch === ")") hasRoundClose = true;
       else if (ch === "[") hasSquareOpen = true;
       else if (ch === "]") hasSquareClose = true;
-      else if (((ch === "h" || ch === "H") && (visible.slice(i, i + 7).toLowerCase() === "http://" || visible.slice(i, i + 8).toLowerCase() === "https://"))
-        || (ch === "o" || ch === "O") && visible.slice(i, i + 11).toLowerCase() === "obsidian://") hasExternalUrl = true;
+      else if (!hasExternalUrl && schemeLengthAt(visible, i)) hasExternalUrl = true;
     }
 
     const hasFieldSyntax = firstFieldSeparator >= 0;
@@ -828,8 +832,7 @@ export async function parseBodyMetadataCooperativeCore(
           continue;
         }
         const urlStart = closeLabel + 2;
-        const scheme = visible.slice(urlStart, urlStart + 11).toLowerCase();
-        const schemeLength = scheme.startsWith("https://") ? 8 : scheme.startsWith("http://") ? 7 : scheme.startsWith("obsidian://") ? 11 : 0;
+        const schemeLength = schemeLengthAt(visible, urlStart);
         if (!schemeLength) {
           markdownCursor = closeLabel + 1;
           await yieldToHost();
@@ -879,8 +882,7 @@ export async function parseBodyMetadataCooperativeCore(
           await yieldToHost(false, "url-scan");
           urlCheckpoint = i + 1024;
         }
-        const lower = visible.slice(i, i + 11).toLowerCase();
-        const schemeLength = lower.startsWith("https://") ? 8 : lower.startsWith("http://") ? 7 : lower.startsWith("obsidian://") ? 11 : 0;
+        const schemeLength = schemeLengthAt(visible, i);
         if (!schemeLength || isWord(visible[i - 1])) continue;
         let end = i + schemeLength;
         let scanned = 0;

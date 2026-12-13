@@ -1,4 +1,5 @@
-/** Production restart adoption, source repair and exact resource-observer forwarding through real browser IndexedDB. */
+/** Production restart adoption, source repair, bounded snapshot reclamation and exact
+ * resource-observer forwarding through real browser IndexedDB. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
@@ -143,6 +144,57 @@ test('recovery diagnostics expose inventory phase and global invalidation withou
    }finally{release();f.close();}
   })()`));
  }finally{await browser.cleanup();}
+});
+
+/** Observe actual delete requests without replacing the browser's key ordering or transaction isolation. */
+test('orphan cleanup deletes bounded key ranges and preserves both snapshot roots', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const f=await fixture('snapshot-orphan-batches'),cache=f.cache,nativeDelete=IDBObjectStore.prototype.delete;
+      try {
+        const db=await cache.open(),stores=['pages','evidence','snapshotChunks'];
+        const meta={createdAt:1,vaultSignature:'fixture',settingsSignature:'fixture',discoveredFields:[]};
+        const pages=Array.from({length:257},/** Leave gaps between keys and a singleton final batch. */
+          (_,n)=>({path:String(2*n).padStart(3,'0')+'.md',aliases:[],tags:[],styleTags:[]}));
+        ok(await cache.writeSnapshot(meta,pages,[]),'First generation activates');
+        const {generation}=await cache.readSnapshotMeta();
+        await edit(db,stores,/** Include sparse legacy declarations and both chunk kinds in the sweep. */ tx=>{
+          for(const page of pages) tx.objectStore('evidence').put({generation,key:page.path,value:{}});
+          tx.objectStore('snapshotChunks').put({generation,kind:'evidence',index:9,values:[]});
+        });
+        ok(await cache.writeSnapshot({...meta,completedMarkdownPaths:[]},[pages[0]],[],()=>true,'checkpoint'),'Independent checkpoint');
+        ok(await cache.writeSnapshot(meta,[pages[1]],[]),'Replacement generation activates');
+        const roots=await cache.readSnapshotCatalog();
+        /** Read the browser's actual ordered primary keys before and after maintenance. */
+        const keys=()=>Promise.all(stores.map(/** Scope each read to its own store. */ name=>value(db.transaction(name).objectStore(name).getAllKeys())));
+        const before=await keys(),deletes=[],transactions=new Set();
+        IDBObjectStore.prototype.delete=/** Forward the original request, recording only this cache's transaction and bounds. */ function(key){
+          if(this.transaction.db===db){
+            transactions.add(this.transaction);
+            deletes.push([this.name,key.lower,key.upper,key.lowerOpen,key.upperOpen]);
+          }
+          return nativeDelete.call(this,key);
+        };
+        await cache.cleanupOrphanGenerations(roots.active.generation);
+        equal(await cache.readSnapshotCatalog(),roots,'Active and checkpoint metadata remain unchanged');
+        equal(await keys(),before.map(/** Only the retired generation may disappear. */ rows=>rows.filter(([id])=>id!==generation)),'Exact surviving primary keys');
+        equal(deletes.length,6,'Two requests per 257 keys, plus one per chunk kind');
+        equal(transactions.size,6,'Each bounded delete keeps its own root check and yield boundary');
+        const expected=[];
+        for(const store of ['pages','evidence']){
+          expected.push([store,[generation,'000.md'],[generation,'510.md'],false,false],
+            [store,[generation,'512.md'],[generation,'512.md'],false,false]);
+        }
+        for(const [kind,index] of [['evidence',9],['pages',0]]){
+          const key=[generation,kind,index];expected.push(['snapshotChunks',key,key,false,false]);
+        }
+        equal(deletes,expected,'Inclusive ranges end at the last key in each isolated batch');
+        return true;
+      } finally {IDBObjectStore.prototype.delete=nativeDelete;f.close();}
+    })()`), true);
+  } finally {await browser.cleanup();}
 });
 
 for(const overlap of ['writing','published-after-selection','cancelled-writer','failed-writer']) test(`orphan cleanup preserves a snapshot ${overlap}`, async()=>{
