@@ -3,10 +3,10 @@ import type {App, TFile, TFolder} from "obsidian";
 import {DEFAULT_PUBLISH_UUID_PROPERTY, publishUuid, publishUuidFields} from "../../application/publish/selection";
 
 type DeepLinkParameters = Readonly<Record<string, string | undefined>>;
-type DeepLinkTarget = Readonly<{native: TFile | TFolder}> | Readonly<{tagPath: string}>;
+type DeepLinkTarget = Readonly<{native: TFile | TFolder}> | Readonly<{canvas: TFile}> | Readonly<{tagPath: string}>;
 
 /** Match Obsidian's vault-scoped URI encoding, including spaces, literal plus signs and slashes. */
-export function nodeObsidianUri(action: "kplex" | "open", vault: string, key: "id" | "file" | "tag", value: string): string {
+export function nodeObsidianUri(action: "kplex" | "open", vault: string, key: "id" | "file" | "tag" | "canvas", value: string): string {
   return `obsidian://${action}?vault=${encodeURIComponent(vault)}&${key}=${encodeURIComponent(value)}`;
 }
 
@@ -32,6 +32,10 @@ export function nodeForUuid(app: App, id: string): TFile | undefined {
 
 /** Obsidian passes decoded parameters; keep exact native spelling and use only vault-local lookups. */
 export function resolveNodeDeepLink(app: App, params: DeepLinkParameters): DeepLinkTarget | undefined {
+  if (params.canvas !== undefined) {
+    const canvas = app.vault.getFileByPath(params.canvas);
+    return canvas?.extension.toLowerCase() === "canvas" ? {canvas} : undefined;
+  }
   const id = publishUuid(params.id);
   const identified = id && nodeForUuid(app, id);
   if (identified) return {native: identified};

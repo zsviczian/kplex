@@ -11,6 +11,11 @@ export type StaticFile = Readonly<{path: string; bytes: Uint8Array<ArrayBuffer>}
 export type PublicationSite = Readonly<{manifest: PublicationManifest; files: readonly StaticFile[]}>;
 type SiteContent = Omit<PublicationManifest, "version" | "runtimeVersion" | "resources" | "fullText">;
 
+/** Detect the exact player markup emitted from approved Canvas Markdown. */
+export function publicationHasCanvasVideo(canvases: PublicationManifest["canvases"]): boolean {
+  return canvases?.some(canvas => canvas.cards.some(card => card.html?.includes('<a href="https://www.youtube.com/embed/'))) ?? false;
+}
+
 /** Keep the author's pin order inside the independently reviewed note, URL and canvas scopes. */
 export function selectPublicationPins(paths: readonly string[], notes: ReadonlyMap<string, string>, web: ReadonlyMap<string, string>,
   canvases?: ReadonlyMap<string, string>): Pick<PublicationManifest, "pins" | "canvasPins"> {
@@ -54,7 +59,10 @@ export async function assemblePublicationSite(
   if (content.canvases?.some(canvas => canvas.cards.some(card => card.html !== undefined)) && pack?.canvasText !== true)
     throw new Error("This publication requires a reader pack that supports canvas-only notes");
   if (content.canvasPins?.length && pack?.canvasPins !== true) throw new Error("This publication requires a reader pack that supports canvas pins");
-  put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, publicationWebPolicy(content.nodes))));
+  const web = publicationWebPolicy(content.nodes);
+  const youtube = publicationHasCanvasVideo(content.canvases);
+  if (youtube && !pack?.canvasVideos) throw new Error("This publication requires a reader pack that supports canvas videos");
+  put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, {...web, youtube})));
   put(".nojekyll", new Uint8Array());
   for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));
   for (const file of notesAndAssets) {

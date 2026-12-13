@@ -6,10 +6,10 @@ import {readPublicationProfiles, type PublicationProfiles} from "../../applicati
 import {publicationCanvasForExport, publicationColorChoices, readPublicationExportPreferences, type PublicationExportPreferences} from "../../application/publish/exportPreferences";
 import {DEFAULT_PUBLISH_DRAWING_PNG_SCALE, DEFAULT_PUBLISH_UUID_PROPERTY, isPublishPropertyName, MAX_PUBLISH_DRAWING_PNG_SCALE,
   MAX_PUBLISH_PROFILE_PROPERTIES, MAX_PUBLISH_PROFILE_RULES, MIN_PUBLISH_DRAWING_PNG_SCALE,
-  parsePublishProfile, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
+  parsePublishProfile, publicationCanvasPaths, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
 import {officialCdnRuntime, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES,
   type CdnRuntime, type PublicationDigest, type RuntimePack, type SiteRuntime} from "../../application/publish/runtimePack";
-import {assemblePublicationSite, selectPublicationPins} from "../../application/publish/sitePackage";
+import {assemblePublicationSite, publicationHasCanvasVideo, selectPublicationPins} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {publicationNotePath, PUBLICATION_MAX_CANVASES} from "../../core/plex/publication";
@@ -88,7 +88,7 @@ const canvasFindingMessages = {
   unavailable: "publish.elasticCanvasUnavailable",
   limit: "publish.scopeLimit",
 } as const;
-type SetupFocus = "profile" | "save" | "duplicate";
+type SetupFocus = "profile" | "entry" | "save" | "duplicate";
 
 /** An inline picker keeps typed drafts separate from confirmed profile selections. */
 function PublicationChoiceInput({label, placeholder, browse, resultsOwnerId, getValues, onChange, exactPaths = false}: {
@@ -301,12 +301,13 @@ export class PublishModal extends KplexModal {
     });
     new FormSetting(fields).setName(t("publish.name")).addText(input => input.setValue(this.draft.title).onChange(title => this.update({title})));
     const entryNote = new FormSetting(fields).setName(t("publish.entry")).setDesc(this.draft.entryPath);
-    entryNote.addButton(button => button.setButtonText(t("publish.choose"))
-      .onClick(() => this.openEntryPicker(entryPath => {
+    entryNote.addButton(button => {
+      button.buttonEl.dataset.publishFocus = "entry";
+      button.setButtonText(t("publish.choose")).onClick(() => this.openEntryPicker(entryPath => {
         this.update({entryPath});
-        entryNote.setDesc(entryPath);
-        button.buttonEl.focus({preventScroll: true});
-      })));
+        this.renderForm("entry");
+      }));
+    });
     new FormSetting(fields).setName(t("publish.idProperty")).setDesc(t("publish.idPropertyHelp"))
       .addText(input => input.setValue(this.draft.uuidProperty).onChange(uuidProperty => this.update({uuidProperty})));
     this.renderRuleGroup(fields, "include");
@@ -473,26 +474,28 @@ export class PublishModal extends KplexModal {
     const t = this.ports.translate;
     const section = container.createDiv({cls: "kplex-publish-properties", attr: {"data-publish-selection": "elastic-canvases"}});
     section.createEl("h3", {text: t("publish.elasticCanvases")});
+    if (/\.canvas$/i.test(this.draft.entryPath)) new FormSetting(section).setName(t("publish.entry")).setDesc(this.draft.entryPath);
     const row = new FormSetting(section).setDesc(t("publish.elasticCanvasesHelp"));
     const selected = section.createDiv({cls: "kplex-publish-selected"});
     row.addButton(button => {
       /** Retain the current choices and the native launch target when a row is removed. */
       const refresh = (): void => {
         const paths = this.draft.canvasPaths ?? [];
-        this.renderSelectedRows(selected, paths.map(path => ({name: path})), index => {
-          this.update({canvasPaths: paths.filter((_, position) => position !== index)});
+        const supplemental = paths.filter(path => path !== this.draft.entryPath);
+        this.renderSelectedRows(selected, supplemental.map(path => ({name: path})), index => {
+          this.update({canvasPaths: paths.filter(path => path !== supplemental[index])});
         }, button.buttonEl, refresh);
-        button.setDisabled(paths.length >= PUBLICATION_MAX_CANVASES);
+        button.setDisabled(publicationCanvasPaths(this.draft).length >= PUBLICATION_MAX_CANVASES);
       };
       button.setButtonText(t("publish.addElasticCanvas")).onClick(() => {
-        const current = new Set(this.draft.canvasPaths);
+        const current = new Set(this.draft.canvasPaths), included = new Set(publicationCanvasPaths(this.draft));
         const scroll = this.sectionsEl?.scrollTop ?? 0;
-        const items = this.app.vault.getFiles().filter(file => file.extension.toLowerCase() === "canvas" && !current.has(file.path))
+        const items = this.app.vault.getFiles().filter(file => file.extension.toLowerCase() === "canvas" && !included.has(file.path))
           .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: "waypoints"}));
         this.openPathPicker(items, path => {
           this.update({canvasPaths: [...current, path]});
           refresh();
-          const next = button.buttonEl.disabled ? selected.querySelectorAll("button").item(current.size) ?? button.buttonEl : button.buttonEl;
+          const next = button.buttonEl.disabled ? selected.querySelector<HTMLButtonElement>(".setting-item:last-child button") ?? button.buttonEl : button.buttonEl;
           this.restoreSetupAction(next, scroll);
         });
       });
@@ -657,8 +660,11 @@ export class PublishModal extends KplexModal {
 
   /** Capture candidate paths only when the author opens an actual native search picker. */
   private openEntryPicker(select: (value: string) => void): void {
-    const items: ActionPickerItem<string>[] = this.app.vault.getMarkdownFiles()
-      .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: "file-text"}));
+    const selected = this.draft.canvasPaths ?? [];
+    const items: ActionPickerItem<string>[] = this.app.vault.getFiles()
+      .filter(file => /^(?:md|canvas)$/i.test(file.extension)
+        && (file.extension.toLowerCase() === "md" || selected.length < PUBLICATION_MAX_CANVASES || selected.includes(file.path)))
+      .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: file.extension.toLowerCase() === "canvas" ? "waypoints" : "file-text"}));
     this.openPathPicker(items, select);
   }
 
@@ -830,7 +836,7 @@ export class PublishModal extends KplexModal {
       if (!work.current()) return;
       if (!graph.isCurrent()) {this.status(t("publish.stale"));return;}
       this.graph = graph;
-      const canvasPaths = profile.canvasPaths ?? [];
+      const canvasPaths = publicationCanvasPaths(profile);
       if (canvasPaths.length) {
         const canvases = await this.captureCanvases(review, graph, work, false);
         if (!work.current()) return;
@@ -849,9 +855,9 @@ export class PublishModal extends KplexModal {
       connectFromGates: layout.values.connectFromGates === true, curvedConnectors: layout.values.curvedConnectors === true,
       alwaysShowGates: layout.values.alwaysShowGates === true,
     } : undefined;
-    return inspectPublicationCanvases(this.app, review.profile.canvasPaths ?? [], {
+    return inspectPublicationCanvases(this.app, publicationCanvasPaths(review.profile), {
       notes: new Map(review.identities.map(({path, id}) => [path, id])), web: graph.webIds, relations: graph.relations, presentation,
-      includeTextCards,
+      includeTextCards, publicationId: review.profile.id,
     }, {signal: work.signal, current: () => work.current() && graph.isCurrent()}, this.digest());
   }
 
@@ -1006,8 +1012,11 @@ export class PublishModal extends KplexModal {
         : review.profile.theme ? publicationColorStyles(document, this.ports.settings(), siteMode) : undefined;
       const colorMode = siteMode === "current" ? undefined : siteMode;
       const digest = this.digest();
-      const canvasDefaults = publicationCanvasForExport(preferences, runtime.colorModes === true);
-      const site = await assemblePublicationSite({...graph, nodes, colorMode, canvasDefaults, ...pins,
+      const defaults = publicationCanvasForExport(preferences, runtime.colorModes === true);
+      const entryCanvas = this.entryCanvas();
+      const canvasDefaults = entryCanvas ? {...defaults, view: "elastic" as const, canvas: entryCanvas.id} : defaults;
+      const entry = entryCanvas?.cards.find(card => card.id === entryCanvas.entry)?.node ?? entryCanvas?.cards.find(card => card.node)?.node ?? graph.entry;
+      const site = await assemblePublicationSite({...graph, entry, nodes, colorMode, canvasDefaults, ...pins,
         canvases: canvases?.canvases}, files, runtime, {digest, current, signal: work.signal,
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
@@ -1330,6 +1339,7 @@ export class PublishModal extends KplexModal {
     root.createEl("p", {text: t("publish.readerDefaultsHelp")});
     const values = {...defaultPublicationCanvas, crosslinks: this.graph?.appearance?.showCrossLinks ?? defaultPublicationCanvas.crosslinks,
       ...this.preferences.canvasDefaults};
+    const entryCanvas = this.entryCanvas();
     const save = (patch: Partial<PublicationCanvasSettings>): void =>
       this.setExportPreferences({canvasDefaults: {...this.preferences.canvasDefaults, ...patch}});
     let updateThemeAvailability = (): void => {};
@@ -1342,7 +1352,9 @@ export class PublishModal extends KplexModal {
       if (key === "theme") setting.setDesc(t("publish.readerThemeHelp"));
       formSelect(setting).addDropdown(input => {
         for (const [choice, caption] of Object.entries(options)) input.addOption(choice, t(caption));
-        input.setValue(values[key]).setDisabled(Boolean(this.work)).onChange(value => {
+        const fixedCanvas = key === "view" && entryCanvas;
+        if (fixedCanvas) input.addOption("elastic", fixedCanvas.title);
+        input.setValue(fixedCanvas ? "elastic" : values[key]).setDisabled(Boolean(fixedCanvas || this.work)).onChange(value => {
           const change = readPublicationCanvasDefaults({[key]: value});
           if (change) save(change);
         });
@@ -1525,7 +1537,14 @@ export class PublishModal extends KplexModal {
   /** Reviewed resources become exportable only while their exact source scope is current. */
   private hasReadyPreview(): boolean {
     return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent() && this.canvases?.isCurrent() !== false
+      && (!/\.canvas$/i.test(this.review.profile.entryPath) || this.entryCanvas())
       && !this.canvases?.findings.some(row => "issue" in row));
+  }
+
+  /** Resolve the entry only from the same reviewed Canvas subset that will be written. */
+  private entryCanvas() {
+    const id = this.review && this.canvases?.idsByPath.get(this.review.profile.entryPath);
+    return id ? this.canvases?.canvases.find(canvas => canvas.id === id) : undefined;
   }
 
   /** Older packs can still export the options they support without losing a reviewed pin. */
@@ -1533,6 +1552,7 @@ export class PublishModal extends KplexModal {
     const ids = this.canvases?.idsByPath;
     if (ids?.size && !pack?.elasticCanvases) return "publish.elasticCanvasReader";
     if (this.canvases?.canvases.some(canvas => canvas.cards.some(card => card.html !== undefined)) && !pack?.canvasText) return "publish.canvasTextReader";
+    if (publicationHasCanvasVideo(this.canvases?.canvases) && !pack?.canvasVideos) return "publish.canvasVideoReader";
     if (pack && !pack.canvasPins && this.preferences.includePins && ids?.size && this.ports.pinPaths().some(path => ids.has(path))) {
       return "publish.canvasPinsPack";
     }

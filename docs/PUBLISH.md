@@ -9,13 +9,13 @@ Anyone who receives the export can read every file it contains.
 
 In desktop Obsidian, run **K-Plex: Publish static site** from the command palette
 or choose **Export → Publish static site** from the canvas context menu.
-Enter the public title and choose the entry note, which opens first. Under **Include notes**, use
+Enter the public title and choose a Markdown note or a `.canvas` file as the entry. A Canvas entry opens the published map first. Under **Include notes**, use
 **All vault notes** to select every Markdown note, including subfolders.
 For a smaller selection, add rules for individual notes, folders, tags, or
 property conditions. Choose the rule type, fill in the fields below it, then
 select **Add rule**. Use **Include subfolders** to extend a folder rule to its
 descendants. **Exclude notes** takes precedence over inclusion. The entry note
-must be in the final selection.
+must be in the final selection. For a Canvas entry, include at least one Markdown note and review the cards that will appear on the map.
 
 A **Property condition** matches saved Obsidian note properties with the same
 editor used by lenses. For example, select **Status**, **Equals**, and `Public`
@@ -163,9 +163,7 @@ with Exploration Canvas support to enable these exports. If any selected saved
 canvas has visible canvas-only notes, the **Review** step offers **Include
 canvas-only notes**. It starts off for each review. Turn it on to publish the
 formatted text, saved card sizes, fold state, and connections between included
-cards. Readers can unfold canvas-only notes. Canvas text does not add
-embedded files, media, or link destinations to the publication. Choose a reader
-pack that supports canvas-only notes when you include them.
+cards. Readers can unfold canvas-only notes. Markdown YouTube embeds in canvas-only notes become click-to-play videos on hosted sites and watch links in local HTML exports. Other embedded media and local links do not add files to the publication. Choose a reader pack that supports canvas-only notes when you include them.
 
 In the browser, open a
 named canvas from **Graph options** to see its saved layout and use each card

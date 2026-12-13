@@ -3,6 +3,7 @@ import type {MarkdownIt, StateInline, Token} from "markdown-it";
 import {getFrontMatterInfo, parseLinktext, type App, type CachedMetadata, type TFile} from "obsidian";
 import type {PublicationDrawingFormat} from "../../application/publish/selection";
 import {youtubeVideo} from "../../core/contracts/videoUrl";
+import {youtubeEmbed} from "../../ui/features/urlEmbed";
 import {parseBodyMetadataCore} from "../../core/parser/metadata";
 import {isPublicationId, isPublicationPath} from "../../core/plex/publication";
 import {PUBLICATION_CONTENT_MAX_CHARS, publicationExternalLink, publicationFragment, publicationNodeLink, sanitizePublicationContent, sanitizePublicationVector} from "../../ui/features/publicationContent";
@@ -104,9 +105,13 @@ export async function createPublicationCanvasTextRenderer() {
     for (const token of tokens) for (const [index, child] of (token.children ?? []).entries()) {
       if (child.type === "publication_reference") {
         const reference = child.meta as Reference;
-        child.content = reference.target ? "" : escape(reference.label);
+        child.content = reference.embed ? publicationCanvasVideo(reference.target, reference.label) ?? (reference.target ? "" : escape(reference.label))
+          : reference.target ? "" : escape(reference.label);
       } else if (child.type === "image") {
-        child.type = "text";
+        const source = child.attrGet("src");
+        const video = typeof source === "string" ? publicationCanvasVideo(source, child.content) : undefined;
+        child.type = video ? "publication_reference" : "text";
+        if (video) child.content = video;
       } else if (child.type === "link_open") {
         child.attrs = [];
         child.tag = "span";
@@ -116,6 +121,15 @@ export async function createPublicationCanvasTextRenderer() {
     }
     return parser.renderer.render(tokens, parser.options, {}).replaceAll("\r\n", "\n");
   };
+}
+
+/** Emit only the canonical player link for an explicitly embedded YouTube video. */
+function publicationCanvasVideo(target: string, label: string): string | undefined {
+  const url = publicationExternalLink(target);
+  const video = url && youtubeEmbed(url);
+  if (!video) return;
+  const title = label.replace(/\|\d+(?:x\d+)?\s*$/i, "").trim();
+  return `<a href="${escape(video.url)}">${escape(title || "YouTube")}</a>`;
 }
 
 /** Preserve note and SVG label text for search without indexing embedded font bytes. */

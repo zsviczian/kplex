@@ -20,7 +20,7 @@ export const getFrontMatterInfo = text => {
     : {exists:false, frontmatter:'', contentStart:0};
 };`;
 const entry=await build({stdin:{contents:`
-  export {parsePublishProfile, publishUuid} from './src/application/publish/selection';
+  export {parsePublishProfile, publicationCanvasPaths, publishUuid} from './src/application/publish/selection';
   export {createPublishSelection} from './src/adapters/obsidian/publishSelection';
   export {inspectPublicationCanvases} from './src/adapters/obsidian/publishCanvases';
   export {TextFileView, getFrontMatterInfo} from 'obsidian';`, resolveDir:process.cwd()},
@@ -28,7 +28,7 @@ const entry=await build({stdin:{contents:`
     plugin.onResolve({filter:/^obsidian$/},()=>({path:'obsidian',namespace:'native-boundary'}));
     plugin.onLoad({filter:/^obsidian$/,namespace:'native-boundary'},()=>({contents:obsidian}));
   }}]});
-const {parsePublishProfile, createPublishSelection, inspectPublicationCanvases, publishUuid, TextFileView, getFrontMatterInfo} = await import(
+const {parsePublishProfile, publicationCanvasPaths, createPublishSelection, inspectPublicationCanvases, publishUuid, TextFileView, getFrontMatterInfo} = await import(
   'data:text/javascript;base64,'+Buffer.from(entry.outputFiles[0].text).toString('base64'));
 globalThis.window = {setTimeout, clearTimeout, crypto: globalThis.crypto};
 
@@ -51,6 +51,15 @@ test('publication profiles retain only explicitly chosen exact canvas paths', ()
     assert.throws(() => profile({canvasPaths}), /invalid-publish-profile/);
 });
 
+test('a Canvas entry implicitly includes that canvas without changing explicitly selected notes or canvases', () => {
+  const entryPath = 'Maps/First.canvas';
+  const options = profile({entryPath, canvasPaths:['Maps/Second.canvas', entryPath]});
+  assert.equal(parsePublishProfile(options).entryPath, entryPath);
+  assert.deepEqual(publicationCanvasPaths(options), ['Maps/Second.canvas', entryPath]);
+  assert.deepEqual(publicationCanvasPaths(profile({entryPath})), [entryPath]);
+  assert.throws(() => profile({entryPath:'Maps/../First.canvas'}), /invalid-publish-profile/);
+});
+
 /** Use real JSON Canvas records while modeling only native file handles and exact reads. */
 function canvasFixture() {
   const fileCard = (id, file, x = 0, kplex) => ({id,type:'file',file,x,y:5,width:400,height:300,kplex});
@@ -60,7 +69,7 @@ function canvasFixture() {
     nodes:[fileCard('note-private-id','Public/Home.md',10), {...fileCard('link-private-id','',420),type:'link',url:'https://EXAMPLE.com/'},
       fileCard('omitted','Private/Hidden.md'), fileCard('duplicate-note','Public/Home.md'),
       {...fileCard('raw-text',''),type:'text',kplex:{folded:true},
-        text:'## Canvas commentary\n\n%%Private comment%%\n\n![[Hidden image.png]]\n\n**Shared text**'}],
+        text:'## Canvas commentary\n\n%%Private comment%%\n\n![[Hidden image.png]]\n\n**Shared text**\n\n![Tiny Desk Concert|100](https://youtu.be/5-UCY71UzSM)\n\n![Private media](https://example.com/hidden.png)'}],
     edges:[edge('manual-edge','note-private-id','link-private-id','Public local connection'),
       edge('projected-edge','note-private-id','link-private-id','Private old label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'child'}),
       edge('stale-edge','note-private-id','link-private-id','Private stale label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'right'}),
@@ -80,7 +89,7 @@ function canvasFixture() {
   }
   const app = {vault:{getFileByPath:path=>rows.get(path)?.file,async read(file){reads.push(file.path);return rows.get(file.path).bytes;}}};
   const thirdId = '4e1e4d15-cb4a-4ab5-8f3f-ce8ec1c15e53';
-  const scope = {notes:new Map([['Public/Home.md',aId],['Public/Folded.md',thirdId]]),web:new Map([['https://example.com',bId]]),
+  const scope = {publicationId:profile().id,notes:new Map([['Public/Home.md',aId],['Public/Folded.md',thirdId]]),web:new Map([['https://example.com',bId]]),
     relations:[{source:aId,target:bId,role:'child',definition:'Approved relation'}]};
   const controller = new AbortController();
   const work = {signal:controller.signal,current:()=>true};
@@ -116,7 +125,7 @@ test('canvas review reports duplicates and unsupported input and rejects retired
   fixture.add(c,{nodes:[]});
   const review = await fixture.inspect([a,b,c,d]);
   assert.deepEqual(review.findings,[{path:a,included:2,omitted:4},{path:b,issue:'duplicate'},
-    {path:c,issue:'unavailable'},{path:d,issue:'unavailable'}]);
+    {path:c,issue:'empty'},{path:d,issue:'unavailable'}]);
   assert.equal(review.canvases.length,1);
   fixture.add(a,fixture.root);
   assert.equal(review.isCurrent(),false);
@@ -126,6 +135,16 @@ test('canvas review reports duplicates and unsupported input and rejects retired
   assert.equal(await fixture.inspect([a]),null);
 });
 
+test('a standard native Canvas with no K-Plex metadata can be used as the publication entry', async () => {
+  const fixture = canvasFixture(), path = 'Native.canvas';
+  fixture.add(path, {nodes:[fixture.root.nodes[0]], edges:[]});
+  const first = await fixture.inspect([path]);
+  const repeat = await fixture.inspect([path]);
+  assert.equal(first.canvases[0].cards[0].node, aId);
+  assert.equal(first.idsByPath.get(path), repeat.idsByPath.get(path));
+  assert.doesNotMatch(JSON.stringify(first.canvases), /Native\.canvas|note-private-id/);
+});
+
 test('only opt-in includes approved canvas prose and visible incident connectors', async () => {
   const fixture = canvasFixture(), path = 'Selected.canvas';
   fixture.add(path, fixture.root);
@@ -133,7 +152,8 @@ test('only opt-in includes approved canvas prose and visible incident connectors
   const canvas = review.canvases[0], text = canvas.cards.find(card => card.html !== undefined);
   assert.match(text.html, /<h2>Canvas commentary<\/h2>/);
   assert.match(text.html, /<strong>Shared text<\/strong>/);
-  assert.doesNotMatch(JSON.stringify(canvas), /Private comment|Hidden image|raw-text/);
+  assert.match(text.html, /<a href="https:\/\/www\.youtube\.com\/embed\/5-UCY71UzSM\?playsinline=1">Tiny Desk Concert<\/a>/);
+  assert.doesNotMatch(JSON.stringify(canvas), /Private comment|Hidden image|raw-text|hidden\.png|\|100/);
   assert.equal(text.width, 400);
   assert.equal(text.height, 300);
   assert.deepEqual(text.fold, {height:40,folded:true});

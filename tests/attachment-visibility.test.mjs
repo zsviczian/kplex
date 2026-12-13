@@ -21,7 +21,7 @@ test('actual GraphIndex visibility separates categories, Markdown, URLs and the 
   for(let j=0;j<keys.length;j++)settings[keys[j]]=i===j;
   for(const[category,extensions]of Object.entries(groups))for(const extension of extensions){
    const page={path:'opaque-identity.png',file:{extension},isFolder:false,isTag:false,url:null};
-   assert.equal(visible(page),['document','image','media','other'][i]===category,category+': '+extension);
+   assert.equal(visible(page),extension==='canvas' || ['document','image','media','other'][i]===category,category+': '+extension);
   }
  }
  for(const key of keys)settings[key]=false;
@@ -29,6 +29,7 @@ test('actual GraphIndex visibility separates categories, Markdown, URLs and the 
  assert.equal(visible({path:'opaque:web',file:null,url:'https://example.com/file.pdf'}),true);
  for(const key of keys)settings[key]=true;settings.showAttachments=false;
  for(const extension of ['pdf','png','wav','zip'])assert.equal(visible({path:'opaque',file:{extension}}),false);
+ assert.equal(visible({path:'opaque',file:{extension:'CANVAS'}}),true);
 });
 test('legacy edits retain all-on/off semantics while an individual category lifts a disabled old gate',()=>{
  const previous={showAttachments:true,...Object.fromEntries(keys.map(key=>[key,true]))};

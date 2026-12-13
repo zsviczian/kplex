@@ -672,7 +672,7 @@ async function scenario(app, c) {
     const canvasPath = `${folder}/Selected research canvas.canvas`;
     const bytes = JSON.stringify({
       nodes: [card('home', first, -520, 82), card('second', second, 170, -150), card('private', hidden, 680, -200),
-        {id: 'comment', type: 'text', text: '## Canvas commentary\n\n**Reviewed prose**\n\n![[PRIVATE_RANDOM_CANVAS_IMAGE.png]]',
+        {id: 'comment', type: 'text', text: '## Canvas commentary\n\n**Reviewed prose**\n\n![[PRIVATE_RANDOM_CANVAS_IMAGE.png]]\n\n![Tiny Desk Concert|100](https://youtu.be/5-UCY71UzSM)',
           x: 560, y: 250, width: 338, height: 222, kplex: {folded: true, textLinkOffset: {x: -200, y: 100}}}],
       edges: [{id: 'public-edge', fromNode: 'home', toNode: 'second', label: 'Published route', toEnd: 'arrow'},
         {id: 'private-edge', fromNode: 'second', toNode: 'private', label: 'PRIVATE_RANDOM_CANVAS_EDGE'},
@@ -694,19 +694,20 @@ async function scenario(app, c) {
       includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: false}]};
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await until(modal, 'Publish did not open');
-    await stepTo('content');
-    c.progress = {phase: 'elastic-canvas-choice'};
-    await click('publish.addElasticCanvas');
+    c.progress = {phase: 'elastic-entry-choice'};
+    setting('publish.entry').querySelector('button').click();
     const chooserInput = () => document.querySelector('.prompt-input');
-    await until(chooserInput, 'The saved canvas chooser did not open');
+    await until(chooserInput, 'The entry chooser did not open');
     chooserInput().value = 'Selected research canvas';
     chooserInput().dispatchEvent(new Event('input', {bubbles: true}));
     const row = () => [...document.querySelectorAll('.kplex-action-picker-row')].find(item => item.textContent.includes(canvasPath));
     await until(row, 'The actual saved canvas did not appear in the chooser');
     chooserInput().focus();
     for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode: 'Enter'});
-    await until(() => modal().querySelector('[data-publish-selection="elastic-canvases"] .kplex-publish-selected')?.textContent.includes(canvasPath),
-      'Choosing a canvas did not admit its exact path');
+    await until(() => setting('publish.entry')?.textContent.includes(canvasPath), 'Choosing a Canvas entry did not retain its exact path');
+    await stepTo('content');
+    check(modal().querySelector('[data-publish-selection="elastic-canvases"]')?.textContent.includes(canvasPath),
+      'Choosing a Canvas entry did not also admit it to the Canvas review');
     c.progress = {phase: 'elastic-canvas-review'};
     const owner = plugin.publishModal, captureGraph = owner.captureGraph;
     const refreshedBytes = bytes + '\n';
@@ -756,14 +757,22 @@ async function scenario(app, c) {
     check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would silently omit the canvas pin');
     const textlessPack = JSON.parse(fs.readFileSync(c.pack, 'utf8'));
     delete textlessPack.canvasText;
+    delete textlessPack.canvasVideos;
     choosePack(JSON.stringify(textlessPack));
     await until(() => status() === translate('publish.canvasTextReader'), 'A pre-canvas-text pack was not recognized');
     check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would omit canvas-only text');
+    const videolessPack = JSON.parse(fs.readFileSync(c.pack, 'utf8'));
+    delete videolessPack.canvasVideos;
+    choosePack(JSON.stringify(videolessPack));
+    await until(() => status() === translate('publish.canvasVideoReader'), 'A pre-video reader pack was not recognized');
+    check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would omit canvas videos');
     await loadPack();
     const {manifest} = await saveSite('elastic-static');
     const publicCanvas = manifest.canvases?.[0];
     check(manifest.canvases?.length === 1 && publicCanvas.id === canvasId && publicCanvas.title === canvas.basename,
       'The selected canvas was missing or an unselected canvas was included');
+    check(manifest.canvasDefaults?.view === 'elastic' && manifest.canvasDefaults.canvas === canvasId && manifest.entry === firstNoteId,
+      'A Canvas entry did not set the correct reader destination');
     check(JSON.stringify(manifest.pins) === JSON.stringify([firstNoteId, secondNoteId])
       && JSON.stringify(manifest.canvasPins) === JSON.stringify([{id: canvasId, position: 1}]), 'The selected pin was missing or out of order');
     check(JSON.stringify(publicCanvas.cards.filter(card => card.node).map(({node, x, y}) => [node, x, y]))
@@ -772,7 +781,7 @@ async function scenario(app, c) {
     check(publicCanvas.edges.length === 2 && publicCanvas.edges[0].label === 'Published route' && publicCanvas.edges[0].toEnd === 'arrow',
       'Static export lost the approved connection or included a private edge');
     const text = publicCanvas.cards.find(card => card.html !== undefined), textEdge = publicCanvas.edges.find(edge => edge.from === text?.id);
-    check(text?.html.includes('<strong>Reviewed prose</strong>') && text.x === 464.5 && text.y === 130.5
+    check(text?.html.includes('<strong>Reviewed prose</strong>') && text.html.includes('youtube.com/embed/5-UCY71UzSM') && text.x === 464.5 && text.y === 130.5
       && text.width === 338 && text.height === 222 && text.fold?.height === 40 && text.fold.folded
       && textEdge?.fromSide === 'bottom' && textEdge?.toSide === 'right', 'Static export lost canvas-only text or its Elastic presentation');
     check(!JSON.stringify(manifest).includes('PRIVATE_RANDOM_CANVAS') && !JSON.stringify(manifest).includes(canvasPath),
@@ -788,7 +797,7 @@ async function scenario(app, c) {
     check(JSON.stringify(offlineManifest.canvases) === JSON.stringify(manifest.canvases), 'The offline HTML changed the selected canvas');
     check(JSON.stringify(offlineManifest.canvasPins) === JSON.stringify(manifest.canvasPins), 'The offline HTML omitted the selected canvas pin');
     check(await app.vault.read(canvas) === refreshedBytes, 'Publishing changed the saved Canvas document');
-    return {cases: [...new Set(cases), 'Both export formats kept the selected canvas pin in order and excluded the unselected pin'],
+    return {cases: [...new Set(cases), 'Canvas entry and YouTube embed exported in hosted and offline manifests', 'Both export formats kept the selected canvas pin in order and excluded the unselected pin'],
       canvas: {nodes: publicCanvas.cards.length, edges: publicCanvas.edges.length}, offline: html};
   };
   try {

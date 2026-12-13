@@ -215,7 +215,7 @@ test("selected Exploration Canvases open from a hosted site and a single offline
     {id: first, title: "Research map", entry: "map-home", connectFromGates: true, cards: [
       {id: "map-home", node: home, x: -210, y: 65, width: 140, height: 48},
       {id: "map-atlas", node: map, x: 235, y: -85, width: 160, height: 48},
-      {id: "map-comment", html: "<h2>Field notes</h2><p><strong>Published commentary</strong></p><script>window.unsafeCanvasText = true</script><img src=\"https://example.invalid/private.png\" />",
+      {id: "map-comment", html: "<h2>Field notes</h2><p><strong>Published commentary</strong></p><p><a href=\"https://www.youtube.com/embed/5-UCY71UzSM?playsinline=1\">Tiny Desk Concert</a></p><script>window.unsafeCanvasText = true</script><img src=\"https://example.invalid/private.png\" />",
         x: 20, y: 250, width: 280, height: 160, fold: {height: 40, folded: true}},
     ], edges: [{id: "trail", from: "map-home", to: "map-atlas", label: "Public research route", toEnd: "arrow"},
       {id: "annotation", from: "map-comment", to: "map-home", toEnd: "arrow", fromSide: "bottom", toSide: "right"}]},
@@ -223,12 +223,15 @@ test("selected Exploration Canvases open from a hosted site and a single offline
   ];
   const run = createValidationRun("publish-elastic-canvases-browser");
   const canvasPins = [{id: first, position: 1}];
-  const site = await publicationSite("hosted", undefined, [home, map], undefined, undefined, canvases, canvasPins);
+  const defaults = {view:"elastic", canvas:first};
+  const site = await publicationSite("hosted", undefined, [home, map], undefined, defaults, canvases, canvasPins);
   const offlinePath = join(run.directory, "elastic.html");
   let host;
   try {
-    await writeFile(offlinePath, await publicationSite("offline", undefined, [home, map], undefined, undefined, canvases, canvasPins));
+    await writeFile(offlinePath, await publicationSite("offline", undefined, [home, map], undefined, defaults, canvases, canvasPins));
     host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Network.enable");
+    await host.command("Network.setBlockedURLs", {urls:["*://www.youtube.com/*"]});
     const viewport = id => `[data-publication-elastic="${id}"]`;
     const card = id => `[data-publication-occurrence="${id}"]`;
     const selectCanvas = async title => {
@@ -240,7 +243,8 @@ test("selected Exploration Canvases open from a hosted site and a single offline
     };
     for (const address of [`${site.url}${prefix}index.html`, pathToFileURL(offlinePath).href]) {
       await host.command("Page.navigate", {url: address});
-      await waitFor(host, center(home));
+      await waitFor(host, `!!${find(viewport(first))} && ${center(home)}`);
+      assert.equal(await host.evaluate(`getComputedStyle(${find(card("map-home"))}).cursor`), "pointer");
       assert.deepEqual(await host.evaluate(`[...document.querySelectorAll('.kplex-publication-pins a')].map(a=>a.textContent.trim())`),
         ["Start", "Research map", "Atlas"]);
       const pin = `[data-publication-canvas-pin="${first}"]`;
@@ -269,6 +273,16 @@ test("selected Exploration Canvases open from a hosted site and a single offline
       await waitFor(host, `${find(`${commentary} strong`)}?.textContent === "Published commentary"`);
       assert.equal(await host.evaluate(`${find(commentary)}?.style.height`), "160px");
       assert.equal(await host.evaluate(`!!window.unsafeCanvasText || !!${find(`${commentary} img[src]`)}`), false);
+      const video = `${commentary} a[href*="youtube.com/watch"]`;
+      assert.match(await host.evaluate(`${find(video)}?.href`), /watch\?v=5-UCY71UzSM$/);
+      assert.equal(await host.evaluate(`!!${find(`${commentary} iframe`)}`), false);
+      if (!address.startsWith("file:")) {
+        assert.match(await host.evaluate(`document.querySelector('meta[http-equiv="Content-Security-Policy"]').content`), /frame-src https:\/\/www\.youtube\.com/);
+        assert.equal(await host.evaluate(`${find(video)}?.dataset.publicationCanvasVideo`), "true");
+        await click(host, video);
+        await waitFor(host, `${find(`${commentary} iframe`)}?.title === "Tiny Desk Concert"`);
+        assert.match(await host.evaluate(`${find(`${commentary} iframe`)}.src`), /youtube\.com\/embed\/5-UCY71UzSM/);
+      }
       await click(host, `${commentary} button[aria-label="Fold canvas-only note"]`);
       await waitFor(host, `${find(commentary)}?.style.height === "40px"`);
       await click(host, `${commentary} button[aria-label="Card actions"]`);

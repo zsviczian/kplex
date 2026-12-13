@@ -26,6 +26,8 @@ export function captureAttachmentVisibility(settings: AttachmentVisibilitySettin
 
 /** Canvas visibility and authenticated cached gate counts consume exactly the same category policy. */
 export function isAttachmentVisible(extension: string, settings: AttachmentVisibilitySettings): boolean {
+  // Canvas files are navigable maps even when ordinary attachments are hidden.
+  if (/^\.?canvas$/i.test(extension)) return true;
   return settings.showAttachments !== false && settings[categoryKeys[attachmentCategory(extension)]] !== false;
 }
 

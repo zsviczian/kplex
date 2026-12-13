@@ -70,6 +70,7 @@ import { CameraMotion } from "./components/CameraMotion";
 import { ColorSourceModal } from "./ColorSourceModal";
 import { Keymap, Menu, Notice, Platform, type TFile, type WorkspaceLeaf } from "obsidian";
 import { addNativeSubmenu } from "../adapters/obsidian/nativeSubmenu";
+import {addNodeLinkCopyMenu} from "../adapters/obsidian/nodeLinkClipboard";
 import { getDraggedFile, getDraggedFolder } from "../adapters/obsidian/fileExplorerDrag";
 import { canDragNodeLink, draggedGraphPage, draggedHttpUrl, finishNodeLinkDrag, isNodeLinkDragCurrent, nodeLinkDragSource, startNodeLinkDrag, type NodeLinkDragRelationship, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
 import { urlEmbed, youtubeEmbed } from "./features/urlEmbed";
@@ -4070,7 +4071,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const historyRelationshipTarget = (origin: GraphPage, clientX: number, clientY: number, ownerDocument: Document, semanticRole?: RelationshipRole): { button: HTMLElement; target: GraphPage } | null => {
     const button = ownerDocument.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-kplex-history-path], [data-kplex-pinned-path]");
     const path = button?.dataset.kplexHistoryPath ?? button?.dataset.kplexPinnedPath;
-    const target = path ? index.get(path) : undefined;
+    const canvas = button?.dataset.kplexHistoryCanvas ?? button?.dataset.kplexPinnedCanvas;
+    const target = path ? index.get(path) ?? (canvas === path
+      ? index.getVaultSearchPage(path, plugin.app.vault.getFileByPath(path) ?? undefined) : undefined) : undefined;
     if (!button || !target) return null;
     if (structuralDropKind(origin, target)) return { button, target };
     const roles = relationshipDropRoles(origin, target, semanticRole);
@@ -4754,7 +4757,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         || plugin.app.vault.getFileByPath(source.path) !== source.file || plugin.app.metadataCache.getFileCache(source.file) !== source.cache)) return null;
       return !page.file || plugin.app.vault.getFileByPath(page.file.path) === page.file ? page : null;
     }
-    return resolveActionPage(elastic?.page ? {get: path => index.get(path) ?? elastic.page?.(path)} : index, target.node);
+    return resolveActionPage({get: path => index.get(path) ?? elastic?.page?.(path)
+      ?? (/\.canvas$/i.test(path) && !target.occurrenceId ? index.getVaultSearchPage(path, plugin.app.vault.getFileByPath(path) ?? undefined) : undefined)}, target.node);
   };
   /** Share the surface's ordinary Open availability between dispatch and double-click hints. */
   const canOpenNode = (page: GraphPage): boolean => surface !== "sidepanel" || page.transient?.kind === "section"
@@ -5518,6 +5522,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       execute: () => ({status: "unavailable" as const, reasonKey: "actions.target-unavailable"}),
     }])) : graphImplementations,
     readEditorBindingId: () => viewSession?.editors.bindings[0]?.id,
+    openSavedNodeMenu: /** Saved rows share the graph's ordinary context actions without borrowing another card occurrence. */ (page, x, y) => showNodeContextMenuAt(page, x, y),
     canEditAreas: /** Read live admitted capability instead of inferring it from a view ID or a global setting. */ () => !viewFailed && hasEditableAreas,
     preparePresentationChange: /** Preserve the existing manual/restored camera owner across view configuration and state changes. */ () => {
       sceneMotion.cancelAll(); preserveCameraOnNextLayout.current = true;
@@ -5749,9 +5754,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   };
 
   /** Show the captured card's Canvas actions directly or in the full native node menu. */
-  const showNodeContextMenuAt = (node: PositionedNode, clientX: number, clientY: number, occurrenceId?: string, elasticOnly = false): void => {
+  const showNodeContextMenuAt = (target: PositionedNode | GraphPage, clientX: number, clientY: number, occurrenceId?: string, elasticOnly = false): void => {
     touchDoubleTap.current.reset();
-    const page = node.page;
+    const node = "page" in target ? target : undefined;
+    const page = "page" in target ? target.page : target;
     const persistent = persistentPageFor(page);
     const isMarkdown = Boolean(persistent?.file?.extension === "md");
     const canExpand = viewDefinition.capabilities.sections === true && canExpandCentralSections(persistent, sectionDocument ?? "");
@@ -5775,7 +5781,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (id === "node.delete" && capturedFolderPath && (!menuCurrent() || capturedNativeTarget?.path !== capturedFolderPath
         || nativeRevealTarget(plugin.app, target) !== capturedNativeTarget)) return;
       const request = {source: "context-menu", surfaceId: actionSurfaceId,
-        target: {kind: "explicit", node: reference, occurrenceId: occurrenceId ?? sceneNodeKeys.get(node)} } as const;
+        target: {kind: "explicit", node: reference, occurrenceId: occurrenceId ?? (node && sceneNodeKeys.get(node))} } as const;
       void plugin.actionManager.dispatch(id === "branch.toggle" && role ? {...request, id, args: {role}} : {...request, id});
     };
 
@@ -5788,7 +5794,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
     /** Both the quick button and the ordinary context submenu share these action dispatches. */
     const appendElasticActions = (submenu: Menu): void => {
-      if (!elastic) return;
+      if (!elastic || !node) return;
       const id = occurrenceKey(node);
       const current = () => menuCurrent() && canEditElastic(elastic.documentKey);
       const disclosure = spatialDisclosures.get(id);
@@ -5812,10 +5818,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
 
     const appearance = plugin.captureAppearanceOwner();
-    const relation: Neighbour | null = node.role === "center" ? null : {page, role: node.role, relationType: node.relationType ?? RelationType.DEFINED,
+    const relation: Neighbour | null = !node || node.role === "center" ? null : {page, role: node.role, relationType: node.relationType ?? RelationType.DEFINED,
       typeDefinition: node.typeDefinition, linkDirection: node.linkDirection ?? null};
-    const sources = nodeStyleLayers(page, relation, node.role, paintSettings).flatMap(layer => layer.sources);
-    if (predicateCenter) sources.push(...graphLensStyleSources(predicateEngine, index, paintLenses, {page, label: node.label, center: predicateCenter,
+    const sources = nodeStyleLayers(page, relation, node?.role ?? "center", paintSettings).flatMap(layer => layer.sources);
+    if (node && predicateCenter) sources.push(...graphLensStyleSources(predicateEngine, index, paintLenses, {page, label: node.label, center: predicateCenter,
       edge: node.role === "center" ? undefined : {role: node.role, relationType: node.relationType, definition: node.typeDefinition, linkDirection: node.linkDirection,
         sourcePath: node.semanticSourceId ?? predicateCenter.path, targetPath: page.path}}, "node")
       .map(lens => ({kind: "lens" as const, id: lens.id, name: lens.name})));
@@ -5830,16 +5836,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       .setTitle(translate("wander.fromCenter")).setIcon("shuffle")
       .onClick(/** All native entry points dispatch the same surface-owned action. */ () => void plugin.actionManager.dispatch({ id: "view.wander.start", source: "context-menu", surfaceId: actionSurfaceId })));
     menu.addSeparator();
-    const pathCopies = plugin.nodeLinkClipboard?.pathCopies(page, menuDocument,
-      () => menuCurrent() && (!page.isTag || index.getVaultSearchPage(capturedPage.path)?.isTag === true), clipboardOwner) ?? [];
-    const canCopyLink = plugin.nodeLinkClipboard?.canCopy(page, menuDocument);
-    if (pathCopies.length || canCopyLink) addNativeSubmenu(menu, translate("copyLink.menu"), "clipboard", submenu => {
-      for (const action of pathCopies) submenu.addItem(item => item.setTitle(translate(action.key)).setIcon(action.icon).onClick(action.copy));
-      if (pathCopies.length && canCopyLink) submenu.addSeparator();
-      if (canCopyLink) submenu.addItem(/** Retain the existing destination-aware clipboard action. */ item => item
-        .setTitle(translate("actions.node.copy-link")).setIcon("copy").onClick(() => runCapturedNodeAction("node.copy-link", page)));
-    });
-    if (elastic) {
+    if (plugin.nodeLinkClipboard) addNodeLinkCopyMenu(menu, plugin.nodeLinkClipboard, page, menuDocument, translate,
+      () => menuCurrent() && (!page.isTag || index.getVaultSearchPage(capturedPage.path)?.isTag === true), clipboardOwner,
+      node ? () => runCapturedNodeAction("node.copy-link", page) : undefined);
+    const canvasFile = persistent?.file?.extension?.toLowerCase() === "canvas" ? persistent.file : undefined;
+    if (persistent && canvasFile) menu.addItem(item => item.setTitle(translate("actions.node.open-exploration")).setIcon("waypoints")
+      .onClick(() => {if (menuCurrent()) runCapturedNodeAction("node.open-exploration", persistent);}));
+    if (elastic && node) {
       addNativeSubmenu(menu, translate("elastic.view"), "waypoints", appendElasticActions);
     } else appendNewElastic(menu);
 
@@ -5852,7 +5855,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         .onClick(() => void plugin.actionManager.dispatch({id: "view.property-assignment.undo", source: "context-menu", surfaceId: actionSurfaceId})));
 
     if (viewDefinition.hierarchy && persistent) {
-      if (node.branch?.canExpand) menu.addItem(/** Branch disclosure is independent of native editor expansion. */ item => item
+      if (node?.branch?.canExpand) menu.addItem(/** Branch disclosure is independent of native editor expansion. */ item => item
         .setTitle(translate(node.branch?.expanded ? "mindmap.collapseBranch" : "mindmap.expandBranch")).setIcon(node.branch?.expanded ? "minus" : "plus")
         .onClick(/** The manager rechecks the exact captured occurrence and native editor guard. */ () => runCapturedNodeAction("branch.toggle", persistent)));
       menu.addItem(/** Explicit root choice keeps ordinary activation and Sidecar ownership separate. */ item => item
@@ -5958,9 +5961,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
 
     if (persistent && page.transient?.kind !== "section") {
-      const pinned = plugin.isPinned(persistent.path);
+      const pinned = canvasFile ? plugin.isElasticCanvasPinned(persistent.path) : plugin.isPinned(persistent.path);
       menu.addItem((item) => item
-        .setTitle(translate(pinned ? "graph.unpinNote" : "graph.pinNote"))
+        .setTitle(translate(canvasFile ? pinned ? "elastic.unpinCanvas" : "elastic.pinCanvas" : pinned ? "graph.unpinNote" : "graph.pinNote"))
         .setIcon(pinned ? "pin-off" : "pin")
         .onClick(() => runCapturedNodeAction("pin.toggle", persistent)));
     }

@@ -241,7 +241,8 @@ export async function capturePublishGraph(ports: GraphPorts) {
     }
   }
   checked();
-  const entry = identities.get(profile.entryPath);
+  // The graph still has a public note fallback when the initial view is a Canvas.
+  const entry = /\.canvas$/i.test(profile.entryPath) ? approvedIdentities[0]?.id : identities.get(profile.entryPath);
   if (!entry) throw new PublishGraphError("incomplete");
   const webIds = new Map([...webPages].map(([path, row]) => [path, row.id]));
   return {id: profile.id, title: profile.title, entry, nodes, relations, icons, webIds, appearance: publicationAppearance(presentation), isCurrent,

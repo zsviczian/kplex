@@ -196,8 +196,25 @@ function historyFixture(targetKind="history") {
   dependencies.relationshipDropRoles=productionFunction("src/ui/PlexGraph.tsx","relationshipDropRoles",dependencies);
   dependencies.historyRelationshipTarget=productionFunction("src/ui/PlexGraph.tsx","historyRelationshipTarget",dependencies);
   dependencies.openHistoryRelationshipMenu=productionFunction("src/ui/PlexGraph.tsx","openHistoryRelationshipMenu",dependencies);
-  return {origin,target,menus,actions,structural,ownerDocument,dependencies,blocked};
+  return {origin,target,menus,actions,structural,ownerDocument,dependencies,blocked,chip};
 }
+
+for (const kind of ["History", "Pinned"]) test(`a Canvas destination in ${kind} accepts gate and body drops without an indexed page`, () => {
+  const {origin,target,menus,actions,ownerDocument,dependencies,chip} = historyFixture();
+  target.path = "Maps/Workshop planning map.canvas";
+  target.file.path = target.path;
+  target.file.extension = "canvas";
+  chip.dataset = {[`kplex${kind}Path`]:target.path,[`kplex${kind}Canvas`]:target.path};
+  dependencies.index.get = path => path === origin.path ? origin : undefined;
+  dependencies.plugin.app = {vault:{getFileByPath:path => path === target.path ? target.file : null}};
+  dependencies.index.getVaultSearchPage = (path, file) => path === target.path && file === target.file ? target : undefined;
+  assert.equal(dependencies.openHistoryRelationshipMenu(origin,30,40,ownerDocument,"child"),true);
+  assert.equal(actions[0].fixedTarget,target);
+  assert.equal(dependencies.openHistoryRelationshipMenu(origin,30,40,ownerDocument),true);
+  assert.deepEqual(menus[0].items.map(item => item.title),["role.parent","role.child","role.friend","role.challenger"]);
+  dependencies.plugin.app.vault.getFileByPath = () => null;
+  assert.equal(dependencies.openHistoryRelationshipMenu(origin,30,40,ownerDocument,"child"),false);
+});
 
 for(const [gate,role] of [["top","parent"],["bottom","child"],["left","left"],["right","right"]]){
   test(`gate ${gate} drop on history opens the exact ${role} fixed-target composer directly`,()=>{

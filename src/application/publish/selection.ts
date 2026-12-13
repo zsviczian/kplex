@@ -144,7 +144,7 @@ export function parsePublishProfile(value: unknown): PublishProfile {
   const drawingPngScale = profile.drawingPngScale === undefined ? DEFAULT_PUBLISH_DRAWING_PNG_SCALE : profile.drawingPngScale;
   const runtimeVersion = profile.runtimeVersion;
   if (profile.version !== 1 || !id || typeof title !== "string" || !title.trim() || title.length > 200
-    || !validPath(profile.entryPath) || !profile.entryPath.toLowerCase().endsWith(".md") || !isPublishPropertyName(uuidProperty)
+    || !validPath(profile.entryPath) || !/\.(?:md|canvas)$/i.test(profile.entryPath) || !isPublishPropertyName(uuidProperty)
     || drawingFormat !== "svg" && drawingFormat !== "png"
     || typeof drawingPngScale !== "number" || !Number.isInteger(drawingPngScale)
     || drawingPngScale < MIN_PUBLISH_DRAWING_PNG_SCALE || drawingPngScale > MAX_PUBLISH_DRAWING_PNG_SCALE
@@ -167,6 +167,7 @@ export function parsePublishProfile(value: unknown): PublishProfile {
     if (!validPath(path) || !path.toLowerCase().endsWith(".canvas")) throw new Error("invalid-publish-profile");
     return path;
   }))];
+  if (publicationCanvasPaths({entryPath: profile.entryPath, canvasPaths}).length > PUBLICATION_MAX_CANVASES) throw new Error("invalid-publish-profile");
   return {
     version: 1, id, title: title.trim(), entryPath: profile.entryPath, uuidProperty,
     include: readList(profile.include, MAX_PUBLISH_PROFILE_RULES, parseRule),
@@ -182,6 +183,11 @@ export function parsePublishProfile(value: unknown): PublishProfile {
     ...(canvasPaths.length ? {canvasPaths} : {}),
     ...(runtimeVersion === undefined ? {} : {runtimeVersion}),
   };
+}
+
+/** A Canvas entry is itself an explicit Canvas choice, independent of the approved Markdown scope. */
+export function publicationCanvasPaths({entryPath, canvasPaths = []}: Pick<PublishProfile, "entryPath" | "canvasPaths">): readonly string[] {
+  return /\.canvas$/i.test(entryPath) && !canvasPaths.includes(entryPath) ? [entryPath, ...canvasPaths] : canvasPaths;
 }
 
 /** Discover the same canonical physical key in cache and write callback. Ambiguous keys survive. */
@@ -286,7 +292,8 @@ export async function reviewPublishSelection(profile: PublishProfile, inventory:
   }
   selected.sort(/** Author review and write order are deterministic across system locales. */ (left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   for (const note of selected) result.selectedPaths.push(note.path);
-  if (!result.selectedPaths.includes(profile.entryPath)) result.issues.push({code: "entry-not-selected", path: profile.entryPath});
+  if (/\.canvas$/i.test(profile.entryPath) ? !selected.length : !result.selectedPaths.includes(profile.entryPath))
+    result.issues.push({code: "entry-not-selected", path: profile.entryPath});
   for (const {path, uuidFields} of selected) {
     const field = uuidFields[0], id = publishUuid(field?.value);
     if (uuidFields.length > 1 || id && used.get(id) !== 1) {

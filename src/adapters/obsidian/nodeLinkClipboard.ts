@@ -4,17 +4,33 @@
  * remains a full vault-path wikilink when rich clipboard/paste support is unavailable. No editor
  * shortcut, arbitrary text matching, source acquisition or file mutation is owned here.
  */
-import type {App, Editor, FileSystemAdapter, MarkdownFileInfo, MarkdownView, TFile} from "obsidian";
+import type {App, Editor, FileSystemAdapter, MarkdownFileInfo, MarkdownView, Menu, TFile} from "obsidian";
 import type {GraphPage} from "../../types";
 import {tagDisplayName} from "../../core/graph/presentation";
 import {ClipboardSession} from "../../application/ClipboardSession";
 import {nativeRevealTarget} from "./fileReveal";
 import {nodeForUuid, nodeObsidianUri, nodeUuid} from "./nodeDeepLink";
+import {addNativeSubmenu} from "./nativeSubmenu";
+import type {Translator} from "../../lang";
 
 type CopyTarget = Readonly<{file: TFile; path: string; subpath?: string}>;
 type CopyReceipt = {readonly token: string; readonly text: string; capture: Readonly<{target: CopyTarget; current: () => boolean; owner: object}> | null};
 type CopyNotice = "copyLink.failed" | "copyLink.fallback" | "copyLink.targetUnavailable" | "copyLink.pathCopied";
 type PathCopy = Readonly<{key: "copyLink.kplexUrl" | "copyLink.obsidianUrl" | "copyLink.vaultPath" | "copyLink.systemPath"; icon: string; copy: () => void}>;
+
+/** Populate the same destination-aware copy formats on notes, saved rows and open canvases. */
+export function addNodeLinkCopyMenu(menu: Menu, clipboard: NodeLinkClipboard | undefined, target: GraphPage,
+  document: Document, translate: Translator, current: () => boolean, owner: object, copyLink?: () => void): void {
+  if (!clipboard) return;
+  const paths = clipboard.pathCopies(target, document, current, owner), canCopy = clipboard.canCopy(target, document);
+  if (!paths.length && !canCopy) return;
+  addNativeSubmenu(menu, translate("copyLink.menu"), "clipboard", submenu => {
+    for (const action of paths) submenu.addItem(item => item.setTitle(translate(action.key)).setIcon(action.icon).onClick(action.copy));
+    if (paths.length && canCopy) submenu.addSeparator();
+    if (canCopy) submenu.addItem(item => item.setTitle(translate("actions.node.copy-link")).setIcon("copy")
+      .onClick(copyLink ?? (() => clipboard.copy(target, document, current, owner))));
+  });
+}
 
 /** Resolve only real files and meaningful text nodes; folders and display groups have no note link. */
 function copyTarget(page: GraphPage): CopyTarget | string | null {
@@ -71,6 +87,7 @@ export class NodeLinkClipboard {
     ];
     const file = page.file, uriPath = `${path}${page.transient?.subpath ?? ""}`;
     const actions = [action("copyLink.kplexUrl", "brain-circuit", () => {
+      if (file?.extension.toLowerCase() === "canvas") return nodeObsidianUri("kplex", vault.getName(), "canvas", path);
       const id = file && nodeUuid(this.app, file);
       return id && nodeForUuid(this.app, id) === file
         ? nodeObsidianUri("kplex", vault.getName(), "id", id)

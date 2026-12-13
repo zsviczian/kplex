@@ -27,6 +27,8 @@ export interface GraphActionPorts {
   implementations: SurfaceActionImplementations;
   /** Inspect this exact admitted scene; empty/decorative-only views expose no area-edit command. */
   canEditAreas?: () => boolean;
+  /** Show the normal graph node menu for a saved destination across this surface. */
+  openSavedNodeMenu?: (page: GraphPage, x: number, y: number) => void;
   /** Save/close the one native host before an explicit attention transition removes its occurrence. */
   prepareEditorTransition?: () => Promise<boolean>;
   /** A saved center editor can still be waiting for its current root occurrence to appear. */

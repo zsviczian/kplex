@@ -3350,6 +3350,9 @@ export default class KplexPlugin extends Plugin {
         const canonical = resolveActionPage(this.index, node);
         if (canonical) return !canonical.file || this.app.vault.getFileByPath(canonical.file.path) === canonical.file;
         if (node.kind !== "url" && (node.kind !== "file" || !node.fileIdentity)) return false;
+        const canvas = node.kind === "file" && this.app.vault.getFileByPath(node.path);
+        if (canvas && canvas.extension.toLowerCase() === "canvas")
+          return Boolean(resolveActionPage({get: id => this.index.getVaultSearchPage(id, canvas)}, node));
         const page = resolveActionPage({get: id => {
           // Cold documents can render exact captured native files before graph hydration.
           for (const leaf of this.app.workspace.getLeavesOfType(KPLEX_VIEW_TYPE).concat(this.app.workspace.getLeavesOfType(KPLEX_SIDEPANEL_VIEW_TYPE))) {
@@ -5852,7 +5855,7 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Native .canvas files still open normally; this explicit command opens an independent K-Plex document. */
-  async openElasticInKplex(file: TFile): Promise<void> {
+  async openElasticInKplex(file: TFile, origin?: WorkspaceLeaf): Promise<void> {
     if (!await this.whenInitialized() || this.unloading || file.extension.toLowerCase() !== "canvas"
       || this.app.vault.getFileByPath(file.path) !== file) return;
     if (readObsidianPresentationEnvironment().device === "phone") {
@@ -5863,7 +5866,7 @@ export default class KplexPlugin extends Plugin {
         await this.documentSession(leaf)?.openElasticFile?.(file);
       return;
     }
-    await this.createPlexTab("tab", undefined, {plexSession: {version: 1, plexView: {version: 1, id: ELASTIC_VIEW_ID}, elastic: {path: file.path}}});
+    await this.createPlexTab("tab", origin, {plexSession: {version: 1, plexView: {version: 1, id: ELASTIC_VIEW_ID}, elastic: {path: file.path}}});
   }
 
   /** Open a separate exploration from this captured canonical node in the invoking tab group. */
@@ -6114,6 +6117,10 @@ export default class KplexPlugin extends Plugin {
     if (!this.layoutReady) await new Promise<void>(resolve => this.layoutReadyWaiters.add(resolve));
     if (this.unloading) return;
     const target = resolveNodeDeepLink(this.app, params);
+    if (target && "canvas" in target) {
+      await this.openElasticInKplex(target.canvas);
+      return;
+    }
     if (target && "native" in target) {
       await this.openFileInKplex(target.native, "reuse");
       return;

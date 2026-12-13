@@ -4,7 +4,7 @@ import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {nodeId, type GraphNodeView} from "../../core/graph/model";
 import {GraphPredicateEngine} from "../../core/plex/predicate";
 import {
-  MAX_PUBLISH_INVENTORY, parsePublishProfile, publishUuidFields, reviewPublishSelection,
+  MAX_PUBLISH_INVENTORY, parsePublishProfile, publicationCanvasPaths, publishUuidFields, reviewPublishSelection,
   type PublishProfile, type PublishSelection, type PublishSelectionNote, type PublishUuidChange,
 } from "../../application/publish/selection";
 import {markdownBuffersMatchSaved} from "./embeddedMarkdownLeaf";
@@ -174,7 +174,7 @@ export function createPublishSelection(app: App, options: PublishSelectionOption
     const profile = parsePublishProfile(value);
     if (!live() || !current() || applying) return blockedPreview(profile, "stale");
     invalidate();
-    const lifetime = watchReview(app, profile.canvasPaths ?? []);
+    const lifetime = watchReview(app, publicationCanvasPaths(profile));
     observation = lifetime;
     /** During admission no newer preview or out-of-band metadata change may take ownership. */
     const isCurrent = (): boolean => observation === lifetime && !lifetime.stale && live() && current();

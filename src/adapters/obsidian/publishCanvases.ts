@@ -17,6 +17,7 @@ type CanvasSource = Readonly<{file: TFile; path: string; mtime: number; size: nu
 type CanvasReceipt = CanvasSource & Readonly<{hash: string}>;
 type CanvasWork = Readonly<{signal: AbortSignal; current(): boolean}>;
 type CanvasScope = Readonly<{
+  publicationId: string;
   notes: ReadonlyMap<string, string>; web: ReadonlyMap<string, string>; relations: readonly PublishedRelation[];
   includeTextCards?: boolean;
   presentation?: Pick<PublishedElasticCanvas, "connectFromGates" | "curvedConnectors" | "alwaysShowGates">;
@@ -55,9 +56,9 @@ function relationKey(from: string, to: string, role: string): string {
 }
 
 /** Publish a new, opaque drawing of the visible subset rather than copying authoring metadata. */
-function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: CanvasScope,
+function projectCanvas(saved: ElasticCanvasDecoded, id: string, title: string, scope: CanvasScope,
   relations: ReadonlyMap<string, PublishedRelation>, renderText?: (markdown: string) => string): PublishedElasticCanvas | undefined {
-  const {id, cards, edges, attention, frontiers, suppressedEdges} = saved.document;
+  const {cards, edges, attention, frontiers, suppressedEdges} = saved.document;
   const publishedCards: PublishedElasticCard[] = [], publishedEdges: PublishedElasticEdge[] = [];
   const cardIds = new Map<string, PublishedElasticCard>(), admitted = new Set<string>();
   for (const card of cards) {
@@ -140,17 +141,21 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
       const bytes = await app.vault.read(file);
       if (!isCurrent() || !sourceCurrent(app, source)) return null;
       const saved = decodeElasticCanvas(bytes);
-      if (saved.source !== "elastic" || !isPublicationId(saved.document.id)) {
+      // Native canvases have no document UUID. Give them a profile-scoped address without writing the vault file.
+      const identity = saved.source === "elastic" ? saved.document.id : await digest(encoder.encode(`kplex-canvas/${scope.publicationId}/${path}`))
+        .then(hash => `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`);
+      if (!isCurrent() || !sourceCurrent(app, source)) return null;
+      if (!isPublicationId(identity)) {
         findings.push({path, issue: "unavailable"});
         continue;
       }
-      if (admitted.has(saved.document.id)) {
+      if (admitted.has(identity)) {
         findings.push({path, issue: "duplicate"});
         continue;
       }
       const textCards = saved.document.cards.filter(card => card.visible && card.reference.kind === "text").length;
       textCardCount += textCards;
-      const canvas = projectCanvas(saved, title, scope, relations, renderText);
+      const canvas = projectCanvas(saved, identity, title, scope, relations, renderText);
       totalText += canvas?.cards.reduce((size, card) => size + (card.html?.length ?? 0), 0) ?? 0;
       if (totalText > PUBLICATION_MAX_CANVAS_TEXT_CHARS * 4) throw new ElasticCanvasFormatError("limit");
       const hash = await digest(encoder.encode(bytes));

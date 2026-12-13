@@ -119,6 +119,7 @@ import {plexViewContributionFor} from "./plexViews/contributions";
 import { PlexFootprintsPanel } from "./PlexFootprintsPanel";
 import {footprintsMarkdownSession} from "./footprintsMarkdown";
 import {ClipboardSession} from "../application/ClipboardSession";
+import {addNodeLinkCopyMenu} from "../adapters/obsidian/nodeLinkClipboard";
 import { ObsidianIcon } from "./ObsidianIcon";
 import { VaultStatsModal } from "./VaultStatsModal";
 import {ConvertTextCardModal} from "./plexViews/elastic/ConvertTextCardModal";
@@ -1344,7 +1345,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     }, available);
   /** Resolve exactly the accepted node; pin/history actions never choose another row after filtering. */
   const actionPage = (context: ActionContext): GraphPage | null => context.target.kind === "node"
-    ? resolveActionPage({get: id => plugin.index.get(id) ?? (elasticActive ? elastic?.page(id) : undefined)}, context.target.node) : null;
+    ? resolveActionPage({get: id => plugin.index.get(id) ?? (elasticActive ? elastic?.page(id) : undefined)
+      ?? (/\.canvas$/i.test(id) ? plugin.index.getVaultSearchPage(id, plugin.app.vault.getFileByPath(id) ?? undefined) : undefined)}, context.target.node) : null;
   /** Saved destinations can recover a loading surface; graph occurrences retain their graph owner. */
   const savedDestinationAction: NonNullable<SurfaceActionImplementations["node.activate"]> = {
     availability: /** Recheck the exact saved identity without admitting an unavailable or transient row. */ context => {
@@ -1636,6 +1638,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     const documentKey = elastic.key, ownsView = documentSession.plexView.capture();
     /** A retired native menu cannot operate on a different exploration in the same tab. */
     const current = (): boolean => ownsView() && elastic.key === documentKey;
+    const root = rootRef.current, file = elastic.file;
+    const canvas = file && plugin.index.getVaultSearchPage(file.path, file);
+    if (root && canvas) addNodeLinkCopyMenu(menu, plugin.nodeLinkClipboard, canvas, root.ownerDocument, translate,
+      () => current() && root.isConnected && rootRef.current === root, rootRef);
     const entries = [
       ["view.elastic.new", "file-plus"], ["view.elastic.open", "folder-open"],
       ["view.elastic.text-card.add", "notebook-pen"],
@@ -1732,6 +1738,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   const canSaveElastic = (): boolean => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy && !elastic.locked && !elastic.readOnly);
   const appImplementations: SurfaceActionImplementations = {
     "node.activate": savedDestinationAction,
+    "node.open-exploration": uiAction(/** Open the selected native Canvas through the existing desktop/phone destination owner. */ async context => {
+      const file = actionPage(context)?.file;
+      if (file?.extension.toLowerCase() === "canvas") await plugin.openElasticInKplex(file, hostLeaf);
+    }, context => actionPage(context)?.file?.extension?.toLowerCase() === "canvas"),
     "node.new-elastic": uiAction(/** Use the captured node and the current device's supported destination. */ async context => {
       const target = actionPage(context);
       if (!target || target.transient) return;
@@ -1846,10 +1856,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       execute: /** Add/remove are idempotent; stale remove requests cannot toggle a pin back on. */ async context => {
         const target = actionPage(context);
         if (!target) return { status: "unavailable", reasonKey: "actions.target-unavailable" };
-        const pinned = plugin.isPinned(target.path);
+        const file = target.file, canvas = file?.extension?.toLowerCase() === "canvas";
+        const pinned = canvas ? plugin.isElasticCanvasPinned(target.path) : plugin.isPinned(target.path);
         if (id === "pin.toggle" || id === "pin.add" && !pinned || id === "pin.remove" && pinned) {
           const view = documentSession.plexView.definition.id;
-          await plugin.togglePinned({kind: "node", path: target.path, view,
+          if (canvas && file) await plugin.toggleElasticCanvasPin(file);
+          else await plugin.togglePinned({kind: "node", path: target.path, view,
             ...(view === ELASTIC_VIEW_ID && elastic?.file && elastic.hasMember(target.path) ? {canvasPath: elastic.file.path} : {})});
         }
         forceRender(value => value + 1);
@@ -1987,7 +1999,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   }, [plugin, hostLeaf]);
   /** Only this still-current physical saved destination can open the native page preview. */
   const enterSavedNodePreview = (path: string | null, element: HTMLButtonElement, event: PointerEvent): void => {
-    const target = path ? plugin.index.get(path) ?? plugin.index.getVaultSearchPage(path) : null;
+    const target = path ? plugin.index.get(path) ?? plugin.index.getVaultSearchPage(path, plugin.app.vault.getFileByPath(path) ?? undefined) : null;
     const file = target?.file;if (!target || !file) return;
     savedNodePreview.current?.enter(element, event, /** Rename/deletion during a stationary hover retires its physical target. */ previewEvent => {
       if (element.isConnected && file.path === path && plugin.app.vault.getFileByPath(path) === file) plugin.triggerHoverPreview(target, element, previewEvent, page?.file?.path ?? "");
@@ -1998,7 +2010,21 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     finishNodeLinkDrag(plugin.app, savedNodeDrag.current); savedNodeDrag.current = null;
   };
   useEffect(/** App teardown/window migration retires outbound saved links independently of graph readiness. */ () =>
-    () => {finishNodeLinkDrag(plugin.app, savedNodeDrag.current); savedNodeDrag.current = null;}, [plugin]);
+    () => {finishNodeLinkDrag(plugin.app, savedNodeDrag.current); savedNodeDrag.current = null;plugin.nodeLinkClipboard?.retireOwner(rootRef);}, [plugin]);
+  /** Use the graph's ordinary context actions even if the saved note is outside the visible neighborhood. */
+  const savedNodeMenu = (path: string | null, event: MouseEvent<HTMLButtonElement>): void => {
+    if (!path) return;
+    const target = plugin.index.getVaultSearchPage(path, plugin.app.vault.getFileByPath(path) ?? undefined);
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const open = graphActionPorts.current?.openSavedNodeMenu;
+    if (open) {open(target, event.clientX, event.clientY);return;}
+    // History stays available while a graph is still mounting.
+    const button = event.currentTarget, menu = new Menu();
+    addNodeLinkCopyMenu(menu, plugin.nodeLinkClipboard, target, button.ownerDocument, translate, () => button.isConnected, rootRef);
+    plugin.showKplexMenuAtMouseEvent(menu, event.nativeEvent, hostLeaf);
+  };
   /** Export the exact cached saved destination through the same native adapter as canvas nodes. */
   const beginSavedNodeDrag = (path: string | null, label: string, event: ReactDragEvent<HTMLButtonElement>): void => {
     savedNodePreview.current?.clear();
@@ -2029,8 +2055,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         if (isSavedCanvasDestination(entry)) {
           const file = plugin.app.vault.getFileByPath(entry.path), title = savedCanvasLabel(entry.path);
           const current = entry.path === activeCanvasPath && historyCanvas === file;
-          return <button type="button" key={`elastic-canvas:${entry.path}`} data-kplex-history-canvas={entry.path} aria-label={`${title}\n${entry.path}`}
+          return <button type="button" key={`elastic-canvas:${entry.path}`} data-kplex-history-canvas={entry.path} data-kplex-history-path={entry.path} aria-label={`${title}\n${entry.path}`}
             aria-current={current ? "page" : undefined} disabled={!file} className={current ? "is-active" : ""}
+            draggable={Boolean(file)} onContextMenu={event => savedNodeMenu(entry.path, event)}
+            onDragStart={event => beginSavedNodeDrag(entry.path, title, event)} onDragEnd={endSavedNodeDrag}
             onClick={/** Saved documents reopen with the same editor and draft guards as the Canvas file picker. */ () => {if (file) void openElasticFile(file);}}>
             <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{title}</span>
           </button>;
@@ -2041,6 +2069,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         return <button key={`${path}:${indexValue}`} data-kplex-history-path={path} aria-label={`${title}\n${path}`} disabled={!item}
           className={path === activePath && !(activeCanvasPath && historyCanvas === elastic?.file) ? "is-active" : ""} style={style}
           draggable={Boolean(item && canDragNodeLink(item))}
+          onContextMenu={event => savedNodeMenu(path, event)}
           onDragStart={/** Dragging a history destination never changes navigation history. */ event => beginSavedNodeDrag(path, title, event)} onDragEnd={endSavedNodeDrag}
           onPointerEnter={/** History references use the same native preview behavior as pins and nodes. */ event => enterSavedNodePreview(path, event.currentTarget, event.nativeEvent)} onPointerLeave={() => savedNodePreview.current?.clear()}
           onClick={/** Restore the saved view before activating its exact note. */ () => {if (item) void navigateSavedNode(entry);}}>
@@ -2101,7 +2130,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         : translate("app.syncStatusPinnedUnavailable"));
   const pinnedPages: PinnedNodeRow[] = plugin.readSavedPins().map(/** Keep all canonical slots; only cached node styles are read. */ row => {
     const target = row.path && !row.canvas ? plugin.index.get(row.path) : undefined;
-    const dragTarget = target ?? (!row.canvas && row.state === "ready" && row.path ? plugin.index.getVaultSearchPage(row.path) : null);
+    const dragTarget = target ?? (row.state === "ready" && row.path ? plugin.index.getVaultSearchPage(row.path,
+      row.canvas ? plugin.app.vault.getFileByPath(row.path) ?? undefined : undefined) : null);
     return {...savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page.path, activeCanvasPath),
       draggable: row.state === "ready" && Boolean(dragTarget && canDragNodeLink(dragTarget))};
   });
@@ -2298,6 +2328,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         </header>
 
         {(pinnedPages.length > 0 || plugin.settings.showDailyCalendar) && <PinnedNodeBar rows={pinnedPages} translate={translate} onMove={movePin} onMenu={pinMoveMenu}
+          onContextMenu={(row, event) => savedNodeMenu(row.path, event)}
           onDragStart={/** Saved bodies share history's exact native link and lifetime owner. */ (row, event) => beginSavedNodeDrag(row.path, row.label, event)} onDragEnd={endSavedNodeDrag}
           onHoverPreview={(row, element, event) => {if (!row.canvas) enterSavedNodePreview(row.path, element, event);}} onHoverEnd={() => savedNodePreview.current?.clear()}
           onCalendar={plugin.settings.showDailyCalendar ? /** The native date picker retains this canvas and its current day. */ () => plugin.openDailyNoteCalendar(hostLeaf, actions.surfaceId, page.path) : undefined}
