@@ -11,6 +11,11 @@ import {ObsidianIcon} from "../../ObsidianIcon";
 
 const sides = ["top", "right", "bottom", "left"] as const;
 const resizeSteps = new Map([["ArrowLeft", [-12, 0]], ["ArrowRight", [12, 0]], ["ArrowUp", [0, -12]], ["ArrowDown", [0, 12]]]);
+const resizeDirections = {
+  top: {x: 0, y: -1}, right: {x: 1, y: 0}, bottom: {x: 0, y: 1}, left: {x: -1, y: 0},
+  "top-left": {x: -1, y: -1}, "top-right": {x: 1, y: -1},
+  "bottom-left": {x: -1, y: 1}, "bottom-right": {x: 1, y: 1},
+} as const;
 
 type Props = Readonly<{
   app: App; hostLeaf: WorkspaceLeaf; id: string; bounds: ViewRect; card: ElasticTextCard; sourcePath: string; labels: Translator;
@@ -23,11 +28,11 @@ type Props = Readonly<{
   scale: () => number; maximumSize?: number; onResizePending: (pending: boolean) => void; onResize: (bounds: ViewRect) => void;
 }>;
 
-/** Leave the opposite corner in place while resizing within the native JSON Canvas bounds. */
-function resizedBounds(start: ViewRect, dx: number, dy: number, maximum: number): ViewRect {
-  const width = Math.min(maximum, Math.max(Math.min(start.width, 128), start.width + dx));
-  const height = Math.min(maximum, Math.max(Math.min(start.height, 96), start.height + dy));
-  return {x: start.x + (width - start.width) / 2, y: start.y + (height - start.height) / 2, width, height};
+/** Keep the opposite edge or corner fixed while clamping native JSON Canvas dimensions. */
+function resizedBounds(start: ViewRect, dx: number, dy: number, direction: {x: number; y: number}, maximum: number): ViewRect {
+  const width = Math.min(maximum, Math.max(Math.min(start.width, 128), start.width + direction.x * dx));
+  const height = Math.min(maximum, Math.max(Math.min(start.height, 96), start.height + direction.y * dy));
+  return {x: start.x + direction.x * (width - start.width) / 2, y: start.y + direction.y * (height - start.height) / 2, width, height};
 }
 
 /** Native preview and an isolated Markdown source editor share the Canvas text buffer. */
@@ -40,7 +45,7 @@ export function ElasticTextCardView(props: Props) {
   const editor = useRef<ReturnType<typeof mountEmbeddedMarkdownFragment>>(null);
   const [editorError, setEditorError] = useState(false);
   const [resizePreview, setResizePreview] = useState<ViewRect>();
-  const resize = useRef<{id: number; x: number; y: number; scale: number; start: ViewRect} | null>(null);
+  const resize = useRef<{id: number; x: number; y: number; scale: number; start: ViewRect; direction: {x: number; y: number}} | null>(null);
 
   useEffect(() => {
     const root = preview.current;
@@ -71,6 +76,13 @@ export function ElasticTextCardView(props: Props) {
 
   useEffect(() => {editor.current?.sync(markdown);}, [markdown]);
   useEffect(() => () => {if (resize.current) latest.current.onResizePending(false);}, []);
+  useEffect(() => {
+    if ((!editable || folded) && resize.current) {
+      resize.current = null;
+      setResizePreview(undefined);
+      latest.current.onResizePending(false);
+    }
+  }, [editable, folded]);
 
   /** Native binary uploads are scoped to this live editor's exact Canvas and selection. */
   const insertImages = (files: FileList | undefined): boolean => {
@@ -91,13 +103,45 @@ export function ElasticTextCardView(props: Props) {
     const state = resize.current;
     if (!state || event.pointerId !== state.id) return;
     const next = resizedBounds(state.start, (event.clientX - state.x) / state.scale, (event.clientY - state.y) / state.scale,
-      props.maximumSize ?? 8192);
+      state.direction, props.maximumSize ?? 8192);
     if (!commit) {setResizePreview(next); return;}
     resize.current = null;
     setResizePreview(undefined);
     props.onResize(next);
     props.onResizePending(false);
   };
+
+  /** The perimeter owns pointer resize. The southeast target also accepts keyboard resizing. */
+  const resizeTargets = () => Object.entries(resizeDirections).map(([edge, direction]) => {
+    const handlers = {
+      "data-kplex-text-resize": edge,
+      onPointerDown: (event: PointerEvent<HTMLElement>) => {
+        event.stopPropagation();
+        if (event.button !== 0 || resize.current) return;
+        event.preventDefault();
+        const {pointerId: id, clientX: x, clientY: y, currentTarget} = event;
+        currentTarget.setPointerCapture(id);
+        resize.current = {id, x, y, scale: props.scale(), start: bounds, direction};
+        props.onResizePending(true);
+      },
+      onPointerMove: (event: PointerEvent<HTMLElement>) => updateResize(event, false),
+      onPointerUp: (event: PointerEvent<HTMLElement>) => updateResize(event, true),
+      onLostPointerCapture: (event: PointerEvent<HTMLElement>) => {
+        if (resize.current?.id !== event.pointerId) return;
+        resize.current = null;
+        setResizePreview(undefined);
+        props.onResizePending(false);
+      },
+    };
+    if (edge !== "bottom-right") return <span key={edge} aria-hidden="true" {...handlers} />;
+    return <TooltipButton key={edge} label={labels("elastic.resizeText")} {...handlers}
+      onKeyDown={event => {
+        const step = resizeSteps.get(event.key);
+        if (!step || resize.current) return;
+        event.preventDefault(); event.stopPropagation();
+        props.onResize(resizedBounds(bounds, step[0], step[1], direction, props.maximumSize ?? 8192));
+      }}>{null}</TooltipButton>;
+  });
 
   return <PlexNodeCard bounds={resizePreview ?? bounds} semanticRole="child"
     className={["kplex-elastic-text-card", "is-spatial-card", anchored && "is-spatial-anchored", editing && "is-selected",
@@ -146,23 +190,6 @@ export function ElasticTextCardView(props: Props) {
       </div>)}
     {sides.map(side => <PlexGate key={side} side={side} count={null} connected={props.ports?.has(side) ?? false}
       disabled={!editable} aria-hidden="true" onPointerDown={event => props.onGate(side, event)} />)}
-    {editable && !folded && <TooltipButton label={labels("elastic.resizeText")} className="kplex-elastic-text-resize"
-      onPointerDown={event => {
-        if (event.button !== 0) return;
-        event.preventDefault(); event.stopPropagation();
-        resize.current = {id: event.pointerId, x: event.clientX, y: event.clientY, scale: props.scale(), start: bounds};
-        event.currentTarget.setPointerCapture(event.pointerId);
-        props.onResizePending(true);
-      }}
-      onPointerMove={event => updateResize(event, false)} onPointerUp={event => updateResize(event, true)}
-      onLostPointerCapture={() => {if (resize.current) {resize.current = null; setResizePreview(undefined); props.onResizePending(false);}}}
-      onKeyDown={event => {
-        const step = resizeSteps.get(event.key);
-        if (!step) return;
-        event.preventDefault(); event.stopPropagation();
-        props.onResize(resizedBounds(bounds, step[0], step[1], props.maximumSize ?? 8192));
-      }}>
-      <ObsidianIcon name="move-diagonal" size={13} />
-    </TooltipButton>}
+    {editable && !folded && resizeTargets()}
   </PlexNodeCard>;
 }

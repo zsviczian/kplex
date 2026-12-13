@@ -1,6 +1,6 @@
 # Publish a static K-Plex site
 
-K-Plex Publish turns selected notes and saved Elastic Canvases into a read-only
+K-Plex Publish turns selected notes and saved Exploration Canvases into a read-only
 browser publication. Readers can navigate nodes, open published notes and
 drawings in the Sidecar, and search.
 Anyone who receives the export can read every file it contains.
@@ -39,7 +39,7 @@ use fallback fonts when the chosen family is unavailable. **Save profile**
 keeps these settings in your vault for next time. The button is enabled when
 you have profile changes. K-Plex confirms when the save succeeds.
 
-Under **Elastic canvases**, select **Add canvas** and choose each saved K-Plex
+Under **Exploration canvases**, select **Add canvas** and choose each saved K-Plex
 canvas you want to share. Save changes to the canvas before previewing. The
 canvas selection is saved with the publication profile. Each canvas uses the
 saved positions of its visible cards for the notes and web links included in
@@ -57,7 +57,7 @@ before generating files. If complete relationship data needs preparation,
 current indexing mode. If coverage remains unavailable, wait for indexing to
 settle or narrow the selection.
 
-The **Elastic canvases** review lists each chosen file and its included and
+The **Exploration canvases** review lists each chosen file and its included and
 omitted card counts. Local connections between included cards and saved
 relationships supported by the publication appear in the reader, with their
 labels. If a canvas has no eligible cards, is unavailable, or shares its saved
@@ -143,7 +143,7 @@ Under **Reader defaults**, choose the initial view, Sidecar position and
 visibility, siblings, crosslinks, and relationship labels. If the site has both
 palettes, choose light, dark, or **Follow system**. Settings in a shared link take
 priority. Enable **Include pins** to show published note and canvas pins in their saved
-order. Use **Add canvas** under **Elastic canvases** to select each saved canvas you
+order. Use **Add canvas** under **Exploration canvases** to select each saved canvas you
 want to share. Its pin appears in the reader when **Include pins** is enabled.
 Session history appears after a reader visits another note.
 
@@ -157,12 +157,13 @@ serve everything from your site. Both offline formats require a runtime
 pack. Re-export a site that uses an older reader URL to switch it to the
 `latest` channel.
 
-A publication containing Elastic Canvas bundles a compatible reader with the
+A publication containing Exploration Canvas bundles a compatible reader with the
 static site, offline folder, or single-file HTML export. Choose a reader pack
-with Elastic Canvas support to enable these exports. If any selected saved
+with Exploration Canvas support to enable these exports. If any selected saved
 canvas has visible canvas-only notes, the **Review** step offers **Include
 canvas-only notes**. It starts off for each review. Turn it on to publish the
-formatted text and connections between included cards. Canvas text does not add
+formatted text, saved card sizes, fold state, and connections between included
+cards. Readers can unfold canvas-only notes. Canvas text does not add
 embedded files, media, or link destinations to the publication. Choose a reader
 pack that supports canvas-only notes when you include them.
 
@@ -175,7 +176,7 @@ connections** to expand into other published notes, or open a card's menu to
 hide it. These changes last until you reload or close the page. **Reset canvas
 layout** restores the exported arrangement.
 
-![Published Elastic Canvas with its saved connector and the selected note open in the Sidecar](images/elastic-published-reader.png)
+![Published Exploration Canvas with its saved connector and the selected note open in the Sidecar](images/elastic-published-reader.png)
 
 Select **Download web runtime** to fetch the latest official pack, or choose
 a local pack. K-Plex checks the pack format and file checksums. A bundled site

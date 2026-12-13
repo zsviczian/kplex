@@ -2,7 +2,7 @@
 export const compassControls = {
   licenses: "Runtime licenses",
   mindMap: "Mind Map", expandBranch: "Expand branch", collapseBranch: "Collapse branch",
-  elastic: "Elastic Canvas",
+  elastic: "Exploration Canvas",
   elasticAddNeighbors: "Show published connections", elasticHideCard: "Hide card", elasticReset: "Reset canvas layout",
   elasticCardActions: "Card actions",
   elasticTextCard: "Canvas-only note",

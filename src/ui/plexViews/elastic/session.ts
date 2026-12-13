@@ -409,8 +409,8 @@ export class ElasticWorkspaceSession {
     this.replaceModel(updateElasticTextCardLayout(this.model, id, {folded}));
   }
 
-  /** Use the file's scale when limiting a world-space resize to valid native dimensions. */
-  get textCardMaximumSize(): number {return ELASTIC_CANVAS_LIMITS.dimension / (this.baseline?.document.scale ?? 8);}
+  /** Text card dimensions are stored directly as native JSON Canvas integers. */
+  get textCardMaximumSize(): number {return ELASTIC_CANVAS_LIMITS.dimension;}
 
   resizeTextCard(id: string, bounds: ViewRect): void {
     if (!this.isEditable() || bounds.width > this.textCardMaximumSize || bounds.height > this.textCardMaximumSize) return;
@@ -783,12 +783,12 @@ export class ElasticWorkspaceSession {
   }
 
   /** Save As remains available for a separate copy during a lock or conflict. */
-  async save(copy = false): Promise<boolean> {
+  async save(copy = false, tightenTextLinks = false): Promise<boolean> {
     if (this.inFlight || this.disposed || !this.hasDocument) return false;
     const as = copy || !this.file || this.baseline?.source !== "elastic";
     if (!as && this.conflict) {await this.promptConflict(); return false;}
     if (!as && (this.locked || this.readOnly)) return false;
-    if (!as && !this.dirty) return true;
+    if (!as && !this.dirty && !tightenTextLinks) return true;
     const before = this.model;
     const configuredFolder = as ? this.configuredFolder() : undefined;
     let destination: ElasticSaveDestination | null = null;
@@ -806,7 +806,7 @@ export class ElasticWorkspaceSession {
     try {
       const document = this.serialize();
       const result = destination ? await this.files.saveAs(document, destination.folder, destination.name, this.baseline)
-        : await this.files.save(document, this.allowsParallel);
+        : await this.files.save(document, tightenTextLinks ? false : this.allowsParallel, tightenTextLinks);
       saved = this.finishSave(result, before);
       if (saved && destination && configuredFolder === undefined) await this.rememberFolder(destination.folder);
       return saved;
@@ -870,8 +870,23 @@ export class ElasticWorkspaceSession {
     if (file) await this.refreshExternal(true);
   }
 
+  /** Existing layout adjustment is an explicit handoff and requires an exclusive write. */
+  canTightenNativeTextLinks(): boolean {
+    if (!this.file || this.baseline?.source !== "elastic" || (this.baseline.document.scale ?? 1) <= 1
+      || this.busy || this.conflict || this.nativeOpen || !this.isEditable()) return false;
+    for (const edge of this.model.localEdges.values()) {
+      const from = this.model.members.get(edge.from), to = this.model.members.get(edge.to);
+      const [text, peer] = from?.textCard ? [from, to] : [to, from];
+      if (!text?.textCard || text.anchored || !peer?.nodeId) continue;
+      const kind = this.entries.get(peer.nodeId)?.reference.kind;
+      if (kind === "file" || kind === "link") return true;
+    }
+    return false;
+  }
+
   /** Open the same saved standard file natively and release the local writer until native close. */
-  async openNative(): Promise<void> {
+  async openNative(tightenTextLinks = false): Promise<void> {
+    if (tightenTextLinks && (!this.canTightenNativeTextLinks() || !await this.save(false, true))) return;
     if (!this.file && !await this.save()) return;
     const file = this.file;
     if (!file || this.disposed) return;

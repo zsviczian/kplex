@@ -5,8 +5,8 @@
  */
 import type {Role} from "../../../graph/relations";
 import {
-  closestCanvasSide, elasticCardCenter, nativeCanvasPlacement,
-  type CanvasPlacementInput, type CanvasRectangle, type CanvasSide,
+  closestCanvasSide, DEFAULT_ELASTIC_TEXT_SIZE, elasticCardCenter, nativeCanvasPlacement, tightenNativeTextLinks,
+  type CanvasCenter, type CanvasPlacementInput, type CanvasRectangle, type CanvasSide,
 } from "./canvasGeometry";
 
 type JsonRecord = Record<string, unknown>;
@@ -26,8 +26,7 @@ export interface ElasticCanvasCard {
   readonly y: number;
   readonly width?: number;
   readonly height?: number;
-  /** New text-card dimensions in Elastic coordinates. Standard dimensions stay native. */
-  readonly worldSize?: Readonly<{width: number; height: number}>;
+  readonly nativeOffset?: CanvasCenter;
   readonly folded?: boolean;
   readonly parent?: string;
   readonly anchored?: boolean;
@@ -266,12 +265,16 @@ function readCard(raw: JsonRecord, scale: number, visible: boolean, owned: boole
   const id = identifier(raw.id);
   const native = rectangle(raw);
   const metadata = owned ? record(raw.kplex) : undefined;
+  const offset = metadata?.textLinkOffset === undefined ? undefined : requiredRecord(metadata.textLinkOffset);
+  const offsetLimit = 2 * ELASTIC_CANVAS_LIMITS.coordinate + ELASTIC_CANVAS_LIMITS.dimension;
+  const nativeOffset = offset && {x: integer(offset.x, -offsetLimit, offsetLimit), y: integer(offset.y, -offsetLimit, offsetLimit)};
   return {
     id,
     reference: cardReference(raw, metadata),
-    ...elasticCardCenter(native, scale),
+    ...elasticCardCenter(native, scale, nativeOffset),
     width: native.width,
     height: native.height,
+    ...(nativeOffset ? {nativeOffset} : {}),
     parent: metadata?.parent === undefined ? undefined : identifier(metadata.parent),
     anchored: metadata?.anchored === true || undefined,
     ...(metadata?.folded === true && raw.type === "text" ? {folded: true} : {}),
@@ -512,23 +515,28 @@ export function decodeElasticCanvas(bytes: string): ElasticCanvasDecoded {
   };
 }
 
+/** Use the native text dimensions for both the Elastic scene and publishing. */
+export function canvasTextCardSize(card: Pick<ElasticCanvasCard, "width" | "height">): {width: number; height: number} {
+  return {width: card.width ?? DEFAULT_ELASTIC_TEXT_SIZE.width, height: card.height ?? DEFAULT_ELASTIC_TEXT_SIZE.height};
+}
+
 /** Existing standard dimensions are preferred. New file cards leave room for their actual content. */
 function cardSize(card: ElasticCanvasCard, previous: Readonly<JsonRecord> | undefined): {width: number; height: number} {
   const prior = previous ? rectangle(previous) : undefined;
   const ref = card.reference;
   const drawing = ref.kind === "file" && /[.]excalidraw(?:[.]md)?$/iu.test(ref.path);
   const standardLargeCard = ref.kind === "file" || ref.kind === "link" || ref.kind === "group";
-  const width = card.width ?? prior?.width ?? (drawing ? 500 : standardLargeCard ? 400 : 260);
-  const height = card.height ?? prior?.height ?? (drawing ? 400 : standardLargeCard ? 300 : 100);
+  const defaults = ref.kind === "text" ? DEFAULT_ELASTIC_TEXT_SIZE
+    : drawing ? {width: 500, height: 400} : standardLargeCard ? {width: 400, height: 300} : {width: 260, height: 100};
   return {
-    width: integer(width, 1, ELASTIC_CANVAS_LIMITS.dimension),
-    height: integer(height, 1, ELASTIC_CANVAS_LIMITS.dimension),
+    width: integer(card.width ?? prior?.width ?? defaults.width, 1, ELASTIC_CANVAS_LIMITS.dimension),
+    height: integer(card.height ?? prior?.height ?? defaults.height, 1, ELASTIC_CANVAS_LIMITS.dimension),
   };
 }
 
 const rootKeys = ["view", "version", "id", "scale", "seeds", "frontiers", "suppressed", "suppressedEdges",
   "attention", "lens", "hiddenCards", "hiddenEdges", "projectedEdges"];
-const cardKeys = ["parent", "anchored", "reference", "folded"];
+const cardKeys = ["parent", "anchored", "reference", "folded", "textLinkOffset"];
 const edgeKeys = ["kind", "from", "to", "role", "ontology"];
 
 /** An optional owned standard field should not survive after its explicit removal. */
@@ -538,7 +546,8 @@ function optionalField(target: JsonRecord, key: string, value: unknown): void {
 }
 
 /** Map one card into JSON Canvas, carrying its original raw keys across saves. */
-function writeCard(card: ElasticCanvasCard, geometry: CanvasRectangle, base: ElasticCanvasDecoded | undefined): JsonRecord {
+function writeCard(card: ElasticCanvasCard, geometry: CanvasRectangle, base: ElasticCanvasDecoded | undefined,
+  nativeOffset: CanvasCenter | undefined): JsonRecord {
   const previous = base?.cardRecords.get(card.id);
   const row: JsonRecord = {...previous, id: card.id, ...geometry};
   const ref = reference(card.reference);
@@ -584,6 +593,7 @@ function writeCard(card: ElasticCanvasCard, geometry: CanvasRectangle, base: Ela
   optionalField(row, "kplex", mergeNamespace(previous?.kplex, {
     parent: card.parent, anchored: card.anchored || undefined, reference: customReference,
     folded: ref.kind === "text" && card.folded || undefined,
+    textLinkOffset: nativeOffset,
   }, cardKeys, base?.source === "elastic"));
   return row;
 }
@@ -635,13 +645,40 @@ function sameJson(first: unknown, second: unknown): boolean {
     && keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && sameJson(a[key], b[key]));
 }
 
+/** Only explicit normalization or a K-Plex-authored text placement can change a native text gap. */
+function textLinkAnchors(doc: ElasticCanvasDocument, cards: ReadonlyMap<string, ElasticCanvasCard>,
+  base: ElasticCanvasDecoded | undefined, all: boolean): ReadonlyMap<string, string> {
+  const anchors = new Map<string, {id: string; distance: number}>();
+  const previous = new Map(base?.document.cards.map(card => [card.id, card]));
+  const priorEdges = new Map(base?.document.edges.map(edge => [edge.id, edge]));
+  for (const edge of doc.edges) {
+    if (edge.kind !== "local") continue;
+    const from = cards.get(edge.from), to = cards.get(edge.to);
+    if (!from?.visible || !to?.visible) continue;
+    const [text, peer] = from.reference.kind === "text" ? [from, to] : [to, from];
+    if (text.reference.kind !== "text" || text.anchored || peer.reference.kind !== "file" && peer.reference.kind !== "link") continue;
+    const prior = previous.get(text.id), oldEdge = priorEdges.get(edge.id);
+    const newLink = !text.nativeOffset && (oldEdge?.from !== edge.from || oldEdge?.to !== edge.to);
+    const moved = prior && text.nativeOffset && prior.width === text.width && prior.height === text.height
+      && (prior.x !== text.x || prior.y !== text.y);
+    if (!all && prior && !newLink && !moved) continue;
+    const distance = Math.hypot(text.x - peer.x, text.y - peer.y);
+    const existing = anchors.get(text.id);
+    if (!existing || distance < existing.distance || distance === existing.distance && peer.id < existing.id) {
+      anchors.set(text.id, {id: peer.id, distance});
+    }
+  }
+  return new Map([...anchors].map(([id, anchor]) => [id, anchor.id]));
+}
+
 /** Encode standard Canvas plus the exploration namespace, returning exact base bytes on a no-op. */
 export function encodeElasticCanvasWithPlacement(
   canvasDoc: ElasticCanvasDocument,
   base?: ElasticCanvasDecoded,
+  tightenTextLinks = false,
 ): ElasticCanvasEncoding {
   documentId(canvasDoc.id);
-  if (base?.source === "elastic" && sameJson(canvasDoc, base.document)) {
+  if (!tightenTextLinks && base?.source === "elastic" && sameJson(canvasDoc, base.document)) {
     return {bytes: base.bytes, adjustedCards: 0, overlappingCards: 0};
   }
   const {cards, edges} = canvasDoc;
@@ -649,6 +686,7 @@ export function encodeElasticCanvasWithPlacement(
     throw new ElasticCanvasFormatError("limit");
   }
   const unique = new Map<string, ElasticCanvasCard>();
+  const nativeOffsets = new Map<string, CanvasCenter>();
   const placement: CanvasPlacementInput[] = [];
   for (const card of cards) {
     identifier(card.id);
@@ -656,14 +694,17 @@ export function encodeElasticCanvasWithPlacement(
       throw new ElasticCanvasFormatError("format");
     }
     unique.set(card.id, card);
-    const size = card.reference.kind === "text" ? card.worldSize : undefined;
-    placement.push({id: card.id, x: card.x, y: card.y,
-      ...(size ? {...size, worldSize: true} : cardSize(card, base?.cardRecords.get(card.id)))});
+    if (card.nativeOffset) nativeOffsets.set(card.id, card.nativeOffset);
+    placement.push({id: card.id, x: card.x, y: card.y, nativeOffset: card.nativeOffset, ...cardSize(card, base?.cardRecords.get(card.id))});
   }
   const storedScale = canvasDoc.scale ?? base?.document.scale;
   if (storedScale !== undefined) integer(storedScale, 1, 64);
   const visible = placement.filter(card => unique.get(card.id)?.visible);
   const first = nativeCanvasPlacement(visible, storedScale);
+  if (first.scale > 1 && cards.some(card => card.visible && card.reference.kind === "text" && !card.anchored)) {
+    const anchors = textLinkAnchors(canvasDoc, unique, base, tightenTextLinks);
+    tightenNativeTextLinks(first.rectangles, anchors, nativeOffsets, first.scale, tightenTextLinks);
+  }
   const hidden = nativeCanvasPlacement(placement.filter(card => !unique.get(card.id)?.visible), first.scale);
   const rectangles = new Map([...first.rectangles, ...hidden.rectangles]);
   const nodes: JsonRecord[] = [];
@@ -672,7 +713,7 @@ export function encodeElasticCanvasWithPlacement(
     const geometry = rectangles.get(card.id);
     if (!geometry) throw new ElasticCanvasFormatError("format");
     rectangle(geometry);
-    (card.visible ? nodes : hiddenCards).push(writeCard(card, geometry, base));
+    (card.visible ? nodes : hiddenCards).push(writeCard(card, geometry, base, nativeOffsets.get(card.id)));
   }
   const nativeEdges: JsonRecord[] = [];
   const hiddenEdges: JsonRecord[] = [];

@@ -1,8 +1,10 @@
 ﻿/**
  * Converts center-based Elastic positions into native Canvas rectangles.
  * Native dimensions and previously saved overlaps remain authoritative across reopen.
- * Only the first Elastic save may scale and make bounded local collision corrections.
+ * The document scale is fixed once. Text links can carry a separate reversible translation.
  */
+import {ElasticPlacementIndex} from "./spatial";
+
 export interface CanvasCenter {
   readonly x: number;
   readonly y: number;
@@ -15,10 +17,13 @@ export interface CanvasRectangle extends CanvasCenter {
 
 export interface CanvasPlacementInput extends CanvasRectangle {
   readonly id: string;
-  readonly worldSize?: boolean;
+  readonly nativeOffset?: CanvasCenter;
 }
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
+
+/** Text dimensions are shared with JSON Canvas, independently of the layout's center scale. */
+export const DEFAULT_ELASTIC_TEXT_SIZE = {width: 280, height: 280} as const;
 
 const initialScales = [2, 3, 4, 6, 8] as const;
 const inspectCount = 128;
@@ -26,17 +31,16 @@ const cellSize = 512;
 const clearance = 12;
 
 /** Convert a native card's top-left geometry back to an exact center. */
-export function elasticCardCenter(card: CanvasRectangle, scale: number): CanvasCenter {
-  return {x: (card.x + card.width / 2) / scale, y: (card.y + card.height / 2) / scale};
+export function elasticCardCenter(card: CanvasRectangle, scale: number, offset?: CanvasCenter): CanvasCenter {
+  return {x: (card.x + card.width / 2 - (offset?.x ?? 0)) / scale, y: (card.y + card.height / 2 - (offset?.y ?? 0)) / scale};
 }
 
 /** Round once from an Elastic center and retain the standard native dimensions. */
 function nativeRectangle(card: CanvasPlacementInput, scale: number): CanvasRectangle {
-  const width = card.worldSize ? Math.round(card.width * scale) : card.width;
-  const height = card.worldSize ? Math.round(card.height * scale) : card.height;
+  const {width, height} = card;
   return {
-    x: Math.round(scale * card.x - width / 2),
-    y: Math.round(scale * card.y - height / 2),
+    x: Math.round(scale * card.x - width / 2) + (card.nativeOffset?.x ?? 0),
+    y: Math.round(scale * card.y - height / 2) + (card.nativeOffset?.y ?? 0),
     width,
     height,
   };
@@ -98,6 +102,49 @@ function localOffsets(): readonly CanvasCenter[] {
 
 const offsets = localOffsets();
 
+/** Shorten the gap to a linked file card, keeping sizes, bearings and the rest of the layout. */
+export function tightenNativeTextLinks(
+  rectangles: Map<string, CanvasRectangle>,
+  anchors: ReadonlyMap<string, string>,
+  previousOffsets: Map<string, CanvasCenter>,
+  scale: number,
+  shortenOnly: boolean,
+): void {
+  if (scale === 1 || !anchors.size) return;
+  const index = new ElasticPlacementIndex([]);
+  const slots = new Map<string, string>();
+  let slot = 0;
+  for (const [id, rect] of rectangles) {
+    const key = String(slot++);
+    slots.set(id, key);
+    index.add({id: key, position: elasticCardCenter(rect, 1), size: rect});
+  }
+  for (const [id, anchor] of anchors) {
+    const rect = rectangles.get(id), anchorRect = rectangles.get(anchor);
+    if (!rect || !anchorRect) continue;
+    const prior = previousOffsets.get(id);
+    const other = elasticCardCenter(anchorRect, 1), center = elasticCardCenter(rect, 1);
+    const dx = center.x - (prior?.x ?? 0) - other.x, dy = center.y - (prior?.y ?? 0) - other.y;
+    const startingDistance = Math.hypot(center.x - other.x, center.y - other.y);
+    for (const fraction of [0, .25, .5, .75, 1]) {
+      const factor = (1 + fraction * (scale - 1)) / scale;
+      const next = {...rect, x: Math.round(other.x + dx * factor - rect.width / 2),
+        y: Math.round(other.y + dy * factor - rect.height / 2)};
+      const position = elasticCardCenter(next, 1);
+      if (shortenOnly && Math.hypot(position.x - other.x, position.y - other.y) >= startingDistance - 1) continue;
+      if (index.within({x: next.x - clearance, y: next.y - clearance,
+        width: next.width + clearance * 2, height: next.height + clearance * 2}).some(key => key !== slots.get(id))) continue;
+      const x = next.x - rect.x + (prior?.x ?? 0), y = next.y - rect.y + (prior?.y ?? 0);
+      if (x || y) previousOffsets.set(id, {x, y});
+      else previousOffsets.delete(id);
+      rectangles.set(id, next);
+      // Keep old footprints reserved throughout this pass so earlier placements cannot cause swaps.
+      index.add({id: String(slot++), position, size: next});
+      break;
+    }
+  }
+}
+
 /** Center-to-center routing chooses a physically appropriate native side on each card. */
 export function closestCanvasSide(from: CanvasRectangle, to: CanvasRectangle): CanvasSide {
   const x = (to.x + to.width / 2 - from.x - from.width / 2) / from.width;
@@ -110,7 +157,7 @@ export function closestCanvasSide(from: CanvasRectangle, to: CanvasRectangle): C
 export function nativeCanvasPlacement(
   cards: readonly CanvasPlacementInput[],
   existingScale: number | undefined,
-): {scale: number; rectangles: ReadonlyMap<string, CanvasRectangle>; adjusted: number; overlapping: number} {
+): {scale: number; rectangles: Map<string, CanvasRectangle>; adjusted: number; overlapping: number} {
   const scale = existingScale ?? initialScale(cards);
   const rectangles = new Map<string, CanvasRectangle>();
   if (existingScale !== undefined || cards.some(card => {

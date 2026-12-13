@@ -5,8 +5,9 @@ import {
   isPublicationId, isPublicationWebUrl, PUBLICATION_MAX_BYTES, PUBLICATION_MAX_CANVAS_TEXT_CHARS,
   type PublishedElasticCanvas, type PublishedElasticCard, type PublishedElasticEdge, type PublishedRelation,
 } from "../../core/plex/publication";
-import {decodeElasticCanvas, ELASTIC_CANVAS_LIMITS, ElasticCanvasFormatError, type ElasticCanvasDecoded, type ElasticCanvasReference} from "../../core/plex/views/elastic/canvasCodec";
+import {canvasTextCardSize, decodeElasticCanvas, ELASTIC_CANVAS_LIMITS, ElasticCanvasFormatError, type ElasticCanvasDecoded, type ElasticCanvasReference} from "../../core/plex/views/elastic/canvasCodec";
 import {elasticSemanticEdgeId} from "../../core/plex/views/elastic/definition";
+import {elasticTextCardSize} from "../../core/plex/views/elastic/document";
 import {canonicalWebUrl} from "./urlIdentity";
 import {createPublicationCanvasTextRenderer} from "./publishContent";
 
@@ -56,7 +57,7 @@ function relationKey(from: string, to: string, role: string): string {
 /** Publish a new, opaque drawing of the visible subset rather than copying authoring metadata. */
 function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: CanvasScope,
   relations: ReadonlyMap<string, PublishedRelation>, renderText?: (markdown: string) => string): PublishedElasticCanvas | undefined {
-  const {id, cards, edges, attention, frontiers, suppressedEdges, scale = 1} = saved.document;
+  const {id, cards, edges, attention, frontiers, suppressedEdges} = saved.document;
   const publishedCards: PublishedElasticCard[] = [], publishedEdges: PublishedElasticEdge[] = [];
   const cardIds = new Map<string, PublishedElasticCard>(), admitted = new Set<string>();
   for (const card of cards) {
@@ -66,7 +67,11 @@ function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: Canvas
     if (renderText && card.reference.kind === "text") {
       const html = renderText(card.reference.text);
       if (html.length > PUBLICATION_MAX_CANVAS_TEXT_CHARS) throw new ElasticCanvasFormatError("limit");
-      published = {...position, html, width: (card.width ?? 280) / scale, height: (card.height ?? 280) / scale};
+      const size = canvasTextCardSize(card);
+      published = {...position, html, ...size, fold: {
+        height: elasticTextCardSize({...size, markdown: "", folded: true}).height,
+        folded: card.folded === true,
+      }};
     } else {
       const node = nodeFor(card.reference, scope);
       if (!node || admitted.has(node)) continue;
@@ -96,6 +101,8 @@ function projectCanvas(saved: ElasticCanvasDecoded, title: string, scope: Canvas
       ...(label?.trim() && label.length <= 192 && !/\p{Cc}/u.test(label) ? {label} : {}),
       ...(semantic ? {role: semantic.role, ...(semantic.style ? {style: semantic.style} : {}),
         ...(!support.has(elasticSemanticEdgeId(edge.from, edge.to, semantic.role)) ? {crossLink: true} : {})} : {}),
+      ...(edge.kind === "local" && edge.fromSide ? {fromSide: edge.fromSide} : {}),
+      ...(edge.kind === "local" && edge.toSide ? {toSide: edge.toSide} : {}),
       ...(edge.fromEnd ? {fromEnd: edge.fromEnd} : {}), ...(edge.toEnd ? {toEnd: edge.toEnd} : {})});
   }
   return {id, title, entry: entry.id, cards: publishedCards, edges: publishedEdges, ...scope.presentation};

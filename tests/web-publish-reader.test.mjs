@@ -209,16 +209,16 @@ async function chooseView(host, label) {
     .find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
 }
 
-test("selected Elastic Canvases open from a hosted site and a single offline HTML file", async () => {
+test("selected Exploration Canvases open from a hosted site and a single offline HTML file", async () => {
   const first = "f00ff00f-aaaa-4aaa-8aaa-aaaaaaaaaaaa", second = "e00ee00e-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const canvases = [
-    {id: first, title: "Research map", entry: "map-home", cards: [
+    {id: first, title: "Research map", entry: "map-home", connectFromGates: true, cards: [
       {id: "map-home", node: home, x: -210, y: 65, width: 140, height: 48},
       {id: "map-atlas", node: map, x: 235, y: -85, width: 160, height: 48},
       {id: "map-comment", html: "<h2>Field notes</h2><p><strong>Published commentary</strong></p><script>window.unsafeCanvasText = true</script><img src=\"https://example.invalid/private.png\" />",
-        x: 20, y: 250, width: 280, height: 160},
+        x: 20, y: 250, width: 280, height: 160, fold: {height: 40, folded: true}},
     ], edges: [{id: "trail", from: "map-home", to: "map-atlas", label: "Public research route", toEnd: "arrow"},
-      {id: "annotation", from: "map-comment", to: "map-home", toEnd: "arrow"}]},
+      {id: "annotation", from: "map-comment", to: "map-home", toEnd: "arrow", fromSide: "bottom", toSide: "right"}]},
     {id: second, title: "Reading list", entry: "list-atlas", cards: [{id: "list-atlas", node: map, x: 350, y: -180}], edges: []},
   ];
   const run = createValidationRun("publish-elastic-canvases-browser");
@@ -233,9 +233,9 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
     const card = id => `[data-publication-occurrence="${id}"]`;
     const selectCanvas = async title => {
       await click(host, 'button[aria-label="Graph options"]');
-      await host.evaluate(`${canvasSubmenuTrigger("Elastic Canvas")}.click()`);
-      await waitFor(host, `!!${find(canvasSubmenu("Elastic Canvas"))}`);
-      await host.evaluate(`[...${find(canvasSubmenu("Elastic Canvas"))}.querySelectorAll('[role="menuitemradio"]')]
+      await host.evaluate(`${canvasSubmenuTrigger("Exploration Canvas")}.click()`);
+      await waitFor(host, `!!${find(canvasSubmenu("Exploration Canvas"))}`);
+      await host.evaluate(`[...${find(canvasSubmenu("Exploration Canvas"))}.querySelectorAll('[role="menuitemradio"]')]
         .find(button => button.textContent.trim() === ${JSON.stringify(title)}).click()`);
     };
     for (const address of [`${site.url}${prefix}index.html`, pathToFileURL(offlinePath).href]) {
@@ -257,9 +257,20 @@ test("selected Elastic Canvases open from a hosted site and a single offline HTM
       assert.equal(await host.evaluate(`${find(`${viewport(first)} .kplex-edge-label`)}?.textContent`), "Public research route");
       assert.equal(await host.evaluate(`${find(viewport(first))}.querySelectorAll('[data-publication-node]').length`), 2);
       const commentary = card("map-comment");
-      assert.equal(await host.evaluate(`${find(`${commentary} strong`)}?.textContent`), "Published commentary");
       assert.equal(await host.evaluate(`${find(commentary)}?.style.width`), "280px");
+      assert.equal(await host.evaluate(`${find(commentary)}?.style.height`), "40px");
+      assert.equal(await host.evaluate(`${find(`${commentary} .kplex-elastic-text-heading`)}?.textContent`), "Field notes…");
+      assert.deepEqual(await host.evaluate(`(() => {
+        const path = ${find(`[data-publication-elastic-edge="annotation"] path`)};
+        const point = path.getPointAtLength(0);
+        return [point.x, point.y];
+      })()`), [20, 273], "The text connector leaves the saved bottom gate with its three-unit clearance");
+      await click(host, `${commentary} button[aria-label="Unfold canvas-only note"]`);
+      await waitFor(host, `${find(`${commentary} strong`)}?.textContent === "Published commentary"`);
+      assert.equal(await host.evaluate(`${find(commentary)}?.style.height`), "160px");
       assert.equal(await host.evaluate(`!!window.unsafeCanvasText || !!${find(`${commentary} img[src]`)}`), false);
+      await click(host, `${commentary} button[aria-label="Fold canvas-only note"]`);
+      await waitFor(host, `${find(commentary)}?.style.height === "40px"`);
       await click(host, `${commentary} button[aria-label="Card actions"]`);
       await waitFor(host, `!!${find(".kplex-publication-canvas-menu")}`);
       await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button => button.textContent.trim() === "Hide card").click()`);

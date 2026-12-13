@@ -3,6 +3,7 @@ import {LinkDirection, RelationType, type RelationshipRole} from "../graph/relat
 import {PUBLICATION_MAX_ICONS, readPublicationIcon, type PublishedIcon} from "./publicationIcon";
 import {readPublicationCanvasDefaults, type PublicationCanvasSettings} from "./publicationCanvas";
 import type {ClassicGeometryPreferences} from "./views/classic/geometry";
+import type {PhysicalPort} from "./views/contracts";
 
 export const PUBLICATION_MAX_NODES = 10_000;
 export const PUBLICATION_MAX_RELATIONS = 250_000;
@@ -48,11 +49,13 @@ export type PublicationAppearance = Readonly<{
 export type PublicationResource = Readonly<{path: string; bytes: number; sha256: string}>;
 /** A saved camera-independent card uses a public graph identity and center coordinates. */
 export const PUBLICATION_MAX_CANVAS_TEXT_CHARS = 256 * 1024;
+export type PublishedElasticTextFold = Readonly<{height: number; folded: boolean}>;
 export type PublishedElasticCard = Readonly<{id: string; x: number; y: number}> & (
-  Readonly<{node: string; html?: never; width?: number; height?: number}> |
-  Readonly<{node?: never; html: string; width: number; height: number}>
+  Readonly<{node: string; html?: never; width?: number; height?: number; fold?: never}> |
+  Readonly<{node?: never; html: string; width: number; height: number; fold?: PublishedElasticTextFold}>
 );
 export type PublishedElasticEdge = Readonly<{id: string; from: string; to: string; label?: string; fromEnd?: "none" | "arrow"; toEnd?: "none" | "arrow";
+  fromSide?: PhysicalPort; toSide?: PhysicalPort;
   role?: RelationshipRole; style?: PublishedLinkStyle; crossLink?: boolean}>;
 export type PublishedElasticCanvas = Readonly<{id: string; title: string; entry: string;
   cards: readonly PublishedElasticCard[]; edges: readonly PublishedElasticEdge[];
@@ -150,7 +153,7 @@ function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): Publis
     if (totalCards > PUBLICATION_MAX_CANVAS_CARDS * 4 || totalEdges > PUBLICATION_MAX_CANVAS_EDGES * 4) throw new Error("Publication canvas limit exceeded");
     const cardIds = new Set<string>();
     const publicCards = (cards as unknown[]).map((value): PublishedElasticCard => {
-      const {id, node, html, x, y, width, height} = record(value);
+      const {id, node, html, x, y, width, height, fold} = record(value);
       if (!canvasItemId(id) || cardIds.has(id)
         || !numeric(x, -1_000_040_000, 1_000_040_000) || !numeric(y, -1_000_040_000, 1_000_040_000)
         || (width !== undefined && !numeric(width, 1 / 64, 65536)) || (height !== undefined && !numeric(height, 1 / 64, 65536))) {
@@ -161,24 +164,35 @@ function readPublishedCanvases(raw: unknown, nodes: ReadonlySet<string>): Publis
         totalText += html.length;
         if (html.length > PUBLICATION_MAX_CANVAS_TEXT_CHARS || totalText > PUBLICATION_MAX_CANVAS_TEXT_CHARS * 4)
           throw new Error("Publication canvas text limit exceeded");
+        if (fold !== undefined) {
+          const {height: foldedHeight, folded} = record(fold);
+          if (!numeric(foldedHeight, 1 / 64, height) || typeof folded !== "boolean") {
+            throw new Error("Invalid publication canvas text fold");
+          }
+          return {id, html, x, y, width, height, fold: {height: foldedHeight, folded}};
+        }
         return {id, html, x, y, width, height};
       }
-      if (html !== undefined || typeof node !== "string" || !nodes.has(node)) throw new Error("Invalid publication canvas card");
+      if (html !== undefined || fold !== undefined || typeof node !== "string" || !nodes.has(node)) throw new Error("Invalid publication canvas card");
       return {id, node, x, y, ...(width === undefined ? {} : {width}), ...(height === undefined ? {} : {height})};
     });
     if (!cardIds.has(entry)) throw new Error("Missing publication canvas entry card");
     const edgeIds = new Set<string>();
     const publicEdges = (edges as unknown[]).map((value): PublishedElasticEdge => {
-      const {id, from, to, label, fromEnd, toEnd, style, crossLink, role: rawRole} = record(value);
+      const {id, from, to, label, fromEnd, toEnd, fromSide, toSide, style, crossLink, role: rawRole} = record(value);
       const role = publicationRoles.find(value => value === rawRole);
+      const sides = ["top", "bottom", "left", "right"] as const;
+      const sourceSide = sides.find(side => side === fromSide), targetSide = sides.find(side => side === toSide);
       if (!canvasItemId(id) || edgeIds.has(id) || typeof from !== "string" || !cardIds.has(from) || typeof to !== "string" || !cardIds.has(to)
         || (label !== undefined && !text(label, 192)) || (fromEnd !== undefined && fromEnd !== "none" && fromEnd !== "arrow")
         || (toEnd !== undefined && toEnd !== "none" && toEnd !== "arrow") || rawRole !== undefined && role === undefined
+        || fromSide !== undefined && sourceSide === undefined || toSide !== undefined && targetSide === undefined
         || crossLink !== undefined && typeof crossLink !== "boolean") {
         throw new Error("Invalid publication canvas connector");
       }
       edgeIds.add(id);
       return {id, from, to, ...(label === undefined ? {} : {label}), ...(fromEnd === undefined ? {} : {fromEnd}), ...(toEnd === undefined ? {} : {toEnd}),
+        ...(sourceSide === undefined ? {} : {fromSide: sourceSide}), ...(targetSide === undefined ? {} : {toSide: targetSide}),
         ...(role === undefined ? {} : {role}), ...(style === undefined ? {} : {style: linkStyle(style)}),
         ...(crossLink === undefined ? {} : {crossLink})};
     });

@@ -20,6 +20,7 @@ const DOCUMENT_IDS = [
   "node.move", "node.daily.link-previous", "node.daily.link-next", "node.elastic.remove", "node.elastic.anchor.toggle",
   "node.elastic.connect-local", "node.elastic.explore-more", "view.elastic.undo", "view.elastic.pin.toggle", "view.elastic.text-card.add", "view.export.breadcrumbs",
   "view.appearance.background", "view.settings.open", "view.publish.open", "view.sync.reveal-linked", "support.copy-cli-skill",
+  "view.elastic.native.tighten-text",
 ] as const;
 export type ActionId = typeof SIMPLE_IDS[number] | typeof DOCUMENT_IDS[number] | `selection.${"move" | "section"}.${typeof ACTION_DIRECTIONS[number]}` | `view.pan.${typeof ACTION_DIRECTIONS[number]}` | `relationship.create-${"center" | "selected"}.${RelationshipRole}` | `pin.open-slot.${typeof ACTION_PIN_SLOTS[number]}`;
 export type ActionMetadata = Readonly<{ id: ActionId; labelKey: string; descriptionKey: string; category: "navigation" | "nodes" | "relationships" | "view" | "tools"; keywordKeys: readonly string[]; target: TargetRequest["kind"]; localContexts: readonly FocusRegion[]; repeat: "allow" | "coalesce" | "deny"; effect: "read" | "ui" | "workflow" | "vault-write" | "semantic-setting"; command?: Readonly<{ id: string; kind: "ordinary" | "editor"; defaultPublished: boolean }> }>;

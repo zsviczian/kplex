@@ -205,7 +205,7 @@ export class ElasticCanvasFileSession {
   }
 
   /** Save a captured revision by exact-byte compare-and-swap without overwriting a detected conflict. */
-  async save(document: ElasticCanvasDocument, allowParallelNative = false): Promise<ElasticCanvasSave> {
+  async save(document: ElasticCanvasDocument, allowParallelNative = false, tightenTextLinks = false): Promise<ElasticCanvasSave> {
     const file = this.bound;
     const baseline = this.baseline;
     if (!file || !baseline || !this.isCurrent(file)) return {kind: "missing"};
@@ -222,7 +222,7 @@ export class ElasticCanvasFileSession {
         if (check !== "current") return {kind: check};
       }
       if (document.id !== baseline.document.id) return {kind: "conflict"};
-      const encoded = encodeElasticCanvasWithPlacement(document, baseline);
+      const encoded = encodeElasticCanvasWithPlacement(document, baseline, tightenTextLinks);
       const next = encoded.bytes;
 
       /** Revalidate after file-lock acquisition immediately before returning bytes to the writer. */

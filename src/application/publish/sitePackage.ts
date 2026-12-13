@@ -50,7 +50,7 @@ export async function assemblePublicationSite(
   };
   checked();
   const pack = "files" in runtime ? runtime : undefined;
-  if (content.canvases?.length && pack?.elasticCanvases !== true) throw new Error("This publication requires an Elastic Canvas reader pack");
+  if (content.canvases?.length && pack?.elasticCanvases !== true) throw new Error("This publication requires an Exploration Canvas reader pack");
   if (content.canvases?.some(canvas => canvas.cards.some(card => card.html !== undefined)) && pack?.canvasText !== true)
     throw new Error("This publication requires a reader pack that supports canvas-only notes");
   if (content.canvasPins?.length && pack?.canvasPins !== true) throw new Error("This publication requires a reader pack that supports canvas pins");

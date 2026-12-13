@@ -51,7 +51,7 @@ test('a one-definition panel shows labelled disabled Compass and no test definit
  `),true);
 });
 
-test('Elastic Canvas disables filter choices for automatically arranged areas',async()=>{
+test('Exploration Canvas disables filter choices for automatically arranged areas',async()=>{
  assert.equal(await scenario(`
  const owner=session('a',M.builtInPlexViews),ui=mount(owner,document,{showSiblings:true,layoutMode:'reflow',
   onVisibilitySet:async()=>{},onLayoutModeChange:()=>{writes.settings++},onSortOrderChange:()=>{writes.settings++}});
@@ -71,10 +71,10 @@ test('Elastic Canvas disables filter choices for automatically arranged areas',a
  `),true);
 });
 
-test('production selection exposes localized Compass, Mind Map, Facets and Elastic Canvas definitions',async()=>{
+test('production selection exposes localized Compass, Mind Map, Facets and Exploration Canvas definitions',async()=>{
  assert.equal(await scenario(`
  const owner=session('a',M.builtInPlexViews),ui=mount(owner);ui.open();await waitFor(ui.select);
- equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets'],['elastic','Elastic Canvas']],'Production definitions only');
+ equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets'],['elastic','Exploration Canvas']],'Production definitions only');
  check(!ui.select().disabled,'Implemented second production definition enables selection');await ui.change('mindmap');
  check(ui.select().value==='mindmap'&&owner.definition.navigation==='rooted'&&owner.definition.editorHosting==='occurrence','Actual selected Mind Map contract');
  equal([writes.sources,writes.lenses,writes.filter,writes.settings],[0,0,0,0],'Registration/selection alone never acquires or mutates shared owners');ui.close();
@@ -168,7 +168,7 @@ test('two canvas panels retain owning-document and session identity across focus
 test('production registry exposes the four production definitions through the same captured selector',async()=>{
  assert.equal(await scenario(`
  const owner=session('a',M.builtInPlexViews),ui=mount(owner);ui.open();await waitFor(ui.select);
- equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets'],['elastic','Elastic Canvas']],'Production registry options');
- check(!ui.select().disabled,'Implemented definitions selectable');await ui.change('wuxing');check(owner.definition.id==='wuxing','Captured owner selects Facets');await ui.change('elastic');check(owner.definition.id==='elastic'&&owner.definition.capabilities.document===true,'Captured owner selects Elastic Canvas');ui.close();
+ equal([...ui.select().options].map(option=>[option.value,option.textContent]),[['classic','Compass'],['mindmap','Mind Map'],['wuxing','Facets'],['elastic','Exploration Canvas']],'Production registry options');
+ check(!ui.select().disabled,'Implemented definitions selectable');await ui.change('wuxing');check(owner.definition.id==='wuxing','Captured owner selects Facets');await ui.change('elastic');check(owner.definition.id==='elastic'&&owner.definition.capabilities.document===true,'Captured owner selects Exploration Canvas');ui.close();
  `),true);
 });

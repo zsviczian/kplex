@@ -4,6 +4,7 @@
 import type {NodeId} from "../../../graph/model";
 import type {LinkDirection, Role} from "../../../graph/relations";
 import type {PhysicalPort, ViewPoint} from "../contracts";
+import {DEFAULT_ELASTIC_TEXT_SIZE} from "./canvasGeometry";
 import {ELASTIC_WORLD_BOUND, ElasticPlacementIndex, placeElasticCard, validElasticPosition,
   type ElasticSize, type ElasticSpatialIndex} from "./spatial";
 
@@ -181,7 +182,7 @@ function placementIndex(exploration: ElasticDocument, measurements?: ElasticMeas
 export function addElasticTextCard(exploration: ElasticDocument, id: string, origin: ViewPoint,
   measurements?: ElasticMeasurements, exact = false): ElasticDocument {
   if (!id || exploration.members.has(id) || exploration.members.size >= ELASTIC_LIMITS.members || !validElasticPosition(origin)) return exploration;
-  const textCard: ElasticTextCard = {markdown: "", width: 280, height: 280};
+  const textCard: ElasticTextCard = {markdown: "", ...DEFAULT_ELASTIC_TEXT_SIZE};
   const position = exact ? origin : placeElasticCard(elasticSpatialIndex(exploration, measurements), origin, textCard);
   return {...exploration, members: new Map([...exploration.members, [id, {id, nodeId: null, position, textCard}]]),
     seeds: new Set([...exploration.seeds, id])};

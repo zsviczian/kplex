@@ -38,6 +38,7 @@
   "src/core/plex/views/contracts.ts",
   "src/core/plex/views/crossLinks.ts",
   "src/core/plex/views/elastic/configuration.ts",
+  "src/core/plex/views/elastic/canvasGeometry.ts",
   "src/core/plex/views/elastic/definition.ts",
   "src/core/plex/views/elastic/document.ts",
   "src/core/plex/views/elastic/spatial.ts",

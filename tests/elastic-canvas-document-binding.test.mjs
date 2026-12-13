@@ -258,6 +258,83 @@ test("native round-trip keeps edited Markdown, card geometry and remaining local
   assert.equal(second.localEdges.has("between-cards"), false);
 });
 
+test("Canvas text dimensions stay independent of the scale used to place card centers", () => {
+  const env = host();
+  for (const scale of [2, 8, 64]) {
+    const nativeText = {id: "native-note", type: "text", text: "# Native", x: 512, y: -252,
+      width: 321, height: 236, vendor: {exact: true}};
+    const oldText = {id: "older-note", type: "text", text: "Keep my dimensions", x: 700, y: 800, width: 1120, height: 1040};
+    const base = elastic.decodeElasticCanvas(JSON.stringify({nodes: [fileCard("a", A, 0), nativeText, oldText], edges: [],
+      kplex: {view: "elastic", version: 1, id: UUID, scale}}));
+    const {document, records, byNode} = elastic.readElasticDocument(env.app, env.page, base);
+    const imported = document.members.get(nativeText.id);
+    assert.deepEqual(imported.textCard, {markdown: "# Native", width: 321, height: 236});
+    assert.deepEqual(imported.position, {x: 672.5 / scale, y: -134 / scale});
+    let updated = elastic.addElasticTextCard(document, "elastic-note", {x: 42, y: 74}, undefined, true);
+    updated = elastic.updateElasticTextCardLayout(updated, "elastic-note", {position: {x: 70, y: 52}, width: 292.75, height: 210.25});
+    const encoded = elastic.encodeElasticCanvasWithPlacement(elastic.writeElasticDocument(updated, UUID, records, byNode, base, env.read), base);
+    const raw = JSON.parse(encoded.bytes);
+    const created = raw.nodes.find(card => card.id === "elastic-note");
+    assert.deepEqual([created.width, created.height, created.x, created.y], [293, 210, Math.round(70 * scale - 293 / 2), 52 * scale - 105]);
+    assert.deepEqual(raw.nodes.slice(1, 3), [nativeText, oldText], "Preserve exact native dimensions and any existing large card");
+    const saved = elastic.decodeElasticCanvas(encoded.bytes);
+    const reopened = elastic.readElasticDocument(env.app, env.page, saved);
+    const again = elastic.writeElasticDocument(reopened.document, UUID, reopened.records, reopened.byNode, saved, env.read);
+    assert.equal(elastic.encodeElasticCanvasWithPlacement(again, saved).bytes, encoded.bytes, "Reopen and save must not drift");
+  }
+});
+
+test("shorter native text links preserve Elastic placement, native moves and unrelated geometry", () => {
+  const env = host();
+  const a = fileCard("a", A, 0), b = fileCard("b", B, -600);
+  const note = {id: "comment", type: "text", text: "# Comment", x: 2150, y: 1200, width: 280, height: 280, vendor: {exact: true}};
+  const edge = {id: "connector", fromNode: "a", fromSide: "bottom", toNode: note.id, toSide: "top"};
+  const source = JSON.stringify({nodes: [a, b, note], edges: [edge], kplex: {view: "elastic", version: 1, id: UUID, scale: 4}});
+  const base = elastic.decodeElasticCanvas(source);
+  const binding = elastic.readElasticDocument(env.app, env.page, base);
+  const write = (value, opened) => elastic.writeElasticDocument(value.document, UUID, value.records, value.byNode, opened, env.read);
+  const saved = write(binding, base);
+  const unchanged = JSON.parse(elastic.encodeElasticCanvasWithPlacement(saved, base).bytes);
+  assert.deepEqual(unchanged.nodes, [a, b, note], "Ordinary saves retain existing native placement");
+  const result = elastic.encodeElasticCanvasWithPlacement(saved, base, true);
+  const adjusted = JSON.parse(result.bytes);
+  const shifted = adjusted.nodes[2];
+  assert(shifted.x < 900 && shifted.y < 500, "Only the text card should move closer to its connected file in native Canvas");
+  assert.deepEqual(adjusted.nodes.slice(0, 2), [a, b]);
+  assert.deepEqual(adjusted.edges, unchanged.edges);
+  assert.deepEqual([shifted.width, shifted.height, shifted.text, shifted.vendor], [280, 280, note.text, note.vendor]);
+  const decoded = elastic.decodeElasticCanvas(result.bytes);
+  assert.deepEqual(decoded.document.cards[2].x, base.document.cards[2].x);
+  assert.deepEqual(decoded.document.cards[2].y, base.document.cards[2].y);
+  const reopened = elastic.readElasticDocument(env.app, env.page, decoded);
+  assert.equal(elastic.encodeElasticCanvasWithPlacement(write(reopened, decoded), decoded, true).bytes, result.bytes);
+
+  shifted.x += 120;
+  shifted.height += 40;
+  const nativeEdited = elastic.decodeElasticCanvas(JSON.stringify(adjusted));
+  const updated = elastic.readElasticDocument(env.app, env.page, nativeEdited);
+  const original = binding.document.members.get(note.id);
+  const changed = updated.document.members.get(note.id);
+  assert.deepEqual(changed.position, {x: original.position.x + 30, y: original.position.y + 5});
+  assert.equal(changed.textCard.height, 320);
+  assert.equal(elastic.encodeElasticCanvasWithPlacement(write(updated, nativeEdited), nativeEdited).bytes, nativeEdited.bytes);
+});
+
+test("new Elastic text links tighten without overlapping a different native card", () => {
+  const env = host();
+  const a = fileCard("a", A, 0), blocker = fileCard("b", B, 750);
+  const base = elastic.decodeElasticCanvas(JSON.stringify({nodes: [a, blocker], edges: [],
+    kplex: {view: "elastic", version: 1, id: UUID, scale: 4}}));
+  const {document, records, byNode} = elastic.readElasticDocument(env.app, env.page, base);
+  let graph = elastic.addElasticTextCard(document, "comment", {x: 650, y: 40}, undefined, true);
+  graph = elastic.addElasticLocalEdge(graph, {id: "connector", from: "comment", to: "a"});
+  const result = elastic.encodeElasticCanvasWithPlacement(elastic.writeElasticDocument(graph, UUID, records, byNode, base, env.read), base);
+  const data = JSON.parse(result.bytes), text = data.nodes[2];
+  assert(text.x >= blocker.x + blocker.width + 12 && text.x < 650 * 4 - 140);
+  assert.deepEqual(data.nodes.slice(0, 2), [a, blocker]);
+  assert.deepEqual(elastic.decodeElasticCanvas(result.bytes).document.cards[2].x, 650);
+});
+
 test("resized folded text retains expanded native dimensions and explicit gate sides across reopening", () => {
   const env = host();
   const source = JSON.stringify({nodes: [fileCard("a", A, 0), {
@@ -271,7 +348,7 @@ test("resized folded text retains expanded native dimensions and explicit gate s
   graph = elastic.addElasticLocalEdge(graph, {id: "local", from: "text", to: "a", fromSide: "bottom", toSide: "right"});
   const saved = elastic.encodeElasticCanvasWithPlacement(elastic.writeElasticDocument(graph, UUID, binding.records, binding.byNode, base, env.read), base);
   const raw = JSON.parse(saved.bytes), card = raw.nodes.find(node => node.id === "text");
-  assert.deepEqual([card.width, card.height, card.kplex.folded, card.vendor], [520, 360, true, {color: "yellow"}]);
+  assert.deepEqual([card.width, card.height, card.kplex.folded, card.vendor], [260, 180, true, {color: "yellow"}]);
   assert.equal(card.text, "# Plan\n\n![[image.png]]");
   assert.deepEqual(raw.edges.map(({fromSide, toSide}) => [fromSide, toSide]), [["bottom", "right"]]);
   const restored = elastic.readElasticDocument(env.app, env.page, elastic.decodeElasticCanvas(saved.bytes)).document;

@@ -1640,10 +1640,15 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       ["view.elastic.new", "file-plus"], ["view.elastic.open", "folder-open"],
       ["view.elastic.text-card.add", "notebook-pen"],
       ["view.elastic.save", "save"], ["view.elastic.save-as", "copy-plus"], ["view.elastic.native", "external-link"],
+      ["view.elastic.native.tighten-text", "minimize-2"],
     ] as const;
-    for (const [id, icon] of entries) menu.addItem(item => item.setTitle(translate(`actions.${id}`))
-      .setIcon(icon).setDisabled(plugin.actionManager.check({id, source: "context-menu", surfaceId: actions.surfaceId}).state === "disabled")
-      .onClick(() => {if (current()) runAction(id);}));
+    for (const [id, icon] of entries) {
+      if (id === "view.elastic.save" && !elastic.file) continue;
+      if (id === "view.elastic.native.tighten-text" && !elastic.canTightenNativeTextLinks()) continue;
+      menu.addItem(item => item.setTitle(translate(`actions.${id}`))
+        .setIcon(icon).setDisabled(plugin.actionManager.check({id, source: "context-menu", surfaceId: actions.surfaceId}).state === "disabled")
+        .onClick(() => {if (current()) runAction(id);}));
+    }
     menu.addSeparator();
     const pinned = elastic.file && plugin.isElasticCanvasPinned(elastic.file.path);
     menu.addItem(item => item.setTitle(translate(pinned ? "elastic.unpinCanvas" : "elastic.pinCanvas"))
@@ -1723,7 +1728,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     },
     edgeMenu: appendElasticEdgeMenu,
   } : undefined;
-  /** Save is shared by the toolbar, the canvas menu and configurable shortcuts. */
+  /** Save is shared by the canvas menu and configurable shortcuts. */
   const canSaveElastic = (): boolean => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy && !elastic.locked && !elastic.readOnly);
   const appImplementations: SurfaceActionImplementations = {
     "node.activate": savedDestinationAction,
@@ -1760,6 +1765,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       () => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy)),
     "view.elastic.native": uiAction(/** Surrender the document's writer lease before handing it to native Canvas. */ () => elastic?.openNative(),
       () => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy)),
+    "view.elastic.native.tighten-text": uiAction(() => elastic?.openNative(true),
+      () => Boolean(elasticActive && elastic?.canTightenNativeTextLinks())),
     "actions.open": uiAction(/** Show actions for this surface's captured context. */ () => openLocalActions(false)),
     "support.copy-cli-skill": uiAction(copyCliSkill),
     "view.sync.reveal-linked": uiAction(/** Resolve and show this canvas's current synchronization target. */ async () =>
@@ -2248,9 +2255,6 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
                 const anchor = toolbarMenuAnchor(rootRef.current, event.currentTarget);
                 if (anchor) menu.showAtPosition(anchor.position, anchor.ownerDocument);
               }} />
-            <ActionButton label={translate("actions.view.elastic.save")} icon={<ObsidianIcon name="save" size={16} />}
-              disabled={!canSaveElastic()}
-              onClick={/** The quick save keeps the same document, folder and conflict guards as the menu. */ () => runAction("view.elastic.save")} />
             <strong>{elastic.file?.basename ?? translate("elastic.untitled")}</strong>
             {elastic.dirty && <span>{translate("elastic.dirty")}</span>}
             {elastic.busy && <span role="status">{translate("elastic.loading")}</span>}

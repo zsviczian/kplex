@@ -10,9 +10,9 @@
 
 At its heart is the **Compass**: focus on one note, then look **north** for origins and parents, **south** for children and where an idea leads, **west** for friends and supporting connections, and **east** for challengers and transformative connections. As you navigate, these directions retain their meaning, helping you reason about your knowledge in context.
 
-Choose **Compass**, **Mind Map**, **Facets**, or **Elastic Canvas** in **Views and lenses → Canvas view**. Each canvas keeps its own choice.
+Choose **Compass**, **Mind Map**, **Facets**, or **Exploration Canvas** in **Views and lenses → Canvas view**. Each canvas keeps its own choice.
 
-**Elastic Canvas** lets you explore from a starting note, move branches into place, and save the exploration as an Obsidian Canvas file. See the [Elastic Canvas guide](docs/ELASTIC_CANVAS.md).
+**Exploration Canvas** lets you explore from a starting note, move branches into place, and save the exploration as an Obsidian Canvas file. See the [Exploration Canvas guide](docs/ELASTIC_CANVAS.md).
 
 **Facets** keeps the current note centered with a category badge and arranges its direct relationships in configurable regions. Start with Wu Xing or Local map roles, [import an optional workflow preset](presets/facets/README.md), or create your own three-to-seven-category preset under **Settings → K-Plex → Canvas behavior → Views → Facets**. Empty categories and Unassigned/Conflicting notes remain reachable. Wu Xing's optional relative labels and generating/regulating guides explain a model; recorded note relationships remain separate. See the [Facets guide and sample vault](docs/FACETS.md).
 

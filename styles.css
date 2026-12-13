@@ -426,24 +426,48 @@ button.kplex-sidecar-unfold-plex:hover,
 .kplex-elastic-fragment-mount { position: relative; height: 100%; }
 .kplex-elastic-fragment-mount :is(.view-header, .inline-title, .metadata-container) { display: none; }
 .kplex-elastic-fragment-mount .cm-scroller { padding: 8px; }
-.kplex-thought button.kplex-elastic-text-resize {
+.kplex-elastic-text-card [data-kplex-text-resize] {
   position: absolute;
-  inset-inline-end: 0;
-  bottom: 0;
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  color: var(--text-faint);
-  cursor: nwse-resize;
   touch-action: none;
-  z-index: 19;
+  z-index: 17;
 }
-.kplex-thought button.kplex-elastic-text-resize:is(:hover, :focus-visible, :active) {
-  color: var(--text-normal);
+.kplex-elastic-text-card :is([data-kplex-text-resize="top"], [data-kplex-text-resize="bottom"]) {
+  left: 10px;
+  right: 10px;
+  height: 8px;
+  cursor: ns-resize;
 }
-.kplex-thought button.kplex-elastic-text-resize:focus-visible {
+.kplex-elastic-text-card :is([data-kplex-text-resize="left"], [data-kplex-text-resize="right"]) {
+  top: 10px;
+  bottom: 10px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.kplex-elastic-text-card :is([data-kplex-text-resize="top-left"], [data-kplex-text-resize="bottom-right"]) {
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+.kplex-elastic-text-card :is([data-kplex-text-resize="top-right"], [data-kplex-text-resize="bottom-left"]) {
+  width: 14px;
+  height: 14px;
+  cursor: nesw-resize;
+}
+.kplex-elastic-text-card [data-kplex-text-resize^="top"] { top: -4px; }
+.kplex-elastic-text-card [data-kplex-text-resize^="bottom"] { bottom: -4px; }
+.kplex-elastic-text-card [data-kplex-text-resize$="left"] { left: -4px; }
+.kplex-elastic-text-card [data-kplex-text-resize$="right"] { right: -4px; }
+.kplex-elastic-text-card button[data-kplex-text-resize] {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.kplex-elastic-text-card button[data-kplex-text-resize]:focus-visible {
   outline: 2px solid var(--interactive-accent);
-  outline-offset: -3px;
+  outline-offset: -2px;
 }
 .kplex-elastic-text-empty { color: var(--text-muted); }
 .kplex-thought.is-spatial-card.is-selected {

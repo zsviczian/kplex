@@ -671,12 +671,15 @@ async function scenario(app, c) {
     const card = (id, file, x, y) => ({id, type: 'file', file: file.path, x, y, width: 240, height: 100});
     const canvasPath = `${folder}/Selected research canvas.canvas`;
     const bytes = JSON.stringify({
-      nodes: [card('home', first, -520, 82), card('second', second, 170, -150), card('private', hidden, 680, -200)],
+      nodes: [card('home', first, -520, 82), card('second', second, 170, -150), card('private', hidden, 680, -200),
+        {id: 'comment', type: 'text', text: '## Canvas commentary\n\n**Reviewed prose**\n\n![[PRIVATE_RANDOM_CANVAS_IMAGE.png]]',
+          x: 560, y: 250, width: 338, height: 222, kplex: {folded: true, textLinkOffset: {x: -200, y: 100}}}],
       edges: [{id: 'public-edge', fromNode: 'home', toNode: 'second', label: 'Published route', toEnd: 'arrow'},
-        {id: 'private-edge', fromNode: 'second', toNode: 'private', label: 'PRIVATE_RANDOM_CANVAS_EDGE'}],
+        {id: 'private-edge', fromNode: 'second', toNode: 'private', label: 'PRIVATE_RANDOM_CANVAS_EDGE'},
+        {id: 'comment-edge', fromNode: 'comment', toNode: 'home', fromSide: 'bottom', toSide: 'right', label: 'Comment'}],
       thirdParty: {secret: 'PRIVATE_RANDOM_CANVAS_METADATA'},
       kplex: {view: 'elastic', version: 1, id: canvasId, scale: 2, attention: 'home',
-        seeds: ['home', 'second', 'private'], frontiers: [], hiddenCards: [], hiddenEdges: [], projectedEdges: [], suppressed: [], suppressedEdges: []},
+        seeds: ['home', 'second', 'private', 'comment'], frontiers: [], hiddenCards: [], hiddenEdges: [], projectedEdges: [], suppressed: [], suppressedEdges: []},
     });
     const canvas = await app.vault.create(canvasPath, bytes);
     const unselected = await app.vault.create(`${folder}/Unselected native canvas.canvas`, '{"nodes":[],"edges":[]}');
@@ -735,6 +738,12 @@ async function scenario(app, c) {
     const canvasReview = () => modal().querySelector('[data-publish-review="elastic-canvases"]');
     canvasReview()?.querySelector('summary')?.click();
     await until(() => canvasReview()?.textContent.includes(canvasPath), 'Review did not identify the selected canvas');
+    await until(() => setting('publish.canvasText'), 'Review did not offer consent for canvas-only text');
+    check(!owner.includeCanvasText && owner.canvases.canvases.every(canvas => canvas.cards.every(card => card.html === undefined)),
+      'Canvas-only text was included without consent');
+    setting('publish.canvasText').querySelector('.checkbox-container').click();
+    await until(() => owner.includeCanvasText && owner.canvases.canvases.some(canvas =>
+      canvas.cards.some(card => card.html?.includes('<strong>Reviewed prose</strong>'))), 'Canvas-only text did not reach review after consent');
     c.progress = {phase: 'elastic-canvas-export'};
     await stepTo('reader');
     setting('publish.includePins').querySelector('.checkbox-container').click();
@@ -745,6 +754,11 @@ async function scenario(app, c) {
     choosePack(JSON.stringify(earlierPack));
     await until(() => status() === translate('publish.canvasPinsPack'), 'A pre-canvas-pin pack was not recognized');
     check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would silently omit the canvas pin');
+    const textlessPack = JSON.parse(fs.readFileSync(c.pack, 'utf8'));
+    delete textlessPack.canvasText;
+    choosePack(JSON.stringify(textlessPack));
+    await until(() => status() === translate('publish.canvasTextReader'), 'A pre-canvas-text pack was not recognized');
+    check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would omit canvas-only text');
     await loadPack();
     const {manifest} = await saveSite('elastic-static');
     const publicCanvas = manifest.canvases?.[0];
@@ -752,10 +766,15 @@ async function scenario(app, c) {
       'The selected canvas was missing or an unselected canvas was included');
     check(JSON.stringify(manifest.pins) === JSON.stringify([firstNoteId, secondNoteId])
       && JSON.stringify(manifest.canvasPins) === JSON.stringify([{id: canvasId, position: 1}]), 'The selected pin was missing or out of order');
-    check(JSON.stringify(publicCanvas.cards.map(({node, x, y}) => [node, x, y])) === JSON.stringify([[firstNoteId, -200, 66], [secondNoteId, 145, -50]]),
+    check(JSON.stringify(publicCanvas.cards.filter(card => card.node).map(({node, x, y}) => [node, x, y]))
+      === JSON.stringify([[firstNoteId, -200, 66], [secondNoteId, 145, -50]]),
       'Static export changed published identities or the saved spatial layout');
-    check(publicCanvas.edges.length === 1 && publicCanvas.edges[0].label === 'Published route' && publicCanvas.edges[0].toEnd === 'arrow',
+    check(publicCanvas.edges.length === 2 && publicCanvas.edges[0].label === 'Published route' && publicCanvas.edges[0].toEnd === 'arrow',
       'Static export lost the approved connection or included a private edge');
+    const text = publicCanvas.cards.find(card => card.html !== undefined), textEdge = publicCanvas.edges.find(edge => edge.from === text?.id);
+    check(text?.html.includes('<strong>Reviewed prose</strong>') && text.x === 464.5 && text.y === 130.5
+      && text.width === 338 && text.height === 222 && text.fold?.height === 40 && text.fold.folded
+      && textEdge?.fromSide === 'bottom' && textEdge?.toSide === 'right', 'Static export lost canvas-only text or its Elastic presentation');
     check(!JSON.stringify(manifest).includes('PRIVATE_RANDOM_CANVAS') && !JSON.stringify(manifest).includes(canvasPath),
       'The public manifest includes a private canvas value');
     const html = path.join(c.directory, 'selected-elastic.html');

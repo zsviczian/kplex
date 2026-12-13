@@ -59,12 +59,14 @@ function canvasFixture() {
   const root = {
     nodes:[fileCard('note-private-id','Public/Home.md',10), {...fileCard('link-private-id','',420),type:'link',url:'https://EXAMPLE.com/'},
       fileCard('omitted','Private/Hidden.md'), fileCard('duplicate-note','Public/Home.md'),
-      {...fileCard('raw-text',''),type:'text',text:'## Canvas commentary\n\n%%Private comment%%\n\n![[Hidden image.png]]\n\n**Shared text**'}],
+      {...fileCard('raw-text',''),type:'text',kplex:{folded:true},
+        text:'## Canvas commentary\n\n%%Private comment%%\n\n![[Hidden image.png]]\n\n**Shared text**'}],
     edges:[edge('manual-edge','note-private-id','link-private-id','Public local connection'),
       edge('projected-edge','note-private-id','link-private-id','Private old label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'child'}),
       edge('stale-edge','note-private-id','link-private-id','Private stale label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'right'}),
       edge('suppressed-edge','note-private-id','link-private-id','Private suppressed label',{kind:'projected',from:'note-private-id',to:'link-private-id',role:'child'}),
-      edge('omitted-edge','note-private-id','omitted','Sensitive boundary'), edge('text-edge','raw-text','note-private-id','Comment')],
+      edge('omitted-edge','note-private-id','omitted','Sensitive boundary'),
+      {...edge('text-edge','raw-text','note-private-id','Comment'),fromSide:'bottom',toSide:'right'}],
     kplex:{view:'elastic',version:1,id,scale:2,attention:'link-private-id',suppressedEdges:['suppressed-edge'],
       hiddenCards:[fileCard('folded','Public/Folded.md',920,{parent:'note-private-id'})],
       hiddenEdges:[edge('hidden-edge','note-private-id','link-private-id','Private hidden label')]},
@@ -132,9 +134,12 @@ test('only opt-in includes approved canvas prose and visible incident connectors
   assert.match(text.html, /<h2>Canvas commentary<\/h2>/);
   assert.match(text.html, /<strong>Shared text<\/strong>/);
   assert.doesNotMatch(JSON.stringify(canvas), /Private comment|Hidden image|raw-text/);
-  assert.equal(text.width, 200);
+  assert.equal(text.width, 400);
+  assert.equal(text.height, 300);
+  assert.deepEqual(text.fold, {height:40,folded:true});
   assert.equal(text.node, undefined);
-  assert.ok(canvas.edges.some(edge => edge.from === text.id && edge.label === 'Comment'));
+  const connector = canvas.edges.find(edge => edge.from === text.id && edge.label === 'Comment');
+  assert.deepEqual([connector?.fromSide,connector?.toSide], ['bottom','right']);
 });
 
 /** Event leases model Obsidian object identity, independent native edit and metadata convergence. */
