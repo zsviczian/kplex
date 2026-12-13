@@ -2450,6 +2450,8 @@ const spanishTranslations = {
   "publish.canvasTextHelp": "Las tarjetas de texto y sus conexiones visibles serán públicas. Revisa su contenido antes de exportar.",
   "publish.canvasTextReader": "Elige un paquete del lector web compatible con las notas del lienzo.",
   "publish.canvasVideoReader": "Elige un paquete más reciente del lector web compatible con vídeos en las notas del lienzo.",
+  "publish.canvasReviewBlocked": "Resuelve los problemas de los lienzos indicados en la revisión o quítalos antes de continuar.",
+  "publish.canvasEntryNeedsContent": "Incluye las notas del lienzo o elige otro punto de inicio para continuar.",
   "elastic.foldText": "Plegar nota del lienzo",
   "elastic.unfoldText": "Desplegar nota del lienzo",
   "elastic.resizeText": "Cambiar tamaño de la nota. Arrastra o usa las flechas.",

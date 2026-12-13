@@ -303,10 +303,7 @@ export class PublishModal extends KplexModal {
     const entryNote = new FormSetting(fields).setName(t("publish.entry")).setDesc(this.draft.entryPath);
     entryNote.addButton(button => {
       button.buttonEl.dataset.publishFocus = "entry";
-      button.setButtonText(t("publish.choose")).onClick(() => this.openEntryPicker(entryPath => {
-        this.update({entryPath});
-        this.renderForm("entry");
-      }));
+      button.setButtonText(t("publish.choose")).onClick(() => this.chooseEntry());
     });
     new FormSetting(fields).setName(t("publish.idProperty")).setDesc(t("publish.idPropertyHelp"))
       .addText(input => input.setValue(this.draft.uuidProperty).onChange(uuidProperty => this.update({uuidProperty})));
@@ -659,13 +656,16 @@ export class PublishModal extends KplexModal {
   }
 
   /** Capture candidate paths only when the author opens an actual native search picker. */
-  private openEntryPicker(select: (value: string) => void): void {
+  private chooseEntry(): void {
     const selected = this.draft.canvasPaths ?? [];
     const items: ActionPickerItem<string>[] = this.app.vault.getFiles()
       .filter(file => /^(?:md|canvas)$/i.test(file.extension)
         && (file.extension.toLowerCase() === "md" || selected.length < PUBLICATION_MAX_CANVASES || selected.includes(file.path)))
       .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: file.extension.toLowerCase() === "canvas" ? "waypoints" : "file-text"}));
-    this.openPathPicker(items, select);
+    this.openPathPicker(items, entryPath => {
+      this.update({entryPath});
+      this.renderForm("entry");
+    });
   }
 
   /** Keep all publication path pickers in the same modal lifetime and exact target scope. */
@@ -842,7 +842,6 @@ export class PublishModal extends KplexModal {
         if (!work.current()) return;
         if (!canvases?.isCurrent()) {this.status(t("publish.stale"));return;}
         this.canvases = canvases;
-        if (canvases.findings.some(row => "issue" in row)) {this.status(t("publish.resolveBeforeExport"));return;}
       }
       await this.reviewContent(review, graph, work, this.approvedDrawingBacks);
     }, "");
@@ -874,7 +873,8 @@ export class PublishModal extends KplexModal {
       }
       this.canvases = updated;
       this.includeCanvasText = value;
-      this.status(updated.findings.some(row => "issue" in row) ? this.ports.translate("publish.resolveBeforeExport") : "");
+      const blocker = this.canvasReviewBlocker();
+      this.status(blocker ? this.ports.translate(blocker) : "");
     });
   }
 
@@ -890,7 +890,8 @@ export class PublishModal extends KplexModal {
     this.media = media;
     this.approvedDrawingBacks = backs;
     this.drawingFailure = null;
-    this.status("");
+    const blocker = this.canvasReviewBlocker();
+    this.status(blocker ? this.ports.translate(blocker) : "");
   }
 
   /** Refresh attachments and references once for an individual or bulk Markdown-back change. */
@@ -1146,9 +1147,28 @@ export class PublishModal extends KplexModal {
     }
     if (canvases) {
       const group = root.createDiv({attr: {"data-publish-review": "elastic-canvases"}});
-      this.renderList(group, `${t("publish.elasticCanvases")} · ${canvases.findings.length}`, canvases.findings.map(row => [
-        {link: row.path}, " · ", "issue" in row ? t(canvasFindingMessages[row.issue]) : t("publish.elasticCanvasSummary", {included: row.included, omitted: row.omitted}),
-      ]));
+      const reviewed = canvases.findings.flatMap(row => "issue" in row ? [] : [[
+        {link: row.path}, " · ", t("publish.elasticCanvasSummary", {included: row.included, omitted: row.omitted}),
+      ]]);
+      if (reviewed.length) this.renderList(group, `${t("publish.elasticCanvases")} · ${reviewed.length}`, reviewed);
+      else if (canvases.findings.length) group.createEl("h3", {text: t("publish.elasticCanvases")});
+      for (const row of canvases.findings) {
+        if (!("issue" in row)) continue;
+        const entry = row.path === review?.profile.entryPath;
+        new FormSetting(group).setName(this.findingLabel(row.path)).setDesc(t(canvasFindingMessages[row.issue]))
+          .addButton(button => button.setButtonText(t(entry ? "publish.choose" : "publish.remove"))
+            .setDisabled(Boolean(this.work)).onClick(() => {
+              if (this.work) return;
+              if (entry) {
+                this.showStep("selection");
+                this.chooseEntry();
+                return;
+              }
+              this.update({canvasPaths: (this.draft.canvasPaths ?? []).filter(path => path !== row.path)});
+              this.renderForm();
+              void this.preview();
+            }));
+      }
       if (canvases.textCardCount) new FormSetting(group).setName(t("publish.canvasText")).setDesc(t("publish.canvasTextHelp"))
         .addToggle(toggle => toggle.setValue(this.includeCanvasText).setDisabled(Boolean(this.work))
           .onChange(value => {void this.setCanvasText(value);}));
@@ -1537,8 +1557,14 @@ export class PublishModal extends KplexModal {
   /** Reviewed resources become exportable only while their exact source scope is current. */
   private hasReadyPreview(): boolean {
     return Boolean(this.review?.reviewId && this.media && this.graph?.isCurrent() && this.canvases?.isCurrent() !== false
-      && (!/\.canvas$/i.test(this.review.profile.entryPath) || this.entryCanvas())
-      && !this.canvases?.findings.some(row => "issue" in row));
+      && !this.canvasReviewBlocker());
+  }
+
+  /** Canvas issues block export independently of attachment and drawing review. */
+  private canvasReviewBlocker(): PlainTranslationKey | undefined {
+    if (this.canvases?.findings.some(row => "issue" in row)) return "publish.canvasReviewBlocked";
+    if (this.review && /\.canvas$/i.test(this.review.profile.entryPath) && !this.entryCanvas()) return "publish.canvasEntryNeedsContent";
+    return undefined;
   }
 
   /** Resolve the entry only from the same reviewed Canvas subset that will be written. */

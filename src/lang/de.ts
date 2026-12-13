@@ -2446,6 +2446,8 @@ const germanTranslations = {
   "publish.canvasTextHelp": "Textkarten und ihre sichtbaren Verbindungen werden öffentlich. Prüfe ihren Inhalt vor dem Export.",
   "publish.canvasTextReader": "Wähle ein Webreader-Paket, das Leinwandnotizen unterstützt.",
   "publish.canvasVideoReader": "Wähle ein neueres Webreader-Paket mit Unterstützung für Videos in Leinwandnotizen.",
+  "publish.canvasReviewBlocked": "Behebe die Probleme mit den hier aufgeführten Leinwänden oder entferne sie, bevor du fortfährst.",
+  "publish.canvasEntryNeedsContent": "Nimm Leinwandnotizen auf oder wähle einen anderen Einstieg, um fortzufahren.",
   "elastic.foldText": "Leinwandnotiz einklappen",
   "elastic.unfoldText": "Leinwandnotiz ausklappen",
   "elastic.resizeText": "Leinwandnotiz skalieren. Ziehen oder Pfeiltasten verwenden.",

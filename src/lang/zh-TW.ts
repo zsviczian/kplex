@@ -2442,6 +2442,8 @@ const traditionalChineseTranslations = {
   "publish.canvasTextHelp": "文字卡片及其可見連接將公開。請在匯出前檢查內容。",
   "publish.canvasTextReader": "請選擇支援畫布專用筆記的網頁閱讀器套件。",
   "publish.canvasVideoReader": "請選擇支援在畫布專用筆記中播放影片的新版網頁閱讀器套件。",
+  "publish.canvasReviewBlocked": "請處理審閱中列出的畫布問題，或移除這些畫布，再繼續。",
+  "publish.canvasEntryNeedsContent": "請納入畫布專用筆記，或選擇其他起點，再繼續。",
   "elastic.foldText": "摺疊畫布筆記",
   "elastic.unfoldText": "展開畫布筆記",
   "elastic.resizeText": "調整畫布筆記大小。拖曳或使用方向鍵。",

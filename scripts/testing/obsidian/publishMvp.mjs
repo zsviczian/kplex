@@ -664,9 +664,12 @@ async function scenario(app, c) {
   /** Exercise the real chooser and both export destinations with a saved canvas and an excluded note. */
   const publishElastic = async () => {
     const firstNoteId = crypto.randomUUID(), secondNoteId = crypto.randomUUID(), canvasId = crypto.randomUUID();
-    const first = await create('Public home', `---\nkplex-id: ${firstNoteId}\n---\n\n# Public home\n\n[[Public second]]`);
+    const first = await create('Public home', `---\nkplex-id: ${firstNoteId}\n---\n\n# Public home\n\n[[Public second]]\n\n![[Review attachment.png]]`);
     const second = await create('Public second', `---\nkplex-id: ${secondNoteId}\n---\n\n# Public second`);
     const hidden = await create('PRIVATE_RANDOM_CANVAS_CARD', '# Private for canvas acceptance');
+    const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAScY42YAAAAASUVORK5CYII=';
+    const attachment = await app.vault.createBinary(`${folder}/Review attachment.png`, Uint8Array.from(Buffer.from(pixel, 'base64')).buffer);
+    files.push(attachment);
     /** Construct standard Canvas nodes with the exact native rectangle used by the saved scale. */
     const card = (id, file, x, y) => ({id, type: 'file', file: file.path, x, y, width: 240, height: 100});
     const canvasPath = `${folder}/Selected research canvas.canvas`;
@@ -687,13 +690,44 @@ async function scenario(app, c) {
     plugin.settings.pinnedNodes = [first.path, {kind: 'elastic-canvas', path: unselected.path}, {kind: 'elastic-canvas', path: canvas.path}, second.path];
     /** Wait for the notes' native metadata. Publication owns the separate graph-readiness decision. */
     const metadataReady = () => [first, second, hidden].every(file => app.metadataCache.getFileCache(file))
+      && app.metadataCache.getFirstLinkpathDest('Review attachment.png', first.path) === attachment
       && app.metadataCache.isCacheClean?.() !== false;
     await until(metadataReady, 'Saved canvas fixture metadata did not settle');
+    const missingCanvas = `${folder}/Renamed canvas.canvas`;
     plugin.settings.publishProfiles = {version: 1, profiles: [{version: 1, id: crypto.randomUUID(), title: 'Owned publication', entryPath: first.path,
       uuidProperty: 'kplex-id', include: [{kind: 'note', path: first.path}, {kind: 'note', path: second.path}], exclude: [],
-      includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: false, theme: false}]};
+      includePaths: [], excludePaths: [], properties: [], aliases: false, fullText: false, includeMedia: true, theme: false, canvasPaths: [missingCanvas]}]};
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await until(modal, 'Publish did not open');
+    c.progress = {phase: 'missing-canvas-review'};
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await until(metadataReady, 'Native attachment metadata did not settle');
+      await stepTo('content');
+      await stepTo('review');
+      await until(() => !plugin.publishModal.work, 'The missing Canvas review did not finish');
+      if (plugin.publishModal.prepareAvailable) {
+        await click('publish.prepare');
+        await until(() => !plugin.publishModal.work, 'The requested review did not finish');
+      }
+      const owner = plugin.publishModal;
+      c.progress = {phase: 'missing-canvas-review', status: status(), attempt: attempt + 1,
+        canvases: owner.canvases?.findings.length, assets: owner.media?.assets.length, issues: owner.review?.issues.map(issue => issue.code)};
+      if (owner.canvases && owner.graph?.isCurrent()) break;
+    }
+    const canvasIssue = () => [...modal().querySelectorAll('[data-publish-review="elastic-canvases"] .setting-item')]
+      .find(row => row.textContent.includes('Renamed canvas.canvas'));
+    const attachments = () => [...modal().querySelectorAll('[data-publish-step="review"] details')]
+      .find(group => group.querySelector('summary')?.textContent.startsWith(translate('publish.assets')));
+    check(status() === translate('publish.canvasReviewBlocked') && canvasIssue()?.textContent.includes(translate('publish.elasticCanvasUnavailable')),
+      'A missing canvas must show an actionable Canvas warning instead of drawing instructions · ' + JSON.stringify(c.progress));
+    check(attachments()?.textContent.includes(attachment.name) && attachments()?.querySelector('.checkbox-container'),
+      'A missing canvas hid the attachment approval controls');
+    check(!readyReview() && !button('publish.continue'), 'A selected unavailable canvas must not silently disappear from the export');
+    canvasIssue().querySelector('button').click();
+    await until(readyReview, 'Removing a missing canvas did not restore the review');
+    await stepTo('reader');
+    cases.push('A missing canvas kept attachment approval visible and could be removed from Review before continuing');
+    await stepTo('selection');
     c.progress = {phase: 'elastic-entry-choice'};
     setting('publish.entry').querySelector('button').click();
     const chooserInput = () => document.querySelector('.prompt-input');
@@ -734,7 +768,7 @@ async function scenario(app, c) {
         if (owner.statusText === translate('publish.stale')) cases.push('A saved Canvas change invalidated its open publication review');
       }
       check(updated && readyReview(), 'A fresh Canvas publication review remained unavailable · ' + JSON.stringify(c.progress));
-      check(cases.length, 'Changed Canvas bytes left the previous review writable');
+      check(cases.includes('A saved Canvas change invalidated its open publication review'), 'Changed Canvas bytes left the previous review writable');
     } finally {owner.captureGraph = captureGraph;}
     const canvasReview = () => modal().querySelector('[data-publish-review="elastic-canvases"]');
     canvasReview()?.querySelector('summary')?.click();

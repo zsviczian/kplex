@@ -118,6 +118,8 @@ export const englishCatalog = {
   "publish.canvasTextHelp": {message: "Text cards and their visible connections will be public. Review their content in the selected canvases before exporting.", context: "Publishing disclosure for Canvas text card consent.", params: []},
   "publish.canvasTextReader": {message: "Choose a web reader package that supports canvas-only notes.", context: "An older reader cannot open packages with Canvas text cards.", params: []},
   "publish.canvasVideoReader": {message: "Choose a newer web reader package that supports videos in canvas-only notes.", context: "The selected reader would otherwise omit videos in canvas text cards.", params: []},
+  "publish.canvasReviewBlocked": {message: "Resolve or remove the canvases with issues in this review before continuing.", context: "A selected Canvas needs attention while the rest of the publication review remains available.", params: []},
+  "publish.canvasEntryNeedsContent": {message: "Include canvas-only notes or choose another entry to continue.", context: "A Canvas chosen as the entry has no publishable cards until the author approves its canvas-only notes.", params: []},
   "actions.view.elastic.text-card.add": {message: "Add canvas-only note", context: "Creates a text card in the current Exploration Canvas.", params: []},
   "actions.view.elastic.text-card.add.description": {message: "Add a Markdown card saved inside this canvas.", context: "Actions and Shortcuts description.", params: []},
   "elastic.visibilityHint": {"message":"Filters hide cards in place. Use + on an expanded card to add newly visible neighbors.","context":"Exploration Canvas content visibility and newly eligible neighbor guidance.","params":[]},
