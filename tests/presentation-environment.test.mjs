@@ -283,11 +283,13 @@ test("device classifier preserves desktop, explicit phone/tablet flags and short
   assert.equal(obsidianFacts.classifyDeviceClass({ isMobile: true, screenWidth: 0, screenHeight: 0 }), "tablet");
 });
 
-test("key convention keeps macOS, Windows, iOS/iPadOS, Android and unknown distinct", () => {
+test("key convention keeps macOS, Windows, Linux, iOS/iPadOS, Android and unknown distinct", () => {
   assert.equal(obsidianFacts.classifyKeyConvention({ isMacOS: true }), "macos");
   assert.equal(obsidianFacts.classifyKeyConvention({ isWindows: true }), "windows");
+  assert.equal(obsidianFacts.classifyKeyConvention({ isLinux: true }), "linux");
   assert.equal(obsidianFacts.classifyKeyConvention({ isIosApp: true, isMacOS: true }), "ios");
   assert.equal(obsidianFacts.classifyKeyConvention({ isAndroidApp: true }), "android");
+  assert.equal(obsidianFacts.classifyKeyConvention({ isAndroidApp: true, isLinux: true }), "android");
   assert.equal(obsidianFacts.classifyKeyConvention({}), "unknown");
 });
 
@@ -319,6 +321,10 @@ test("Obsidian adapter preserves form-factor routing and leaves mobile keyboard 
   assert.equal(desktop.keyConvention, "macos");
   assert.equal(desktop.inputModes.keyboard, true);
   assert.equal(desktop.hostActions.popout, true);
+
+  Object.assign(hostFixture.platform, { isMacOS: false, isLinux: true });
+  assert.equal(hostFixture.adapter.readObsidianPresentationEnvironment(mobileWindow).keyConvention, "linux");
+  hostFixture.platform.isLinux = false;
 });
 
 test("Obsidian adapter ignores a closed popout hint while preserving a live owner's capabilities", () => {
@@ -524,7 +530,7 @@ test("persisted layout keys and node-open leaf modes remain stable with canonica
 
 test("native file-location availability follows OS, mobile and live Files enablement", /** Check supported and absent host capabilities without opening native panes. */ () => {
   const app = {showInFolder() {}, internalPlugins: {getEnabledPluginById: () => ({revealInFolder() {}})}};
-  for (const [keyConvention, systemLabel] of [["macos", "graph.openInFinder"], ["windows", "graph.openInExplorer"], ["unknown", "graph.showInSystemExplorer"]]) {
+  for (const [keyConvention, systemLabel] of [["macos", "graph.openInFinder"], ["windows", "graph.openInExplorer"], ["linux", "graph.showInSystemExplorer"], ["unknown", "graph.showInSystemExplorer"]]) {
     assert.deepEqual(fileReveal.fileRevealMenuState(app, {device: "desktop", keyConvention}), {systemLabel, navigation: true});
   }
   for (const device of ["phone", "tablet"]) assert.deepEqual(fileReveal.fileRevealMenuState(app, {device, keyConvention: "macos"}), {systemLabel: null, navigation: true});

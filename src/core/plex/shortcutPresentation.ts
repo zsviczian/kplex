@@ -42,13 +42,8 @@ function modifierName(modifier: ShortcutModifier, convention: KeyConvention, lab
   if (modifier === "shift") return labels.shift;
   if (modifier === "ctrl") return labels.control;
   if (modifier === "meta") return labels.command;
-  if (modifier === "mod") {
-    if (convention === "macos" || convention === "ios") return labels.command;
-    if (convention === "windows" || convention === "android") return labels.control;
-    return null;
-  }
-  if (convention === "macos" || convention === "ios") return labels.option;
-  if (convention === "windows" || convention === "android") return labels.alt;
+  if (convention === "macos" || convention === "ios") return modifier === "mod" ? labels.command : labels.option;
+  if (convention === "windows" || convention === "linux" || convention === "android") return modifier === "mod" ? labels.control : labels.alt;
   return null;
 }
 

@@ -1,7 +1,8 @@
 /**
  * Bounded workflow-only action preferences, legacy migration and exact chord compilation. Portable
  * laptop defaults use modified physical positions so Option-generated characters still match. No
- * host keymap, storage, graph state or executable values are retained; unknown entries never dispatch.
+ * host keymap, storage, graph state or executable values are retained. The same contextual lookup
+ * supplies dispatch and displayable bindings so shortcuts with definite collisions stay silent.
  */
 import type { KeyConvention } from "../contracts/presentationEnvironment";
 import type { ShortcutModifier } from "./shortcutPresentation";
@@ -102,8 +103,17 @@ export function matchesActionBinding(event: ActionKeyEvent, binding: LocalBindin
   return normalizedValue(binding.match === "code" ? event.code ?? "" : event.key) === normalizedValue(binding.value);
 }
 /** Compile bounded chord/context lookup and both conflict endpoints; saved or imported ambiguity executes neither action. */
-export function compileActionBindings(preferences: ActionPreferencesV1, convention: KeyConvention): Readonly<{conflicts: readonly BindingConflict[]; issues: readonly PreferenceIssue[]; match: (event: ActionKeyEvent, context: FocusRegion) => ActionId | null; resolve: (event: ActionKeyEvent, context: FocusRegion) => ActionBindingResolution}> {
+export function compileActionBindings(preferences: ActionPreferencesV1, convention: KeyConvention): Readonly<{
+  conflicts: readonly BindingConflict[];
+  issues: readonly PreferenceIssue[];
+  match: (event: ActionKeyEvent, context: FocusRegion) => ActionId | null;
+  resolve: (event: ActionKeyEvent, context: FocusRegion) => ActionBindingResolution;
+  bindingsFor: (id: ActionId, context: FocusRegion) => readonly LocalBinding[];
+}> {
   const lookup = new Map<string, Set<ActionId>>(), entries: {id: ActionId; binding: LocalBinding; mask: string; contexts: readonly FocusRegion[]}[] = [], issues: PreferenceIssue[] = [], conflicts: BindingConflict[] = [];
+  /** Use exactly the same contextual identity for registration and hint eligibility. */
+  const tokenFor = (context: FocusRegion, mask: string, binding: LocalBinding): string =>
+    `${context}:${mask}:${binding.match}:${normalizedValue(binding.value)}`;
   for (const action of ACTION_CATALOG) for (const binding of effectiveActionBindings(preferences, action.id)) {
     const mask = modifierMask(binding, convention);
     if (mask === null) { issues.push({actionId: action.id, reason: "invalid-binding"}); continue; }
@@ -112,7 +122,7 @@ export function compileActionBindings(preferences: ActionPreferencesV1, conventi
     const contexts = actionBindingContexts(action, binding);
     entries.push({id: action.id, binding, mask, contexts});
     for (const context of contexts) {
-      const token = `${context}:${mask}:${binding.match}:${normalizedValue(binding.value)}`;
+      const token = tokenFor(context, mask, binding);
       const ids = lookup.get(token) ?? new Set<ActionId>(); ids.add(action.id); lookup.set(token, ids);
     }
   }
@@ -135,7 +145,12 @@ export function compileActionBindings(preferences: ActionPreferencesV1, conventi
   };
   /** Compatibility lookup for consumers that do not own event consumption. */
   const match = (event: ActionKeyEvent, context: FocusRegion): ActionId | null => { const result = resolve(event, context); return result.state === "matched" ? result.id : null; };
-  return {conflicts, issues, match, resolve};
+  /** Keep preference order and omit unreachable chords. Layout-dependent overlap still needs a real event. */
+  const bindingsFor = (id: ActionId, context: FocusRegion): readonly LocalBinding[] => entries.flatMap(
+    /** A chord must belong to this region and have a unique dispatch target. */
+    entry => entry.id === id && entry.contexts.includes(context)
+      && lookup.get(tokenFor(context, entry.mask, entry.binding))?.size === 1 ? [entry.binding] : []);
+  return {conflicts, issues, match, resolve, bindingsFor};
 }
 /**
  * Validate v1 and preserve current-generation overlaps. Unmarked legacy loads apply one-time default

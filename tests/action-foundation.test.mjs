@@ -1,4 +1,4 @@
-/** Portable action acceptance, preference migration, chord compilation and public command diff contracts. */
+/** Portable action acceptance, preference migration, chord compilation, visible shortcuts and public command diffs. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import {build} from "esbuild";
@@ -636,6 +636,43 @@ test("modified punctuation conflicts preserve explicit imports and expose only p
     assert.equal(conflict.kind, "possible-layout-overlap");
     assert.deepEqual(conflict.contexts, ["graph"]);
   }
+});
+
+/** Present exactly the modified physical key that dispatches the action on the current system. */
+test("custom shortcut hints match the effective graph action on each desktop platform", () => {
+  const translate = api.createTranslator("en");
+  for (const [keyConvention, primary, label] of [
+    ["macos", "metaKey", "Command+Option+K"],
+    ["windows", "ctrlKey", "Control+Alt+K"],
+    ["linux", "ctrlKey", "Control+Alt+K"],
+  ]) {
+    const preferences = api.migrateActionPreferences(null, keyConvention).preferences;
+    preferences.localBindings["find.focus"] = [{match: "code", value: "KeyK", modifiers: ["mod", "alt"]}];
+    const compiler = api.compileActionBindings(preferences, keyConvention);
+    const [binding] = compiler.bindingsFor("find.focus", "graph");
+    const environment = {keyConvention, inputModes: {keyboard: true}};
+    assert.equal(api.formatActionBinding(binding, environment, translate), label);
+    assert.deepEqual(compiler.bindingsFor("find.focus", "embedded-editor"), []);
+    assert.equal(compiler.match(event("k", {code: "KeyK", [primary]: true, altKey: true}), "graph"), "find.focus");
+    assert.equal(compiler.match(event("f", {code: "KeyF", [primary]: true}), "graph"), null);
+  }
+});
+
+/** Skip disabled, invalid and ambiguous bindings and retain the other chords in preference order. */
+test("canvas hints only advertise chords that can dispatch in the current focus region", () => {
+  const preferences = api.migrateActionPreferences(null, "windows").preferences;
+  const printable = {match: "key", value: "j", modifiers: []};
+  const valid = {match: "code", value: "KeyI", modifiers: ["alt"]};
+  const conflict = {match: "key", value: "f", modifiers: ["ctrl"]};
+  preferences.localBindings["graph.focus"] = [conflict, printable, {match: "key", value: "j", modifiers: ["mod", "ctrl"]}, valid];
+  preferences.localBindings["view.elastic.save"] = [];
+  const compiled = api.compileActionBindings(preferences, "windows");
+  assert.deepEqual(compiled.bindingsFor("graph.focus", "graph"), [printable, valid]);
+  assert.deepEqual(compiled.bindingsFor("graph.focus", "embedded-editor"), [conflict, valid]);
+  assert.deepEqual(compiled.bindingsFor("view.elastic.save", "graph"), []);
+  assert.deepEqual(compiled.bindingsFor("find.focus", "graph"), []);
+  assert.equal(compiled.resolve(event("f", {ctrlKey: true}), "graph").state, "ambiguous");
+  assert.equal(compiled.match(event("f", {ctrlKey: true}), "embedded-editor"), "graph.focus");
 });
 
 test("physical default presentation uses readable keycaps and native platform modifiers without changing match identity", () => {

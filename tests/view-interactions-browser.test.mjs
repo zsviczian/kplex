@@ -1,5 +1,5 @@
 /** Targeted actual shared canvas interaction checks. Native host facts are finite fixtures;
- * view projection/layout, action acceptance and semantic button/touch dispatch are production.
+ * view projection/layout, hint presentation, action acceptance and semantic button/touch dispatch are production.
  * Touch-capable disclosure assertions preserve a16px symbol and a44px hit target, including
  * Windows hybrid devices whose fine pointer does not remove their independent touch capability. */
 import assert from 'node:assert/strict';
@@ -105,6 +105,7 @@ test('trusted Compass card input commits the clicked canonical destination', asy
   } finally { await host.cleanup(); }
 });
 
+/** Follow live movement hints alongside the real previews and commits, including the read-only guard. */
 test('Elastic drags capture the connection depth, preview incident routes, and commit once without navigating', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
   const mouse = (type, point, extra = {}) => host.command('Input.dispatchMouseEvent',{type,...point,...extra});
@@ -134,6 +135,7 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
       const card=id=>ui.container.querySelector('[data-kplex-spatial-id="'+id+'"]');
       const center=element=>{const box=element.getBoundingClientRect();return {x:Math.round(box.left+box.width/2),y:Math.round(box.top+box.height/2)};};
       const active=()=>ui.container.querySelector('.kplex-thought.is-selected')?.dataset.kplexSpatialId;
+      const defaults=settings.actionPreferences;
       window.elasticProbe={
         point:id=>{const target=card(id),point=center(target);check(target.contains(window.document.elementFromPoint(point.x,point.y)),'Spatial card cannot be hit');return point;},
         foldPoint:()=>center(card('a').querySelector('.is-spatial-disclosure')),
@@ -142,15 +144,38 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
           const end={x:start.x+24,y:start.y+105},hit=window.document.elementFromPoint(end.x,end.y);
           check(hit?.closest('.kplex-plex')&&!hit.closest('.kplex-thought,.kplex-edge-hit,button'),'Expected empty gate release');
           return {start,end};},
+        /** The scene and its hints must agree throughout the captured gesture. */
         async state(){await wait();return {a:center(card('a')),b:center(card('b')),c:center(card('c')),active:active(),moves:[...moves],commits:[...commits],folds:[...folds],previews:[...previews],
+          hint:ui.container.querySelector('.kplex-canvas-usage-tips')?.textContent??'',
+          opacity:getComputedStyle(ui.container.querySelector('.kplex-canvas-usage-tips')).opacity,
           route:ui.container.querySelector('.kplex-edge-hit').getAttribute('d'),displayed:card('a').classList.contains('is-spatial-moving'),
           gatePreview:Boolean(ui.container.querySelector('.kplex-drag-connector')),gateActions:[...gateActions],
           nativeHandle:card('a').querySelector('[data-kplex-link-export]').draggable,bodyDraggable:card('a').draggable,
           acquisition:work.acquisitions,body:work.body,scans:work.scans};},
-        lock(){ui.props.elastic={...ui.props.elastic,readOnly:true};ui.render();},
+        /** Change the real preference input while keeping the mounted canvas and its document. */
+        saveBinding(bindings){
+          settings.actionPreferences=bindings?{...defaults,localBindings:{...defaults.localBindings,'view.elastic.save':bindings}}:defaults;
+          ui.props.settings={...settings};ui.render();
+        },
+        /** Supply the host's card-editing state without mounting a native Obsidian editor. */
+        edit(){ui.props.elastic={...ui.props.elastic,editingTextCard:'text',textEditorWritable:true};ui.render();},
+        /** Return the editor to preview before a second writer takes ownership. */
+        lock(){ui.props.elastic={...ui.props.elastic,editingTextCard:undefined,textEditorWritable:false,readOnly:true};ui.render();},
         close(){for(const release of releases)release();ui.close();},
       };return true;
     })()`);
+    const idle = await host.evaluate('window.elasticProbe.state()');
+    assert.match(idle.hint,/Drag cards to arrange them\. Use \+ to explore neighbors\./);
+    assert.match(idle.hint,/Save canvas/);
+    assert.match(idle.hint,/Control\+S/);
+    await host.evaluate('window.elasticProbe.saveBinding([{match:"code",value:"KeyJ",modifiers:["mod","shift"]}])');
+    const customized = await host.evaluate('window.elasticProbe.state()');
+    assert.match(customized.hint,/Control\+Shift\+J/);
+    assert.doesNotMatch(customized.hint,/Control\+S\b/);
+    await host.evaluate('window.elasticProbe.saveBinding([])');
+    assert.doesNotMatch((await host.evaluate('window.elasticProbe.state()')).hint,/Control\+S\b|Control\+Shift\+J/);
+    await host.evaluate('window.elasticProbe.saveBinding()');
+    assert.equal((await host.evaluate('window.elasticProbe.state()')).hint,idle.hint);
     const neighbor = await host.evaluate('window.elasticProbe.point("b")');
     await mouse('mouseMoved',neighbor,{modifiers:10});
     assert.deepEqual((await host.evaluate('window.elasticProbe.state()')).previews,[]);
@@ -161,10 +186,16 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
     const start = await host.evaluate('window.elasticProbe.point("a")');
     const end = {x:start.x+119,y:start.y+33};
     await mouse('mouseMoved',start);
+    const hover = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(hover.opacity,'1','A card hint must be readable while the pointer stays on the card.');
+    assert.match(hover.hint,/Shift\+drag moves neighbors too\. Control\+Shift\+drag reaches two connections away\./);
     await mouse('mousePressed',start,{button:'left',clickCount:1,modifiers:8});
     await mouse('mouseMoved',end,{button:'left',buttons:1});
     const live = await host.evaluate('window.elasticProbe.state()');
     assert.equal(live.displayed,true);
+    const moveCards = 'Release to place the cards. Anchored cards stay put.';
+    assert.equal(live.hint,moveCards);
+    assert.equal(live.opacity,'1');
     assert.deepEqual(live.a,{x:before.a.x+119,y:before.a.y+33});
     assert(Math.abs(live.b.x-before.b.x-59.5)<=1);
     assert.deepEqual(live.c,before.c);
@@ -173,6 +204,13 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
     assert.deepEqual([live.acquisition,live.body,live.scans],[before.acquisition,before.body,before.scans]);
     await mouse('mouseReleased',end,{button:'left',clickCount:1});
     let settled = await host.evaluate('window.elasticProbe.state()');
+    assert.doesNotMatch(settled.hint,/Release to place/);
+    assert.equal(settled.hint,hover.hint,'The moved card is still under the pointer after release.');
+    assert.equal(settled.opacity,'1');
+    await mouse('mouseMoved',{x:480,y:770});
+    const away = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(away.hint,idle.hint);
+    assert.equal(away.opacity,'0.2');
     assert.deepEqual(settled.commits,[{id:'a',depth:1,delta:{x:119,y:33}}]);
     assert.deepEqual(settled.a,live.a);
     assert.deepEqual(settled.b,live.b);
@@ -187,8 +225,12 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
       const previous = settled;
       await mouse('mousePressed',current,{button:'left',clickCount:1,modifiers});
       await mouse('mouseMoved',destination,{button:'left',buttons:1,modifiers});
+      const moving = await host.evaluate('window.elasticProbe.state()');
+      assert.equal(moving.hint,depth===0?'Release to place the card.':moveCards);
+      assert.equal(moving.opacity,'1');
       await mouse('mouseReleased',destination,{button:'left',clickCount:1,modifiers});
       settled = await host.evaluate('window.elasticProbe.state()');
+      assert.doesNotMatch(settled.hint,/Release to place/);
       assert.deepEqual(settled.commits.at(-1),{id:'a',depth,delta:{x:-40,y:-20}});
       assert.equal(settled.commits.length,previous.commits.length+1);
       assert.deepEqual(settled.b,{x:previous.b.x-depth*10,y:previous.b.y-depth*5});
@@ -199,9 +241,12 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
     await mouse('mouseMoved',gate.start);
     await mouse('mousePressed',gate.start,{button:'left',clickCount:1});
     await mouse('mouseMoved',gate.end,{button:'left',buttons:1});
-    assert.equal((await host.evaluate('window.elasticProbe.state()')).gatePreview,true);
+    const linking = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(linking.gatePreview,true);
+    assert.equal(linking.hint,'Drop on a node to link it, or on empty space to choose a note.');
     await mouse('mouseReleased',gate.end,{button:'left',clickCount:1});
     const authored = await host.evaluate('window.elasticProbe.state()');
+    assert.notEqual(authored.hint,linking.hint);
     assert.deepEqual(authored.gateActions,[{mode:'create',role:'child',origin:'A.md',valid:true,fixed:null}]);
     assert.deepEqual(authored.commits,settled.commits);
     const fold = await host.evaluate('window.elasticProbe.foldPoint()');
@@ -211,8 +256,34 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
     const disclosed=await host.evaluate('window.elasticProbe.state()');
     assert.deepEqual(disclosed.folds,['a']);
     assert.deepEqual(disclosed.moves,[]);
+    await mouse('mouseMoved',{x:480,y:770});
+    await host.evaluate('window.elasticProbe.edit()');
+    const editing = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(editing.hint,'Paste or drop an image. Choose Done to preview.');
+    assert.equal(editing.opacity,'1');
+    const delay = await host.evaluate(`(() => {
+      const animation = document.querySelector('.kplex-canvas-usage-tips').getAnimations()[0];
+      animation.finish();
+      return animation.effect.getTiming().delay;
+    })()`);
+    assert.equal(delay,4000);
+    const writing = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(writing.opacity,'0.2');
+    assert.equal(writing.hint,editing.hint);
+    const hintPoint = await host.evaluate(`(() => {
+      const bounds = document.querySelector('.kplex-canvas-usage-tips span').getBoundingClientRect();
+      return {x:bounds.left+bounds.width/2,y:bounds.top+bounds.height/2};
+    })()`);
+    await mouse('mouseMoved',hintPoint);
+    assert.equal((await host.evaluate('window.elasticProbe.state()')).opacity,'1');
+    await mouse('mouseMoved',{x:480,y:770});
+    assert.equal((await host.evaluate('window.elasticProbe.state()')).opacity,'0.2');
     await host.evaluate('window.elasticProbe.lock()');
+    const readOnly = await host.evaluate('window.elasticProbe.state()');
+    assert.doesNotMatch(readOnly.hint,/Drag cards|Shift\+drag|Save canvas|Control\+S|Paste or drop/);
     const lockedOrigin = await host.evaluate('window.elasticProbe.point("a")');
+    await mouse('mouseMoved',lockedOrigin);
+    assert.doesNotMatch((await host.evaluate('window.elasticProbe.state()')).hint,/Shift\+drag|Save canvas|Control\+S/);
     await mouse('mousePressed',lockedOrigin,{button:'left',clickCount:1});
     await mouse('mouseMoved',{x:lockedOrigin.x+64,y:lockedOrigin.y-28},{button:'left',buttons:1});
     await mouse('mouseReleased',{x:lockedOrigin.x+64,y:lockedOrigin.y-28},{button:'left',clickCount:1});
@@ -562,6 +633,40 @@ test('node and connector source menus use painted type, ontology and lens owners
   check(!errors.length,'Source menus raised an error: '+JSON.stringify(errors));
   check(work.body===before.body&&work.scans===before.scans&&work.acquisitions===before.acquisitions,'Appearance menus acquired graph sources');for(const release of releases)release();ui.close();return true;
  })()`));}finally{await host.cleanup()}
+});
+
+/** Aim trusted input at the rendered glyphs, then leave the text while staying in the same canvas. */
+test('canvas usage tips brighten only over the text and preserve the underlying hit target',async()=>{
+ const host=await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+ try{
+  await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+  const point=await host.evaluate(`(async()=>{${canvasSceneFixture}
+   style.textContent+=' :root {--font-ui-smaller:12px}';
+   const ui=await mount(M.builtInPlexViews.resolve('classic')),tip=ui.container.querySelector('.kplex-canvas-usage-tips');
+   check(tip?.textContent,'Expected a visible canvas hint');
+   const text=document.createTreeWalker(tip,NodeFilter.SHOW_TEXT).nextNode(),range=document.createRange();
+   range.selectNodeContents(text);
+   const rect=range.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+   const hit=document.elementFromPoint(x,y);
+   check(rect.width>0&&rect.height>0&&hit?.closest('.kplex-plex')&&!tip.contains(hit),'Hint text must leave the canvas reachable');
+   window.tipProbe={
+    /** Sample the live pointer target and opacity after the browser has delivered input. */
+    async read(){
+     await wait();
+     check(document.elementFromPoint(x,y)===hit,'Brightening the hint intercepted canvas input');
+     return getComputedStyle(tip).opacity;
+    },
+    close:ui.close,
+   };
+   return {x,y};
+  })()`);
+  assert.equal(await host.evaluate('window.tipProbe.read()'),'0.2');
+  await host.command('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+  assert.equal(await host.evaluate('window.tipProbe.read()'),'1');
+  await host.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:32,y:point.y});
+  assert.equal(await host.evaluate('window.tipProbe.read()'),'0.2');
+  await host.evaluate('window.tipProbe.close()');
+ }finally{await host.cleanup();}
 });
 
 test('canvas usage tips stay viewport-sized and stationary across camera transforms and narrow views',async()=>{
@@ -919,4 +1024,120 @@ test('Alt focus dims unrelated ordinary and descendant connector captions with t
  a.container.querySelector('.kplex-thought[data-kplex-path="B.md"]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',altKey:true}));await wait();
  check(!a.container.querySelector('.kplex-expanded-connector.is-dimmed'),'A direct descendant relationship remains visible while its parent is focused');
  a.close();plugin.actionManager.dispose();style.remove();return true})()`))}finally{await host.cleanup()}
+});
+
+/** Drive real Compass pointer transitions without enabling the separate Alt-only highlight. */
+test('Compass hints follow node kind, area editing and the captured lateral gate', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  /** Deliver trusted input to the measured production hit targets. */
+  const mouse = (type, point, extra = {}) => host.command('Input.dispatchMouseEvent', {type, ...point, ...extra});
+  /** Read the committed hint and the host's actual relationship request. */
+  const state = () => host.evaluate('window.compassHints.state()');
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride', {width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    const points = await host.evaluate(`(async()=>{${canvasSceneFixture}
+      Object.assign(settings,{showFolderNodes:true,showTagNodes:true,hoverHighlightRequiresAlt:true});
+      const children = [
+        {name:'Web',path:'https://example.org/',url:'https://example.org/'},
+        {name:'Missing',path:'Missing.md'},
+        {name:'Topic',path:'tag:#topic',isTag:true},
+        {name:'Research',path:'folder:/Research',isFolder:true},
+      ].map(facts=>({...pages.get('B.md'),file:null,...facts}));
+      for (const page of children) pages.set(page.path,page);
+      const childRelation=rows(pages.get('A.md'),'child')[0];
+      index.neighbours=(page,role)=>page.path==='A.md' && role==='child'
+        ? children.map(child=>({...childRelation,page:child})) : rows(page,role);
+      index.getNeighborhood=path=>({center:pages.get(path),parents:[],children:index.neighbours(pages.get(path),'child'),leftFriends:[],rightFriends:[],siblings:[]});
+      index.gateNeighbourPaths=()=>new Set();
+      const roles=[];
+      plugin.openRelationModal=request=>roles.push(request.semanticRole);
+      const ui=await mount(M.builtInPlexViews.resolve('classic'));
+      /** Find each card and gate by physical geometry, without calling component callbacks. */
+      const point=(path,side)=>{
+        const node=ui.container.querySelector('.kplex-thought[data-kplex-path="'+path+'"]');
+        const target=side?node?.querySelector('[data-kplex-gate="'+side+'"]'):node;
+        check(target,'Missing target '+path+' '+side);
+        const box=target.getBoundingClientRect(),x=box.left+box.width/2,y=box.top+box.height/2;
+        check(target.contains(document.elementFromPoint(x,y)),'Obstructed target '+path+' '+side);
+        return {x,y};
+      };
+      window.compassHints={
+        /** Switch the same tool input the application supplies to PlexGraph. */
+        areas(enabled){ui.props.areaSettingsMode=enabled;ui.render();},
+        /** Ordinary Open needs an available destination in the side panel. */
+        surface(name){ui.props.surface=name;ui.render();},
+        /** Capture one settled frame after a real browser gesture or tool change. */
+        async state(){
+          await wait();
+          const hint=ui.container.querySelector('.kplex-canvas-usage-tips');
+          return {text:hint.textContent,live:hint.getAttribute('role'),opacity:getComputedStyle(hint).opacity,roles:[...roles],
+            dimmed:Boolean(ui.container.querySelector('.kplex-thought.is-dimmed')),
+            dragging:Boolean(ui.container.querySelector('.kplex-drag-connector')),
+            work:[work.acquisitions,work.body,work.scans]};
+        },
+        /** Retire the mounted surface and its finite host. */
+        close(){ui.close();plugin.actionManager.dispose();style.remove();}
+      };
+      return {file:point('A.md'),left:point('A.md','left'),right:point('A.md','right'),
+        ...Object.fromEntries(children.map(page=>[page.name,point(page.path)]))};
+    })()`);
+    const baseline = await state();
+    assert.equal(baseline.opacity,'0.2');
+    const fileHint = 'Hold Control to preview. Double-click to open.';
+    const gateHint = 'Drag this gate to another node or empty space.';
+    for (const [kind, expected] of [
+      ['Web','Double-click to open this link.'],
+      ['Missing','Double-click to create the note. Control+click to choose a folder.'],
+      ['Topic','Drag a gate to a Markdown note to assign this tag.'],
+      ['Research','Drag the Child gate to empty space to create a note or folder.'],
+      ['file',fileHint],['left',gateHint],['file',fileHint],
+    ]) {
+      await mouse('mouseMoved',points[kind]);
+      const hovered = await state();
+      assert.equal(hovered.text,expected,kind);
+      assert.equal(hovered.opacity,'1',kind);
+      assert.equal(hovered.live,null);
+      assert.equal(hovered.dimmed,false);
+    }
+    await mouse('mouseMoved',{x:480,y:770});
+    const idle = await state();
+    assert.equal(idle.text,baseline.text);
+    assert.equal(idle.opacity,'0.2');
+    await host.evaluate('window.compassHints.surface("sidepanel")');
+    await state();
+    for (const kind of ['Web','Missing']) {
+      await mouse('mouseMoved',points[kind]);
+      const fallback = await state();
+      assert.doesNotMatch(fallback.text,/Double-click/);
+      assert.equal(fallback.opacity,'0.2','A node without an available action leaves static guidance dim.');
+    }
+    await host.evaluate('window.compassHints.surface("leaf")');
+    await host.evaluate('window.compassHints.areas(true)');
+    assert.equal((await state()).text,'Drag an edge to resize. Select empty space to finish.');
+    await host.evaluate('window.compassHints.areas(false)');
+    for (const [side,sequence,peer,modifiers,expectedRole] of [
+      ['left','Previous','Friend',1,'previous'],['right','Next','Challenger',2,'right'],
+    ]) {
+      const start = points[side], end = {x:start.x+(side==='left'?-85:85),y:start.y};
+      await mouse('mouseMoved',start);
+      assert.equal((await state()).text,gateHint);
+      await mouse('mousePressed',start,{button:'left',clickCount:1});
+      await mouse('mouseMoved',end,{button:'left',buttons:1,modifiers});
+      const drag = await state();
+      assert.equal(drag.dragging,true);
+      assert.equal(drag.live,'status');
+      assert.equal(drag.opacity,'1');
+      assert.equal(drag.text,`Hold Alt for ${sequence} or Control for ${peer}.`);
+      assert.equal(await host.evaluate(`Boolean(document.elementFromPoint(${end.x},${end.y})?.closest("[data-kplex-path]"))`),false);
+      await mouse('mouseReleased',end,{button:'left',clickCount:1,modifiers});
+      const released = await state();
+      assert.equal(released.roles.at(-1),expectedRole);
+      assert.equal(released.dragging,false);
+      assert.equal(released.live,null);
+      assert.equal(released.opacity,'0.2');
+      assert.equal(released.text,baseline.text,'Releasing over empty space restores the idle hint.');
+      assert.deepEqual(released.work,baseline.work);
+    }
+    await host.evaluate('window.compassHints.close()');
+  } finally { await host.cleanup(); }
 });

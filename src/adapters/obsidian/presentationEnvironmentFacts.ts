@@ -1,3 +1,4 @@
+/** Classify detached Obsidian platform flags for presentation without reading host globals. */
 import type { KeyConvention, PresentationDeviceClass } from "../../core/contracts/presentationEnvironment";
 
 export type DeviceClassificationFacts = Readonly<{
@@ -11,6 +12,7 @@ export type DeviceClassificationFacts = Readonly<{
 export type KeyConventionFacts = Readonly<{
   isMacOS?: boolean;
   isWindows?: boolean;
+  isLinux?: boolean;
   isIosApp?: boolean;
   isAndroidApp?: boolean;
 }>;
@@ -26,10 +28,12 @@ export function classifyDeviceClass(facts: DeviceClassificationFacts): Presentat
   return Math.min(width, height) >= 600 ? "tablet" : "phone";
 }
 
+/** Prefer mobile app conventions over desktop OS flags and suppress guesses for unknown hosts. */
 export function classifyKeyConvention(facts: KeyConventionFacts): KeyConvention {
   if (facts.isIosApp) return "ios";
   if (facts.isAndroidApp) return "android";
   if (facts.isMacOS) return "macos";
   if (facts.isWindows) return "windows";
+  if (facts.isLinux) return "linux";
   return "unknown";
 }

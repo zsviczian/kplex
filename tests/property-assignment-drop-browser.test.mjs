@@ -1,4 +1,4 @@
-/** Actual production canvas, native drag adapter, ActionManager, property modal and original
+/** Actual production canvas, drop hints, native drag adapter, ActionManager, property modal and original
  * metadata convergence. FileManager/Vault are finite host facts; no feature owner is replaced. */
 import {legacyWuXingPreset} from './support/facetPresetArchive.mjs';
 import assert from 'node:assert/strict';
@@ -48,7 +48,12 @@ test('native category drops and accessible center assignment use the same real w
  const origin=node(ui,'B.md'),originalParents=structuredClone(persisted.get('B.md').parents),data=new DataTransfer();
  origin.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:data}));const captured=dragManager.draggable;
  check(captured?.source.occurrence.id===origin.dataset.kplexKeyboardId,'Exact displayed occurrence captured by shared transport');
+ const at=point(ui,'metal'),tip=()=>ui.container.querySelector('.kplex-canvas-usage-tips');
+ document.elementFromPoint(at.x,at.y).dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:data,clientX:at.x,clientY:at.y}));
+ await wait();
+ check(tip()?.textContent===plugin.translator('tips.category')&&getComputedStyle(tip()).opacity==='1','Category feedback must be legible throughout drag');
  drop(ui,'metal',data);origin.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:data}));await finish();
+ check(tip()?.textContent!==plugin.translator('tips.category')&&getComputedStyle(tip()).opacity==='0.2','Drop must retire the category hint');
  check(persisted.get('B.md').phase.join(',')==='private,metal','Actual native field assignment persisted');
  check(JSON.stringify(persisted.get('B.md').parents)===JSON.stringify(originalParents)&&bodies.get('B.md').endsWith(suffix),'Source relationships and body retained');
  check(relations.length===0&&ui.moves.length===0&&ui.props.activePath==='A.md','Category assignment neither relinks nor navigates');

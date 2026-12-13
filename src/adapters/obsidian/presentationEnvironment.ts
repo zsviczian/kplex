@@ -43,6 +43,7 @@ export function readObsidianPresentationEnvironment(viewWindow?: Window): Presen
     keyConvention: classifyKeyConvention({
       isMacOS: Platform.isMacOS,
       isWindows: Platform.isWin,
+      isLinux: Platform.isLinux,
       isIosApp: Platform.isIosApp,
       isAndroidApp: Platform.isAndroidApp,
     }),

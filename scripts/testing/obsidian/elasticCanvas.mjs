@@ -1,5 +1,5 @@
 /**
- * Exact-build desktop acceptance for Elastic Canvas native handoff and file conflicts.
+ * Exact-build desktop acceptance for Elastic Canvas native handoff, editing hints and file conflicts.
  * Run after staging build:local in the explicit Small vault. Uses real Obsidian UI,
  * the public Vault port and trusted renderer input. Reports and captures stay private.
  */
@@ -84,7 +84,8 @@ async function until(get, message, timeout = 120000) {
   throw Error(message);
 }
 
-/** Run only against the installed production view and fixture-owned native leaves/files. */
+/** Run only against the installed production view and fixture-owned native leaves/files.
+ * Inspect the actual hint strip during native card editing and captured gate gestures. */
 async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly, runWebEditor, runBookmarksAndProfile,
   runTextCards, runSaveMenu, runTextSizing) {
   const controller = {phase: "preflight", cases: [], done: false, cancelled: false, draftOwners: new Map()};
@@ -175,6 +176,20 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
   /** Send a real mouse event through the owning renderer, rather than calling an interaction handler. */
   const mouse = (type, where, clickCount = 1, modifiers = []) =>
     win.webContents.sendInputEvent({type, ...where, button: "left", clickCount, modifiers});
+  /** Follow an item that repositions during layout without restarting its stationary hover delay. */
+  async function hoverUntil(element, matches, message) {
+    let previous;
+    await ready(() => {
+      const current = hitPoint(element);
+      if (!current) return false;
+      if (current.x !== previous?.x || current.y !== previous?.y) {
+        mouse("mouseMove", current);
+        previous = current;
+        return false;
+      }
+      return element.matches(":hover") && matches();
+    }, message);
+  }
   /** Verify trusted click delivery on the selected control. */
   async function click(element, at) {
     const where = at ?? point(element);
@@ -731,8 +746,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       const reflow = await ready(() => window.document.querySelector("[data-kplex-tooltip-disabled-reason]"), "Disabled Reflow has no explanation");
       check(reflow.querySelector("input").disabled, "Elastic Reflow became available");
       reflow.scrollIntoView({block: "nearest"});
-      mouse("mouseMove", point(reflow));
-      await ready(() => window.document.querySelector(".kplex-control-tooltip")?.textContent.includes(translator("elastic.reflowUnavailable")),
+      await hoverUntil(reflow, () => window.document.querySelector(".kplex-control-tooltip")?.textContent.includes(translator("elastic.reflowUnavailable")),
         "The disabled Reflow option did not show its explanatory tooltip");
     }
     if (window.document.querySelector(".kplex-view-selector select")) await click(trigger);
@@ -1007,12 +1021,16 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
           newerEditPersisted: true});
         controller.phase = "edit and convert canvas-only notes";
       }
+      /** Verify the local editor replaces ordinary navigation hints and retires them on Done. */
       async function addText(markdown, pasteImage = false) {
         await click(await ready(() => root().querySelector(".kplex-topbar .kplex-elastic-document button"), "Canvas menu button missing"));
         await click(await ready(() => [...window.document.querySelectorAll(".menu-item")].find(item =>
           item.querySelector(".menu-item-title")?.textContent === translator("actions.view.elastic.text-card.add") && hitPoint(item)), "Add Canvas note missing"));
         const editor = await ready(() => root().querySelector(".kplex-elastic-text-card .cm-content[contenteditable=true]"), "Native Canvas Markdown editor missing");
         const card = editor.closest("[data-kplex-spatial-id]");
+        const hint = root().querySelector(".kplex-canvas-usage-tips");
+        check(p.settings.showCanvasHints ? hint?.textContent === translator("tips.editCard") : !hint,
+          "The native editor did not respect canvas editing hints");
         await win.webContents.insertText(markdown);
         const id = card.dataset.kplexSpatialId;
         await ready(() => session().member(id)?.textCard?.markdown === markdown, "Typing did not update the Canvas Markdown source");
@@ -1035,6 +1053,8 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         }, "Canvas text editor's Done button never entered the viewport");
         await click(preview);
         await ready(() => card.querySelector("strong"), "Markdown preview did not render");
+        check(root().querySelector(".kplex-canvas-usage-tips")?.textContent !== translator("tips.editCard"),
+          "The editing hint survived Done");
         return id;
       }
       const firstText = "First **canvas-only** note";
@@ -1054,10 +1074,23 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         "Native Markdown embed did not load the Canvas image");
       check([...card(first).querySelectorAll("[data-kplex-gate]")].filter(element => getComputedStyle(element).visibility === "visible").length === 4,
         "With gates enabled the text card did not show all four connection points");
+      /** Sample the displayed instruction without moving the pointer off its target. */
+      function activeHint() {
+        const hint = root().querySelector(".kplex-canvas-usage-tips");
+        return hint && {text: hint.textContent, opacity: getComputedStyle(hint).opacity};
+      }
+      // Let the card settle after Fit Graph before measuring its connection points.
+      await hoverUntil(card(first), () => {
+        const hint = activeHint();
+        return p.settings.showCanvasHints ? hint?.text === translator("tips.textCard") && hint.opacity === "1" : !hint;
+      }, "Hovering a Canvas note did not show its full-strength hint");
+      /** During capture a local connection must be legible without hovering away from the destination. */
       async function link(from, fromSide, to, toSide) {
         const a = await ready(() => hitPoint(gate(from, fromSide)), "Source gate cannot be hit");
         const b = await ready(() => hitPoint(gate(to, toSide)), "Target gate cannot be hit");
-        await drag(gate(from, fromSide), b.x - a.x, b.y - a.y);
+        const feedback = await drag(gate(from, fromSide), b.x - a.x, b.y - a.y, activeHint);
+        check(p.settings.showCanvasHints ? feedback?.text === translator("tips.localLink") && feedback.opacity === "1" : !feedback,
+          "The local link gesture did not show its full-strength canvas hint");
         return ready(() => session().textCardConnections(from).find(({edge}) =>
           edge.from === from && edge.to === to && edge.fromSide === fromSide && edge.toSide === toSide)?.edge, "Gate drag did not create its exact local connection");
       }
@@ -1081,7 +1114,9 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         check(getComputedStyle(handle).cursor === cursor, "Wrong resize cursor for " + region);
         check(!handle.querySelector("svg"), "The resize region shows an icon");
         const start = cardBounds();
-        await drag(handle, dx, dy);
+        const feedback = await drag(handle, dx, dy, activeHint);
+        check(p.settings.showCanvasHints ? feedback?.text === translator("tips.resize") && feedback.opacity === "1" : !feedback,
+          "Resize did not show its full-strength canvas hint for " + region);
         const next = await ready(() => {
           const current = cardBounds();
           return (dx ? current.width > start.width : current.height > start.height) && current;
