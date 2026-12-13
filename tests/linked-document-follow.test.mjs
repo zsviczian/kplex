@@ -42,6 +42,9 @@ function production(name, dependencies = {}, filename = "src/main.ts") {
   if (filename === "src/ui/App.tsx" && name === "goHistory") {
     dependencies.navigateSavedNode = production("navigateSavedNode", dependencies, filename);
   }
+  if (filename === "src/ui/PlexGraph.tsx" && name === "graphOpenAvailability") {
+    dependencies.canOpenNode = production("canOpenNode", dependencies, filename);
+  }
   const source = ts.createSourceFile(filename, readFileSync(new URL(`../${filename}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
   let expression;
   /** Preserve the production implementation and its asynchronous boundaries verbatim. */
