@@ -176,6 +176,20 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
   /** Send a real mouse event through the owning renderer, rather than calling an interaction handler. */
   const mouse = (type, where, clickCount = 1, modifiers = []) =>
     win.webContents.sendInputEvent({type, ...where, button: "left", clickCount, modifiers});
+  /** Follow an item that repositions during layout without restarting its stationary hover delay. */
+  async function hoverUntil(element, matches, message) {
+    let previous;
+    await ready(() => {
+      const current = hitPoint(element);
+      if (!current) return false;
+      if (current.x !== previous?.x || current.y !== previous?.y) {
+        mouse("mouseMove", current);
+        previous = current;
+        return false;
+      }
+      return element.matches(":hover") && matches();
+    }, message);
+  }
   /** Verify trusted click delivery on the selected control. */
   async function click(element, at) {
     const where = at ?? point(element);
@@ -732,17 +746,7 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       const reflow = await ready(() => window.document.querySelector("[data-kplex-tooltip-disabled-reason]"), "Disabled Reflow has no explanation");
       check(reflow.querySelector("input").disabled, "Elastic Reflow became available");
       reflow.scrollIntoView({block: "nearest"});
-      // The menu can re-anchor when the selected view changes the toolbar width.
-      // Measure again after layout settles so trusted hover lands on Reflow.
-      let previousPoint;
-      const settled = await ready(() => {
-        const current = hitPoint(reflow);
-        const stable = current && current.x === previousPoint?.x && current.y === previousPoint?.y;
-        previousPoint = current;
-        return stable && current;
-      }, "Disabled Reflow did not settle on a visible hit target");
-      mouse("mouseMove", settled);
-      await ready(() => window.document.querySelector(".kplex-control-tooltip")?.textContent.includes(translator("elastic.reflowUnavailable")),
+      await hoverUntil(reflow, () => window.document.querySelector(".kplex-control-tooltip")?.textContent.includes(translator("elastic.reflowUnavailable")),
         "The disabled Reflow option did not show its explanatory tooltip");
     }
     if (window.document.querySelector(".kplex-view-selector select")) await click(trigger);
@@ -1070,11 +1074,16 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         "Native Markdown embed did not load the Canvas image");
       check([...card(first).querySelectorAll("[data-kplex-gate]")].filter(element => getComputedStyle(element).visibility === "visible").length === 4,
         "With gates enabled the text card did not show all four connection points");
-      /** Sample the displayed instruction while the pointer is still captured. */
+      /** Sample the displayed instruction without moving the pointer off its target. */
       function activeHint() {
         const hint = root().querySelector(".kplex-canvas-usage-tips");
         return hint && {text: hint.textContent, opacity: getComputedStyle(hint).opacity};
       }
+      // Let the card settle after Fit Graph before measuring its connection points.
+      await hoverUntil(card(first), () => {
+        const hint = activeHint();
+        return p.settings.showCanvasHints ? hint?.text === translator("tips.textCard") && hint.opacity === "1" : !hint;
+      }, "Hovering a Canvas note did not show its full-strength hint");
       /** During capture a local connection must be legible without hovering away from the destination. */
       async function link(from, fromSide, to, toSide) {
         const a = await ready(() => hitPoint(gate(from, fromSide)), "Source gate cannot be hit");
