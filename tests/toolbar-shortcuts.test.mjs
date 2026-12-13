@@ -6,18 +6,19 @@ import ts from 'typescript';
 import {build} from 'esbuild';
 import {chromiumHarness} from './support/browserTypeScript.mjs';
 const tree=ts.createSourceFile('App.tsx',readFileSync('src/ui/App.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-let button,settings,canvasControl,settingsControl;
+let button,settings,copyCli,canvasControl,settingsControl;
 /** Extract production handlers and JSX so this fixture cannot silently substitute a new dispatch path. */
 function visit(node){
  if(ts.isFunctionDeclaration(node)&&node.name?.text==='ToolButton')button=node.getText(tree);
  if(ts.isVariableDeclaration(node)&&node.name.getText(tree)==='showSettingsMenu')settings=node.initializer.getText(tree);
+ if(ts.isVariableDeclaration(node)&&node.name.getText(tree)==='copyCliSkill')copyCli=node.initializer.getText(tree);
  if(ts.isJsxSelfClosingElement(node)&&node.tagName.getText(tree)==='ToolButton'){
   const icon=node.attributes.properties.find(a=>a.name?.getText(tree)==='icon')?.initializer?.text;
   if(icon==='plus')canvasControl=node.getText(tree);if(icon==='settings')settingsControl=node.getText(tree);
  }
  ts.forEachChild(node,visit);
 }
-visit(tree);assert(button&&settings&&canvasControl&&settingsControl);
+visit(tree);assert(button&&settings&&copyCli&&canvasControl&&settingsControl);
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
 import {canvasToolbarRequest,settingsToolbarChoice,toolbarShortcutHints} from './src/ui/toolbarShortcuts';
@@ -35,8 +36,11 @@ export function mount(convention='windows',device='desktop',keyboard=true,locale
   addItem(run){const item={setTitle(value){item.title=value;return item},setIcon(){return item},setChecked(){return item},onClick(action){item.action=action;return item}};run(item);items.push(item)}
   addSeparator(){}
  }
- const runAction=id=>calls.push({id}),actions={dispatch:request=>calls.push(request)},showSettingsMenu=${settings};
- const el=owner.body.appendChild(owner.createElement('main')),root=createRoot(el);
+ const copyCliSkill=${copyCli},actions={dispatch:request=>{
+  calls.push(request);
+  if(request.id==='support.copy-cli-skill')copyCliSkill();
+ }},runAction=id=>actions.dispatch({id,source:'toolbar'}),showSettingsMenu=${settings};
+ const el=owner.body.appendChild(owner.createElement('main')),root=createRoot(el);rootRef.current=el;
  flushSync(()=>root.render(<>{${canvasControl}}{${settingsControl}}</>));
  return {calls,items,notices,labels:[...el.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')),click:(index,flags={})=>el.querySelectorAll('button')[index].dispatchEvent(new owner.defaultView.MouseEvent('click',{bubbles:true,...flags})),close:()=>{flushSync(()=>root.unmount());el.remove()}};
 }
@@ -61,7 +65,7 @@ test('settings modified clicks bypass the menu, preserving ordinary menu and act
   const result=await host.evaluate(`(()=>{const f=sourceModules.mount(${JSON.stringify(convention)}),mod=${JSON.stringify(convention==='macos'?'metaKey':'ctrlKey')};
    f.click(1);f.click(1,{[mod]:true});f.click(1,{altKey:true});f.click(1,{[mod]:true,altKey:true});
    const r={calls:f.calls,labels:f.labels};f.close();return r;})()`);
-  assert.deepEqual(result.calls,['menu','plugin',{id:'view.areas.toggle'},'plugin']);
+  assert.deepEqual(result.calls,['menu',{id:'view.settings.open',source:'toolbar'},{id:'view.areas.toggle',source:'toolbar'},{id:'view.settings.open',source:'toolbar'}]);
   assert.match(result.labels[1],/Plugin settings/);assert.match(result.labels[1],/Area settings/);
  }}finally{await host.cleanup()}
 });

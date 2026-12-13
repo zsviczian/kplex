@@ -24,7 +24,7 @@ const built=await build({stdin:{resolveDir:process.cwd(),loader:'ts',contents:`
    cameraFrame={current:null},cameraFrameWindow={current:null},cameraWritePending={current:false},cameraElement={current:cameraNode},cameraIntentPlaced={current:false},automaticFit={current:null},activePath='Center',sceneMotion=new ElementMotion();
   const committedCamera={current:{...camera.current}},cameraFlushRevision={current:0},publishPublicScene={current:()=>{}};
   const cameraMotion={current:new CameraMotion()};
-  let overlayWrites=0;const syncCentralEditorOverlay=()=>overlayWrites++;
+  let overlayWrites=0;const syncCentralEditorOverlay=()=>overlayWrites++,updateSpatialWindow=()=>{};
   const requestCameraFrame=${callback('requestCameraFrame')};const syncCompass=${callback('syncCompass')};compassSync.current=syncCompass;
   const applyCamera=${callback('applyCamera')};const flushCameraTransform=${callback('flushCameraTransform')};
   flushCameraTransform();

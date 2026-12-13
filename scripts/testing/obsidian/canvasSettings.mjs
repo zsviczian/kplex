@@ -58,7 +58,7 @@ async function scenario(app,c){
   const productionRoot=()=>host.view.contentEl.querySelector('.kplex-app');await until(()=>productionRoot()?.querySelector('.kplex-filter-trigger'),'Production panel trigger absent');
   productionRoot().querySelector('.kplex-filter-trigger').click();
   const productionSelect=()=>host.view.containerEl.ownerDocument.querySelector('.kplex-filter-panel .kplex-view-selector select');
-  await until(productionSelect,'Production selector absent');check(!productionSelect().disabled&&JSON.stringify([...productionSelect().options].map(option=>[option.value,option.textContent]))===JSON.stringify([['classic',p.translator('view.classic')],['mindmap',p.translator('view.mindmap')],['wuxing',p.translator('view.wuxing')]])&&productionSelect().value==='classic','Production registry selection mismatch');
+  await until(productionSelect,'Production selector absent');check(!productionSelect().disabled&&JSON.stringify([...productionSelect().options].map(option=>[option.value,option.textContent]))===JSON.stringify([['classic',p.translator('view.classic')],['mindmap',p.translator('view.mindmap')],['wuxing',p.translator('view.wuxing')],['elastic',p.translator('elastic.view')]])&&productionSelect().value==='classic','Production registry selection mismatch');
   host.view.containerEl.ownerDocument.querySelector('.kplex-filter-panel-header button').click();cases.push({id:'production-registered-views'});
   const session=host.view.documentSession.plexView;session.registry=views;await p.setDocumentSyncMode(host,'off');
   host.view.centerPresentation.update({embedCentralNode:false});p.notifyNavigation(path('Focus'),host);session.select(probe.id);

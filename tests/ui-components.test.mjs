@@ -1431,6 +1431,7 @@ ${uiDefinitions("src/ui/ThoughtNode.tsx", ["GATES", "ThoughtNode"])}
 const settings = { horizontalCompactingFactor: 2, compactingFactor: 2, baseFontSize: 12.4, wrapNodeLabels: false, showNeighborCount: true, graphDepth: 2, minLinkLength: 18, childColumns: 2, maxItemCount: 100, siblingRelativeSize: 85 };
 const translate = (key) => key;
 const interaction = { gates: new Set(), nodePaths: new Set() }, connectDrag = null, nodeDrag = null;
+const elastic=undefined,spatialPointer={current:null};
 const hoverPreview = {current:new HoverPreview()};
 // The production unfiltered projection is absent; rename reconciliation must not invent a filtered read.
 const globalFiltering = false, filteredGateCounts = null, nodeVisuals = new Map(), thumbnailLoader = undefined;
@@ -1439,8 +1440,9 @@ const predicate = null, lenses = { lenses: [] }, paintLenses = lenses, predicate
 let styleReads=0;const measuredStyle=()=>new Proxy({textColor:"#abcdef"},{ownKeys(target){styleReads++;return Reflect.ownKeys(target)}});
 settings.baseNodeStyle=measuredStyle();let paintSettings=settings;
 const graphLensNodeStyle = () => ({}), publicStyleNodes = undefined;
-const occurrenceEditorPolicy = false, editorSwitching = false;
-${uiDefinitions("src/ui/PlexGraph.tsx", ["CENTRAL_EDITOR_IMAGE_EXTENSIONS", "CENTRAL_EDITOR_MEDIA_EXTENSIONS", "supportsCentralEditorFile", "supportsBoundEditor"])}
+const occurrenceEditorPolicy = false, occurrenceEditorCapable = false, editorSwitching = false, webViewerAvailable = false;
+import {youtubeEmbed} from ${JSON.stringify(join(root,"src/ui/features/urlEmbed.ts"))};
+${uiDefinitions("src/ui/PlexGraph.tsx", ["CENTRAL_EDITOR_IMAGE_EXTENSIONS", "CENTRAL_EDITOR_MEDIA_EXTENSIONS", "supportsCentralEditorFile", "supportsVisibleUrlEditor", "supportsBoundEditor", "usesOccurrenceEditor"])}
 const hasClickModifier=event=>event.altKey||event.ctrlKey||event.metaKey||event.shiftKey;
 const centralEditorCapable = true, finding = false, hover = null, crossLinkPeek = null, activeNodeFlair = null, findNodePaths = new Set(), keyboardSelection = null;
 const connectionStateFor = () => "normal", onCentralNodeEditorChange = () => {}, centralEditorCanMaximize = true, gateKey = (path, gate) => path + ":" + gate;
@@ -1472,7 +1474,7 @@ function Scene({ scene: sourceScene, expanded }) {
   const sectionExpansion = null, expandedScrollTop = useMemo(() => ({}), []);
   const visibleNodePaths = useMemo(() => new Set(scene.nodes.map((item) => item.page.path)), [scene.nodes]);
   const renderedNodeMap = useMemo(() => new Map(scene.nodes.map((item) => [item.page.path, { ...item }])), [scene.nodes]);
-  ${uiDefinitions("src/ui/PlexGraph.tsx", ["expandedChildRelations", "areaForNode", "isEditorOccurrence", "navigationNode", "isDraggedNode", "paintedNodeStyles", "classicEditorCounts", "sceneNodeKeys", "expandedClusters", "nativeDragRelationship", "beginNativeNodeDrag", "endNativeNodeDrag", "renderNode", "renderExpandedCluster"])}
+  ${uiDefinitions("src/ui/PlexGraph.tsx", ["expandedChildRelations", "areaForNode", "isEditorOccurrence", "canExpandEditorForNode", "navigationNode", "isDraggedNode", "paintedNodeStyles", "classicEditorCounts", "sceneNodeKeys", "expandedClusters", "nativeDragRelationship", "beginNativeNodeDrag", "endNativeNodeDrag", "renderNode", "renderExpandedCluster"])}
   const miniKeys = expandedClusters.flatMap((cluster) => cluster.children.map((child) => child.key));
   check(new Set(miniKeys).size === miniKeys.length, "expanded connector keys collide during rename");
   return <><div className="kplex-nodes">{scene.nodes.map((item) => renderNode(item, { ...item }))}</div><div>{expandedClusters.map(renderExpandedCluster)}</div></>;
@@ -1653,6 +1655,7 @@ import {occurrenceKey,edgeOccurrence,edgePhysicalOccurrence,semanticSceneEdge} f
 import {classicViewDefinition,classicAreaDropRole,classicPorts} from ${JSON.stringify(join(root,'src/core/plex/views/classic/definition.ts'))};
 import * as classicLayout from ${JSON.stringify(join(root,'src/ui/layout.ts'))};
 const viewDefinition=classicViewDefinition,viewFailed=false,viewLifetime=0;
+const elastic=undefined,spatialPointer={current:null};
 const classicFixturePolicy=(layout=classicLayout.buildScene)=>({policyKey:classicLayout.sceneLayoutPolicyKey,geometryKey:classicLayout.neighborhoodSceneKey,
   layout,sections:classicLayout.buildSectionExpandedScene,bind:classicLayout.bindSceneNeighborhood,dropRole:classicAreaDropRole});
 const classic=classicFixturePolicy();
@@ -1740,7 +1743,7 @@ try{
 function externalAndPinnedDropBrowserEntry() {
   const callbacks = uiDefinitions("src/ui/structuralConnectionActions.ts",["tagMembershipPair"])+uiDefinitions("src/ui/StructuralNodeDropActions.ts",["structuralDropKind", "structuralAreaDrop"])+uiDefinitions("src/ui/PlexGraph.tsx", ["normalizedRole", "semanticRoleForGate", "toWorld", "isAreaControlTarget", "isEmptyAreaTarget", "areaHoverAt",
     "relationshipDropRoles", "historyRelationshipTarget", "clearHistoryDragHover", "updateHistoryDragHover", "openHistoryRelationshipMenu",
-    "beginNativeNodeDrag", "endNativeNodeDrag", "nativeDragRelationship", "navigationNode", "isDraggedNode", "dropOriginAt", "externalFileDropTarget", "propertyAssignmentAt", "dragExternalFileOver", "leaveExternalFile", "dropExternalFile", "semanticRoleForPosition", "nodeDropRole", "commitNodeAreaDrop", "relationshipDropArea", "up"]);
+    "beginNativeNodeDrag", "endNativeNodeDrag", "nativeDragRelationship", "navigationNode", "isDraggedNode", "dropOriginAt", "externalFileDropTarget", "propertyAssignmentAt", "routeSpatialDrop", "dragExternalFileOver", "leaveExternalFile", "dropExternalFile", "semanticRoleForPosition", "nodeDropRole", "commitNodeAreaDrop", "relationshipDropArea", "up"]);
   return `
 import {gateGroupRole,gateCreationRole,sourceGateRole} from ${JSON.stringify(join(root,'src/ui/features/gateRelationshipIntent.ts'))};
 import {areaContains} from ${JSON.stringify(join(root,'src/core/contracts/areaGeometry.ts'))};
@@ -1751,6 +1754,7 @@ const viewDefinition=classicViewDefinition,viewFailed=false,viewLifetime=0;
 const classicFixturePolicy=(layout=classicLayout.buildScene)=>({policyKey:classicLayout.sceneLayoutPolicyKey,geometryKey:classicLayout.neighborhoodSceneKey,
   layout,sections:classicLayout.buildSectionExpandedScene,bind:classicLayout.bindSceneNeighborhood,dropRole:classicAreaDropRole});
 let classic=classicFixturePolicy(),occurrenceEditorPolicy=false;
+const elastic=undefined,spatialPointer={current:null},setSpatialDropReady=()=>{};
 
 import {getDraggedFile} from ${JSON.stringify(join(root,"src/adapters/obsidian/fileExplorerDrag.ts"))};
 import {draggedGraphPage,nodeLinkDragSource,startNodeLinkDrag,finishNodeLinkDrag,isNodeLinkDragCurrent} from ${JSON.stringify(join(root,"src/adapters/obsidian/nodeLinkDrag.ts"))};
@@ -1910,7 +1914,7 @@ test("External file areas and pinned relationship targets use shared production 
   const app=readFileSync(join(root,"src/ui/App.tsx"),"utf8");
   const pins=readFileSync(join(root,"src/ui/PinnedNodeBar.tsx"),"utf8");
   assert.match(app, /<PinnedNodeBar rows=\{pinnedPages\}/);
-  assert.match(pins, /className="kplex-pinned-open" data-kplex-pinned-path=\{row.path \?\? undefined\}/);
+  assert.match(pins, /className="kplex-pinned-open" data-kplex-pinned-path=\{row.canvas \? undefined : row.path \?\? undefined\}/);
   runBrowserDom(externalAndPinnedDropBrowserEntry(),"External and pinned drop behavior passed");
 });
 
@@ -1929,6 +1933,7 @@ try{
  const make=(path,left,top)=>{const node=content.appendChild(document.createElement("div"));node.dataset.kplexPath=path;node.style.cssText="position:absolute;width:44px;height:28px;left:"+left+"px;top:"+top+"px";const gate=node.appendChild(document.createElement("span"));gate.dataset.kplexGate="left";gate.style.cssText="position:absolute;left:-14px;top:7px;width:14px;height:14px";return gate};
  const source=make("Source.md",36,200),target=make("Target.md",330,240),page={path:"Target.md"};
  const index={get:path=>path===page.path?page:null},connectBlockedPaths=new Set();
+ const scene={};
  let connectDrag={originPath:"Source.md",sourceGateElement:source,gate:"left",current:{x:0,y:0}};
  ${callbacks}
  for(const top of [90,160])for(const side of ["left","right","top","bottom"]){
@@ -2679,6 +2684,7 @@ import{alphaHexToCss,resolveLinkStyle,DEFAULT_RENDERED_LINK_WIDTH,NATIVE_LINK_ST
 const result=document.querySelector('#result'),check=(value,message)=>{if(!value)throw Error(message)};
 const css=document.createElement('style');css.textContent=${JSON.stringify(readFileSync('styles.css','utf8'))};document.head.append(css);
 import {connectorGatePoint,edgeGeometry} from ${JSON.stringify(join(root,'src/core/plex/connectorGeometry.ts'))};
+import {thoughtConnectorPoints} from ${JSON.stringify(join(root,'src/ui/plexViews/nodeConnections.ts'))};
 import {PlexConnectorStroke,PlexConnectorLabel,plexMarker} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
 ${uiDefinitions('src/ui/PlexGraph.tsx',['gateKey','gatesForEdge','gatePoint','markerFor','Edge','EdgeLabel'])}
 const page=path=>({path,name:path,file:{path,extension:'md'},aliases:[],tags:[],styleTags:[],neighbours:new Map()});
@@ -2697,7 +2703,7 @@ const listeners=new Set(),plugin={visible:true,subscribeKplexVisibility(fn){list
 let fixture;
 class PeekBoundary extends React.Component{state={error:null};static getDerivedStateFromError(error){return{error:String(error.stack||error)}}render(){return this.state.error?<pre data-peek-error>{this.state.error}</pre>:this.props.children}}
 function Graph(){
- const preparedDefinitionScene=null;
+ const preparedDefinitionScene=null,elastic=undefined;
  const viewport=useRef(null),hoverHighlight=useRef(null),hoverPreview=useRef(null),[hover,setHover]=useState(null),[crossLinkPeek,setCrossLinkPeek]=useState(null),[required,setRequired]=useState(true),[showCrossLinks,setShown]=useState(false),[hidden,setHidden]=useState([]);
  const viewSettings={hoverHighlightRequiresAlt:required},clearEdgeTooltip=()=>{};
  const readNodeProperties=useMemo(()=>nodePropertyReader({},{}),[]),nodePropertyRevision=0;
@@ -2745,6 +2751,7 @@ import{LinkDirection,RelationType}from ${JSON.stringify(join(root,'src/types.ts'
 import{edgeViewportEndpoints,edgeViewportClip}from ${JSON.stringify(join(root,'src/ui/plexViews/areaVisibility.ts'))};
 import{alphaHexToCss,DEFAULT_RENDERED_LINK_WIDTH,NATIVE_LINK_STROKE,NATIVE_LINK_TEXT}from ${JSON.stringify(join(root,'src/index/style.ts'))};
 import {connectorGatePoint,edgeGeometry} from ${JSON.stringify(join(root,'src/core/plex/connectorGeometry.ts'))};
+import {thoughtConnectorPoints} from ${JSON.stringify(join(root,'src/ui/plexViews/nodeConnections.ts'))};
 import {PlexConnectorStroke,PlexConnectorLabel,plexMarker} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
 ${uiDefinitions('src/ui/PlexGraph.tsx',['gateKey','gatesForEdge','gatePoint','markerFor','Edge','EdgeLabel'])}
 const result=document.querySelector('#result'),check=(value,message)=>{if(!value)throw Error(message)},page=path=>({path,style:{},x:path==='A'?0:200,y:0,width:100,height:40,page:{path}});

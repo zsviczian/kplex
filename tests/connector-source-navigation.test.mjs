@@ -157,7 +157,7 @@ for(const mode of ['stationary','dragged','middle-button','released-modifier','d
  const a={path:'A.md',file:{}},b={path:'B.md',file:{}},edge={id:'source',sourcePath:a.path,targetPath:b.path},calls=[];
  const hit={dataset:{kplexEdgeId:mode==='different-edge'?'other':'source'},closest(selector){return selector==='.kplex-edge-hit'?this:null}},suppressActivateUntil={current:0};
  const panDrag={current:{pointerId:1,button:mode==='middle-button'?1:0,pointerType:'mouse',moved:mode==='dragged',sourceEdgeId:'source'}};
- const dependencies={connectDrag:null,nodeDrag:null,clearHistoryDragHover(){},areaResizeDrag:{current:null},finishAreaSettingsDismiss(){},pendingGateLongPress:{current:null},panDrag,suppressActivateUntil,
+ const dependencies={connectDrag:null,nodeDrag:null,spatialPointer:{current:null},clearHistoryDragHover(){},areaResizeDrag:{current:null},finishAreaSettingsDismiss(){},pendingGateLongPress:{current:null},panDrag,suppressActivateUntil,
   matchesSourceModifier:M.matchesSourceModifier,settings:{connectionSourceModifier:mode==='disabled'?'none':'shift'},sourcePrimaryKey:'control',index:{get:path=>path===a.path?a:b},actionNodeRef:M.actionNodeRef,
   plugin:{actionManager:{dispatch:request=>calls.push(request)}},actionSurfaceId:'graph',visibleEdges:mode==='retired-edge'?[]:[edge]};
  const js=ts.transpileModule(definitions.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;

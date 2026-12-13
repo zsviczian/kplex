@@ -60,6 +60,20 @@ test('explicit multiline toolbar hints retain line breaks and one measured toolt
  }finally{await host.cleanup()}
 });
 
+test('only an opted-in disabled control explains why it is unavailable',async()=>{
+ const host=await chromiumHarness(result.outputFiles[0].text);
+ try{await fixture(host);
+  const data=await host.evaluate(`(async()=>{
+   const label=document.querySelector('#rail'),input=label.querySelector('input');input.disabled=true;
+   fire('#rail input','pointerover');await pause(720);const ordinary=read();
+   fire('#rail input','pointerout');label.setAttribute('data-kplex-tooltip-disabled-reason','');
+   label.setAttribute('aria-label','Reflow is unavailable because positions are saved.');
+   fire('#rail input','pointerover');await pause(720);return{ordinary,reason:read()?.text,disabled:input.disabled};
+  })()`);
+  assert.deepEqual(data,{ordinary:null,reason:'Reflow is unavailable because positions are saved.',disabled:true});
+ }finally{await host.cleanup()}
+});
+
 test('every hover waits even after a warm hint; top fits below and bottom flips above without overlap',/** Check elapsed boundaries and actual theme-transformed rectangles. */async()=>{
  const host=await chromiumHarness(result.outputFiles[0].text);
  try{await fixture(host);

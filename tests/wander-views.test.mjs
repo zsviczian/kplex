@@ -7,14 +7,32 @@ import test from 'node:test';
 import {chromiumHarness} from './support/browserTypeScript.mjs';
 import {plexViewBrowserModules} from './support/plexViewBrowser.mjs';
 const output=await plexViewBrowserModules();
-const initialize=canvasSceneFixture;
+const initialize=canvasSceneFixture+`
+ /** A registered document view needs an open exploration before it can have displayed neighbors. */
+ const mountRegistered=async definition=>{
+   const ui=await mount(definition);
+   if(definition.id==='elastic'){
+     const members=new Map([
+       ['a',{id:'a',nodeId:'A.md',position:{x:0,y:0}}],
+       ['b',{id:'b',nodeId:'B.md',position:{x:220,y:0}}],
+       ['c',{id:'c',nodeId:'C.md',position:{x:-220,y:0}}],
+     ]);
+     const document={members,seeds:new Set(members.keys()),frontiers:new Map(),suppressed:new Set(),localEdges:new Map(),suppressedEdges:new Set()};
+     ui.props.elastic={documentKey:'wander',readOnly:false,labels:{exportHandle:'Link'},projection:()=>({document}),
+       page:path=>pages.get(path),admit:()=>{},toggle:()=>{},startMove:()=>null};
+     ui.render();
+     await wait();
+   }
+   return ui;
+ };
+`;
 
 test('Alt/Option click explicitly centers through shared actions in every view and ordinary Mind Map clicks use accepted centering',async()=>{
  const host=await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
  try{assert.equal(await host.evaluate(`(async()=>{${initialize}
  const errors=[];window.addEventListener('error',event=>errors.push(event.message));let opened=0;plugin.openFileInMainTab=()=>{opened++};
  for(const definition of [...M.builtInPlexViews.available,M.exampleViewDefinition]){
-  const ui=await mount(definition),accepted=[];
+  const ui=await mountRegistered(definition),accepted=[];
   ui.props.onActivate=(page,intent)=>{
    if(intent==='destination'&&definition.navigation==='rooted'&&!ui.session.setRoot(page.path))return false;
    accepted.push({path:page.path,intent});ui.props.activePath=page.path;ui.render();return true;
@@ -48,11 +66,11 @@ test('Alt/Option click explicitly centers through shared actions in every view a
  check(errors.length===0,'No DOM errors '+errors.join(';'));check(work.body===0&&work.scans===0,'No source work');return true})()`),true)}finally{await host.cleanup()}
 });
 
-test('Wander starts, highlights and navigates with local proof in Compass, Mind Map, Wu Xing and the public example',async()=>{
+test('Wander starts, highlights and navigates with local proof across the built-in views and the public example',async()=>{
  const host=await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
  try{assert.equal(await host.evaluate(`(async()=>{${initialize}
  for(const definition of [...M.builtInPlexViews.available,M.exampleViewDefinition]){
-  const ui=await mount(definition),initial=ui.ports.current.readWanderScene();
+  const ui=await mountRegistered(definition),initial=ui.ports.current.readWanderScene();
   check(initial.center==='A.md'&&initial.candidates.length>0,'Displayed canonical candidates '+definition.id);
   check(initial.ready,'Prepared local scene with unavailable numerical gate counts must be ready: '+definition.id);
   prepared=false;check(!ui.ports.current.readWanderScene().ready,'Unprepared attention must wait '+definition.id);prepared=true;

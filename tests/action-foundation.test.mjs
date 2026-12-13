@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {build} from "esbuild";
-import {mkdtempSync, rmSync} from "node:fs";
+import {mkdtempSync, readFileSync, readdirSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
+import ts from "typescript";
 const temp = mkdtempSync(join(tmpdir(), "kplex-actions-"));
 await build({stdin: {contents: 'export * from "./src/core/plex/actions"; export * from "./src/core/plex/actionPreferences"; export * from "./src/application/ActionManager"; export * from "./src/adapters/obsidian/actionCommands"; export * from "./src/ui/actionPresentation"; export { createTranslator } from "./src/lang";', resolveDir: process.cwd()}, outfile: join(temp, "contracts.mjs"), bundle: true, platform: "node", format: "esm"});
 const api = await import(pathToFileURL(join(temp, "contracts.mjs")));
@@ -21,9 +22,93 @@ const implementation = (execute = () => ({status: "completed"})) => ({availabili
 /** Provide a shared center independently of whichever editor has focus. */
 const manager = (extra = {}) => new api.ActionManager({readCommandContext: () => ({sharedCenter: node("shared"), windowId: "main", focusRegion: "graph"}), ...extra});
 
+test("native command registration stays behind the catalog publisher", () => {
+  const registrations = [];
+  for (const entry of readdirSync("src", {recursive: true})) {
+    if (!/\.tsx?$/u.test(entry)) continue;
+    const path = entry.replaceAll("\\", "/");
+    const tree = ts.createSourceFile(path, readFileSync(join("src", entry), "utf8"), ts.ScriptTarget.Latest, true,
+      path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    /** Find direct and bracketed registrations wherever a source adds a native command. */
+    const visit = expression => {
+      if (ts.isCallExpression(expression)) {
+        const callee = expression.expression;
+        if (ts.isPropertyAccessExpression(callee) && callee.name.text === "addCommand"
+          || ts.isElementAccessExpression(callee) && ts.isStringLiteral(callee.argumentExpression) && callee.argumentExpression.text === "addCommand") registrations.push(path);
+      }
+      ts.forEachChild(expression, visit);
+    };
+    visit(tree);
+  }
+  assert.deepEqual(registrations, ["adapters/obsidian/actionCommands.ts"],
+    "Publish a fixed operation through ACTION_CATALOG so Settings, help, local shortcuts and native commands share it");
+});
+
+test("Elastic Canvas file and card menu actions share catalog and dispatcher ownership", () => {
+  const tree = ts.createSourceFile("App.tsx", readFileSync("src/ui/App.tsx", "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const actions = new Set();
+  const owners = new Map();
+  /** Locate the two finite menu builders and the App implementation inventory. */
+  const locate = node => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ["appendElasticFileMenu", "appImplementations"].includes(node.name.text))
+      owners.set(node.name.text, node);
+    if (ts.isPropertyAssignment(node) && node.name.getText(tree) === "nodeMenu") owners.set("nodeMenu", node);
+    ts.forEachChild(node, locate);
+  };
+  locate(tree);
+  /** Check every menu click and recover the same fixed IDs used to build the rows. */
+  const checkMenu = node => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "onClick") {
+      const callback = node.arguments[0]?.getText(tree);
+      assert.match(callback ?? "", /\b(?:runAction|plugin\.actionManager\.dispatch)\(/u, `Elastic native menu bypasses ActionManager: ${callback}`);
+    }
+    if (ts.isStringLiteral(node) && /^(?:node|view)\.elastic\./u.test(node.text)) actions.add(node.text);
+    ts.forEachChild(node, checkMenu);
+  };
+  for (const owner of ["appendElasticFileMenu", "nodeMenu"]) {
+    assert.ok(owners.has(owner), owner);
+    checkMenu(owners.get(owner));
+  }
+  for (const id of ["node.elastic.remove", "node.elastic.anchor.toggle", "node.elastic.connect-local", "view.elastic.undo", "view.elastic.pin.toggle"]) assert.ok(actions.has(id), id);
+  for (const id of actions) {
+    assert.ok(api.ACTION_BY_ID.has(id), `Missing Actions and Shortcuts catalog entry for ${id}`);
+    assert.ok(owners.get("appImplementations")?.getText(tree).includes(`"${id}"`), `Missing app action implementation for ${id}`);
+  }
+});
+
+test("canvas removal accepts a configured graph chord and captures the selected occurrence", async () => {
+  const id = "node.elastic.remove", chord = {match: "code", value: "Delete", modifiers: ["shift"]};
+  const preferences = api.migrateActionPreferences(undefined, "windows").preferences;
+  assert.equal(api.isActionPublished(preferences, id), false, "Remove is configurable without adding a default native command");
+  preferences.localBindings[id] = [chord];
+  const bindings = api.compileActionBindings(preferences, "windows");
+  assert.equal(bindings.match(event("Delete", {code: "Delete", shiftKey: true}), "graph"), id);
+  assert.equal(bindings.match(event("Delete", {code: "Delete", shiftKey: true}), "embedded-editor"), null);
+  let selected = {node: node("B"), occurrenceId: "elastic-B"}, accepted;
+  const app = manager();
+  app.registerSurface({id: "canvas", generation: 1, readSnapshot: () => snapshot(node("A"), {selected}),
+    implementations: {[id]: implementation(context => {accepted = context.target;return {status: "completed"};})}});
+  const action = app.prepare({id, source: "local-hotkey", surfaceId: "canvas"});
+  assert.equal(action.state, "accepted");
+  selected = {node: node("C"), occurrenceId: "elastic-C"};
+  assert.equal((await action.run()).status, "completed");
+  assert.deepEqual(accepted, {kind: "node", node: node("B"), occurrenceId: "elastic-B"});
+  app.dispose();
+});
+
 test('additional canvas placement is a finite invocation choice; existing commands keep their default',()=>{
  for(const value of [undefined,{}, {placement:'tab'},{placement:'split'}])assert.equal(api.validActionArguments('surface.new-tab',value),true);
  for(const value of [{placement:'window'},{placement:'sidepanel'},{placement:()=>{}},{placement:'tab',host:{}},[]])assert.equal(api.validActionArguments('surface.new-tab',value),false);
+});
+
+test('the Elastic quick menu preserves the shared action and Explore more is configurable for the selected card',()=>{
+ for(const args of [undefined,{}, {elasticOnly:true}])assert.equal(api.validActionArguments('node.context-menu',args),true);
+ for(const args of [{elasticOnly:false},{elasticOnly:'true'},{elasticOnly:true,open:()=>{}},[]])
+  assert.equal(api.validActionArguments('node.context-menu',args),false);
+ const explore=api.ACTION_BY_ID.get('node.elastic.explore-more');
+ assert.equal(explore.target,'selected');
+ assert.deepEqual(explore.localContexts,['graph']);
+ assert.equal(explore.command.defaultPublished,false);
 });
 
 test('All, Previous and Next publish distinct default commands with center targeting',()=>{
@@ -169,7 +254,8 @@ test("Markdown export accepts the exact native menu occurrence as well as the co
 test("catalog contains bounded variants, preserved IDs, the Markdown and PNG export publication defaults and session-only actions", () => {
   assert.equal(new Set(api.ACTION_CATALOG.map(item => item.id)).size, api.ACTION_CATALOG.length);
   assert.equal(new Set(api.ACTION_CATALOG.flatMap(item => item.command ? [item.command.id] : [])).size, api.ACTION_CATALOG.filter(item => item.command).length);
-  assert.equal(api.ACTION_CATALOG.filter(item => item.command?.defaultPublished).length, 38);
+  assert.equal(api.ACTION_CATALOG.filter(item => item.command?.defaultPublished).length, 44);
+  assert.equal(api.ACTION_BY_ID.get("view.publish.open").command.id, "kplex-publish-static-site");
   assert.equal(api.ACTION_BY_ID.get("note-type.review").command.id, "kplex-review-note-types");
   assert.equal(api.ACTION_BY_ID.get("note-type.review").target, "none");
   assert.deepEqual(api.effectiveActionBindings(api.migrateActionPreferences(undefined).preferences, "note-type.review"), []);
@@ -355,8 +441,8 @@ test("public command diff preserves editor callbacks, omits global hotkeys and r
   const app = manager({implementations: {"index.rebuild": implementation(), "ontology.assign.parent": implementation()}});
   const publisher = api.createActionCommandPublisher({host: {addCommand: command => {added.push(command); return command;}, removeCommand: id => removed.push(id)}, manager: app, translate: key => key, makeRequest: id => ({id, source: "obsidian-command", ...(id.startsWith("ontology.") ? {target: {kind: "editor-field", editorInvocationId: "cursor"}} : {})}), releaseRequest: request => released.push(request.id)});
   const preferences = api.migrateActionPreferences(undefined).preferences;
-  publisher.sync(preferences); assert.equal(added.length, 38);
-  publisher.sync(preferences); assert.equal(added.length, 38);
+  publisher.sync(preferences); assert.equal(added.length, 44);
+  publisher.sync(preferences); assert.equal(added.length, 44);
   assert(added.every(command => command.hotkeys === undefined));
   const editor = added.find(command => command.id === "kplex-ontology-parent"); assert.equal(typeof editor.editorCheckCallback, "function"); assert.equal(editor.checkCallback, undefined);
   assert.equal(editor.editorCheckCallback(true, {}, {}), true); assert.deepEqual(released, ["ontology.assign.parent"]);
@@ -432,9 +518,9 @@ test("partial public registration failure reports actual state and stable-ID ret
   const app = manager();
   const publisher = api.createActionCommandPublisher({host: {addCommand: command => {counts.set(command.id, (counts.get(command.id) ?? 0) + 1); if (command.id === "kplex-actions" && fail) throw new Error("native failure"); return command;}, removeCommand: () => {}}, manager: app, translate: key => key, makeRequest: id => ({id, source: "obsidian-command"})});
   const preferences = api.migrateActionPreferences(undefined).preferences;
-  const first = publisher.sync(preferences); assert.equal(first.failures.length, 1); assert.equal(publisher.registeredIds().length, 37);
-  const actual = publisher.registeredIds(); actual.pop(); assert.equal(publisher.registeredIds().length, 37);
-  fail = false; assert.equal(publisher.sync(preferences).failures.length, 0); assert.equal(publisher.registeredIds().length, 38);
+  const first = publisher.sync(preferences); assert.equal(first.failures.length, 1); assert.equal(publisher.registeredIds().length, 43);
+  const actual = publisher.registeredIds(); actual.pop(); assert.equal(publisher.registeredIds().length, 43);
+  fail = false; assert.equal(publisher.sync(preferences).failures.length, 0); assert.equal(publisher.registeredIds().length, 44);
   assert.equal(counts.get("kplex-actions"), 2); assert.equal(counts.get("kplex-start"), 1);
   publisher.dispose(); app.dispose();
 });

@@ -4,15 +4,15 @@
  * One document owner and an exact window pagehide lease prevent cross-view interference; close,
  * plugin unload and migration restore owned DOM and retire callbacks. No workspace layout writes,
  * persisted settings, browser fullscreen API or semantic/index operations cross this host boundary.
- * Windows toolbar geometry owns a per-entry lease. Active main-workspace views also lease mobile
- * navigation docking/hiding; inactive views and disposal restore native chrome independently of React.
+ * Windows toolbar geometry owns a per-entry lease. The active view also leases the owning window's
+ * status bar and applicable mobile navigation; inactive views restore native chrome independently of React.
  */
 import type { Component } from "obsidian";
 import { leaseFullscreenChrome } from "../adapters/obsidian/fullscreenChrome";
 import { leaseMobileNavigationChrome, leaseMobileFullscreenDrawer } from "../adapters/obsidian/mobileNavigationChrome";
 export type KplexDisplayModeState = Readonly<{ fullscreen: boolean; zen: boolean; revision: number }>;
 const fullscreenOwners = new WeakMap<Document, KplexDisplayModes>();
-const zenOwners = new WeakMap<Document, Set<KplexDisplayModes>>();
+const statusBarOwners = new WeakMap<Document, Set<KplexDisplayModes>>();
 
 /** Register an isolated unload lease; closing a view clears its only captured controller reference. */
 export function registerDisplayModeUnload(plugin: Pick<Component, "register">, modes: KplexDisplayModes): () => void {
@@ -35,7 +35,7 @@ export class KplexDisplayModes {
   private disposed = false;
   private lifecycleCleanup = new Set<() => void>();
   private hostActive = false;
-  private zenDocument: Document | null = null;
+  private statusBarDocument: Document | null = null;
   private mainWorkspace = true;
   private mobileNavigation: ReturnType<typeof leaseMobileNavigationChrome>;
 
@@ -44,7 +44,7 @@ export class KplexDisplayModes {
     this.mobileNavigation = leaseMobileNavigationChrome(content);
   }
 
-  /** Normal sidebar focus leaves native navigation alone; immersive sidebar views may hide it. */
+  /** Track native ownership. Normal sidebar focus keeps mobile navigation in its host layout. */
   setHostActive(active: boolean, mainWorkspace = true): void {
     if (this.disposed) return;
     this.hostActive = active; this.mainWorkspace = mainWorkspace;
@@ -55,30 +55,30 @@ export class KplexDisplayModes {
   private syncNativeChrome(): void {
     const {fullscreen, zen} = this.state;
     this.content.classList.toggle("kplex-zen-host", zen);
-    const next = zen && (fullscreen || this.hostActive) && this.content.isConnected ? this.content.ownerDocument : null;
-    if (this.zenDocument !== next) {
-      this.releaseZenWindow();
+    const next = (fullscreen || this.hostActive) && this.content.isConnected ? this.content.ownerDocument : null;
+    if (this.statusBarDocument !== next) {
+      this.releaseStatusBar();
       if (next) {
-        const owners = zenOwners.get(next) ?? new Set<KplexDisplayModes>();
+        const owners = statusBarOwners.get(next) ?? new Set<KplexDisplayModes>();
         owners.add(this);
-        zenOwners.set(next, owners);
-        next.body.classList.add("kplex-zen-active");
-        this.zenDocument = next;
+        statusBarOwners.set(next, owners);
+        next.body.classList.add("kplex-status-bar-hidden");
+        this.statusBarDocument = next;
       }
     }
     this.mobileNavigation.update(fullscreen || this.hostActive && (this.mainWorkspace || zen), fullscreen || zen);
   }
 
   /** Release the previous window even after the content has been adopted by a popout. */
-  private releaseZenWindow(): void {
-    const document = this.zenDocument;
+  private releaseStatusBar(): void {
+    const document = this.statusBarDocument;
     if (!document) return;
-    this.zenDocument = null;
-    const owners = zenOwners.get(document);
+    this.statusBarDocument = null;
+    const owners = statusBarOwners.get(document);
     owners?.delete(this);
     if (!owners?.size) {
-      document.body.classList.remove("kplex-zen-active");
-      zenOwners.delete(document);
+      document.body.classList.remove("kplex-status-bar-hidden");
+      statusBarOwners.delete(document);
     }
   }
 
@@ -167,7 +167,7 @@ export class KplexDisplayModes {
     this.exitFullscreen(false); this.disposed = true;
     this.mobileNavigation.dispose();
     this.content.classList.remove("kplex-zen-host");
-    this.releaseZenWindow();
+    this.releaseStatusBar();
     for (const release of this.lifecycleCleanup) release(); this.lifecycleCleanup.clear();
     this.listeners.clear(); this.transitions.clear();
   }

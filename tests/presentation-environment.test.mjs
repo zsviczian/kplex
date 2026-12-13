@@ -492,7 +492,7 @@ test("persisted layout keys and node-open leaf modes remain stable with canonica
     const showMenu = productionArrow("src/ui/PlexGraph.tsx", "showNodeContextMenuAt", {
       // This finite host tests opening destinations; real appearance owners have dedicated renderer coverage.
       nodeStyleLayers: () => [], addElementStyleMenu() {}, paintSettings: {}, predicateCenter: null, RelationType: {DEFINED: 1},
-      viewDefinition: {hierarchy: undefined, capabilities: {}},
+      viewDefinition: {hierarchy: undefined, capabilities: {}}, elastic: undefined,
       touchDoubleTap: {current: {reset() {}}}, persistentPageFor: () => page,
       neighborhood: null, activePath: "Other.md", canExpandCentralSections: () => false,
       Menu: MenuDouble, captureSurfaceContinuation: continuationModule.exports.captureSurfaceContinuation, actionNodeRef: nodeModule.exports.actionNodeRef, actionSurfaceId: "owning-surface", sceneNodeKeys: new Map(),
@@ -830,7 +830,7 @@ test('actual folder context menu offers Files/Finder and refuses a same-path rep
  class MenuDouble{addItem(build){const item={setTitle(value){this.title=value;return this},setIcon(){return this},onClick(run){items.set(this.title,run);return this}};build(item);return this}addSeparator(){return this}}
  const show=productionArrow('src/ui/PlexGraph.tsx','showNodeContextMenuAt',{
   nodeStyleLayers:()=>[],addElementStyleMenu(){},paintSettings:{},predicateCenter:null,RelationType:{DEFINED:1},
-  viewDefinition:{capabilities:{}},touchDoubleTap:{current:{reset(){}}},persistentPageFor:()=>page,neighborhood:null,activePath:'Other.md',
+  viewDefinition:{capabilities:{}},elastic:undefined,touchDoubleTap:{current:{reset(){}}},persistentPageFor:()=>page,neighborhood:null,activePath:'Other.md',
   Menu:MenuDouble,captureSurfaceContinuation:continuation.exports.captureSurfaceContinuation,actionNodeRef:value=>({identity:value.path,path:value.path,kind:'folder'}),actionSurfaceId:'own',sceneNodeKeys:new Map(),
   plugin:{app:{vault:{getFolderByPath:path=>path==='Projects'?live:null}},captureAppearanceOwner:()=>({}),getFileOpenMenuState:assert.fail,isPinned:()=>false,
    actionManager:{readSnapshot:()=>({mounted:true}),dispatch:request=>{requests.push(request);return Promise.resolve({status:'completed'})}},showKplexMenuAtPosition(){}},

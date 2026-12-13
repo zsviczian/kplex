@@ -337,13 +337,17 @@ assert(createFolderNoteModalSource.includes('nameSetting.settingEl.addClass("kpl
 assert(createFolderNoteModalSource.includes('this.scope.register(["Mod"], "Enter"'), "Folder creation must use the shared Ctrl/Cmd+Enter create default");
 assert(createFolderNoteModalSource.includes('this.plugin.settings.newNodeDefaultType'), "Folder creation must share the create-child Markdown/Excalidraw default");
 assert(!createFolderNoteModalSource.includes("addRelated.createPlaceholder"), "Folder creation must not offer a placeholder because folders require real files");
-assert(plexGraphSource.includes('if (event.button !== 0 || node.page.transient) return;'), "Persistent tag and physical folder gates must remain valid structural drag origins");
-assert(plexGraphSource.includes('if (drag.moved && !target) plugin.openCreateInFolderModal(origin, hostLeaf);'), "Empty-space folder gates open explicit structural choices");
+assert(plexGraphSource.includes('if (event.button !== 0 || node.page.transient && !node.canvasText) return;'),
+  "Gate drags allow persistent tags and physical folders, with canvas-only text as the only transient exception");
+assert(/if \(origin\?\.isFolder\) \{\s*if \(drag\.moved && !target\) plugin\.openCreateInFolderModal\(origin, hostLeaf, point && documentKey \? \{[\s\S]*?\} : undefined\);\s*return;/.test(plexGraphSource),
+  "Empty-space folder gates open the native folder composer with a continuation only for a captured Exploration Canvas");
 assert(mainSource.includes('const dialog = new CreateFolderNoteModal(this, folder, hostLeaf, {')
   && createFolderNoteModalSource.includes('this.tabRoot?.render(createElement(Tabs,')
   && !mainSource.includes('this.structuralDropOwner().openFolderActions(folder,'), "Empty-space folder creation uses the existing note composer with shared tabs, without the old combined move chooser");
 assert(mainSource.includes('const dialog = new MoveNodeModal(this.app, source, this.translator,')
-  && plexGraphSource.includes('plugin.openMoveNodeModal(persistent, hostLeaf, actionSurfaceId, menuCurrent)'), "Physical node moves retain the separate native adapter-backed modal and captured context-menu lifetime");
+  && plexGraphSource.includes('if (menuCurrent() && nativeRevealTarget(plugin.app, persistent) === capturedNativeTarget) runCapturedNodeAction("node.move", persistent);')
+  && plexGraphSource.includes('plugin.openMoveNodeModal(target, hostLeaf, actionSurfaceId, current);'),
+  "Physical node moves retain the separate native adapter-backed modal and captured context-menu lifetime through the shared action");
 assert(thoughtNodeSource.includes('translate("node.gateFolderChild")'), "Folder child gates must explain their creation gesture through localized copy");
 assert(plexGraphSource.includes("plugin.openStructuralNodeDrop(origin, target)"), "Dropping a physical node gate onto a folder must use native move confirmation");
 assert(mainSource.includes("createNewNodeInFolder(folder: GraphPage"), "Folder creation must materialize directly in the selected folder");
@@ -483,6 +487,16 @@ for (const file of [
   "src/core/plex/views/registry.ts",
   "src/core/plex/views/presentation.ts",
   "src/core/plex/views/decorations.ts",
+  "src/core/plex/views/crossLinks.ts",
+  "src/core/plex/connectorGeometry.ts",
+  "src/ui/plexViews/nodeConnections.ts",
+  "src/core/plex/views/elastic/canvasGeometry.ts",
+  "src/core/plex/views/elastic/configuration.ts",
+  "src/core/plex/views/elastic/definition.ts",
+  "src/core/plex/views/elastic/document.ts",
+  "src/core/plex/views/elastic/spatial.ts",
+  "src/core/plex/views/elastic/workspaceIntent.ts",
+  "src/ui/plexViews/elastic/settings.ts",
   "src/core/plex/views/facets/contracts.ts",
   "src/core/contracts/areaGeometry.ts",
   "src/core/contracts/markdownHelp.ts",
@@ -509,6 +523,10 @@ for (const file of [
   "src/core/plex/viewPresentation.ts",
   "src/core/plex/internalHotkeys.ts",
   "src/core/plex/markdownZoomPreferences.ts",
+  "src/core/plex/savedCanvasDestination.ts",
+  "src/core/plex/publication.ts",
+  "src/core/plex/publicationCanvas.ts",
+  "src/core/plex/publicationIcon.ts",
   "src/core/plex/savedPins.ts",
   "src/core/plex/periodicPins.ts",
   "src/ui/savedPinPresentation.ts",
@@ -5405,10 +5423,10 @@ try {
     const edgeJs = ts.transpileModule(`${paint}\nconst markerFor = plexMarker;\n${plexGraphSource.slice(edgeStart, edgeEnd)}`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None, jsx: ts.JsxEmit.React },
     }).outputText;
-    const Edge = new Function("React", "LinkDirection", "RelationType", "edgePhysicalOccurrence", "gatesForEdge", "gatePoint", "edgeGeometry", "alphaHexToCss", "relationLabel", "NATIVE_LINK_STROKE", "NATIVE_LINK_TEXT", "DEFAULT_RENDERED_LINK_WIDTH", "edgeViewportEndpoints", "edgeViewportClip", `${edgeJs}; return Edge;`)(
+    const Edge = new Function("React", "LinkDirection", "RelationType", "edgePhysicalOccurrence", "gatesForEdge", "thoughtConnectorPoints", "edgeGeometry", "alphaHexToCss", "relationLabel", "NATIVE_LINK_STROKE", "NATIVE_LINK_TEXT", "DEFAULT_RENDERED_LINK_WIDTH", "edgeViewportEndpoints", "edgeViewportClip", `${edgeJs}; return Edge;`)(
       { createElement: (type, props, ...children) => typeof type === "function" ? type(props) : ({ type, props, children }) }, LinkDirection, RelationType,
       require(join(temp, "src/ui/plexViews/scene.js")).edgePhysicalOccurrence,
-      () => ({ source: "left", target: "right" }), () => ({ x: 0, y: 0 }),
+      () => ({ source: "left", target: "right" }), require(join(temp, "src/ui/plexViews/nodeConnections.js")).thoughtConnectorPoints,
       () => ({ d: "M0 0L1 1", midpoint: { x: 0, y: 0 } }), value => value, value => value,
       require(join(temp, "src/index/style.js")).NATIVE_LINK_STROKE, require(join(temp, "src/index/style.js")).NATIVE_LINK_TEXT,
       require(join(temp, "src/index/style.js")).DEFAULT_RENDERED_LINK_WIDTH,

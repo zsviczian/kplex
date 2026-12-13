@@ -69,6 +69,104 @@ async function localPublication(packFiles) {
   return {url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve))};
 }
 
+test("published Elastic Canvas supports temporary card dragging, expansion, hiding and reset", async () => {
+  const {version} = await readBuildRelease(new URL("../", import.meta.url), process.env.KPLEX_RELEASE_TAG);
+  const raw = JSON.parse(await readFile(new URL(`kplex-web-runtime-${version}.json`, artifacts), "utf8"));
+  const entry = "10000000-0000-4000-8000-000000000001";
+  const neighbor = "10000000-0000-4000-8000-000000000002";
+  const next = "10000000-0000-4000-8000-000000000003";
+  const secondHop = "10000000-0000-4000-8000-000000000004";
+  const thirdHop = "10000000-0000-4000-8000-000000000005";
+  const canvas = "20000000-0000-4000-8000-000000000001";
+  const files = new Map(raw.files.map(({path, text}) => [path, text]));
+  const nodes = [entry, neighbor, next, secondHop, thirdHop];
+  const resources = nodes.map(id => {
+    const path = `notes/${id}.html`, text = "<p>Public fixture.</p>";
+    files.set(path, text);
+    return {path, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex")};
+  });
+  files.set("index.html", publicationShell());
+  files.set("publication.json", JSON.stringify({version: 2, runtimeVersion: raw.version, id: "30000000-0000-4000-8000-000000000001",
+    title: "Test publication", entry, fullText: false, resources,
+    canvasDefaults: {view: "elastic", canvas, sidecar: false},
+    nodes: nodes.map((id, index) => ({id, title: index ? `Neighbor ${index}` : "A longer label without clipping",
+      kind: "document", style: {maxLabelLength: 100, maxWidth: 370}})),
+    relations: [{source: entry, target: next, role: "child", relationType: 1, direction: 1}],
+    canvases: [{id: canvas, title: "Elastic", entry: "one",
+      cards: [{id: "one", node: entry, x: -290, y: -70, width: 100, height: 75},
+        {id: "two", node: neighbor, x: -70, y: -20, width: 100, height: 75},
+        {id: "three", node: secondHop, x: 120, y: 65},
+        {id: "four", node: thirdHop, x: 310, y: 105}],
+      edges: [{id: "wire", from: "one", to: "two", toEnd: "arrow"}, {id: "wire-two", from: "two", to: "three"},
+        {id: "wire-three", from: "three", to: "four"}]}],
+  }));
+  const site = await localPublication(files);
+  let host;
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Page.addScriptToEvaluateOnNewDocument", {source: "window.addEventListener('error', event => {window.readerTestError = event.message})"});
+    await host.command("Page.navigate", {url: site.url});
+    const node = "document.querySelector('[data-publication-occurrence=one]')";
+    const path = "document.querySelector('[data-publication-elastic-edge=wire] path').getAttribute('d')";
+    await waitFor(host, `Boolean(${node})`).catch(async error => {
+      const state = await host.evaluate("({text:document.body?.textContent?.slice(0,300),error:window.readerTestError})");
+      throw new Error(JSON.stringify(state), {cause: error});
+    });
+    const start = await host.evaluate(`(() => {const node = ${node};
+      return {left: node.style.left, height: parseFloat(node.style.height),
+        label: node.textContent, shadow: getComputedStyle(node).boxShadow};})()`);
+    assert(start.height < 40);
+    assert(start.label.includes("A longer label without clipping"));
+    assert.notEqual(start.shadow, "none");
+    const mouse = (type, x, y, buttons, modifiers) =>
+      host.command("Input.dispatchMouseEvent", {type, x, y, button: "left", buttons, modifiers, clickCount: 1});
+    const card = id => `document.querySelector('[data-publication-occurrence=${id}]')`;
+    const ids = ["one", "two", "three", "four"];
+    const positions = () => host.evaluate(`[${ids.map(id => `[${card(id)}.offsetLeft, ${card(id)}.offsetTop]`).join(",")}]`);
+    const drag = async (modifiers, dx, dy, count) => {
+      const before = await positions();
+      const {x, y, wire} = await host.evaluate(`(() => {const box = ${node}.getBoundingClientRect();
+        return {x: box.x + box.width / 2, y: box.y + box.height / 2, wire: ${path}};})()`);
+      await mouse("mousePressed", x, y, 1, modifiers);
+      await mouse("mouseMoved", x + dx, y + dy, 1, modifiers);
+      await waitFor(host, `${ids.slice(0, count).map(id => `Boolean(${card(id)}.style.translate)`).join(" && ")}
+        && ${path} !== ${JSON.stringify(wire)}`);
+      assert.deepEqual(await positions(), before, "Preview leaves committed positions intact");
+      for (const id of ids.slice(count)) assert.equal(await host.evaluate(`${card(id)}.style.translate`), "");
+      await mouse("mouseReleased", x + dx, y + dy, 0, modifiers);
+      await waitFor(host, `${node}.offsetLeft !== ${before[0][0]} && !${node}.style.translate`);
+      const after = await positions();
+      const [anchorX, anchorY] = [after[0][0] - before[0][0], after[0][1] - before[0][1]];
+      for (const [index, [px, py]] of after.entries()) {
+        if (index >= count) assert.deepEqual(after[index], before[index]);
+        else {
+          assert(Math.abs(px - before[index][0] - anchorX) <= 1);
+          assert(Math.abs(py - before[index][1] - anchorY) <= 1);
+        }
+      }
+      assert.equal(await host.evaluate(`${node}.getAttribute('aria-current')`), "true");
+    };
+    await drag(0, 40, 30, 1);
+    await drag(8, -31, -15, 2);
+    await drag(8 | 2, 35, -22, 3);
+    await drag(8 | 4, -26, 20, 3);
+    await host.evaluate("document.querySelector('[data-publication-expand-card=one]').click()");
+    await waitFor(host, `Boolean(document.querySelector('[data-publication-node="${next}"]'))`);
+    await host.evaluate(`document.querySelector('[data-publication-occurrence=two] + [data-publication-card-controls] [aria-haspopup=menu]').click()`);
+    await waitFor(host, "[...document.querySelectorAll('[role=menuitem]')].some(item => item.textContent.includes('Hide card'))");
+    await host.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes('Hide card')).click()");
+    await waitFor(host, "!document.querySelector('[data-publication-occurrence=two]')");
+    await host.evaluate("document.querySelector('button[aria-label=\"Graph options\"]').click()");
+    await waitFor(host, "[...document.querySelectorAll('[role=menuitem]')].some(item => item.textContent.includes('Reset canvas layout'))");
+    await host.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes('Reset canvas layout')).click()");
+    await waitFor(host, `${node}.style.left === ${JSON.stringify(start.left)} && Boolean(document.querySelector('[data-publication-occurrence=two]'))
+      && !document.querySelector('[data-publication-node="${next}"]')`);
+  } finally {
+    await host?.cleanup();
+    await site.close();
+  }
+});
+
 test("the versioned runtime pack yields a working local static site at root and nested paths", async () => {
   const {version, baseVersion} = await readBuildRelease(new URL("../", import.meta.url), process.env.KPLEX_RELEASE_TAG);
   const encoded = await readFile(new URL(`kplex-web-runtime-${version}.json`, artifacts), "utf8");

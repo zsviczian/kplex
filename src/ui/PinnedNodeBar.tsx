@@ -9,7 +9,7 @@ import {ReorderableList, type ReorderMove} from "./components/ReorderableList";
 import {TooltipButton} from "./components/TooltipButton";
 
 /** Unavailable saved entries remain visible and keep their canonical slot and reorder identity. */
-export type PinnedNodeRow = Readonly<{id: string; path: string | null; label: string; icon: string; style?: CSSProperties; active: boolean; available: boolean; actionable?: boolean; detail?: string; draggable?: boolean}>;
+export type PinnedNodeRow = Readonly<{id: string; path: string | null; canvas?: true; label: string; icon: string; style?: CSSProperties; active: boolean; available: boolean; actionable?: boolean; detail?: string; draggable?: boolean}>;
 
 /** Render one finite globally saved list. Stationary/keyboard handle activation opens the same
  * host-native movement menu; a committed pointer drag requests exactly one guarded relative move. */
@@ -36,7 +36,8 @@ export function PinnedNodeBar({rows, translate, onActivate, onRemove, onMove, on
       {editing && <button type="button" className="kplex-pin-reorder-handle" data-reorder-handle aria-label={translate("pins.reorder", {title: row.label})}
         onClick={/** Native menus provide the keyboard-accessible alternative to pointer dragging. */ event => onMenu(row.id, event.currentTarget)}
         onContextMenu={/** Context invocation retains the same captured saved entry. */ (event: MouseEvent<HTMLButtonElement>) => {event.preventDefault();onMenu(row.id, event.currentTarget);}}><ObsidianIcon name="grip-vertical" size={12} /></button>}
-      <button type="button" className="kplex-pinned-open" data-kplex-pinned-path={row.path ?? undefined} disabled={!(row.actionable ?? row.available)} aria-label={`${row.label}\n${row.detail ?? row.path ?? ""}`}
+      <button type="button" className="kplex-pinned-open" data-kplex-pinned-path={row.canvas ? undefined : row.path ?? undefined}
+        data-kplex-pinned-canvas={row.canvas ? row.path ?? undefined : undefined} disabled={!(row.actionable ?? row.available)} aria-label={`${row.label}\n${row.detail ?? row.path ?? ""}`}
         draggable={Boolean(row.draggable && onDragStart)}
         onDragStart={/** Pin bodies export links; the separate grip alone owns reordering. */ event => onDragStart?.(row, event)} onDragEnd={onDragEnd}
         onPointerEnter={/** The host shares the ordinary node's native modifier preview owner. */ (event: ReactPointerEvent<HTMLButtonElement>) => onHoverPreview?.(row, event.currentTarget, event.nativeEvent)}

@@ -11,6 +11,7 @@ import {configurationRecord} from "../../core/plex/views/configurationValues";
 import {boundedViewColors} from "../../core/plex/views/decorations";
 import {builtInPlexViews} from "./builtins";
 import {classicSettingsContribution} from "./classic/settings";
+import {elasticSettingsContribution} from "./elastic/settings";
 import {mindMapSettingsContribution} from "./mindmap/settings";
 import {viewLabel} from "./labels";
 import {wuXingSettingsContribution} from "./wuxing/settings";
@@ -27,6 +28,8 @@ export type CanvasViewSettingsContext = Readonly<{
 export type CanvasViewSettingsContribution = Readonly<{
   id: string;
   manager?: (app: App, context: CanvasViewManagerContext, target?: string) => StyleEditorModal;
+  /** Registered string fields using the shared vault folder input. */
+  folderFields?: readonly string[];
   items: (context: CanvasViewSettingsContext) => SettingDefinitionItem<DeclarativeSettingKey>[];
   /** Optional live canvas rails address the same registered type fields as native Settings. */
   layoutControls?: readonly CanvasViewLayoutControl[] | ((context: CanvasViewContributionContext) => readonly CanvasViewLayoutControl[]);
@@ -115,4 +118,4 @@ export class CanvasViewSettingsRegistry {
   }
 }
 
-export const builtInCanvasViewSettings = new CanvasViewSettingsRegistry(builtInPlexViews, [classicSettingsContribution, mindMapSettingsContribution, wuXingSettingsContribution]);
+export const builtInCanvasViewSettings = new CanvasViewSettingsRegistry(builtInPlexViews, [classicSettingsContribution, mindMapSettingsContribution, wuXingSettingsContribution, elasticSettingsContribution]);

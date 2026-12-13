@@ -47,7 +47,15 @@ export function registerFileMenus(plugin: KplexPlugin): void {
         try {await plugin.openFileInKplex(file, "reuse");}
         catch (error) {console.error("K-Plex folder-menu navigation failed", error); new Notice(plugin.translator("ontology.usage.openFailed"));}
       }));
-    else if (file instanceof TFile) addPlexOpenMenu(plugin, menu, file);
+    else if (file instanceof TFile) {
+      addPlexOpenMenu(plugin, menu, file);
+      if (file.extension.toLowerCase() === "canvas") menu.addItem(item => item
+        .setTitle(plugin.translator("elastic.openInKplex")).setIcon("waypoints")
+        .onClick(/** Keep the standard Canvas opener and add this separate explicit destination. */ async () => {
+          try {await plugin.openElasticInKplex(file);}
+          catch (error) {console.error("K-Plex could not open the saved canvas", error); new Notice(plugin.translator("elastic.openFailed"));}
+        }));
+    }
   }));
   const workspace = plugin.app.workspace as NativeLinkWorkspace;
   const original: unknown = Reflect.get(workspace, "handleLinkContextMenu");

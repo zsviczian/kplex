@@ -85,9 +85,10 @@ export function CentralNodeEditor({
     layoutRef.current?.();
   }, [documentView, excalidrawFile, status, maximized]);
 
-  useLayoutEffect(/** Own a native file leaf only; URL guests have an independent view-scoped lifetime. */ () => {
+  useLayoutEffect(/** File close saves the native buffer. A URL guest closes with its owning React subtree. */ () => {
+    if (useWebFrame) return closeReadyRef.current?.(/** Web guests have no unsaved native document buffer. */ () => Promise.resolve());
     const mount = mountRef.current;
-    if (!mount || useWebFrame) return;
+    if (!mount) return;
     let controller: EmbeddedMarkdownLeafController;
     try {
       controller = mountEmbeddedMarkdownLeaf(plugin.app, hostLeaf, mount, (nextFile) => {

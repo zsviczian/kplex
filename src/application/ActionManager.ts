@@ -157,7 +157,8 @@ export class ActionManager {
     const metadata = ACTION_BY_ID.get(request.id)!;
     const sidecarFoldAction = request.id === "view.sidecar.collapse-plex";
     const command = request.source === "obsidian-command" && !sidecarFoldAction ? this.options.readCommandContext(request) : null;
-    const ownerless = metadata.id.startsWith("index.") || metadata.id.startsWith("surface.open-") || metadata.id.startsWith("ontology.assign.") || metadata.id === "actions.configure";
+    const ownerless = metadata.id.startsWith("index.") || metadata.id.startsWith("surface.open-") || metadata.id.startsWith("ontology.assign.")
+      || metadata.id === "actions.configure" || metadata.id === "view.settings.open" || metadata.id === "view.publish.open";
     const chosen = request.surfaceId ? this.surfaces.get(request.surfaceId) ?? null : command && !ownerless ? this.chooseSurface(command) : null;
     if (chosen === "ambiguous") return "actions.ambiguous-surface";
     if (request.surfaceId && !chosen) return "actions.surface-unavailable";

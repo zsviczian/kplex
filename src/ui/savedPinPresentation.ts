@@ -2,6 +2,7 @@
  * independent of their current filenames; existing node styling remains the sole paint owner. */
 import type {ResolvedSavedPin} from "../core/plex/periodicPins";
 import type {PinPeriod} from "../core/plex/savedPins";
+import {SAVED_CANVAS_ICON, savedCanvasLabel} from "../core/plex/savedCanvasDestination";
 import type {Translator} from "../lang";
 import type {KplexSettings} from "../settings";
 import type {GraphPage} from "../types";
@@ -16,7 +17,10 @@ export function periodicPinLabel(period: PinPeriod, translate: Translator): stri
 /** Project only supplied cached facts. Missing periodic rows remain actionable to explain their
  * configuration or missing file; neither rendering nor hovering creates a replacement note. */
 export function savedPinPresentation(row: ResolvedSavedPin, page: GraphPage | undefined, title: string | undefined,
-  settings: KplexSettings, translate: Translator, activePath: string): PinnedNodeRow {
+  settings: KplexSettings, translate: Translator, activePath: string, activeCanvasPath?: string): PinnedNodeRow {
+  if (row.canvas && row.path) return {id: row.id, path: row.path, canvas: true, label: savedCanvasLabel(row.path), icon: SAVED_CANVAS_ICON,
+    active: row.path === activeCanvasPath, available: row.state === "ready", detail: row.state === "missing"
+      ? translate("pins.missingTarget", {path: row.path}) : row.path};
   const label = row.period ? periodicPinLabel(row.period, translate) : title ?? row.path ?? translate("pins.unsupported");
   const presentation = page ? nodeListPresentation(page, label, settings, row.period ? "calendar" : undefined) : null;
   const detail = row.state === "configuration" ? translate("pins.configurationRequired") : row.state === "unsupported" ? translate("pins.unsupported")

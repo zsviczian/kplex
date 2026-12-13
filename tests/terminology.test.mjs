@@ -251,7 +251,7 @@ test("commands are registered once with canonical IDs and unchanged availability
     registerPluginCommands(plugin, device);
     assert.equal(new Set(commands.map((command) => command.id)).size, commands.length);
     assert(commands.every((command) => command.id.startsWith("kplex-")));
-    const expectedCommands = device === "desktop" ? 39 : 38;
+    const expectedCommands = device === "desktop" ? 44 : 43;
     assert.equal(commands.length, expectedCommands);
     plugin.actionPublisher.sync(plugin.settings.actionPreferences);
     assert.equal(commands.length, expectedCommands, "Repeated reconciliation must not duplicate stable IDs");
@@ -264,7 +264,10 @@ test("commands are registered once with canonical IDs and unchanged availability
     };
     const publish = commands.find(command => command.id === "kplex-publish-static-site");
     if (device === "desktop") {
-      publish.callback();
+      assert.equal(publish.checkCallback(true), true);
+      assert.deepEqual(activations, [], "Checking the catalog-backed command cannot open the publisher");
+      assert.equal(publish.checkCallback(false), true);
+      await Promise.resolve();
       assert.deepEqual(activations.splice(0), ["publish"]);
     } else assert.equal(publish, undefined);
     const open = byId("kplex-start");

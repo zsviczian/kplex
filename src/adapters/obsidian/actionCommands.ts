@@ -7,6 +7,8 @@ import { ACTION_CATALOG, type ActionId, type ActionRequest } from "../../core/pl
 import { isActionPublished, type ActionPreferencesV1 } from "../../core/plex/actionPreferences";
 import type { ActionManager } from "../../application/ActionManager";
 export type ActionCommandOptions = Readonly<{host: Pick<Plugin, "addCommand" | "removeCommand">; manager: ActionManager; translate: (key: string) => string; makeRequest: (id: ActionId, editor?: Editor, context?: MarkdownView | MarkdownFileInfo) => ActionRequest; releaseRequest?: (request: ActionRequest) => void;
+  /** Device capability may prevent native registration without removing the settings row. */
+  supported?: (id: ActionId) => boolean;
   /** Host-owned finite picker for eligible commands with an ambiguous surface; checking is read-only. */
   ambiguousSurface?: (request: ActionRequest, checking: boolean) => boolean}>;
 export type CommandPublicationResult = Readonly<{registered: readonly string[]; failures: readonly Readonly<{id: string; error: unknown}>[]}>;
@@ -17,7 +19,9 @@ export class ActionCommandPublisher {
   constructor(private readonly options: ActionCommandOptions) {}
   /** Reconcile add/remove changes, retaining accurate actual state when one native call fails. */
   sync(preferences: ActionPreferencesV1): CommandPublicationResult {
-    const desired = new Map(ACTION_CATALOG.filter(/** Only publishable enabled descriptors appear globally. */ action => action.command && isActionPublished(preferences, action.id)).map(/** Local IDs remain literal metadata. */ action => [action.command!.id, action]));
+    const desired = new Map(ACTION_CATALOG.filter(/** Only enabled descriptors supported by this host appear globally. */ action =>
+      action.command && this.options.supported?.(action.id) !== false && isActionPublished(preferences, action.id))
+      .map(/** Local IDs remain literal metadata. */ action => [action.command!.id, action]));
     const failures: {id: string; error: unknown}[] = [];
     for (const [id, label] of this.actual) {
       const action = desired.get(id), currentLabel = action ? this.options.translate(action.labelKey) : null;

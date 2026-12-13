@@ -52,7 +52,8 @@ export class ExternalFileImportBatchModal extends Modal {
   /** Keep the drop's endpoint and surface identities independent of later document focus. */
   constructor(private readonly plugin: KplexPlugin, origin: GraphPage, private readonly payload: ExternalImportPayload,
     role: RelationshipRole, private readonly hostLeaf: WorkspaceLeaf,
-    private readonly current: () => boolean, private readonly retired: () => void) {
+    private readonly current: () => boolean, private readonly retired: () => void,
+    private readonly onCopied?: (page: GraphPage) => void) {
     super(plugin.app); this.origin = captureRelatedEndpoint(origin); this.nativeOriginFolder = graphFolder(plugin.app, origin);
     this.folder = this.nativeOriginFolder ?? origin.file?.parent ?? plugin.app.vault.getRoot();
     this.folderPath = this.folder.path === "/" ? "" : this.folder.path;
@@ -129,7 +130,8 @@ export class ExternalFileImportBatchModal extends Modal {
     try {
       const base = this.validate();
       const singleFileDrop = !this.payload.directory && this.rows.length === 1;
-      const completion = singleFileDrop ? this.rows[0].completion ?? this.plugin.createdNoteCompletionControl(this.hostLeaf, {another: false, follow: false}).value : "return";
+      const completion = singleFileDrop && !this.onCopied
+        ? this.rows[0].completion ?? this.plugin.createdNoteCompletionControl(this.hostLeaf, {another: false, follow: false}).value : "return";
       // A structural copy alone has no K-Plex property write or editor opening to fence.
       const waitForAutomation = !this.nativeOriginFolder || completion !== "return";
       if (!this.nativeOriginFolder) {
@@ -175,11 +177,13 @@ export class ExternalFileImportBatchModal extends Modal {
         if (!this.live()) return;
         if (!this.destinationCurrent(base, parent) || row.file.path !== destination || this.plugin.app.vault.getFileByPath(destination) !== row.file)
           throw new Error(this.plugin.translator("addRelated.endpointChanged"));
+        let copied: GraphPage | undefined;
         try {
-          if (this.nativeOriginFolder) this.plugin.index.insertCreatedFile(row.file);
+          if (this.nativeOriginFolder) copied = this.plugin.index.insertCreatedFile(row.file);
           else {this.feedback?.setText(this.plugin.translator("fileImport.linking", {name: row.name})); await this.plugin.linkNewRelatedFile(this.origin, this.selectedRole(), row.file, this.ontology.trim());}
         } catch (error) {if (!(error instanceof SavedRelationshipPendingError)) throw error;}
         row.saved = true; row.status?.setText(this.plugin.translator("fileImport.saved", {path: row.file.path}));
+        if (copied && this.live()) this.onCopied?.(copied);
         this.feedback?.setText(this.plugin.translator("fileImport.progress", {completed: this.rows.filter(/** Progress counts only durable copies whose requested relation is saved. */ item => item.saved).length, total: this.rows.length}));
       }
       if (!this.live()) return;
@@ -255,7 +259,7 @@ export class ExternalFileImportBatchModal extends Modal {
             input.onChange(/** Renames remain draft-only until the common confirmation. */ value => {if (!this.busy && !this.locked()) row.name = value; else input.setValue(row.name);});});
           row.status = setting.descEl.createDiv({attr: {role: "status"}});
         }
-        if (!this.payload.directory && this.rows.length === 1) {const container = this.contentEl.createDiv(); listing.after(container); completionRoot = createRoot(container); this.roots.push(completionRoot);}
+        if (!this.onCopied && !this.payload.directory && this.rows.length === 1) {const container = this.contentEl.createDiv(); listing.after(container); completionRoot = createRoot(container); this.roots.push(completionRoot);}
         this.ready = this.rows.length + this.directories.length > 0; this.feedback?.setText(t("fileImport.summary", {files: this.rows.length, folders: this.directories.length})); this.renderControls?.();
       }).catch(/** A rejected inventory cannot import a silently truncated subset. */ error => {if (this.live()) this.feedback?.setText(error instanceof Error ? error.message : t("fileImport.failed"));});
   }

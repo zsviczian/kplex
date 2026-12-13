@@ -1,22 +1,41 @@
-/** Exact displayed-occurrence/native-document admission. Geometry never substitutes attention or a duplicate.
- * The native host supplies file-format eligibility; this boundary retains canonical/native incarnation checks. */
-import type {PlexEditorBinding} from "../../application/PlexEditorBindings";
+/** Exact displayed-occurrence document admission. Geometry never substitutes attention or a duplicate.
+ * The native host supplies format eligibility; this boundary retains canonical target and incarnation checks. */
+import type {PlexEditorBinding, PlexEditorDocument, SavedPlexEditorIntent} from "../../application/PlexEditorBindings";
+import {nodeId} from "../../core/graph/model";
 import type {PlexProjection, PlexViewDefinition, PlexViewRead} from "../../core/plex/views/contracts";
 import type {GraphPage} from "../../types";
 import {actionNodeRef} from "../../adapters/obsidian/actionNode";
 
 export type OccurrenceEditorHost = Readonly<{bindings: readonly PlexEditorBinding[];
-  /** The native owner verifies current Vault identity and supported native document representation. */
+  /** The native owner verifies current target identity and supported document representation. */
   supports: (page: GraphPage) => boolean}>;
 export type AdmittedOccurrenceEditor = Readonly<{binding: PlexEditorBinding; page: GraphPage}>;
 
-/** Reacquire the exact canonical/native incarnation without reading content or borrowing an alias after rename. */
+/** Capture one canonical document target without confusing a URL with a Vault file. */
+export function occurrenceEditorTarget(page: GraphPage): PlexEditorDocument | null {
+  if (page.transient) return null;
+  const reference = actionNodeRef(page), id = nodeId(reference.identity);
+  if (reference.kind === "file" && page.file && reference.fileIdentity)
+    return {nodeId: id, path: page.file.path, fileIdentity: reference.fileIdentity};
+  if (reference.kind === "url" && !page.file && page.url)
+    return {kind: "url", nodeId: id, path: page.url};
+  return null;
+}
+
+/** Reacquire the restored identity without reading content, retargeting a changed URL or borrowing a file alias. */
+export function restoreOccurrenceEditorTarget(saved: SavedPlexEditorIntent["target"], page: GraphPage,
+  supports: (page: GraphPage) => boolean): PlexEditorDocument | null {
+  const current = occurrenceEditorTarget(page);
+  return current && current.nodeId === saved.nodeId && current.kind === saved.kind && current.path === saved.path && supports(page) ? current : null;
+}
+
+/** Reacquire the captured native incarnation as well as the exact canonical document. */
 export function resolveOccurrenceEditorPage(binding: PlexEditorBinding, source: {get: (id: string) => GraphPage | undefined},
   supports: (page: GraphPage) => boolean): GraphPage | null {
-  const page = source.get(binding.target.nodeId), reference = page && actionNodeRef(page);
-  return page && !page.transient && page.file && reference?.kind === "file"
-    && reference.identity === binding.target.nodeId && page.file.path === binding.target.path
-    && reference.fileIdentity === binding.target.fileIdentity && supports(page) ? page : null;
+  const page = source.get(binding.target.nodeId);
+  if (!page) return null;
+  const target = restoreOccurrenceEditorTarget(binding.target, page, supports);
+  return target && target.fileIdentity === binding.target.fileIdentity ? page : null;
 }
 
 /** Pure/cache-only checks followed by a narrow native eligibility proof; no file reads or acquisition. */

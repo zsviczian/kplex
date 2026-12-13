@@ -108,8 +108,9 @@ function bodyAfterFrontmatter(saved: string): string {
 }
 
 /** Observe all changes relevant to selection/duplicate detection for exactly one active preview. */
-function watchReview(app: App): ReviewLifetime {
+function watchReview(app: App, canvasPaths: readonly string[]): ReviewLifetime {
   const lifetime: ReviewLifetime = {stale: false, claim: null, release: () => {}};
+  const canvases = new Set(canvasPaths);
   /** Once stale, the current helper must settle with truthful persisted/pending status. */
   const invalidate = (): void => {
     if (lifetime.stale) return;
@@ -119,12 +120,12 @@ function watchReview(app: App): ReviewLifetime {
   /** Only Markdown note contents can change the duplicate-ID inventory or a note/file rule. */
   const isMarkdown = (file: TAbstractFile): boolean => "extension" in file && file.extension === "md";
   /** Folder topology changes can invalidate previously captured recursive selection. */
-  const topology = (file: TAbstractFile): void => {
-    if (!("extension" in file) || isMarkdown(file)) invalidate();
+  const topology = (file: TAbstractFile, oldPath?: string): void => {
+    if (!("extension" in file) || isMarkdown(file) || canvases.has(file.path) || (oldPath !== undefined && canvases.has(oldPath))) invalidate();
   };
   const refs = [app.vault.on("create", topology), app.vault.on("rename", topology), app.vault.on("delete", topology),
     app.vault.on("modify", /** The UUID claim is only issued inside the guarded native write callback. */ file => {
-      if (isMarkdown(file) && lifetime.claim?.note.file !== file) invalidate();
+      if (canvases.has(file.path) || (isMarkdown(file) && lifetime.claim?.note.file !== file)) invalidate();
     })];
   const metadataRef = app.metadataCache.on("changed", /** An event for the claimed file must still carry only the reviewed change. */ (file, text, cache) => {
     if (lifetime.stale || !isMarkdown(file)) return;
@@ -173,7 +174,7 @@ export function createPublishSelection(app: App, options: PublishSelectionOption
     const profile = parsePublishProfile(value);
     if (!live() || !current() || applying) return blockedPreview(profile, "stale");
     invalidate();
-    const lifetime = watchReview(app);
+    const lifetime = watchReview(app, profile.canvasPaths ?? []);
     observation = lifetime;
     /** During admission no newer preview or out-of-band metadata change may take ownership. */
     const isCurrent = (): boolean => observation === lifetime && !lifetime.stale && live() && current();

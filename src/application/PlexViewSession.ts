@@ -119,7 +119,7 @@ export class PlexViewSession {
     this.stateGuard = check;
     return () => {if (this.stateGuard === check) this.stateGuard = null;};
   }
-  /** Restored intent grants no native authority. Admit this exact occurrence/file before opening it. */
+  /** Restored intent grants no native authority. Admit this exact occurrence and target before opening it. */
   readEditorIntent(): SavedPlexEditorIntent | null {
     const raw = this.restoredEditors;
     if (this.closed || this.editors.bindings.length || this.definition.editorHosting === undefined || !raw || typeof raw !== "object"
@@ -132,12 +132,13 @@ export class PlexViewSession {
     const target: unknown = Reflect.get(value, "target"), dimensions: unknown = Reflect.get(value, "dimensions");
     if (viewId !== this.definition.id || typeof occurrenceId !== "string" || !occurrenceId || occurrenceId.length > 4096
       || mode !== "source" && mode !== "preview" || !target || typeof target !== "object" || !dimensions || typeof dimensions !== "object") return null;
-    const identity: unknown = Reflect.get(target, "nodeId"), path: unknown = Reflect.get(target, "path");
+    const identity: unknown = Reflect.get(target, "nodeId"), path: unknown = Reflect.get(target, "path"), kind: unknown = Reflect.get(target, "kind");
     const width: unknown = Reflect.get(dimensions, "width"), height: unknown = Reflect.get(dimensions, "height");
     if (typeof identity !== "string" || !identity || identity.length > 4096 || typeof path !== "string" || !path || path.length > 4096
+      || kind !== undefined && (kind !== "url" || !/^https?:\/\//i.test(path))
       || typeof width !== "number" || !Number.isFinite(width) || width <= 0 || width > 100_000
       || typeof height !== "number" || !Number.isFinite(height) || height <= 0 || height > 100_000) return null;
-    return {viewId: this.definition.id, occurrenceId, mode, target: {nodeId: nodeId(identity), path}, dimensions: {width, height}};
+    return {viewId: this.definition.id, occurrenceId, mode, target: {nodeId: nodeId(identity), path, ...(kind === "url" ? {kind} : {})}, dimensions: {width, height}};
   }
   /** Retain recent scopes in memory only: at most 64 entries and 64 Ki UTF-16 units, never note bodies or file objects. */
   retainTransient(id: string, value: PlexViewTransient): void {
@@ -215,7 +216,8 @@ export class PlexViewSession {
   getState(): unknown { return {version: 1, id: this.requestedId, states: Object.fromEntries(this.states), areaHeights: Object.fromEntries(this.areaHeights),
     ...(this.areaWidths.size ? {areaWidths: Object.fromEntries(this.areaWidths)} : {}), roots: Object.fromEntries(this.roots),
     editors: this.editors.bindings.length ? {version: 1, bindings: this.editors.bindings.map(binding => ({viewId: binding.viewId,
-      occurrenceId: binding.occurrenceId, target: {nodeId: binding.target.nodeId, path: binding.target.path}, dimensions: binding.dimensions, mode: binding.mode}))} : this.restoredEditors}; }
+      occurrenceId: binding.occurrenceId, target: {nodeId: binding.target.nodeId, path: binding.target.path,
+        ...(binding.target.kind === "url" ? {kind: binding.target.kind} : {})}, dimensions: binding.dimensions, mode: binding.mode}))} : this.restoredEditors}; }
   /** Restore once; malformed and unavailable IDs safely retain the built-in experience. */
   restore(value: unknown): void {
     if (this.closed || this.restored) return;

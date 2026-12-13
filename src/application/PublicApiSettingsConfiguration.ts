@@ -20,7 +20,7 @@ export const SETTINGS_CONFIGURATION_CAPABILITIES = {
   operations: ["read", "exportSettings", "previewEdits", "previewImport", "previewRollback", "applyEdits"],
 } as const;
 export type ConfigurationPageRequest = Readonly<{section: ConfigurationSection; offset?: number; limit?: number}>;
-export type ConfigurationPinRead = Readonly<{id: string; kind: "fixed" | "periodic" | "unsupported"; path: string | null;
+export type ConfigurationPinRead = Readonly<{id: string; kind: "fixed" | "periodic" | "canvas" | "unsupported"; path: string | null;
   period?: string; label: string; state: string}>;
 export type ConfigurationPagesPort = Readonly<{
   read: () => ConfigurationState;

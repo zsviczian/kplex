@@ -35,7 +35,7 @@ async function builtPack() {
   return JSON.parse(await readFile(new URL(`../dist-web/kplex-web-runtime-${version}.json`, import.meta.url), "utf8"));
 }
 
-async function publicationSite(format = "hosted", colorMode, pins, webUrl, canvasDefaults) {
+async function publicationSite(format = "hosted", colorMode, pins, webUrl, canvasDefaults, canvases, canvasPins) {
   const pack = await builtPack();
   const notes = new Map();
   // Introduce adversarial content after the authoring boundary to prove the reader sanitizes again.
@@ -49,7 +49,7 @@ async function publicationSite(format = "hosted", colorMode, pins, webUrl, canva
   notes.set(notePath(other), Buffer.from(`<h2 id="h-elsewhere">Elsewhere</h2><p>A separate public thought.</p>`));
   notes.set(asset, media);
   const theme = "@media (prefers-color-scheme: light) { .kplex-publication { --background-primary: #faf1f3; --text-normal: #282828; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n@media (prefers-color-scheme: dark) { .kplex-publication { --background-primary: #21131e; --text-normal: #fbf1c7; --interactive-normal: #333333; --interactive-hover: #3f3f3f; } }\n";
-  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins, canvasDefaults,
+  const graph = {id: publicationId, title: "Published reference guide", entry: home, colorMode, pins, canvasDefaults, canvases, canvasPins,
     appearance: {maximum: 1, flip: true, typography: {wrapNodeLabels: true}},
     nodes: [{id: home, title: "Start", kind: "document", style: {fill: "#abd9eb", color: "#37243e", fontSize: 22, gateRadius: 8},
       roleStyles: {center: {fill: "#dec9ed", gateRadius: 12}}},
@@ -208,6 +208,89 @@ async function chooseView(host, label) {
   await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")]
     .find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
 }
+
+test("selected Exploration Canvases open from a hosted site and a single offline HTML file", async () => {
+  const first = "f00ff00f-aaaa-4aaa-8aaa-aaaaaaaaaaaa", second = "e00ee00e-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const canvases = [
+    {id: first, title: "Research map", entry: "map-home", connectFromGates: true, cards: [
+      {id: "map-home", node: home, x: -210, y: 65, width: 140, height: 48},
+      {id: "map-atlas", node: map, x: 235, y: -85, width: 160, height: 48},
+      {id: "map-comment", html: "<h2>Field notes</h2><p><strong>Published commentary</strong></p><script>window.unsafeCanvasText = true</script><img src=\"https://example.invalid/private.png\" />",
+        x: 20, y: 250, width: 280, height: 160, fold: {height: 40, folded: true}},
+    ], edges: [{id: "trail", from: "map-home", to: "map-atlas", label: "Public research route", toEnd: "arrow"},
+      {id: "annotation", from: "map-comment", to: "map-home", toEnd: "arrow", fromSide: "bottom", toSide: "right"}]},
+    {id: second, title: "Reading list", entry: "list-atlas", cards: [{id: "list-atlas", node: map, x: 350, y: -180}], edges: []},
+  ];
+  const run = createValidationRun("publish-elastic-canvases-browser");
+  const canvasPins = [{id: first, position: 1}];
+  const site = await publicationSite("hosted", undefined, [home, map], undefined, undefined, canvases, canvasPins);
+  const offlinePath = join(run.directory, "elastic.html");
+  let host;
+  try {
+    await writeFile(offlinePath, await publicationSite("offline", undefined, [home, map], undefined, undefined, canvases, canvasPins));
+    host = await chromiumHarness("window.sourceModules = {};");
+    const viewport = id => `[data-publication-elastic="${id}"]`;
+    const card = id => `[data-publication-occurrence="${id}"]`;
+    const selectCanvas = async title => {
+      await click(host, 'button[aria-label="Graph options"]');
+      await host.evaluate(`${canvasSubmenuTrigger("Exploration Canvas")}.click()`);
+      await waitFor(host, `!!${find(canvasSubmenu("Exploration Canvas"))}`);
+      await host.evaluate(`[...${find(canvasSubmenu("Exploration Canvas"))}.querySelectorAll('[role="menuitemradio"]')]
+        .find(button => button.textContent.trim() === ${JSON.stringify(title)}).click()`);
+    };
+    for (const address of [`${site.url}${prefix}index.html`, pathToFileURL(offlinePath).href]) {
+      await host.command("Page.navigate", {url: address});
+      await waitFor(host, center(home));
+      assert.deepEqual(await host.evaluate(`[...document.querySelectorAll('.kplex-publication-pins a')].map(a=>a.textContent.trim())`),
+        ["Start", "Research map", "Atlas"]);
+      const pin = `[data-publication-canvas-pin="${first}"]`;
+      assert.match(await host.evaluate(`${find(pin)}.href`), new RegExp(`(?:[?&#])canvas=${first}`));
+      await click(host, pin);
+      await waitFor(host, `!!${find(viewport(first))} && ${center(home)}`);
+      const positions = await host.evaluate(`(() => {
+        const measure = el => [parseFloat(el.style.left) + parseFloat(el.style.width) / 2,
+          parseFloat(el.style.top) + parseFloat(el.style.height) / 2];
+        const a = measure(${find(card("map-home"))}), b = measure(${find(card("map-atlas"))});
+        return [b[0] - a[0], b[1] - a[1]];
+      })()`);
+      assert.deepEqual(positions, [445, -150]);
+      assert.equal(await host.evaluate(`${find(`${viewport(first)} .kplex-edge-label`)}?.textContent`), "Public research route");
+      assert.equal(await host.evaluate(`${find(viewport(first))}.querySelectorAll('[data-publication-node]').length`), 2);
+      const commentary = card("map-comment");
+      assert.equal(await host.evaluate(`${find(commentary)}?.style.width`), "280px");
+      assert.equal(await host.evaluate(`${find(commentary)}?.style.height`), "40px");
+      assert.equal(await host.evaluate(`${find(`${commentary} .kplex-elastic-text-heading`)}?.textContent`), "Field notes…");
+      assert.deepEqual(await host.evaluate(`(() => {
+        const path = ${find(`[data-publication-elastic-edge="annotation"] path`)};
+        const point = path.getPointAtLength(0);
+        return [point.x, point.y];
+      })()`), [20, 273], "The text connector leaves the saved bottom gate with its three-unit clearance");
+      await click(host, `${commentary} button[aria-label="Unfold canvas-only note"]`);
+      await waitFor(host, `${find(`${commentary} strong`)}?.textContent === "Published commentary"`);
+      assert.equal(await host.evaluate(`${find(commentary)}?.style.height`), "160px");
+      assert.equal(await host.evaluate(`!!window.unsafeCanvasText || !!${find(`${commentary} img[src]`)}`), false);
+      await click(host, `${commentary} button[aria-label="Fold canvas-only note"]`);
+      await waitFor(host, `${find(commentary)}?.style.height === "40px"`);
+      await click(host, `${commentary} button[aria-label="Card actions"]`);
+      await waitFor(host, `!!${find(".kplex-publication-canvas-menu")}`);
+      await host.evaluate(`[...document.querySelectorAll(".kplex-publication-canvas-menu button")].find(button => button.textContent.trim() === "Hide card").click()`);
+      await waitFor(host, `!${find(commentary)}`);
+      await click(host, card("map-atlas"));
+      await waitFor(host, `!!${find(viewport(first))} && ${center(map)} && ${bodyContains("shared topology")}`);
+      const directAddress = await host.evaluate("location.href");
+      assert.match(directAddress, new RegExp(`(?:[?&#])canvas=${first}`));
+      await host.command("Page.reload");
+      await waitFor(host, `!!${find(viewport(first))} && ${center(map)}`);
+      await selectCanvas("Reading list");
+      await waitFor(host, `!!${find(viewport(second))} && ${center(map)}`);
+      assert.equal(await host.evaluate(`!!${find(card("map-home"))}`), false);
+    }
+  } finally {
+    await host?.cleanup();
+    await site.close();
+    run.complete();
+  }
+});
 
 test("each publication format loads the K-Plex favicon and applies canvas defaults before URL overrides", async () => {
   const defaults = {sidecar:false, dock:"bottom", theme:"dark", view:"mindmap", siblings:false, crosslinks:true, ontology:false};

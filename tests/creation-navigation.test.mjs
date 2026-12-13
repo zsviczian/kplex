@@ -174,7 +174,7 @@ test("creation uses a disposable EA, exact format/root and the chosen template, 
 });
 
 test("native file-menu actions capture the clicked file and offer only supported device surfaces", () => {
-  class File {}
+  class File {extension = "md";}
   let listener, device = "desktop";
   const actions = [], opened = [];
   const {registerFileMenus} = moduleAt("src/adapters/obsidian/fileMenu.ts", {
@@ -475,7 +475,7 @@ test('file-menu focus rejects native replacement during reveal', async () => {
 
 /** The actual native menu method emits file-menu only for resolved links. */
 function missingLinkMenuFixture() {
-  class File {constructor(path) {this.path = path;}}
+  class File {constructor(path) {this.path = path; this.extension = path.split('.').at(-1);}}
   const source = new File('Source.md'), clicked = new File('Clicked.md'), files = new Map([[source.path, source], [clicked.path, clicked]]);
   const opened = [], disposers = [], calls = [], handlers = new Map();
   const workspace = {on: (name, handler) => {handlers.set(name, handler); return handler;},

@@ -19,15 +19,15 @@ await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/ui/p
 const{createPlexContextMenu,Menu}=(await import(pathToFileURL(join(dir,'suite.cjs')))).default;
 
 test('desktop canvas menu routes settings/display/playback/background and ends with support',/** Checked states belong to the caller and support is invoked synchronously. */()=>{
- const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:true,fullscreen:false,fullscreenAvailable:true,runAction:id=>calls.push(id),openSettings:()=>calls.push('settings'),chooseBackground:()=>calls.push('background'),reportBug:()=>calls.push('report'),breadcrumbsAvailable:true,exportBreadcrumbs:()=>calls.push('breadcrumbs'),openPublish:()=>calls.push('publish')});
+ const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:true,fullscreen:false,fullscreenAvailable:true,runAction:id=>calls.push(id),reportBug:()=>calls.push('report'),breadcrumbsAvailable:true,publishAvailable:true});
  const items=menu.items.filter(item=>!item.separator);
  assert.deepEqual(items.map(item=>item.title),['actions.view.wander.start','export.menu','export.canvasMarkdown','export.canvasImage','export.breadcrumbsMarkdown','publish.command','actions.canvasSettings','actions.canvasZen','actions.canvasFullscreen','actions.canvasBackground','support.reportTitle']);
  assert.equal(items.find(item=>item.title==='actions.canvasZen').checked,true);assert.equal(items.find(item=>item.title==='actions.canvasFullscreen').checked,false);assert.equal(menu.items.at(-2).separator,true);
- items.filter(item=>item.click).forEach(item=>item.click());assert.deepEqual(calls,['view.wander.start','view.export.markdown','view.export.image','breadcrumbs','publish','settings','view.zen.toggle','view.fullscreen.toggle','background','report']);
+ items.filter(item=>item.click).forEach(item=>item.click());assert.deepEqual(calls,['view.wander.start','view.export.markdown','view.export.image','view.export.breadcrumbs','view.publish.open','view.settings.open','view.zen.toggle','view.fullscreen.toggle','view.appearance.background','report']);
 });
 
 test('unavailable fullscreen is omitted without hiding other canvas actions',/** Mobile retains every supported operation and independent Zen state. */()=>{
- const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:true,fullscreenAvailable:false,runAction(){},openSettings(){},chooseBackground(){},reportBug(){}});
+ const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:true,fullscreenAvailable:false,runAction(){},reportBug(){}});
  assert.equal(menu.items.some(item=>item.title==='actions.canvasFullscreen'),false);assert.equal(menu.items.find(item=>item.title==='actions.canvasZen').checked,false);assert.equal(menu.items.at(-1).title,'support.reportTitle');
  assert.equal(menu.items.some(item=>item.title==='publish.command'),false);
 });
@@ -37,7 +37,7 @@ test('Visibility groups the twelve current flags and the shared bulk actions', (
  try {
   const calls=[];
   const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
-   runAction(){},openSettings(){},chooseBackground(){},reportBug(){},
+   runAction(){},reportBug(){},
    visibility:{values:{showPageNodes:true,showAttachments:true,showImageAttachments:false,renderSiblings:true,showCrossLinks:false},
     toggle:key=>calls.push(key),setAll:enabled=>calls.push(enabled)}});
   const items=menu.items.find(row=>row.title==='filter.visibility').submenu.items.filter(row=>!row.separator);
@@ -54,12 +54,32 @@ test('Visibility groups the twelve current flags and the shared bulk actions', (
  } finally {Menu.nativeSubmenus=false;}
 });
 
+test('document canvas visibility disables siblings and keeps bulk changes scoped', () => {
+ Menu.nativeSubmenus=true;
+ try {
+  const calls=[];
+  const values={showPageNodes:true,showTagNodes:true,showFolderNodes:true,showURLNodes:true,showVirtualNodes:true,
+    showAttachments:true,showDocumentAttachments:true,showImageAttachments:true,showMediaAttachments:true,
+    showOtherAttachments:true,showInferredNodes:true,showCrossLinks:true,renderSiblings:false};
+  const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
+   runAction(){},reportBug(){},
+   visibility:{values,fixedDocumentLayout:true,toggle:key=>calls.push(key),setAll:enabled=>calls.push(enabled)}});
+  const items=menu.items.find(row=>row.title==='filter.visibility').submenu.items;
+  const siblings=items.find(row=>row.title==='filter.siblings');
+  assert(siblings.disabled);
+  assert(items.find(row=>row.title==='visibility.enableAll').disabled,'Siblings do not make a scoped bulk Enable all necessary');
+  siblings.click();
+  items.find(row=>row.title==='filter.crossLinks').click();
+  assert.deepEqual(calls,['showCrossLinks']);
+ } finally {Menu.nativeSubmenus=false;}
+});
+
 test('View submenu renders current view and subview checks through native menus and the flat fallback',async()=>{
  for(const native of [false,true]){
   Menu.nativeSubmenus=native;
   try{
    let choices=0;
-   const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},openSettings(){},chooseBackground(){},reportBug(){},
+   const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},reportBug(){},
     views:[{id:'plain',kind:'action',label:{literal:'Plain view'},enabled:true,checked:false,command:{run:async()=>({status:'completed'})}},
      {id:'plugin',kind:'submenu',label:{literal:'Plugin view'},checked:true,enabled:true,items:[
       {id:'subview',kind:'action',label:{literal:'Subview'},enabled:true,checked:true,command:{run:async()=>{choices++;return{status:'completed'}}}},
@@ -83,7 +103,7 @@ test('selected and unselected view parents survive native template conversion as
  Menu.nativeSubmenus=true;
  try{
   for(const checked of [false,true]){
-   const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},openSettings(){},chooseBackground(){},reportBug(){},
+   const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},reportBug(){},
     views:[{id:'plugin',kind:'submenu',label:{literal:'Plugin view'},checked,enabled:true,items:[
      {id:'preset',kind:'action',label:{literal:'Preset'},checked,enabled:true,command:{run:async()=>({status:'completed'})}},
     ]}]});
@@ -97,7 +117,7 @@ test('selected and unselected view parents survive native template conversion as
 });
 
 test('registered native submenu fallback preserves common items and checked/disabled contribution meaning',async()=>{
- const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},openSettings(){},chooseBackground(){},reportBug(){},
+ const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},reportBug(){},
   contributions:[{kind:'submenu',id:'presets',label:{literal:'Presets'},enabled:true,items:[
    {kind:'action',id:'one',label:{literal:'One'},checked:true,enabled:true,command:{run:async()=>{calls.push('one');return{status:'completed'}}}},
    {kind:'action',id:'two',label:{literal:'Two'},enabled:false,unavailableReason:{literal:'Not available'},command:{run:async()=>{throw Error('Disabled must not run')}}},
@@ -112,12 +132,12 @@ test('registered native submenu fallback preserves common items and checked/disa
 test('native Export submenu includes Publish and disables empty breadcrumbs',()=>{
  Menu.nativeSubmenus=true;
  try{
-  const calls=[],menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction:id=>calls.push(id),openSettings(){},chooseBackground(){},reportBug(){},breadcrumbsAvailable:true,exportBreadcrumbs:()=>calls.push('breadcrumbs'),openPublish:()=>calls.push('publish')});
+  const calls=[],menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction:id=>calls.push(id),reportBug(){},breadcrumbsAvailable:true,publishAvailable:true});
   const exports=menu.items.find(item=>item.title==='export.menu').submenu.items;
   assert.deepEqual(exports.map(item=>item.title),['export.canvasMarkdown','export.canvasImage','export.breadcrumbsMarkdown','publish.command']);
-  exports.forEach(item=>item.click());assert.deepEqual(calls,['view.export.markdown','view.export.image','breadcrumbs','publish']);
+  exports.forEach(item=>item.click());assert.deepEqual(calls,['view.export.markdown','view.export.image','view.export.breadcrumbs','view.publish.open']);
   assert.equal(menu.items.some(item=>item.title==='export.canvasImage'||item.title==='publish.command'),false);
-  const empty=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction(){},openSettings(){},chooseBackground(){},reportBug(){},breadcrumbsAvailable:false,exportBreadcrumbs:()=>calls.push('unexpected')});
-  const breadcrumbs=empty.items.find(item=>item.title==='export.menu').submenu.items[2];assert.equal(breadcrumbs.disabled,true);breadcrumbs.click();assert.equal(calls.includes('unexpected'),false);
+  const empty=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,runAction:id=>calls.push(id),reportBug(){},breadcrumbsAvailable:false});
+  const breadcrumbs=empty.items.find(item=>item.title==='export.menu').submenu.items[2];assert.equal(breadcrumbs.disabled,true);breadcrumbs.click();assert.equal(calls.filter(id=>id==='view.export.breadcrumbs').length,1);
  }finally{Menu.nativeSubmenus=false}
 });

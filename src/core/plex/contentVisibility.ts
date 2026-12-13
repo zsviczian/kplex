@@ -3,11 +3,12 @@
 import {ATTACHMENT_VISIBILITY_KEYS, captureAttachmentVisibility} from "./attachmentVisibility";
 export const COMMON_CONTENT_VISIBILITY = ["showPageNodes", "showTagNodes", "showFolderNodes", "showURLNodes", "showVirtualNodes", ...ATTACHMENT_VISIBILITY_KEYS, "showInferredNodes", "showCrossLinks"] as const;
 export type ContentVisibilityKey = typeof COMMON_CONTENT_VISIBILITY[number] | "showNeighborCount" | "renderSiblings" | "showAttachments";
-export type ContentVisibilityScope = "settings" | "lenses";
+export type ContentVisibilityScope = "settings" | "lenses" | "document";
 export type ContentVisibilityValues = Readonly<Partial<Record<ContentVisibilityKey, boolean>>>;
 
 /** Return only boolean controls present in the invoking section, with their existing ownership. */
 export function contentVisibilityKeys(scope: ContentVisibilityScope): readonly ContentVisibilityKey[] {
+  if (scope === "document") return COMMON_CONTENT_VISIBILITY;
   return [...COMMON_CONTENT_VISIBILITY, scope === "settings" ? "showNeighborCount" : "renderSiblings"];
 }
 

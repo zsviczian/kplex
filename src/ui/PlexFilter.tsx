@@ -203,6 +203,7 @@ export function PlexFilter({
   viewSession?: PlexViewSession;
   viewContributions?: CanvasViewContributionController;
 }) {
+  const fixedDocumentLayout = viewSession?.definition.capabilities.document === true;
   const roleChoices = localizeChoices(ROLE_CHOICE_SPECS, translate);
   const localizedFieldOptions = fieldOptions(translate);
   const idPrefix = useId().replaceAll(":", "");
@@ -318,7 +319,7 @@ export function PlexFilter({
   }, [open, index, center?.path, revision]);
 
   const activeLensCount = lenses.filter((lens) => lens.enabled).length;
-  const active = isPlexFilterActive(value) || !value.showCrossLinks || showSiblings || activeLensCount > 0;
+  const active = isPlexFilterActive(value) || !value.showCrossLinks || !fixedDocumentLayout && showSiblings || activeLensCount > 0;
   const ownerDocument = triggerRef.current?.ownerDocument ?? null;
 
   useEffect(/** Release the open-panel tooltip class on close and owner-document migration. */ () => {
@@ -496,8 +497,9 @@ export function PlexFilter({
 
     <section className="kplex-filter-section">
       <div className="kplex-filter-section-heading">{translate("filter.visibility")}</div>
+      {fixedDocumentLayout && <p className="setting-item-description">{translate("elastic.visibilityHint")}</p>}
       <ContentVisibilityActions values={{...visibility, ...captureAttachmentVisibility(visibility), showCrossLinks: value.showCrossLinks, renderSiblings: showSiblings}}
-        scope="lenses" onSet={onVisibilitySet} translate={translate} />
+        scope={fixedDocumentLayout ? "document" : "lenses"} onSet={onVisibilitySet} translate={translate} />
       <div className="kplex-filter-visibility-grid">
         {nodeVisibilityControls.map(([key, label]) => <label key={key} className="kplex-filter-layout-toggle" aria-label={translate(`${label}Help`)} data-tooltip-position="top" data-kplex-long-press-tooltip>
           <span>{translate(label)}</span>
@@ -509,12 +511,13 @@ export function PlexFilter({
           />
           <span className="kplex-filter-switch" aria-hidden="true" />
         </label>)}
-        <label className="kplex-filter-layout-toggle" aria-label={translate("filter.siblingsHelp")} data-tooltip-position="top" data-kplex-long-press-tooltip>
+        <label className="kplex-filter-layout-toggle" aria-label={translate(fixedDocumentLayout ? "elastic.siblingsHelp" : "filter.siblingsHelp")} data-tooltip-position="top" data-kplex-long-press-tooltip>
           <span>{translate("filter.siblings")}</span>
-          <input type="checkbox" checked={showSiblings} aria-label={translate("filter.showSiblings")} onChange={(event) => onShowSiblingsChange(event.currentTarget.checked)} />
+          <input type="checkbox" checked={!fixedDocumentLayout && showSiblings} disabled={fixedDocumentLayout}
+            aria-label={translate("filter.showSiblings")} onChange={(event) => onShowSiblingsChange(event.currentTarget.checked)} />
           <span className="kplex-filter-switch" aria-hidden="true" />
         </label>
-        <label className="kplex-filter-layout-toggle" aria-label={translate("filter.crossLinksHelp")} data-tooltip-position="top" data-kplex-long-press-tooltip>
+        <label className="kplex-filter-layout-toggle" aria-label={translate(fixedDocumentLayout ? "elastic.crossLinksHelp" : "filter.crossLinksHelp")} data-tooltip-position="top" data-kplex-long-press-tooltip>
           <span>{translate("filter.crossLinks")}</span>
           <input type="checkbox" checked={value.showCrossLinks} aria-label={translate("filter.showCrossLinks")} onChange={(event) => onChange({ ...value, showCrossLinks: event.currentTarget.checked })} />
           <span className="kplex-filter-switch" aria-hidden="true" />
@@ -524,7 +527,9 @@ export function PlexFilter({
 
     <section className="kplex-filter-section">
       <div className="kplex-filter-section-heading">{translate("filter.nodeOrder")}</div>
-      <label>{translate("filter.sortWithinZone")}<select value={sortOrder} onChange={(event) => onSortOrderChange(event.currentTarget.value as NodeSortOrder)}>
+      <label aria-label={fixedDocumentLayout ? translate("elastic.fixedLayout") : undefined}
+        data-kplex-long-press-tooltip={fixedDocumentLayout || undefined}>{translate("filter.sortWithinZone")}
+        <select value={sortOrder} disabled={fixedDocumentLayout} onChange={(event) => onSortOrderChange(event.currentTarget.value as NodeSortOrder)}>
         <option value="name-asc">{translate("filter.sortNameAsc")}</option>
         <option value="name-desc">{translate("filter.sortNameDesc")}</option>
         <option value="modified-desc">{translate("filter.sortModifiedDesc")}</option>
@@ -539,9 +544,12 @@ export function PlexFilter({
     <section className="kplex-filter-section">
       <div className="kplex-filter-section-heading kplex-filter-heading-row">
         <span>{translate("filter.quickLens")}</span>
-        <label className="kplex-filter-layout-toggle" aria-label={translate("filter.reflowHelp")} data-tooltip-position="top" data-kplex-long-press-tooltip>
+        <label className="kplex-filter-layout-toggle" aria-label={translate(fixedDocumentLayout ? "elastic.reflowUnavailable" : "filter.reflowHelp")}
+          data-tooltip-position="top" data-kplex-long-press-tooltip data-kplex-control-tooltip
+          data-kplex-tooltip-disabled-reason={fixedDocumentLayout || undefined}>
           <span>{translate("filter.reflow")}</span>
-          <input type="checkbox" checked={layoutMode === "reflow"} aria-label={translate("filter.reflowAria")} onChange={(event) => onLayoutModeChange(event.currentTarget.checked ? "reflow" : "keep")} />
+          <input type="checkbox" checked={!fixedDocumentLayout && layoutMode === "reflow"} disabled={fixedDocumentLayout}
+            aria-label={translate("filter.reflowAria")} onChange={(event) => onLayoutModeChange(event.currentTarget.checked ? "reflow" : "keep")} />
           <span className="kplex-filter-switch" aria-hidden="true" />
         </label>
       </div>

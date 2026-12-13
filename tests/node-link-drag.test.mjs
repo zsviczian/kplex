@@ -143,6 +143,19 @@ test('native external URLs and cold physical files resolve through existing boun
  assert.equal(f.calls.length,0,'Reading a destination cannot start native actions or source work');
 });
 
+test("browser URI lists expose only one exact HTTP(S) URL to an explicit admission owner", () => {
+  const transfer = value => ({dataTransfer: {getData: kind => kind === "text/uri-list" ? value : ""}});
+  const browserDrag = transfer("# Browser source\r\nhttps://Example.com/Case?a=2#Part\r\n");
+  assert.equal(api.draggedHttpUrl(browserDrag), "https://Example.com/Case?a=2#Part");
+  for (const value of ["", "# comment", "file:///tmp/image.png", "obsidian://open?vault=Example", "https://", "https://example.com/a\nhttps://example.com/b"]) {
+    assert.equal(api.draggedHttpUrl(transfer(value)), null);
+  }
+  const f = fixture();
+  const known = page({path: "https://example.com/Case?a=2#Part", url: "https://Example.com/Case?a=2#Part"});
+  assert.equal(api.draggedGraphPage(f.app, {get: key => key === known.path ? known : undefined}, browserDrag), known);
+  assert.equal(api.draggedGraphPage(f.app, {get: () => undefined}, browserDrag), null);
+});
+
 /** Optional occurrence proof extends the existing native payload; old callers remain usable exports without removal authority. */
 test('native occurrence payload retains exact context and fences retired or failing owners',()=>{
  const f=fixture(),file={path:'B.md',extension:'md'},p=page({path:file.path,file}),owner={};f.files.set(file.path,file);

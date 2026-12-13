@@ -9,7 +9,7 @@
  * never acquires network or source data and retains the ordinary label and icon on failure.
  * A separately referenced accessible name avoids Obsidian's competing node tooltip; visible labels
  * retain the compact browser title, while gate hints and explicit page previews keep their owners.
- * Optional native body dragging preserves embedded editor input and delegates its host payload.
+ * Optional native body dragging or a dedicated export handle delegate the same host payload.
  * Corner actions receive the original stopped click event so caller-owned modifier intent survives.
  * Relation groups replace ordinary gates with an external member count and an unfold accessible name.
  * Revalidation retains only this mounted node's unchanged badge text as cached presentation;
@@ -37,10 +37,11 @@ import {NodeVisualImage} from "./features/NodeVisualImage";
 import type {LocalVideoThumbnailLoader} from "../application/localVideoThumbnail";
 import type {ThumbnailLoader} from "../application/youtubeThumbnails";
 import { useGateCountPresentation } from "./useGateCountPresentation";
+import { TooltipButton } from "./components/TooltipButton";
 
 /** One caller-owned disclosure action. Separate branch/section instances share event isolation,
  * while their appearance and accessible labels preserve the distinction between the two jobs. */
-type ThoughtDisclosure = {kind?: "branch"; hasChildren: boolean; expanded: boolean; hiddenDescendantCount: number;
+type ThoughtDisclosure = {kind?: "branch" | "spatial" | "more"; hasChildren: boolean; expanded: boolean; hiddenDescendantCount: number; disabled?: boolean;
   onToggle: () => void; expandedTitle?: string; foldedTitle?: string};
 
 const GATES: GateSide[] = ["top", "bottom", "left", "right"];
@@ -57,6 +58,9 @@ export function ThoughtNode({
   dimmed,
   highlightedGates,
   hideGates = false,
+  contextualGates = false,
+  spatialId,
+  spatialAnchored,
   dragging,
   flair = false,
   connectionState = "normal",
@@ -69,11 +73,14 @@ export function ThoughtNode({
   onGatePointerDown,
   onNodePointerDown,
   nativeDraggable = false,
+  nativeExport,
+  spatialActions,
   onNativeDragStart,
   onNativeDragEnd,
   onContextMenu,
   sectionFold,
   branchFold,
+  spatialLoadMore,
   branchStatus,
   branchStatusHint,
   badgeColorRevision = 0,
@@ -94,6 +101,10 @@ export function ThoughtNode({
   highlightedGates: ReadonlySet<GateSide>;
   /** Scene-scoped appearance only; canonical ports/counts and node actions remain available. */
   hideGates?: boolean;
+  /** Show the normal gates on hover or selection instead of drawing an alternate control. */
+  contextualGates?: boolean;
+  spatialId?: string;
+  spatialAnchored?: boolean;
   dragging?: boolean;
   flair?: boolean;
   connectionState?: ConnectionDragState;
@@ -106,6 +117,8 @@ export function ThoughtNode({
   onGatePointerDown: (node: PositionedNode, gate: GateSide, event: ReactPointerEvent<HTMLSpanElement>) => void;
   onNodePointerDown: (node: PositionedNode, event: ReactPointerEvent<HTMLDivElement>) => void;
   nativeDraggable?: boolean;
+  nativeExport?: Readonly<{label: string; copy: () => void}>;
+  spatialActions?: Readonly<{label: string; open: () => void}>;
   onNativeDragStart?: (node: PositionedNode, event: ReactDragEvent<HTMLDivElement>) => void;
   onNativeDragEnd?: () => void;
   onContextMenu?: (node: PositionedNode, event: MouseEvent<HTMLDivElement>) => void;
@@ -124,6 +137,7 @@ export function ThoughtNode({
   translate: Translator;
   sectionFold?: ThoughtDisclosure;
   branchFold?: ThoughtDisclosure;
+  spatialLoadMore?: ThoughtDisclosure;
   /** Optional hierarchy coverage/reference label; canonical note text and editor content are unchanged. */
   branchStatus?: string;
   /** Explanation of coverage/cycle status, independent of counts and relationship authority. */
@@ -145,17 +159,28 @@ export function ThoughtNode({
   const prefix = style.prefix ?? "";
   const label = `${prefix}${node.label}`;
   const click = (e: MouseEvent<HTMLDivElement>) => { e.stopPropagation(); onActivate(node, e); };
+  const disclosureIcon = (fold: ThoughtDisclosure): string => {
+    if (fold.kind === "more") return "list-plus";
+    if (fold.kind === "spatial") return fold.expanded ? "minus" : "plus";
+    return fold.expanded ? "chevron-down" : "chevron-right";
+  };
   /** Both controls stop native-body gestures before dispatching their distinct shared action. */
-  const disclosure = (fold: ThoughtDisclosure | undefined, branch = false): ReactNode => !fold?.hasChildren ? null : <button
-    type="button"
-    className={`kplex-section-fold-handle${branch || fold.kind === "branch" ? " is-branch-disclosure" : ""}${branch && node.controlReserve ? " has-expanded-hit-target" : ""}${fold.expanded ? " is-expanded" : " is-folded"}`}
-    aria-expanded={fold.expanded}
-    aria-label={fold.expanded ? fold.expandedTitle ?? translate("node.foldSectionChildren")
-      : `${fold.foldedTitle ?? translate("node.unfoldSectionChildren")}${fold.hiddenDescendantCount ? ` · ${translate("node.hiddenCount", {count: fold.hiddenDescendantCount})}` : ""}`}
-    onPointerDown={/** Disclosure input never starts node dragging. */ (e: ReactPointerEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); }}
-    onClick={/** Exactly one caller action; note activation cannot receive this click. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation();fold.onToggle(); }}
-    onDoubleClick={/** A disclosure cannot also open the document. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); }}
-  >{(branch || fold.kind === "branch") && <span className="kplex-branch-disclosure-symbol"><ObsidianIcon name={fold.expanded ? "chevron-down" : "chevron-right"} size={12} /></span>}</button>;
+  const disclosure = (fold: ThoughtDisclosure | undefined, branch = false): ReactNode => {
+    if (!fold?.hasChildren) return null;
+    const showGlyph = branch || fold.kind === "branch";
+    const label = fold.expanded ? fold.expandedTitle ?? translate("node.foldSectionChildren")
+      : `${fold.foldedTitle ?? translate("node.unfoldSectionChildren")}${fold.hiddenDescendantCount ? ` · ${translate("node.hiddenCount", {count: fold.hiddenDescendantCount})}` : ""}`;
+    const props = {
+      className: `kplex-section-fold-handle${showGlyph ? " is-branch-disclosure" : ""}${fold.kind === "spatial" || fold.kind === "more" ? " is-spatial-disclosure" : ""}${fold.kind === "more" ? " is-more-disclosure" : ""}${branch && node.controlReserve ? " has-expanded-hit-target" : ""}${fold.expanded ? " is-expanded" : " is-folded"}`,
+      disabled: fold.disabled,
+      onPointerDown: /** Disclosure input never starts node dragging. */ (e: ReactPointerEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); },
+      onClick: /** Exactly one caller action; note activation cannot receive this click. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation();fold.onToggle(); },
+      onDoubleClick: /** A disclosure cannot also open the document. */ (e: MouseEvent<HTMLButtonElement>) => { e.preventDefault();e.stopPropagation(); },
+    };
+    const glyph = showGlyph && <span className="kplex-branch-disclosure-symbol"><ObsidianIcon name={disclosureIcon(fold)} size={12} /></span>;
+    return fold.kind === "more" ? <TooltipButton {...props} label={label}>{glyph}</TooltipButton>
+      : <button {...props} type="button" aria-expanded={fold.expanded} aria-label={label}>{glyph}</button>;
+  };
   const paint = nodePaint(style, nodePaintFallbacks(node));
   const gateSize = gateDiameter(style);
   const nodeCss = {
@@ -176,6 +201,9 @@ export function ThoughtNode({
   const classes = [
     selected ? "is-selected" : "",
     keyboardSelected ? "is-keyboard-selected" : "",
+    contextualGates ? "has-contextual-gates" : "",
+    spatialId ? "is-spatial-card" : "",
+    spatialAnchored ? "is-spatial-anchored" : "",
     highlighted ? "is-highlighted" : "",
     dimmed ? "is-dimmed" : "",
     dragging ? "is-dragging" : "",
@@ -216,15 +244,17 @@ export function ThoughtNode({
     className={classes}
     style={nodeCss}
     data-kplex-path={node.page.path}
+    data-kplex-spatial-id={spatialId}
     role={group ? "button" : undefined}
     aria-label={group ? translate("groups.unfold", { name: node.label, count: group.groupMembers?.length ?? 0 }) : undefined}
     data-kplex-keyboard-id={keyboardId}
     aria-current={keyboardSelected ? "true" : undefined}
     draggable={nativeDraggable}
-    onDragStart={/** Only the thought body delegates outbound dragging; embedded editors own their events. */ (event: ReactDragEvent<HTMLDivElement>) => {
+    onDragStart={/** Legacy bodies and explicit export handles delegate the same exact occurrence. */ (event: ReactDragEvent<HTMLDivElement>) => {
       const target = event.target as Element;
       if (target.closest(".kplex-thought-embedded-content")) return;
-      if (!nativeDraggable || target.closest("button, [data-kplex-gate]")) {
+      const handle = target.closest("[data-kplex-link-export]");
+      if (!(handle && nativeExport) && (!nativeDraggable || target.closest("button, [data-kplex-gate]"))) {
         event.preventDefault();
         return;
       }
@@ -281,8 +311,29 @@ export function ThoughtNode({
         cornerAction.onClick(e);
       }}
     ><ObsidianIcon name={cornerAction.icon} size={10} /></button>}
+    {nativeExport && <TooltipButton className="kplex-thought-link-export" label={nativeExport.label} draggable
+      data-kplex-link-export="true"
+      onPointerDown={/** An export starts native HTML dragging and never a spatial body gesture. */ event => event.stopPropagation()}
+      onClick={/** Click, touch, and keyboard give the same existing clipboard affordance. */ event => {
+        event.stopPropagation();
+        nativeExport.copy();
+      }}
+      onDoubleClick={/** Export is independent of native document opening. */ event => event.stopPropagation()}
+    ><ObsidianIcon name="link-2" size={13} /></TooltipButton>}
+    {spatialAnchored && <span className="kplex-thought-anchor" role="img" aria-label={translate("elastic.anchorHint")}
+      data-kplex-control-tooltip><ObsidianIcon name="anchor" size={12} /></span>}
+    {spatialActions && <TooltipButton className="kplex-thought-spatial-actions" label={spatialActions.label}
+      data-kplex-spatial-actions aria-haspopup="menu"
+      onPointerDown={/** The utility control never starts a card or Canvas drag. */ event => event.stopPropagation()}
+      onClick={/** Open the card's explicit actions without activating the card a second time. */ event => {
+        event.stopPropagation();
+        spatialActions.open();
+      }}
+      onDoubleClick={/** Opening a menu is independent of native document opening. */ event => event.stopPropagation()}
+    ><ObsidianIcon name="ellipsis" size={15} /></TooltipButton>}
     {disclosure(sectionFold)}
     {disclosure(branchFold, true)}
+    {disclosure(spatialLoadMore, true)}
     {branchStatus && node.viewBadge?.presentation !== "status" && <NodeStatus label={branchStatus} description={branchStatusHint} />}
     {group && <span className="kplex-group-count" aria-hidden="true">{group.groupMembers?.length}</span>}
     {!group && !hideGates && GATES.filter(gate => !node.physicalPorts || Boolean(node.physicalPorts[gate])).map((gate) => {

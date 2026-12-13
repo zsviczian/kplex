@@ -22,7 +22,8 @@ const { gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelated
 
 /** Compile a production callback/method; class-field arrows capture the supplied owning instance. */
 function productionFunction(path, name, dependencies) {
-  dependencies={plugin:{settings:{}},settings:{},gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",...dependencies};
+  dependencies={plugin:{settings:{}},settings:{},gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",
+    elastic:undefined,currentElastic:{current:undefined},spatialPointer:{current:null},updateSpatialPointer:()=>false,...dependencies};
   if(dependencies.plugin)dependencies.plugin.settings??={};
   const source = ts.createSourceFile(path, readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let expression;
@@ -187,7 +188,8 @@ function historyFixture(targetKind="history") {
     constructor(){this.items=[];}
     addItem(configure){const item={setTitle(value){this.title=value;return this;},setIcon(){return this;},onClick(callback){this.click=callback;return this;}};configure(item);this.items.push(item);return this;}
   }
-  const ownerDocument={elementFromPoint:()=>({closest:()=>({dataset:targetKind==="pinned"?{kplexPinnedPath:target.path}:{kplexHistoryPath:target.path}})})};
+  const chip={dataset:targetKind==="pinned"?{kplexPinnedPath:target.path}:{kplexHistoryPath:target.path}};
+  const ownerDocument={elementFromPoint:()=>({closest:selector=>selector.includes("kplex-history-path")&&selector.includes("kplex-pinned-path")?chip:null})};
   const snapshot={mounted:true,interactionRevision:1,center:{identity:origin.path}};
   const dependencies={structuralDropKind,Menu,captureSurfaceContinuation,viewport:{current:{isConnected:true,ownerDocument}},actionSurfaceId:"history-fixture",index:{get:path=>path===origin.path?origin:path===target.path?target:undefined,gateNeighbourPaths:(current,gate)=>{assert.equal(current,origin);return blocked.get(gate)??new Set();}},translate:key=>key,hostLeaf:{},clearHoverIntent:()=>{},
     plugin:{openStructuralNodeDrop:(origin,target)=>{if(!structuralDropKind(origin,target))return false;structural.push({origin,target});return true;},actionManager:{readSnapshot:()=>snapshot},showKplexMenuAtPosition:(menu,coordinates,document,leaf)=>{assert.equal(document,ownerDocument);assert.equal(leaf,dependencies.hostLeaf);assert.deepEqual(coordinates,{x:30,y:40});menus.push(menu);},openRelationModal:options=>actions.push(options)}};
@@ -664,6 +666,7 @@ function cameraLayoutEffect(dependencies) {
 test("navigation with autofit disabled recenters without resetting manual scale", () => {
   const camera = { x: 63, y: -44, scale: 1.73 }, calls = [];
   const dependencies = {
+    elastic: undefined, previousSpatialDocument: {current: undefined},
     compassCenter: {current: null}, compassSync: {current: () => false}, requestCameraFrame: () => {},
     viewport: { current: { clientWidth: 800, clientHeight: 600, getBoundingClientRect: () => ({left: 0, top: 0}), querySelectorAll: () => [], ownerDocument: { defaultView: { matchMedia: () => ({ matches: false }) } } } },
     sceneMotion: { cancelAll: () => {} }, preserveCameraOnNextLayout: { current: false }, displayResizeLayout: { current: false },

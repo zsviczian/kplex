@@ -118,7 +118,7 @@ test('View menu automatically includes production Facets presets from an inactiv
  const registry=M.builtInCanvasViewSettings,session=new M.PlexViewSession(registry.views,()=>{});
  const controller=new M.CanvasViewContributionController(session,registry,{settings:()=>M.migrateAndMergeSettings({}).canvasViewSettings,mounted:()=>true,
   beforePresentationChange(){},update:async()=>{throw Error('Unexpected global settings write')},openSettings:()=>false,failed:error=>{throw error}});
- const rows=controller.selectionMenus();assert.deepEqual(rows.map(row=>row.id),['classic','mindmap','wuxing']);
+ const rows=controller.selectionMenus();assert.deepEqual(rows.map(row=>row.id),['classic','mindmap','wuxing','elastic']);
  const facets=rows[2];assert.equal(facets.kind,'submenu');assert.deepEqual(facets.items.map(row=>row.id),['wuxing','map-roles']);
  const target=facets.items.find(row=>row.id!=='wuxing');assert(target);
  assert.equal((await target.command.run()).status,'completed');assert.equal(session.definition.id,'wuxing');

@@ -56,14 +56,15 @@ function tooltipText(element: HTMLElement): string {
     || "";
 }
 
-/** Resolve mouse hints, letting a marked slider wrapper supply its longer help text. */
+/** Resolve mouse hints. Marked wrappers supply help, including an explicit unavailable reason. */
 function hoverTooltipTarget(target: EventTarget | null): HTMLElement | null {
   if (!target || typeof target !== "object" || !("closest" in target)) return null;
   const element = (target as Element).closest<HTMLElement>("button[aria-label], input[aria-label], [role=button][aria-label], [data-kplex-control-tooltip], [data-kplex-long-press-tooltip]");
   if (!element?.closest("[data-kplex-tooltip-scope]")) return null;
   const control = element.matches("input") ? element.closest<HTMLElement>("[data-kplex-control-tooltip]") ?? element : element;
   if (control.dataset.kplexTooltip === "callout") return null;
-  return control.matches(":disabled") || control.querySelector(":disabled") ? null : control;
+  const disabled = control.matches(":disabled") || control.querySelector(":disabled");
+  return disabled && !control.hasAttribute("data-kplex-tooltip-disabled-reason") ? null : control;
 }
 
 /**
