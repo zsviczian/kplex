@@ -1582,7 +1582,7 @@ export class PublishModal extends KplexModal {
     const ids = this.canvases?.idsByPath;
     if (ids?.size && !pack?.elasticCanvases) return "publish.elasticCanvasReader";
     if (this.canvases?.canvases.some(canvas => canvas.cards.some(card => card.html !== undefined)) && !pack?.canvasText) return "publish.canvasTextReader";
-    if (publicationHasCanvasVideo(this.canvases?.canvases) && !pack?.canvasVideos) return "publish.canvasVideoReader";
+    if (publicationHasCanvasVideo(this.canvases?.canvases) && !pack?.canvasVideoModes) return "publish.canvasVideoReader";
     if (!pack?.canvasImages && this.review?.profile.includeMedia && this.media?.canvasImagePaths.size
       && [...this.media.canvasImagePaths].some(path => this.approvedMedia.has(path))) return "publish.canvasImageReader";
     if (pack && !pack.canvasPins && this.preferences.includePins && ids?.size && this.ports.pinPaths().some(path => ids.has(path))) {

@@ -209,7 +209,7 @@ async function chooseView(host, label) {
     .find(button => button.textContent.endsWith(${JSON.stringify(label)})).click()`);
 }
 
-test("selected Exploration Canvases open from a hosted site and a single offline HTML file", async () => {
+test("selected Exploration Canvases show inline video only in site exports", async () => {
   const first = "f00ff00f-aaaa-4aaa-8aaa-aaaaaaaaaaaa", second = "e00ee00e-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const canvases = [
     {id: first, title: "Research map", entry: "map-home", connectFromGates: true, cards: [
@@ -226,9 +226,17 @@ test("selected Exploration Canvases open from a hosted site and a single offline
   const defaults = {view:"elastic", canvas:first};
   const site = await publicationSite("hosted", undefined, [home, map], undefined, defaults, canvases, canvasPins);
   const offlinePath = join(run.directory, "elastic.html");
-  let host;
+  let host, servedOfflineFolder;
   try {
     await writeFile(offlinePath, await publicationSite("offline", undefined, [home, map], undefined, defaults, canvases, canvasPins));
+    const folderFiles = await publicationSite("offline-folder", undefined, [home, map], undefined, defaults, canvases, canvasPins);
+    const offlineFolder = join(run.directory, "offline-folder");
+    for (const {path, bytes} of folderFiles) {
+      const file = join(offlineFolder, path);
+      await mkdir(dirname(file), {recursive: true});
+      await writeFile(file, bytes);
+    }
+    servedOfflineFolder = await serveSite(folderFiles);
     host = await chromiumHarness("window.sourceModules = {};");
     await host.command("Network.enable");
     await host.command("Network.setBlockedURLs", {urls:["*://www.youtube.com/*"]});
@@ -241,7 +249,12 @@ test("selected Exploration Canvases open from a hosted site and a single offline
       await host.evaluate(`[...${find(canvasSubmenu("Exploration Canvas"))}.querySelectorAll('[role="menuitemradio"]')]
         .find(button => button.textContent.trim() === ${JSON.stringify(title)}).click()`);
     };
-    for (const address of [`${site.url}${prefix}index.html`, pathToFileURL(offlinePath).href]) {
+    for (const [address, inlineVideo] of [
+      [`${site.url}${prefix}index.html`, true],
+      [pathToFileURL(offlinePath).href, false],
+      [pathToFileURL(join(offlineFolder, "index.html")).href, false],
+      [`${servedOfflineFolder.url}${prefix}index.html`, false],
+    ]) {
       await host.command("Page.navigate", {url: address});
       await waitFor(host, `!!${find(viewport(first))} && ${center(home)}`);
       assert.equal(await host.evaluate(`getComputedStyle(${find(card("map-home"))}).cursor`), "pointer");
@@ -277,14 +290,14 @@ test("selected Exploration Canvases open from a hosted site and a single offline
       await waitFor(host, `${find(approved)}?.src.startsWith("blob:") && ${find(approved)}.naturalWidth === 1`);
       const video = `${commentary} a[href*="youtube.com/watch"]`;
       assert.match(await host.evaluate(`${find(video)}?.href`), /watch\?v=5-UCY71UzSM$/);
-      assert.equal(await host.evaluate(`!!${find(`${commentary} iframe`)}`), false);
-      if (!address.startsWith("file:")) {
+      if (inlineVideo) {
         assert.match(await host.evaluate(`document.querySelector('meta[http-equiv="Content-Security-Policy"]').content`), /frame-src https:\/\/www\.youtube\.com/);
-        assert.equal(await host.evaluate(`${find(video)}?.dataset.publicationCanvasVideo`), "true");
-        await click(host, video);
         await waitFor(host, `${find(`${commentary} iframe`)}?.title === "Tiny Desk Concert"`);
         assert.match(await host.evaluate(`${find(`${commentary} iframe`)}.src`), /youtube\.com\/embed\/5-UCY71UzSM/);
-      } else assert.equal(await host.evaluate(`${find(video)}?.dataset.publicationCanvasVideo`), "link");
+      } else {
+        assert.equal(await host.evaluate(`!!${find(`${commentary} iframe`)}`), false);
+        assert.equal(await host.evaluate(`${find(video)}?.dataset.publicationCanvasVideo`), "link");
+      }
       await click(host, `${commentary} button[aria-label="Fold canvas-only note"]`);
       await waitFor(host, `${find(commentary)}?.style.height === "40px"`);
       await click(host, `${commentary} button[aria-label="Card actions"]`);
@@ -303,6 +316,7 @@ test("selected Exploration Canvases open from a hosted site and a single offline
     }
   } finally {
     await host?.cleanup();
+    await servedOfflineFolder?.close();
     await site.close();
     run.complete();
   }

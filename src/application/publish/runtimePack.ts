@@ -23,7 +23,8 @@ const sha256 = /^[0-9a-f]{64}$/;
 
 export type RuntimeFile = Readonly<{path: string; bytes: number; sha256: string; text: string}>;
 export type RuntimePack = Readonly<{schema: 1; version: string; offlineFolder?: true; colorModes?: true; pins?: true; licenseDialog?: true;
-  canvasDefaults?: true; elasticCanvases?: true; canvasPins?: true; canvasText?: true; canvasVideos?: true; canvasImages?: true; files: readonly RuntimeFile[]}>;
+  canvasDefaults?: true; elasticCanvases?: true; canvasPins?: true; canvasText?: true; canvasVideos?: true; canvasVideoModes?: true;
+  canvasImages?: true; files: readonly RuntimeFile[]}>;
 export type CdnRuntime = Readonly<{version: string; colorModes: true; pins: true}>;
 export type SiteRuntime = RuntimePack | CdnRuntime;
 export type PublicationDigest = (bytes: Uint8Array<ArrayBuffer>) => Promise<string>;
@@ -79,6 +80,7 @@ export async function readRuntimePack(raw: unknown, digest: PublicationDigest, s
   const elasticCanvases = "elasticCanvases" in raw ? raw.elasticCanvases : undefined;
   const canvasText = "canvasText" in raw ? raw.canvasText : undefined;
   const canvasVideos = "canvasVideos" in raw ? raw.canvasVideos : undefined;
+  const canvasVideoModes = "canvasVideoModes" in raw ? raw.canvasVideoModes : undefined;
   const canvasImages = "canvasImages" in raw ? raw.canvasImages : undefined;
   const canvasPins = "canvasPins" in raw ? raw.canvasPins : undefined;
   if (offlineFolder !== undefined && (offlineFolder !== true || !paths.has(offlineRuntimePath))) throw new RuntimePackError("format");
@@ -88,6 +90,7 @@ export async function readRuntimePack(raw: unknown, digest: PublicationDigest, s
   if (elasticCanvases !== undefined && elasticCanvases !== true) throw new RuntimePackError("format");
   if (canvasText !== undefined && (canvasText !== true || elasticCanvases !== true)) throw new RuntimePackError("format");
   if (canvasVideos !== undefined && (canvasVideos !== true || canvasText !== true)) throw new RuntimePackError("format");
+  if (canvasVideoModes !== undefined && (canvasVideoModes !== true || canvasVideos !== true)) throw new RuntimePackError("format");
   if (canvasImages !== undefined && (canvasImages !== true || canvasText !== true)) throw new RuntimePackError("format");
   if (canvasPins !== undefined && (canvasPins !== true || pins !== true || elasticCanvases !== true)) throw new RuntimePackError("format");
   signal?.throwIfAborted();
@@ -96,6 +99,7 @@ export async function readRuntimePack(raw: unknown, digest: PublicationDigest, s
     ...(elasticCanvases && {elasticCanvases}),
     ...(canvasText && {canvasText}),
     ...(canvasVideos && {canvasVideos}),
+    ...(canvasVideoModes && {canvasVideoModes}),
     ...(canvasImages && {canvasImages}),
     ...(canvasPins && {canvasPins}),
     files: files.sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))};

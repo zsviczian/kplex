@@ -165,9 +165,9 @@ canvas-only notes**. It starts off for each review. Turn it on to publish the
 formatted text, saved card sizes, fold state, and connections between included
 cards. Readers can unfold canvas-only notes. With attachment publishing enabled,
 local images embedded in those notes appear in the attachment review. Select an
-image there to include it. YouTube embeds have a play control on hosted sites and a
-watch link when you open the export as a local file. Use a reader pack that supports
-the media you include.
+image there to include it. **Export site** displays an inline YouTube player.
+**Export offline folder** and **Export offline HTML** display a YouTube watch link.
+Use a reader pack that supports the media you include.
 
 In the browser, open a named canvas from **Graph options** to see its saved layout,
 or right-click a node and choose **Start exploration here** to start a temporary

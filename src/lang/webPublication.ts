@@ -7,7 +7,6 @@ export const compassControls = {
   elasticCardActions: "Card actions",
   elasticTextCard: "Canvas-only note",
   startExploration: "Start exploration here",
-  canvasPlayYouTube: "Play YouTube video",
   canvasWatchYouTube: "Watch on YouTube",
   graphOptions: "Graph options", crossLinks: "Show crosslinks", linkOntology: "Show link ontology",
   view: "Compass", back: "History back", forward: "History forward", zoomIn: "Zoom in", zoomOut: "Zoom out", fit: "Fit graph",

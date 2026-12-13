@@ -61,7 +61,7 @@ export async function assemblePublicationSite(
   if (content.canvasPins?.length && pack?.canvasPins !== true) throw new Error("This publication requires a reader pack that supports canvas pins");
   const web = publicationWebPolicy(content.nodes);
   const youtube = publicationHasCanvasVideo(content.canvases);
-  if (youtube && !pack?.canvasVideos) throw new Error("This publication requires a reader pack that supports canvas videos");
+  if (youtube && !pack?.canvasVideoModes) throw new Error("This publication requires a reader pack with format-specific canvas video support");
   if (!pack?.canvasImages && content.canvases?.some(canvas => canvas.cards.some(card => card.html?.includes('<img src="./assets/'))))
     throw new Error("This publication requires a reader pack that supports canvas images");
   put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, {...web, youtube})));

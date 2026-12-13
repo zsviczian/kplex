@@ -2,7 +2,7 @@
 import {isOfflineContentPath, offlineResourceChunkBytes, offlineResourcePath, offlineResourceTemplate, PUBLICATION_MAX_BYTES} from "../../core/plex/publication";
 import {publicationWebPolicy} from "../../core/plex/githubPreview";
 import {offlineRuntimePath, publicationFaviconLink, publicationHtmlText, type PublicationDigest, type RuntimePack} from "./runtimePack";
-import {publicationHasCanvasVideo, type PublicationSite, type StaticFile} from "./sitePackage";
+import type {PublicationSite, StaticFile} from "./sitePackage";
 
 type OfflineOptions = Readonly<{
   digest: PublicationDigest; base64: (bytes: Uint8Array<ArrayBuffer>) => string;
@@ -55,7 +55,7 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, manifest
   const localStyles = split ? " 'self'" : "";
   const transport = split ? `${offlineResourceTemplate}\n` : "";
   const web = publicationWebPolicy(manifest.nodes);
-  const frames = web.frames ? " frame-src https: http:;" : publicationHasCanvasVideo(manifest.canvases) ? " frame-src https://www.youtube.com;" : "";
+  const frames = web.frames ? " frame-src https: http:;" : "";
   const githubConnect = web.github ? ` connect-src ${web.github};` : "";
   const open = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
