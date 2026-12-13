@@ -160,10 +160,23 @@ GitHub release as a prerelease. BRAT reads the version from the release assets.
 
 #### Stable releases
 
-When preparing a stable release, use a numeric version such as
-`npm run release:prepare -- 0.5.0`. That updates both manifests,
-`package.json`, the lockfile's root versions, and `versions.json` together.
-Review and commit the changes before pushing the matching stable tag.
+Obsidian's community plugin updater reads the root `manifest.json` on the
+default branch. A version bump there advertises the update immediately. Keep
+`main` at the current stable version until the new release is ready to install.
+
+1. On a local release branch, run `npm run release:prepare -- 0.5.0` with the
+   intended stable version. Review and commit the two manifests, package and
+   lockfile versions, and `versions.json` together.
+2. Complete release validation on that commit. When authorized to publish,
+   push only the matching stable tag. The tag triggers the build and reflects
+   the candidate version while the default branch continues to advertise the
+   current stable release.
+3. Verify that GitHub has published the matching stable release and that
+   `manifest.json`, `main.js`, `styles.css`, and the matching Web runtime pack
+   are available to download.
+4. **Update `main` with the new root `manifest.json` as the final deployment
+   step.** Verify that the default branch advertises the same version as the
+   published release assets.
 
 The project grant is **AGPL-3.0-only**. Keep `LICENSE` verbatim and preserve third-party license records. Root `package.json`, the top-level lockfile and its root package entry share the manifest's numeric release version and package name; the project license agrees between `package.json` and the lockfile's root package entry. Dependency records remain unchanged when correcting metadata. The exact Obsidian dependency and locked version match `minAppVersion` (currently `1.13.0`).
 

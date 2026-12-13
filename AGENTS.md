@@ -41,6 +41,11 @@ When deploying an optimized build to any local Obsidian vault, use
 deterministic release/scanner build and must stay unchanged in release workflows;
 never publish a locally identified artifact as a release.
 
+For a stable release, follow the [stable release workflow](CONTRIBUTING.md#stable-releases).
+Update `main` with the new root `manifest.json` only after the stable release
+and its assets are publicly available. Obsidian reads the default branch's
+manifest to discover updates, so updating it is the final deployment step.
+
 A change is not complete if the real repository does not build successfully.
 
 Installable output must be written to `./dist/`:
