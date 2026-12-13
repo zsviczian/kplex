@@ -2446,6 +2446,7 @@ const dutchTranslations = {
   "publish.canvasTextHelp": "Tekstkaarten en hun zichtbare verbindingen worden openbaar. Controleer de inhoud voor je exporteert.",
   "publish.canvasTextReader": "Kies een weblezerpakket dat canvasnotities ondersteunt.",
   "publish.canvasVideoReader": "Kies een nieuwer weblezerpakket dat video's in canvasnotities ondersteunt.",
+  "publish.canvasImageReader": "Kies een nieuwer weblezerpakket dat afbeeldingen in canvasnotities ondersteunt.",
   "publish.canvasReviewBlocked": "Los de problemen met de vermelde canvassen op of verwijder die canvassen voordat je verdergaat.",
   "publish.canvasEntryNeedsContent": "Neem canvasnotities op of kies een ander startpunt om verder te gaan.",
   "elastic.foldText": "Canvasnotitie invouwen",

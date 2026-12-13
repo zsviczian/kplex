@@ -9,7 +9,7 @@ import {canvasTextCardSize, decodeElasticCanvas, ELASTIC_CANVAS_LIMITS, ElasticC
 import {elasticSemanticEdgeId} from "../../core/plex/views/elastic/definition";
 import {elasticTextCardSize} from "../../core/plex/views/elastic/document";
 import {canonicalWebUrl} from "./urlIdentity";
-import {createPublicationCanvasTextRenderer} from "./publishContent";
+import {createPublicationCanvasTextRenderer, type PublicationCanvasTextSource} from "./publishContent";
 
 type CanvasIssue = "unavailable" | "empty" | "duplicate" | "limit";
 type CanvasFinding = Readonly<{path: string} & ({issue: CanvasIssue} | {included: number; omitted: number})>;
@@ -24,6 +24,7 @@ type CanvasScope = Readonly<{
 }>;
 export type PublicationCanvasReview = Readonly<{
   canvases: readonly PublishedElasticCanvas[];
+  textSources: readonly PublicationCanvasTextSource[];
   idsByPath: ReadonlyMap<string, string>;
   findings: readonly CanvasFinding[];
   textCardCount: number;
@@ -57,7 +58,8 @@ function relationKey(from: string, to: string, role: string): string {
 
 /** Publish a new, opaque drawing of the visible subset rather than copying authoring metadata. */
 function projectCanvas(saved: ElasticCanvasDecoded, id: string, title: string, scope: CanvasScope,
-  relations: ReadonlyMap<string, PublishedRelation>, renderText?: (markdown: string) => string): PublishedElasticCanvas | undefined {
+  relations: ReadonlyMap<string, PublishedRelation>, text: Pick<PublicationCanvasTextSource, "cardId" | "markdown">[],
+  renderText?: (markdown: string) => string): PublishedElasticCanvas | undefined {
   const {cards, edges, attention, frontiers, suppressedEdges} = saved.document;
   const publishedCards: PublishedElasticCard[] = [], publishedEdges: PublishedElasticEdge[] = [];
   const cardIds = new Map<string, PublishedElasticCard>(), admitted = new Set<string>();
@@ -68,6 +70,7 @@ function projectCanvas(saved: ElasticCanvasDecoded, id: string, title: string, s
     if (renderText && card.reference.kind === "text") {
       const html = renderText(card.reference.text);
       if (html.length > PUBLICATION_MAX_CANVAS_TEXT_CHARS) throw new ElasticCanvasFormatError("limit");
+      text.push({cardId: position.id, markdown: card.reference.text});
       const size = canvasTextCardSize(card);
       published = {...position, html, ...size, fold: {
         height: elasticTextCardSize({...size, markdown: "", folded: true}).height,
@@ -113,6 +116,7 @@ function projectCanvas(saved: ElasticCanvasDecoded, id: string, title: string, s
 export async function inspectPublicationCanvases(app: App, paths: readonly string[], scope: CanvasScope,
   work: CanvasWork, digest: PublicationDigest): Promise<PublicationCanvasReview | null> {
   const receipts: CanvasReceipt[] = [], canvases: PublishedElasticCanvas[] = [], findings: CanvasFinding[] = [];
+  const textSources: PublicationCanvasTextSource[] = [];
   const idsByPath = new Map<string, string>();
   const admitted = new Set<string>(), encoder = new TextEncoder();
   // Use only supplied, approved relations and avoid copying the site's graph or acquiring sources.
@@ -155,7 +159,8 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
       }
       const textCards = saved.document.cards.filter(card => card.visible && card.reference.kind === "text").length;
       textCardCount += textCards;
-      const canvas = projectCanvas(saved, identity, title, scope, relations, renderText);
+      const text: Pick<PublicationCanvasTextSource, "cardId" | "markdown">[] = [];
+      const canvas = projectCanvas(saved, identity, title, scope, relations, text, renderText);
       totalText += canvas?.cards.reduce((size, card) => size + (card.html?.length ?? 0), 0) ?? 0;
       if (totalText > PUBLICATION_MAX_CANVAS_TEXT_CHARS * 4) throw new ElasticCanvasFormatError("limit");
       const hash = await digest(encoder.encode(bytes));
@@ -168,6 +173,7 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
       }
       admitted.add(canvas.id);
       canvases.push(canvas);
+      for (const card of text) textSources.push({...card, file, canvasId: canvas.id});
       idsByPath.set(path, canvas.id);
       findings.push({path, included: canvas.cards.length, omitted: saved.document.cards.length - canvas.cards.length});
     } catch (error) {
@@ -175,7 +181,7 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
       findings.push({path, issue: error instanceof ElasticCanvasFormatError && error.code === "limit" ? "limit" : "unavailable"});
     }
   }
-  return {canvases, idsByPath, findings, textCardCount, isCurrent,
+  return {canvases, textSources, idsByPath, findings, textCardCount, isCurrent,
     /** Recheck reviewed bytes at the output boundary, including saves with equal stamps. */
     async verify(owner) {
       for (const {file, hash} of receipts) {
@@ -187,4 +193,14 @@ export async function inspectPublicationCanvases(app: App, paths: readonly strin
       }
       return isCurrent() && owner.current() && !owner.signal.aborted;
     }};
+}
+
+/** Replace preview prose only with markup produced by the same reviewed publication's asset capture. */
+export function withPublishedCanvasText(canvases: readonly PublishedElasticCanvas[] | undefined,
+  markup: ReadonlyMap<string, ReadonlyMap<string, string>>): readonly PublishedElasticCanvas[] | undefined {
+  return canvases?.map(canvas => {
+    const text = markup.get(canvas.id);
+    return text ? {...canvas, cards: canvas.cards.map(card => card.html !== undefined
+      ? {...card, html: text.get(card.id) ?? card.html} : card)} : canvas;
+  });
 }

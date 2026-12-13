@@ -2,7 +2,7 @@
 import {isOfflineContentPath, offlineResourceChunkBytes, offlineResourcePath, offlineResourceTemplate, PUBLICATION_MAX_BYTES} from "../../core/plex/publication";
 import {publicationWebPolicy} from "../../core/plex/githubPreview";
 import {offlineRuntimePath, publicationFaviconLink, publicationHtmlText, type PublicationDigest, type RuntimePack} from "./runtimePack";
-import type {PublicationSite, StaticFile} from "./sitePackage";
+import {publicationHasCanvasVideo, type PublicationSite, type StaticFile} from "./sitePackage";
 
 type OfflineOptions = Readonly<{
   digest: PublicationDigest; base64: (bytes: Uint8Array<ArrayBuffer>) => string;
@@ -39,7 +39,7 @@ function offlineContent(site: PublicationSite) {
 }
 
 /** Build the common shell, admitting only the packaged runtime as executable script. */
-async function offlineShell(pack: RuntimePack, options: OfflineOptions, nodes: PublicationSite["manifest"]["nodes"], split = false) {
+async function offlineShell(pack: RuntimePack, options: OfflineOptions, manifest: PublicationSite["manifest"], split = false) {
   const script = pack.files.find(file => file.path === offlineRuntimePath)?.text.replace(/\r\n?/g, "\n");
   const css = pack.files.find(file => file.path === "runtime/compass.css")?.text;
   // HTML normalizes line endings before the CSP hash check. Reject markup boundaries in the trusted build inputs.
@@ -54,8 +54,8 @@ async function offlineShell(pack: RuntimePack, options: OfflineOptions, nodes: P
   // File URLs reject CORS reads. Split data is decoded through CSS, with no script permission for separate files.
   const localStyles = split ? " 'self'" : "";
   const transport = split ? `${offlineResourceTemplate}\n` : "";
-  const web = publicationWebPolicy(nodes);
-  const frames = web.frames ? " frame-src https: http:;" : "";
+  const web = publicationWebPolicy(manifest.nodes);
+  const frames = web.frames ? " frame-src https: http:;" : publicationHasCanvasVideo(manifest.canvases) ? " frame-src https://www.youtube.com;" : "";
   const githubConnect = web.github ? ` connect-src ${web.github};` : "";
   const open = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -98,7 +98,7 @@ function offlineEncoding(options: OfflineOptions) {
 export async function offlinePublicationHtml(
   site: PublicationSite, pack: RuntimePack, options: OfflineOptions,
 ): Promise<readonly Uint8Array<ArrayBuffer>[]> {
-  const shell = await offlineShell(pack, options, site.manifest.nodes);
+  const shell = await offlineShell(pack, options, site.manifest);
   const {manifest, files} = offlineContent(site);
   const encoder = new TextEncoder(), parts: Uint8Array<ArrayBuffer>[] = [];
   const account = offlineBudget(), encode = offlineEncoding(options);
@@ -129,7 +129,7 @@ export async function offlinePublicationFolder(
   site: PublicationSite, pack: RuntimePack, options: OfflineOptions,
 ): Promise<readonly StaticFile[]> {
   if (!pack.offlineFolder) throw new Error("Runtime pack does not support offline folders");
-  const shell = await offlineShell(pack, options, site.manifest.nodes, true);
+  const shell = await offlineShell(pack, options, site.manifest, true);
   const {manifest, files} = offlineContent(site);
   const manifestText = JSON.stringify(manifest);
   const encoder = new TextEncoder(), account = offlineBudget(), encode = offlineEncoding(options);

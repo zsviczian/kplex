@@ -215,7 +215,7 @@ test("selected Exploration Canvases open from a hosted site and a single offline
     {id: first, title: "Research map", entry: "map-home", connectFromGates: true, cards: [
       {id: "map-home", node: home, x: -210, y: 65, width: 140, height: 48},
       {id: "map-atlas", node: map, x: 235, y: -85, width: 160, height: 48},
-      {id: "map-comment", html: "<h2>Field notes</h2><p><strong>Published commentary</strong></p><p><a href=\"https://www.youtube.com/embed/5-UCY71UzSM?playsinline=1\">Tiny Desk Concert</a></p><script>window.unsafeCanvasText = true</script><img src=\"https://example.invalid/private.png\" />",
+      {id: "map-comment", html: `<h2>Field notes</h2><p><strong>Published commentary</strong></p><p><a href="https://www.youtube.com/embed/5-UCY71UzSM?playsinline=1">Tiny Desk Concert</a></p><img src="./${asset}" alt="Approved Canvas image" /><script>window.unsafeCanvasText = true</script><img src="https://example.invalid/private.png" />`,
         x: 20, y: 250, width: 280, height: 160, fold: {height: 40, folded: true}},
     ], edges: [{id: "trail", from: "map-home", to: "map-atlas", label: "Public research route", toEnd: "arrow"},
       {id: "annotation", from: "map-comment", to: "map-home", toEnd: "arrow", fromSide: "bottom", toSide: "right"}]},
@@ -272,7 +272,9 @@ test("selected Exploration Canvases open from a hosted site and a single offline
       await click(host, `${commentary} button[aria-label="Unfold canvas-only note"]`);
       await waitFor(host, `${find(`${commentary} strong`)}?.textContent === "Published commentary"`);
       assert.equal(await host.evaluate(`${find(commentary)}?.style.height`), "160px");
-      assert.equal(await host.evaluate(`!!window.unsafeCanvasText || !!${find(`${commentary} img[src]`)}`), false);
+      assert.equal(await host.evaluate(`!!window.unsafeCanvasText || !!${find(`${commentary} img[src*="example.invalid"]`)}`), false);
+      const approved = `${commentary} img[alt="Approved Canvas image"]`;
+      await waitFor(host, `${find(approved)}?.src.startsWith("blob:") && ${find(approved)}.naturalWidth === 1`);
       const video = `${commentary} a[href*="youtube.com/watch"]`;
       assert.match(await host.evaluate(`${find(video)}?.href`), /watch\?v=5-UCY71UzSM$/);
       assert.equal(await host.evaluate(`!!${find(`${commentary} iframe`)}`), false);
@@ -282,7 +284,7 @@ test("selected Exploration Canvases open from a hosted site and a single offline
         await click(host, video);
         await waitFor(host, `${find(`${commentary} iframe`)}?.title === "Tiny Desk Concert"`);
         assert.match(await host.evaluate(`${find(`${commentary} iframe`)}.src`), /youtube\.com\/embed\/5-UCY71UzSM/);
-      }
+      } else assert.equal(await host.evaluate(`${find(video)}?.dataset.publicationCanvasVideo`), "link");
       await click(host, `${commentary} button[aria-label="Fold canvas-only note"]`);
       await waitFor(host, `${find(commentary)}?.style.height === "40px"`);
       await click(host, `${commentary} button[aria-label="Card actions"]`);
@@ -303,6 +305,41 @@ test("selected Exploration Canvases open from a hosted site and a single offline
     await host?.cleanup();
     await site.close();
     run.complete();
+  }
+});
+
+test("any published thought can start and expand a temporary exploration without an exported canvas", async () => {
+  const site = await publicationSite("hosted");
+  let host;
+  const card = id => `[data-publication-node="${id}"]`;
+  const explore = 'button[role="menuitem"]';
+  try {
+    host = await chromiumHarness("window.sourceModules = {};");
+    await host.command("Page.navigate", {url:`${site.url}${prefix}index.html`});
+    await waitFor(host, center(home));
+    const start = async id => {
+      await host.evaluate(`${find(card(id))}.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true,button:2}))`);
+      const action = `[...document.querySelectorAll(${JSON.stringify(explore)})].find(button => button.textContent.trim() === "Start exploration here")`;
+      await waitFor(host, `!!${action}`);
+      await host.evaluate(`${action}.click()`);
+      await waitFor(host, `!!${find('[data-publication-elastic="reader-exploration"]')} && ${center(id)}`);
+    };
+    await start(map);
+    assert.equal(await host.evaluate("document.querySelectorAll('[data-publication-elastic] [data-publication-node]').length"), 1);
+    await click(host, '[data-publication-expand-card]');
+    await waitFor(host, `!!${find(card(home))}`);
+    await click(host, card(home));
+    await waitFor(host, center(home));
+    assert.equal(await host.evaluate("new URL(location.href).searchParams.has('canvas')"), false);
+    await host.command("Page.reload");
+    await waitFor(host, `${center(map)} && !${find('[data-publication-elastic]')}`);
+    await click(host, 'button[aria-label="Graph options"]');
+    await host.evaluate(`[...document.querySelectorAll('[role="menuitemradio"]')].find(button => button.textContent.trim() === "Mind Map").click()`);
+    await waitFor(host, `!!${find('[aria-label="Mind Map"]')} && ${center(map)}`);
+    await start(map);
+  } finally {
+    await host?.cleanup();
+    await site.close();
   }
 });
 

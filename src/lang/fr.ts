@@ -2450,6 +2450,7 @@ const frenchTranslations = {
   "publish.canvasTextHelp": "Les cartes de texte et leurs connexions visibles seront publiques. Vérifiez leur contenu avant l’export.",
   "publish.canvasTextReader": "Choisissez un lecteur web compatible avec les notes du canevas.",
   "publish.canvasVideoReader": "Choisissez une version plus récente du lecteur web qui prend en charge les vidéos dans les notes du canevas.",
+  "publish.canvasImageReader": "Choisissez une version plus récente du lecteur web qui prend en charge les images dans les notes du canevas.",
   "publish.canvasReviewBlocked": "Résolvez les problèmes signalés pour les canevas ou retirez-les avant de continuer.",
   "publish.canvasEntryNeedsContent": "Incluez les notes du canevas ou choisissez un autre point d’accueil pour continuer.",
   "elastic.foldText": "Replier la note du canevas",

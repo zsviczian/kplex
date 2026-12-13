@@ -30,7 +30,7 @@ import {formActions, formField, formSelect, FormSetting, iconButton, KplexModal}
 import {readCachedPropertyNames} from "./hiddenPropertyName";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
-import {inspectPublicationCanvases, type PublicationCanvasReview} from "./publishCanvases";
+import {inspectPublicationCanvases, withPublishedCanvasText, type PublicationCanvasReview} from "./publishCanvases";
 import {capturePublicationContent, inspectPublicationContent, PublicationContentError, type PublicationWarningCode} from "./publishContent";
 import {inspectPublicationFolder, PublicationFolderError, writePublicationFolder, type PublicationDestination, type PublicationExportFormat,
   type PublicationFolderFormat, type PublicationOccupiedFolder, type PublicationOpenTarget, type PublicationOutputFile,
@@ -871,20 +871,24 @@ export class PublishModal extends KplexModal {
         this.canvases = null; this.media = null; this.includeCanvasText = false;
         this.status(this.ports.translate("publish.stale")); return;
       }
-      this.canvases = updated;
-      this.includeCanvasText = value;
-      const blocker = this.canvasReviewBlocker();
-      this.status(blocker ? this.ports.translate(blocker) : "");
+      await this.reviewContent(review, graph, work, this.approvedDrawingBacks, {canvases: updated, includeText: value});
     });
   }
 
   /** Inspect content for the exact selection and opt-ins. Keep prior approvals if a refresh is cancelled. */
-  private async reviewContent(review: PublishSelectionPreview, graph: PreviewGraph, work: Work, backs: Set<string>): Promise<void> {
+  private async reviewContent(review: PublishSelectionPreview, graph: PreviewGraph, work: Work, backs: Set<string>,
+    canvasChange?: {canvases: PublicationCanvasReview; includeText: boolean}): Promise<void> {
     const {profile} = review, notes = new Map(review.identities.map(({path, id}) => [path, id]));
-    const media = await inspectPublicationContent({app: this.app, notes, current: graph.isCurrent, signal: work.signal,
+    const canvases = canvasChange?.canvases ?? this.canvases;
+    const media = await inspectPublicationContent({app: this.app, notes, canvasTextCards: canvases?.textSources,
+      current: () => graph.isCurrent() && canvases?.isCurrent() !== false, signal: work.signal,
       drawingFormat: profile.drawingFormat, drawingPngScale: profile.drawingPngScale, approvedDrawingBacks: backs,
       mediaAllowed: file => publicationMediaAllowed(profile, file.path), yieldWork: () => this.yieldWork()});
     if (!work.current()) return;
+    if (canvasChange) {
+      this.canvases = canvasChange.canvases;
+      this.includeCanvasText = canvasChange.includeText;
+    }
     const candidates = new Set(media.assets.map(asset => asset.path));
     for (const path of this.approvedMedia) if (!candidates.has(path)) this.approvedMedia.delete(path);
     this.media = media;
@@ -998,7 +1002,7 @@ export class PublishModal extends KplexModal {
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
       const pins = selectPublicationPins(pinned, notes, graph.webIds, canvases?.idsByPath);
-      const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, current: live, signal: work.signal,
+      const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, canvasTextCards: canvases?.textSources, current: live, signal: work.signal,
         drawingFormat: review.profile.drawingFormat, drawingPngScale: review.profile.drawingPngScale, drawingTheme: drawingMode,
         onProgress: (done, total) => {if (live()) this.showProgress(t("publish.convertingProgress", {done, total}), done, total);},
         approvedMedia: approved, approvedDrawingBacks, allowUnsupportedDrawings, mediaAllowed: file => publicationMediaAllowed(review.profile, file.path), yieldWork: () => this.yieldWork()});
@@ -1018,7 +1022,7 @@ export class PublishModal extends KplexModal {
       const canvasDefaults = entryCanvas ? {...defaults, view: "elastic" as const, canvas: entryCanvas.id} : defaults;
       const entry = entryCanvas?.cards.find(card => card.id === entryCanvas.entry)?.node ?? entryCanvas?.cards.find(card => card.node)?.node ?? graph.entry;
       const site = await assemblePublicationSite({...graph, entry, nodes, colorMode, canvasDefaults, ...pins,
-        canvases: canvases?.canvases}, files, runtime, {digest, current, signal: work.signal,
+        canvases: withPublishedCanvasText(canvases?.canvases, content.canvasText)}, files, runtime, {digest, current, signal: work.signal,
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
       let outputs: readonly PublicationOutputFile[];
@@ -1579,6 +1583,8 @@ export class PublishModal extends KplexModal {
     if (ids?.size && !pack?.elasticCanvases) return "publish.elasticCanvasReader";
     if (this.canvases?.canvases.some(canvas => canvas.cards.some(card => card.html !== undefined)) && !pack?.canvasText) return "publish.canvasTextReader";
     if (publicationHasCanvasVideo(this.canvases?.canvases) && !pack?.canvasVideos) return "publish.canvasVideoReader";
+    if (!pack?.canvasImages && this.review?.profile.includeMedia && this.media?.canvasImagePaths.size
+      && [...this.media.canvasImagePaths].some(path => this.approvedMedia.has(path))) return "publish.canvasImageReader";
     if (pack && !pack.canvasPins && this.preferences.includePins && ids?.size && this.ports.pinPaths().some(path => ids.has(path))) {
       return "publish.canvasPinsPack";
     }

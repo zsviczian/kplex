@@ -670,12 +670,14 @@ async function scenario(app, c) {
     const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAScY42YAAAAASUVORK5CYII=';
     const attachment = await app.vault.createBinary(`${folder}/Review attachment.png`, Uint8Array.from(Buffer.from(pixel, 'base64')).buffer);
     files.push(attachment);
+    const canvasPicture = await app.vault.createBinary(`${folder}/Canvas-only picture.png`, Uint8Array.from(Buffer.from(pixel, 'base64')).buffer);
+    files.push(canvasPicture);
     /** Construct standard Canvas nodes with the exact native rectangle used by the saved scale. */
     const card = (id, file, x, y) => ({id, type: 'file', file: file.path, x, y, width: 240, height: 100});
     const canvasPath = `${folder}/Selected research canvas.canvas`;
     const bytes = JSON.stringify({
       nodes: [card('home', first, -520, 82), card('second', second, 170, -150), card('private', hidden, 680, -200),
-        {id: 'comment', type: 'text', text: '## Canvas commentary\n\n**Reviewed prose**\n\n![[PRIVATE_RANDOM_CANVAS_IMAGE.png]]\n\n![Tiny Desk Concert|100](https://youtu.be/5-UCY71UzSM)',
+        {id: 'comment', type: 'text', text: '## Canvas commentary\n\n**Reviewed prose**\n\n![[PRIVATE_RANDOM_CANVAS_IMAGE.png]]\n\n![[Canvas-only picture.png]]\n\n![Tiny Desk Concert|100](https://youtu.be/5-UCY71UzSM)',
           x: 560, y: 250, width: 338, height: 222, kplex: {folded: true, textLinkOffset: {x: -200, y: 100}}}],
       edges: [{id: 'public-edge', fromNode: 'home', toNode: 'second', label: 'Published route', toEnd: 'arrow'},
         {id: 'private-edge', fromNode: 'second', toNode: 'private', label: 'PRIVATE_RANDOM_CANVAS_EDGE'},
@@ -691,6 +693,7 @@ async function scenario(app, c) {
     /** Wait for the notes' native metadata. Publication owns the separate graph-readiness decision. */
     const metadataReady = () => [first, second, hidden].every(file => app.metadataCache.getFileCache(file))
       && app.metadataCache.getFirstLinkpathDest('Review attachment.png', first.path) === attachment
+      && app.metadataCache.getFirstLinkpathDest('Canvas-only picture.png', canvas.path) === canvasPicture
       && app.metadataCache.isCacheClean?.() !== false;
     await until(metadataReady, 'Saved canvas fixture metadata did not settle');
     const missingCanvas = `${folder}/Renamed canvas.canvas`;
@@ -776,9 +779,16 @@ async function scenario(app, c) {
     await until(() => setting('publish.canvasText'), 'Review did not offer consent for canvas-only text');
     check(!owner.includeCanvasText && owner.canvases.canvases.every(canvas => canvas.cards.every(card => card.html === undefined)),
       'Canvas-only text was included without consent');
+    const canvasAssetRow = () => [...modal().querySelectorAll('[data-publish-step="review"] .setting-item')]
+      .find(row => row.querySelector('a[data-href]')?.dataset.href === canvasPicture.path);
+    check(!canvasAssetRow(), 'An image from an unapproved Canvas card appeared in the attachment review');
     setting('publish.canvasText').querySelector('.checkbox-container').click();
     await until(() => owner.includeCanvasText && owner.canvases.canvases.some(canvas =>
       canvas.cards.some(card => card.html?.includes('<strong>Reviewed prose</strong>'))), 'Canvas-only text did not reach review after consent');
+    await until(canvasAssetRow, 'The Canvas-only image did not reach the normal attachment review');
+    check(!owner.approvedMedia.has(canvasPicture.path), 'Opting in to Canvas prose approved its image automatically');
+    canvasAssetRow().querySelector('.checkbox-container').click();
+    check(owner.approvedMedia.has(canvasPicture.path) && !owner.approvedMedia.has(attachment.path), 'Canvas image approval selected unrelated files');
     c.progress = {phase: 'elastic-canvas-export'};
     await stepTo('reader');
     setting('publish.includePins').querySelector('.checkbox-container').click();
@@ -792,6 +802,7 @@ async function scenario(app, c) {
     const textlessPack = JSON.parse(fs.readFileSync(c.pack, 'utf8'));
     delete textlessPack.canvasText;
     delete textlessPack.canvasVideos;
+    delete textlessPack.canvasImages;
     choosePack(JSON.stringify(textlessPack));
     await until(() => status() === translate('publish.canvasTextReader'), 'A pre-canvas-text pack was not recognized');
     check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would omit canvas-only text');
@@ -800,6 +811,11 @@ async function scenario(app, c) {
     choosePack(JSON.stringify(videolessPack));
     await until(() => status() === translate('publish.canvasVideoReader'), 'A pre-video reader pack was not recognized');
     check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would omit canvas videos');
+    const imagelessPack = JSON.parse(fs.readFileSync(c.pack, 'utf8'));
+    delete imagelessPack.canvasImages;
+    choosePack(JSON.stringify(imagelessPack));
+    await until(() => status() === translate('publish.canvasImageReader'), 'A pre-image reader pack was not recognized');
+    check(button('publish.export').disabled && button('publish.exportOffline').disabled, 'An older pack would omit the approved Canvas image');
     await loadPack();
     const {manifest} = await saveSite('elastic-static');
     const publicCanvas = manifest.canvases?.[0];
@@ -815,6 +831,9 @@ async function scenario(app, c) {
     check(publicCanvas.edges.length === 2 && publicCanvas.edges[0].label === 'Published route' && publicCanvas.edges[0].toEnd === 'arrow',
       'Static export lost the approved connection or included a private edge');
     const text = publicCanvas.cards.find(card => card.html !== undefined), textEdge = publicCanvas.edges.find(edge => edge.from === text?.id);
+    const img = /<img src="\.\/(assets\/[a-f0-9]{64}\.png)"/.exec(text?.html ?? '')?.[1];
+    check(img && manifest.resources.filter(resource => resource.path.startsWith('assets/')).map(resource => resource.path).join() === img,
+      'The export did not include exactly the approved Canvas-only image');
     check(text?.html.includes('<strong>Reviewed prose</strong>') && text.html.includes('youtube.com/embed/5-UCY71UzSM') && text.x === 464.5 && text.y === 130.5
       && text.width === 338 && text.height === 222 && text.fold?.height === 40 && text.fold.folded
       && textEdge?.fromSide === 'bottom' && textEdge?.toSide === 'right', 'Static export lost canvas-only text or its Elastic presentation');
@@ -830,8 +849,13 @@ async function scenario(app, c) {
     const offlineManifest = JSON.parse(Buffer.from(encodedManifest, 'base64').toString('utf8'));
     check(JSON.stringify(offlineManifest.canvases) === JSON.stringify(manifest.canvases), 'The offline HTML changed the selected canvas');
     check(JSON.stringify(offlineManifest.canvasPins) === JSON.stringify(manifest.canvasPins), 'The offline HTML omitted the selected canvas pin');
+    const splitFiles = await saveFolder('elastic-offline', 'offline-folder');
+    const splitManifest = JSON.parse(splitFiles.get('publication.json').toString('utf8'));
+    check(splitFiles.has(img) && JSON.stringify(splitManifest.canvases) === JSON.stringify(manifest.canvases),
+      'The offline folder lost the Canvas image or changed the reviewed card markup');
     check(await app.vault.read(canvas) === refreshedBytes, 'Publishing changed the saved Canvas document');
-    return {cases: [...new Set(cases), 'Canvas entry and YouTube embed exported in hosted and offline manifests', 'Both export formats kept the selected canvas pin in order and excluded the unselected pin'],
+    return {cases: [...new Set(cases), 'Canvas entry, YouTube and approved Canvas image exported to hosted, offline HTML and offline folder formats',
+      'Export kept the selected canvas pin in order and excluded the unselected pin'],
       canvas: {nodes: publicCanvas.cards.length, edges: publicCanvas.edges.length}, offline: html};
   };
   try {

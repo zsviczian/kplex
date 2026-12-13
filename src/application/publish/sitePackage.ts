@@ -62,6 +62,8 @@ export async function assemblePublicationSite(
   const web = publicationWebPolicy(content.nodes);
   const youtube = publicationHasCanvasVideo(content.canvases);
   if (youtube && !pack?.canvasVideos) throw new Error("This publication requires a reader pack that supports canvas videos");
+  if (!pack?.canvasImages && content.canvases?.some(canvas => canvas.cards.some(card => card.html?.includes('<img src="./assets/'))))
+    throw new Error("This publication requires a reader pack that supports canvas images");
   put("index.html", encoder.encode(publicationShell(options.previewHint, !pack, {...web, youtube})));
   put(".nojekyll", new Uint8Array());
   for (const file of pack?.files ?? []) if (file.path !== offlineRuntimePath) put(file.path, encoder.encode(file.text));

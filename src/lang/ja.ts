@@ -2442,6 +2442,7 @@ const japaneseTranslations = {
   "publish.canvasTextHelp": "テキストカードと表示中の接続が公開されます。エクスポートの前に内容を確認してください。",
   "publish.canvasTextReader": "キャンバス専用ノートに対応した Web リーダーパッケージを選んでください。",
   "publish.canvasVideoReader": "キャンバス専用ノート内の動画に対応した新しい Web リーダーパッケージを選んでください。",
+  "publish.canvasImageReader": "キャンバス専用ノート内の画像に対応した新しい Web リーダーパッケージを選んでください。",
   "publish.canvasReviewBlocked": "続行するには、確認画面に表示されたキャンバスの問題を解決するか、そのキャンバスを選択から外してください。",
   "publish.canvasEntryNeedsContent": "続行するには、キャンバス専用ノートを含めるか、別の開始項目を選んでください。",
   "elastic.foldText": "キャンバスノートを折りたたむ",

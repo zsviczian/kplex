@@ -25,14 +25,17 @@ const video = /^(?:mp4|webm)$/;
 export type PublicationWarningCode = "external-embed-link" | "excluded" | "unresolved" | "remote-media" | "unsupported" | "cycle" | "fragment" | "drawing-unsupported" | "asset-metadata";
 export type PublicationContentWarning = Readonly<{source: string; target?: string; code: PublicationWarningCode; blocking?: boolean; drawing?: PublicationDrawingDiagnostic}>;
 export type PublicationAssetCandidate = Readonly<{path: string; bytes: number; retainsMetadata: boolean; requiredBy?: readonly string[]}>;
+export type PublicationCanvasTextSource = Readonly<{canvasId: string; cardId: string; file: TFile; markdown: string}>;
 export type CapturedPublicationContent = Readonly<{
   notes: ReadonlyMap<string, {html: string; text: string}>;
+  canvasText: ReadonlyMap<string, ReadonlyMap<string, string>>;
   assets: readonly {path: string; bytes: Uint8Array<ArrayBuffer>; sourcePath: string}[];
   drawingAssets: ReadonlyMap<string, string>;
   warnings: readonly PublicationContentWarning[];
   isCurrent: () => boolean;
 }>;
 type Input = Readonly<{app: App; notes: ReadonlyMap<string, string>; current: () => boolean; signal?: AbortSignal;
+  canvasTextCards?: readonly PublicationCanvasTextSource[];
   yieldWork?: () => Promise<void>; mediaAllowed?: (file: TFile) => boolean; drawingFormat?: PublicationDrawingFormat; drawingPngScale?: number; approvedDrawingBacks?: ReadonlySet<string>}>;
 type CaptureInput = Input & Readonly<{ownerDocument: Document; approvedMedia: ReadonlySet<string>; allowUnsupportedDrawings?: boolean;
   drawingTheme?: PublicationThemeChoice; onProgress?: (done: number, total: number) => void}>;
@@ -97,31 +100,39 @@ function escape(text: string): string {
     .replace(/[\p{Cc}\ufffe\uffff]/gu, value => ["\t", "\n", "\r"].includes(value) ? value : "");
 }
 
-/** Canvas prose is explicitly approved. References do not acquire any new document or media sources. */
+/** Prepare Canvas prose for review before the author approves individual media. */
 export async function createPublicationCanvasTextRenderer() {
   const parser = await markdownConverter();
-  return (markdown: string): string => {
-    const tokens = parser.parse(publicBody(markdown), {});
-    for (const token of tokens) for (const [index, child] of (token.children ?? []).entries()) {
-      if (child.type === "publication_reference") {
-        const reference = child.meta as Reference;
-        child.content = reference.embed ? publicationCanvasVideo(reference.target, reference.label) ?? (reference.target ? "" : escape(reference.label))
-          : reference.target ? "" : escape(reference.label);
-      } else if (child.type === "image") {
-        const source = child.attrGet("src");
-        const video = typeof source === "string" ? publicationCanvasVideo(source, child.content) : undefined;
-        child.type = video ? "publication_reference" : "text";
-        if (video) child.content = video;
-      } else if (child.type === "link_open") {
-        child.attrs = [];
-        child.tag = "span";
-        const label = token.children?.[index + 1];
-        if (child.markup === "autolink" && label?.type === "text") label.content = "";
-      } else if (child.type === "link_close") child.tag = "span";
-    }
-    return parser.renderer.render(tokens, parser.options, {}).replaceAll("\r\n", "\n");
-  };
+  return (markdown: string): string => renderCanvasMarkdown(parser, markdown);
 }
+
+/** Resolve only the embed types explicitly supported for Canvas prose. */
+function renderCanvasMarkdown(parser: MarkdownIt, markdown: string, images?: ReadonlyMap<string, string>): string {
+  const tokens = parser.parse(publicBody(markdown), {});
+  for (const token of tokens) for (const [index, child] of (token.children ?? []).entries()) {
+    if (child.type === "publication_reference" || child.type === "image") {
+      const ref = referenceForToken(child);
+      if (!ref) continue;
+      const asset = ref.embed && images?.get(canvasImageKey(ref));
+      const markup = ref.embed && (asset ? publicationImage(asset, ref.label) : publicationCanvasVideo(ref.target, ref.label));
+      const plain = ref.wiki ? "" : ref.label;
+      child.type = markup ? "publication_reference" : "text";
+      child.content = markup || plain;
+    } else if (child.type === "link_open") {
+      child.attrs = [];
+      child.tag = "span";
+      const label = token.children?.[index + 1];
+      if (child.markup === "autolink" && label?.type === "text") label.content = "";
+    } else if (child.type === "link_close") child.tag = "span";
+  }
+  return parser.renderer.render(tokens, parser.options, {}).replaceAll("\r\n", "\n");
+}
+
+/** Keep wiki targets distinct from URL-escaped Markdown targets while resolving the same card. */
+function canvasImageKey(reference: Reference): string {return `${reference.wiki ? "wiki" : "markdown"}:${reference.target}`;}
+
+/** Turn a verified publication path into inert image markup. */
+function publicationImage(path: string, label: string): string {return `<img src="./${path}" alt="${escape(label)}" />`;}
 
 /** Emit only the canonical player link for an explicitly embedded YouTube video. */
 function publicationCanvasVideo(target: string, label: string): string | undefined {
@@ -130,6 +141,14 @@ function publicationCanvasVideo(target: string, label: string): string | undefin
   if (!video) return;
   const title = label.replace(/\|\d+(?:x\d+)?\s*$/i, "").trim();
   return `<a href="${escape(video.url)}">${escape(title || "YouTube")}</a>`;
+}
+
+/** Read the converter's existing reference tokens without interpreting raw HTML or code. */
+function referenceForToken(token: Token): Reference | null {
+  if (token.type === "publication_reference") return token.meta as Reference;
+  if (token.type === "link_open") return {target: String(token.attrGet("href") ?? ""), label: "", embed: false, wiki: false};
+  if (token.type === "image") return {target: String(token.attrGet("src") ?? ""), label: token.content, alias: token.content, embed: true, wiki: false};
+  return null;
 }
 
 /** Preserve note and SVG label text for search without indexing embedded font bytes. */
@@ -296,21 +315,21 @@ class ContentCapture {
   }
 
   /** Resolve written targets through the native context and current exact Vault identities. */
-  resolve(note: ReadNote, ref: Reference): Resolved | null {
-    if (++this.references > maximumReferences) throw new PublicationContentError("limit", note.file.path);
+  resolve(source: TFile, ref: Reference): Resolved | null {
+    if (++this.references > maximumReferences) throw new PublicationContentError("limit", source.path);
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\\)/i.test(ref.target)) {
-      if (ref.embed) this.warn(note.file.path, "remote-media");
+      if (ref.embed) this.warn(source.path, "remote-media");
       return null;
     }
     const split = parseLinktext(ref.target);
     let path = split.path;
     if (!ref.wiki) {
-      try { path = decodeURIComponent(path); } catch { this.warn(note.file.path, "unresolved"); return null; }
+      try { path = decodeURIComponent(path); } catch { this.warn(source.path, "unresolved"); return null; }
     }
     if (/^[a-z][a-z0-9+.-]*:/i.test(path) || /[\p{Cc}\\]/u.test(path)) return null;
-    const file = path ? this.input.app.metadataCache.getFirstLinkpathDest(path, note.file.path) : note.file;
+    const file = path ? this.input.app.metadataCache.getFirstLinkpathDest(path, source.path) : source;
     if (!file || this.input.app.vault.getFileByPath(file.path) !== file) {
-      this.warn(note.file.path, "unresolved", ref.target); return null;
+      this.warn(source.path, "unresolved", ref.target); return null;
     }
     return {file, fragment: split.subpath};
   }
@@ -379,15 +398,35 @@ class ContentCapture {
 
   /** Walk the actual Markdown token tree instead of scanning arbitrary text or code. */
   referencesIn(body: string): readonly Reference[] {
-    return this.parser.parse(publicBody(body), {}).flatMap(token => (token.children ?? []).flatMap(child => this.reference(child) ?? []));
+    return this.parser.parse(publicBody(body), {}).flatMap(token => (token.children ?? []).flatMap(child => referenceForToken(child) ?? []));
   }
 
-  /** Map just reference-bearing tokens to a narrow native resolver input. */
-  private reference(token: Token): Reference | null {
-    if (token.type === "publication_reference") return token.meta as Reference;
-    if (token.type === "link_open") return {target: String(token.attrGet("href") ?? ""), label: "", embed: false, wiki: false};
-    if (token.type === "image") return {target: String(token.attrGet("src") ?? ""), label: token.content, alias: token.content, embed: true, wiki: false};
-    return null;
+  /** Resolve local image embeds in the saved Canvas context through the same asset policy as notes. */
+  async visitCanvasImages({file, markdown}: PublicationCanvasTextSource,
+    visit: (reference: Reference, file: TFile, extension: string) => void | Promise<void>): Promise<void> {
+    this.observe(file);
+    for (const reference of this.referencesIn(markdown)) {
+      const pause = this.checkpoint(file.path, 128);
+      if (pause) await pause;
+      if (!reference.embed || publicationExternalLink(reference.target)) continue;
+      const hit = this.resolve(file, reference);
+      if (!hit) continue;
+      const extension = assetExtension(hit.file);
+      if (!extension || !(extension === "svg" || raster.test(extension)) || hit.file.stat.size > maximumMedia) {
+        this.warn(file.path, "unsupported", hit.file.path);
+        continue;
+      }
+      if (this.input.mediaAllowed && !this.input.mediaAllowed(hit.file)) {
+        this.warn(file.path, "excluded", hit.file.path);
+        continue;
+      }
+      await visit(reference, hit.file, extension);
+    }
+  }
+
+  /** Render the already authorized Canvas text with its staged image paths. */
+  renderCanvasText(markdown: string, images: ReadonlyMap<string, string>): string {
+    return renderCanvasMarkdown(this.parser, markdown, images);
   }
 
   /** Match heading and block snapshots using native cached source ranges. */
@@ -445,7 +484,7 @@ class ContentCapture {
     this.current(note.file.path);
     const external = this.external(note, ref);
     if (external) return {inner: escape(ref.label || external.href || ""), href: external.href};
-    const hit = this.resolve(note, ref);
+    const hit = this.resolve(note.file, ref);
     if (!hit) return {inner: escape(ref.label)};
     const path = hit.file.path, id = this.input.notes.get(path);
     if (id) {
@@ -470,7 +509,7 @@ class ContentCapture {
     if (asset && extension) {
       const src = `./${asset}`, label = escape(ref.label);
       if (!ref.embed || extension === "pdf") return {inner: label || escape(extension.toUpperCase()), href: src};
-      if (extension === "svg" || raster.test(extension)) return {inner: `<img src="${src}" alt="${label}" />`};
+      if (extension === "svg" || raster.test(extension)) return {inner: publicationImage(asset, ref.label)};
       if (audio.test(extension)) return {inner: `<audio src="${src}">${label}</audio>`};
       return {inner: `<video src="${src}">${label}</video>`};
     }
@@ -498,7 +537,7 @@ class ContentCapture {
       }
       const tagStack: {tag: string; omitLabel: boolean}[] = [];
       for (const child of children) {
-        const ref = this.reference(child);
+        const ref = referenceForToken(child);
         if (child.type === "link_close") { child.tag = tagStack.pop()?.tag ?? "span"; continue; }
         if (tagStack.at(-1)?.omitLabel) { child.content = ""; continue; }
         if (!ref) continue;
@@ -539,9 +578,11 @@ type AssetFor = (file: TFile, extension: string) => Promise<string | null>;
 type DrawingFor = (note: ReadNote, request: DrawingRequest) => Promise<DrawingMarkup | null>;
 
 /** Review exact asset paths, including safe drawing dependencies, without exporting bytes or modifying notes. */
-export async function inspectPublicationContent(input: Input): Promise<{assets: readonly PublicationAssetCandidate[]; warnings: readonly PublicationContentWarning[]; drawingBacks: readonly string[]}> {
+export async function inspectPublicationContent(input: Input): Promise<{assets: readonly PublicationAssetCandidate[]; warnings: readonly PublicationContentWarning[];
+  drawingBacks: readonly string[]; canvasImagePaths: ReadonlySet<string>}> {
   const work = new ContentCapture(input, await markdownConverter()), assets = new Map<string, PublicationAssetCandidate>();
   const requested = new Set<string>(), reviewedMarkdown = new Map<string, number>(), drawingBacks: string[] = [];
+  const canvasImagePaths = new Set<string>();
   /** Merge the path's strongest requirement when prose and one or more drawings refer to it. */
   const addCandidate = (file: TFile, extension: string, source: string, required: boolean): void => {
     work.observe(file);
@@ -567,7 +608,7 @@ export async function inspectPublicationContent(input: Input): Promise<{assets: 
       const pause = work.checkpoint(path, 128);
       if (pause) await pause;
       if (work.external(note, reference)) continue;
-      const hit = work.resolve(note, reference);
+      const hit = work.resolve(note.file, reference);
       if (!hit) continue;
       if (input.notes.has(hit.file.path)) {
         if (reference.embed) {
@@ -608,8 +649,14 @@ export async function inspectPublicationContent(input: Input): Promise<{assets: 
     }
     if (includesDrawingProse(note, input)) await reviewReferences(note, note.body, [path]);
   }
+  for (const card of input.canvasTextCards ?? []) {
+    await work.visitCanvasImages(card, (_reference, file, extension) => {
+      addCandidate(file, extension, card.file.path, false);
+      canvasImagePaths.add(file.path);
+    });
+  }
   work.finish();
-  return {assets: [...assets.values()].sort((a, b) => a.path.localeCompare(b.path)), warnings: work.warnings, drawingBacks: drawingBacks.sort((a, b) => a.localeCompare(b))};
+  return {assets: [...assets.values()].sort((a, b) => a.path.localeCompare(b.path)), warnings: work.warnings, drawingBacks: drawingBacks.sort((a, b) => a.localeCompare(b)), canvasImagePaths};
 }
 
 /** Convert approved content into detached HTML and content-addressed media, without any host writes. */
@@ -618,6 +665,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
   if (!owner) throw new PublicationContentError("stale");
   const bySource = new Map<string, string>(), assets = new Map<string, CapturedPublicationContent["assets"][number]>();
   const notes = new Map<string, {html: string; text: string}>(), drawingCache = new Map<string, DrawingMarkup | null>();
+  const canvasText = new Map<string, Map<string, string>>();
   const drawingAssets = new Map<string, string>();
   const nodeIds = new Set(input.notes.values());
   if (nodeIds.size !== input.notes.size || ![...nodeIds].every(isPublicationId)) throw new PublicationContentError("stale");
@@ -813,9 +861,19 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
     done++;
     input.onProgress?.(done, input.notes.size);
   }
+  for (const card of input.canvasTextCards ?? []) {
+    const images = new Map<string, string>();
+    await work.visitCanvasImages(card, async (reference, file, extension) => {
+      const path = await useAsset(file, extension);
+      if (path) images.set(canvasImageKey(reference), path);
+    });
+    let cards = canvasText.get(card.canvasId);
+    if (!cards) canvasText.set(card.canvasId, cards = new Map<string, string>());
+    cards.set(card.cardId, work.renderCanvasText(card.markdown, images));
+  }
   work.finish();
   const stamps = Array.from(work.files), {app, signal, current} = input;
-  return {notes, assets: [...assets.values()], drawingAssets, warnings: work.warnings, isCurrent: () => {
+  return {notes, canvasText, assets: [...assets.values()], drawingAssets, warnings: work.warnings, isCurrent: () => {
     return !signal?.aborted && current() && stamps.every(([path, stamp]) => app.vault.getFileByPath(path) === stamp.file
       && stamp.file.path === path && stamp.file.stat.mtime === stamp.mtime && stamp.file.stat.size === stamp.size);
   }};

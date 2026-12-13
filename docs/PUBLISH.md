@@ -163,11 +163,15 @@ with Exploration Canvas support to enable these exports. If any selected saved
 canvas has visible canvas-only notes, the **Review** step offers **Include
 canvas-only notes**. It starts off for each review. Turn it on to publish the
 formatted text, saved card sizes, fold state, and connections between included
-cards. Readers can unfold canvas-only notes. Markdown YouTube embeds in canvas-only notes become click-to-play videos on hosted sites and watch links in local HTML exports. Other embedded media and local links do not add files to the publication. Choose a reader pack that supports canvas-only notes when you include them.
+cards. Readers can unfold canvas-only notes. With attachment publishing enabled,
+local images embedded in those notes appear in the attachment review. Select an
+image there to include it. YouTube embeds have a play control on hosted sites and a
+watch link when you open the export as a local file. Use a reader pack that supports
+the media you include.
 
-In the browser, open a
-named canvas from **Graph options** to see its saved layout and use each card
-to open its published content. Drag a card to move it. Shift-drag moves the
+In the browser, open a named canvas from **Graph options** to see its saved layout,
+or right-click a node and choose **Start exploration here** to start a temporary
+canvas from any published node. Drag a card to move it. Shift-drag moves the
 card and its direct connections. Hold Ctrl (Command on Mac) and Shift while
 dragging to move cards up to two connections away. Use **Show published
 connections** to expand into other published notes, or open a card's menu to
