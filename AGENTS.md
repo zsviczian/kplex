@@ -41,6 +41,11 @@ When deploying an optimized build to any local Obsidian vault, use
 deterministic release/scanner build and must stay unchanged in release workflows;
 never publish a locally identified artifact as a release.
 
+A request to prepare a stable release means updating the local root
+`manifest.json` on the current branch. See the [stable release workflow](CONTRIBUTING.md#stable-releases)
+for separately requested builds or publication. Updating the manifest on
+`main` is the final deployment step because Obsidian reads it to discover updates.
+
 A change is not complete if the real repository does not build successfully.
 
 Installable output must be written to `./dist/`:
