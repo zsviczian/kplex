@@ -3,9 +3,11 @@
  * are a finite compatibility output delegated to the shared presentation owner until SI4. Neutral
  * reference reads and configured date assignments use sourcePolicy; only active evidence survives compilation.
  * The node projection reuses that policy/materialization owner without retaining or resolving evidence;
- * its distinct result cannot authorize relationship readiness. Property and body labels share URL
- * name/search-alias policy without adding property evidence. Repeated body URLs reuse node names
- * and lazily reuse URL alias membership once a target has several distinct labels. Membership
+ * its distinct result cannot authorize relationship readiness. Patch merging consumes the same
+ * ordered, suppressed declarations as full compilation but resolves only after merging owners.
+ * Property and body labels share URL name/search-alias policy without adding property evidence.
+ * Repeated body URLs reuse node names and lazily reuse URL alias membership once a target has
+ * several distinct labels. Membership
  * belongs only to this private compiler lifetime; ordered output arrays retain their semantics.
  * The compiler creates one explicitly private evidence store for owned-array appends. Finalization
  * and terminal rejection seal that permission before any compilation or retained generation escapes.
@@ -100,6 +102,9 @@ export type CompiledGraphNode = {
   neighbours: Map<string, SemanticRelation<CompiledGraphNode>>;
 };
 
+/** Source patches can supply node facets before a merged graph has resolved adjacency. */
+export type CompiledNodeFacets = Omit<CompiledGraphNode, "neighbours">;
+
 /** Complete node vocabulary only; empty neighbours never assert complete relationship coverage. */
 export type PortableNodeCompilation = Readonly<{
   kind: "node-metadata";
@@ -155,26 +160,30 @@ export class GraphCompilerSourceRead {
 }
 
 /**
- * Host-free full graph compiler. It consumes only C11 normalized facts and narrow semantic
- * settings. Exact NodeId is primary identity; semantic/physical paths remain independent facets.
+ * Host-free output for merging declarations with retained evidence. Exact NodeId is primary
+ * identity; semantic/physical paths remain independent facets. Only the resolved subclass can
+ * expose neighbours, pair queries or a complete evidence store for publication.
  *
  * C13b's evidence store is intentionally retained. For legacy pathful nodes the resolver key is
  * the exact semantic path, preserving serialized declarations byte-for-byte. Pathless nodes use a
  * private generated resolver key which is mapped back to NodeId before portable evidence is exposed;
  * the opaque id is never presented as a semantic path.
  */
-export class PortableGraphCompilation {
+export class PortableDeclarationCompilation<TNode extends CompiledNodeFacets = CompiledNodeFacets> {
+  /** Retain the finalized compiler's private bindings without duplicating its nodes or buckets. */
   constructor(
-    readonly nodes: ReadonlyMap<NodeId, CompiledGraphNode>,
+    readonly nodes: ReadonlyMap<NodeId, TNode>,
     readonly discoveredFields: ReadonlyMap<string, { name: string; count: number }>,
-    private readonly nodesByResolverKey: ReadonlyMap<string, CompiledGraphNode>,
-    private readonly resolverKeyById: ReadonlyMap<NodeId, string>,
-    private readonly evidenceStore: RelationEvidenceStore,
+    protected readonly nodesByResolverKey: ReadonlyMap<string, TNode>,
+    protected readonly resolverKeyById: ReadonlyMap<NodeId, string>,
+    protected readonly evidenceStore: RelationEvidenceStore,
     private readonly ownershipByEvidenceId: ReadonlyMap<string, CompiledEvidenceOwnership>,
   ) {}
 
-  node(id: NodeId): CompiledGraphNode | undefined { return this.nodes.get(id); }
+  /** Look up a compiled node by its exact producer identity. */
+  node(id: NodeId): TNode | undefined { return this.nodes.get(id); }
 
+  /** Stream surviving declarations in canonical order, including their contribution owners. */
   *declarations(): IterableIterator<CompiledRelationEvidence> {
     for (const item of this.evidenceStore.declarations()) {
       const mapped = this.mapEvidence(item);
@@ -182,28 +191,8 @@ export class PortableGraphCompilation {
     }
   }
 
-  evidenceBetween(sourceId: NodeId, targetId: NodeId): CompiledRelationEvidence[] {
-    const sourceKey = this.resolverKeyById.get(sourceId);
-    const targetKey = this.resolverKeyById.get(targetId);
-    if (!sourceKey || !targetKey) return [];
-    return this.evidenceStore.between(sourceKey, targetKey)
-      .map((item) => this.mapEvidence(item))
-      .filter((item): item is CompiledRelationEvidence => item !== null);
-  }
-
-  /**
-   * C13c compatibility seam for GraphState/IndexSnapshot. It succeeds only when every evidence
-   * node's private resolver key is already its exact semantic path. C14 owns removing this
-   * legacy publication shape; pathless portable graphs never masquerade IDs as paths here.
-   */
-  legacyEvidence(): RelationEvidenceStore | null {
-    for (const [key, node] of this.nodesByResolverKey) {
-      if (!node.semanticPath || node.semanticPath !== key) return null;
-    }
-    return this.evidenceStore;
-  }
-
-  private mapEvidence(item: RelationEvidence): CompiledRelationEvidence | null {
+  /** Restore exact endpoint identities and ownership for an original or inverse perspective. */
+  protected mapEvidence(item: RelationEvidence): CompiledRelationEvidence | null {
     const source = this.nodesByResolverKey.get(item.sourcePath);
     const target = this.nodesByResolverKey.get(item.targetPath);
     const declaredBy = this.nodesByResolverKey.get(item.declaredByPath);
@@ -231,6 +220,31 @@ export class PortableGraphCompilation {
       ...(declaredTarget.semanticPath === undefined ? {} : { declaredTargetPath: declaredTarget.semanticPath }),
       contribution,
     };
+  }
+}
+
+/** Only the full resolver produces a graph with readable neighbour maps and exact-pair queries. */
+export class PortableGraphCompilation extends PortableDeclarationCompilation<CompiledGraphNode> {
+  /** Return evidence from the requested perspective without exposing private resolver keys. */
+  evidenceBetween(sourceId: NodeId, targetId: NodeId): CompiledRelationEvidence[] {
+    const sourceKey = this.resolverKeyById.get(sourceId);
+    const targetKey = this.resolverKeyById.get(targetId);
+    if (!sourceKey || !targetKey) return [];
+    return this.evidenceStore.between(sourceKey, targetKey)
+      .map((item) => this.mapEvidence(item))
+      .filter((item): item is CompiledRelationEvidence => item !== null);
+  }
+
+  /**
+   * C13c compatibility seam for GraphState/IndexSnapshot. It succeeds only when every evidence
+   * node's private resolver key is already its exact semantic path. C14 owns removing this
+   * legacy publication shape; pathless portable graphs never masquerade IDs as paths here.
+   */
+  legacyEvidence(): RelationEvidenceStore | null {
+    for (const [key, node] of this.nodesByResolverKey) {
+      if (!node.semanticPath || node.semanticPath !== key) return null;
+    }
+    return this.evidenceStore;
   }
 }
 
@@ -337,19 +351,33 @@ export class NormalizedGraphCompiler {
     return true;
   }
 
-  /** Reconcile private evidence order/suppression and resolve; cancellation never publishes a graph. */
-  async finish(): Promise<PortableGraphCompilation | null> {
-    if (this.projection !== "graph" || !(await this.finalizeNodes())) return null;
+  /** Apply identical terminal read, ordering and suppression rules before either graph output. */
+  private async finalizeDeclarations(): Promise<boolean> {
+    if (this.projection !== "graph" || !(await this.finalizeNodes())) return false;
 
     // Natural physical collection order must not replace the accepted configured-field order.
     // Reorder only the existing private evidence buckets; no raw candidate replay/DTO is retained.
     if (this.referenceOrderByEvidenceId.size && !(await this.evidence.orderDeclarationsCooperative(
       (left, right) => this.compareDeclarationOrder(left, right), () => this.checkpoint(),
-    ))) return null;
+    ))) return false;
     this.referenceOrderByEvidenceId.clear();
     this.referenceSourceOrder.clear();
-    if (!(await this.applyPresentationSuppression())) return null;
-    if (!this.runtime.isCurrent()) return null;
+    return this.applyPresentationSuppression();
+  }
+
+  /** Complete an isolated contribution. Its caller resolves the affected pairs against retained
+   * evidence, so resolving temporary neighbours here would duplicate work and omit other owners. */
+  async finishForMerge(): Promise<PortableDeclarationCompilation | null> {
+    if (!(await this.finalizeDeclarations()) || !this.runtime.isCurrent()) return null;
+    return new PortableDeclarationCompilation<CompiledNodeFacets>(
+      this.nodes, this.discoveredFields, this.nodesByResolverKey, this.resolverKeyById,
+      this.evidence, this.ownershipByEvidenceId,
+    );
+  }
+
+  /** Reconcile private evidence order/suppression and resolve; cancellation never publishes a graph. */
+  async finish(): Promise<PortableGraphCompilation | null> {
+    if (!(await this.finalizeDeclarations()) || !this.runtime.isCurrent()) return null;
 
     const resolved = await resolveEvidenceStoreCooperativeByKey(
       this.nodesByResolverKey,

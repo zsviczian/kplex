@@ -4,9 +4,9 @@
  * of a pause in other background work, without holding transactions across those checkpoints.
  * Complete and partial checkpoint metadata point to independent chunk generations only after
  * their writes finish; callers own semantic validity, disposable URL-facet versions and plugin-lifetime cancellation.
- * Snapshot writers retain their staged generation through activation. Orphan deletion rechecks
- * active/checkpoint roots in its own delete transaction, so overlapping maintenance cannot tear
- * either a still-writing candidate or a newly published generation.
+ * Snapshot writers retain their staged generation through activation. Each bounded orphan key range
+ * is selected and deleted in the same transaction that checks active/checkpoint roots, protecting
+ * both still-writing candidates and newly published generations.
  * Retired contributor pins may use one cleanup-only existing-database connection after normal-handle
  * failure; cleanup never resets write backoff or acquires source/publication authority. Attributed
  * source cancellation/domain rollback AbortErrors preserve the healthy shared connection; genuine
@@ -1230,8 +1230,8 @@ export class KplexIndexedDbCache {
     return IDBKeyRange.bound([generation, ""], [generation, "\uffff"]);
   }
 
-  /** Recheck publication roots under the same transaction as each delete. A catalog selected
-   * before an awaited maintenance checkpoint cannot authorize deleting a now-active generation. */
+  /** Reclaim at most 256 records per transaction, checking publication roots again after every
+   * maintenance checkpoint. An older catalog cannot authorize deleting a now-active generation. */
   private async deleteGeneration(generation: string, isCurrent: () => boolean): Promise<void> {
     if (!isCurrent() || this.snapshotWriters.has(generation)) return;
     const db = await this.open();
@@ -1252,7 +1252,9 @@ export class KplexIndexedDbCache {
               && (!isIndexedDbSnapshotMeta(value) || value.key !== (index === 0 ? "active" : "checkpoint") || value.generation === generation));
             if (protectedRoot || !isCurrent() || this.snapshotWriters.has(generation)) { await done; return; }
             const store = tx.objectStore(storeName), keys = await requestResult(store.getAllKeys(range, 256));
-            for (const key of keys) store.delete(key);
+            // These are consecutive object-store primary keys. No writer can insert a key between
+            // the endpoints in this transaction, so one inclusive range removes exactly this batch.
+            if (keys.length) store.delete(IDBKeyRange.bound(keys[0], keys[keys.length - 1]));
             await done;
             if (keys.length < 256) break;
           } catch { return; /* Disposable cleanup retries on a later quiet period. */ }

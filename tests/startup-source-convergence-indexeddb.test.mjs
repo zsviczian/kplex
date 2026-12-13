@@ -2,6 +2,7 @@
  * Real IndexedDB startup recovery through actual coordinator members and GraphIndex owners.
  * Native host facts and a deliberate optional snapshot-evidence fault are controlled; source
  * acquisition, persistence, semantic preparation and automatic notification are production code.
+ * Hold publication on either side of referrer lookup to distinguish discovery from later edits.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -367,7 +368,12 @@ for(const late of [false,true])test('cold progressive completion retires only pu
  }finally{await browser.cleanup()}
 });
 
-for (const {damage,late,entry,bookkeeping} of [{damage:'missing'}, {damage:'chunks'}, {damage:'missing',late:true}, {damage:'missing',entry:'perform',late:true}, {damage:'missing',entry:'perform',bookkeeping:true}, {damage:'warm'}, {damage:'warm-equal-stat'}]) test(`eager coordinator completes ${damage} graph recovery before declaring startup ready${late?' while preserving a newer edit':''} (entry=${entry??'adopt'}, bookkeeping=${!!bookkeeping})`, async () => {
+for (const {damage,late,entry,bookkeeping,earlyFanout,direct} of [
+  {damage:'missing'}, {damage:'chunks'}, {damage:'missing',late:true}, {damage:'missing',entry:'perform',late:true},
+  {damage:'missing',entry:'perform',late:true,earlyFanout:true},
+  {damage:'missing',entry:'perform',late:true,earlyFanout:true,direct:true},
+  {damage:'missing',entry:'perform',bookkeeping:true}, {damage:'warm'}, {damage:'warm-equal-stat'}
+]) test(`eager coordinator completes ${damage} graph recovery before declaring startup ready${late?' while preserving a newer edit':''} (entry=${entry??'adopt'}, bookkeeping=${!!bookkeeping})${earlyFanout?' after referrer lookup':''}${direct?' and a same-stat referrer edit':''}`, async () => {
   const browser = await chromiumHarness(bundle);
   try {
     assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
@@ -444,12 +450,22 @@ for (const {damage,late,entry,bookkeeping} of [{damage:'missing'}, {damage:'chun
           const file=f.files.get('B.md');f.metadata.set(file.path,{...f.metadata.get(file.path)});
           f.app.metadataCache.trigger('changed',file);
           p.indexDirtyRevision++;p.indexBacklogReasons.add('metadata:changed');
+          if(${Boolean(earlyFanout)}){
+            await Promise.all([...index.sourceAcquisition.knownFanoutTasks.values()]);
+            ok(index.sourceAcquisition.pendingGraphSources()?.has('A.md'),'Lookup queued the referrer before publication');
+            if(${Boolean(direct)}){
+              f.app.metadataCache.trigger('changed',f.files.get('A.md'));
+              p.indexDirtyRevision++;
+            }
+          }
         }
         if(${Boolean(bookkeeping)}){p.indexDirtyRevision++;p.indexBacklogReasons.add('metadata:changed');}
         unlock();await adoption;restore();restore=null;
         ok(p.initialIndexComplete,'Eager startup completes');ok(index.isFullSnapshotHydrated(),'Complete graph published');
         if(${Boolean(late)}){
-          equal([...p.dirtyMarkdownPaths],['B.md'],'Only the newer source observation remains queued');
+          if(${Boolean(earlyFanout)})ok(index.sourceAcquisition.pendingGraphSources()?.has('A.md'),'Publication preserves newer referrer work');
+          if(${Boolean(direct)})equal([...p.dirtyMarkdownPaths],['A.md','B.md'],'Both newer native observations remain queued');
+          else equal([...p.dirtyMarkdownPaths],['B.md'],'Only the newer source observation remains queued');
           ok(p.indexDirty&&p.indexBacklogReasons.has('metadata:changed'),'Newer edit retains ordinary catch-up');
           return true;
         }
