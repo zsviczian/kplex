@@ -42,6 +42,7 @@ import {classicViewDefinition as classic} from './src/core/plex/views/classic/de
 import React,{useState,useEffect,useLayoutEffect,useRef} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
 import {HorizontalDragScroll} from './src/ui/components/HorizontalDragScroll';
 import {canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag} from './src/adapters/obsidian/nodeLinkDrag';
+import {isSavedCanvasDestination} from './src/core/plex/savedCanvasDestination';
 /** Close the actual App callbacks over each surface's real refs; no suggestion/navigation behavior is replaced. */
 function appDemandOwners({plugin,hostLeaf,activePathRef,activePageRef,activeFileRef,pendingDocumentFollowRef,pendingDocumentDemandRef,setActivePath}){
  ${[...demandOwners].map(([name,callback])=>'const '+name+' = '+callback+';').join('\n')}
@@ -62,7 +63,9 @@ function startupProjection({plugin,activePath,exactPage,activePageRef,pendingDoc
 export async function startupHistory(){
  const paths=Array.from({length:14},(_,i)=>'Notes/Note-'+i+'.md'),pages=new Map(),clicks=[];
  const plugin={settings:{navigationHistory:paths},index:{get:path=>pages.get(path),titleFor:page=>page.name},isNavigationFallbackReady:()=>false};
- const activePath=paths.at(-1),paintSettings={},translate=key=>key,actions={dispatch:request=>clicks.push(request.target.node.identity)};
+ const activePath=paths.at(-1),paintSettings={},translate=key=>key;
+ const elasticActive=false,elastic=undefined,activeCanvasPath=undefined;
+ const navigateSavedNode=entry=>clicks.push(entry);
  const actionNodeRef=page=>({identity:page.path}),nodeListPresentation=(page,title)=>({label:title,icon:'file-text'}),ObsidianIcon=()=>null;
  const rootRef={current:null},environment={device:'desktop'},canvasNameId='test-canvas',indexStatus={},indexStatusRef={current:null},indexStatusInfoOpen=false,indexStatusMessage=null;
  const savedNodePreview={current:{clear(){}}},enterSavedNodePreview=()=>{};

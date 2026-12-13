@@ -5,13 +5,13 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import {loadPortableModules} from './support/portableTypeScript.mjs';
-const {exports:{PlexEditorBindings,classicEditorKey,actionNodeRef,resolveActionPage,occurrenceEditorTarget,youtubeEmbed,urlEmbed}}=loadPortableModules([
+const {exports:{PlexEditorBindings,classicEditorKey,actionNodeRef,resolveActionPage,occurrenceEditorTarget,youtubeEmbed,urlEmbed,savedNodePath}}=loadPortableModules([
  'src/application/PlexEditorBindings.ts','src/ui/plexViews/classic/occurrenceEditor.ts','src/adapters/obsidian/actionNode.ts',
- 'src/ui/plexViews/occurrenceEditors.ts','src/ui/features/urlEmbed.ts']);
+ 'src/ui/plexViews/occurrenceEditors.ts','src/ui/features/urlEmbed.ts','src/core/plex/savedCanvasDestination.ts']);
 const source=ts.createSourceFile('PlexGraph.tsx',readFileSync(new URL('../src/ui/PlexGraph.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const appSource=ts.createSourceFile('App.tsx',readFileSync(new URL('../src/ui/App.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 /** Extract actual action/close code without initializing a synthetic native Obsidian editor. */
-function production(name,deps,module=source){if(name==='activate') deps={ELASTIC_VIEW_ID:'elastic',elastic:undefined,setHistoryCanvas(){},...deps};
+function production(name,deps,module=source){if(name==='activate') deps={ELASTIC_VIEW_ID:'elastic',elastic:undefined,savedNodePath,setHistoryCanvas(){},...deps};
  let expression;const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text===name)expression=node.getText(module);if(ts.isVariableDeclaration(node)&&node.name.getText(module)===name){const value=node.initializer;expression=ts.isCallExpression(value)&&value.expression.getText(module)==='useCallback'?value.arguments[0].getText(module):value.getText(module)}ts.forEachChild(node,visit)};visit(module);assert(expression,name);
  const compiled=ts.transpileModule('const selected='+expression,{compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.None}}).outputText;
  return Function(...Object.keys(deps),compiled+';return selected')(...Object.values(deps));}
@@ -268,7 +268,7 @@ function onwardNavigationFixture(){
  Object.assign(f.deps,{actionNodeRef,resolveActionPage,supportsBoundEditor:page=>page.file?.extension==='md'&&files.get(page.path)===page.file});
  f.hasPending=production('hasPendingEditorNavigation',f.deps);f.deps.hasPendingEditorNavigation=f.hasPending;
  f.prepare=production('prepareEditorNavigation',f.deps);f.complete=production('completeEditorNavigation',f.deps);f.restore=production('restoreNavigatedEditor',f.deps);
- const view=f.deps.viewSession;view.definition={navigation:'rooted'};
+ const view=f.deps.viewSession;view.definition={id:'mindmap',navigation:'rooted'};
  view.setRoot=id=>{assert.equal(f.editors.bindings.length,0);f.state.root=id;f.restore();return true;};
  const active={current:'A.md'},pending={current:null};let activate;
  const deps={plugin:{app:{vault:{getFileByPath:path=>files.get(path)}},index:f.deps.index,settings:{navigationHistory:['A.md']},

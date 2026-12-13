@@ -6037,6 +6037,24 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     return () => {if (connectionAppearance.current === openConnectionAppearanceMenu) connectionAppearance.current = null;};
   });
 
+  const textPortDocument = elastic?.documentKey;
+  const connectedTextPorts = useMemo(() => {
+    const ports = new Map<string, Set<GateSide>>();
+    if (!textPortDocument) return ports;
+    const textPaths = new Set(scene.nodes.flatMap(node => node.canvasText ? [node.page.path] : []));
+    if (!textPaths.size) return ports;
+    for (const edge of visibleEdges) {
+      const gates = gatesForEdge(edge);
+      for (const [path, gate] of [[edge.sourcePath, gates.source], [edge.targetPath, gates.target]] as const) {
+        if (!textPaths.has(path)) continue;
+        const set = ports.get(path) ?? new Set<GateSide>();
+        set.add(gate);
+        ports.set(path, set);
+      }
+    }
+    return ports;
+  }, [textPortDocument, scene.nodes, visibleEdges]);
+
   if (!neighborhood) return <div className="kplex-empty">{translate("graph.selectNote")}</div>;
 
   /** Show connection actions; absent Hidden configuration opens explicit setup rather than disabling the action. */
@@ -6131,21 +6149,6 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     setPropertyDropArea(null);
     clearHoverIntent(true);
   };
-
-  const connectedTextPorts = useMemo(() => {
-    const ports = new Map<string, Set<GateSide>>();
-    const textPaths = new Set(scene.nodes.flatMap(node => node.canvasText ? [node.page.path] : []));
-    for (const edge of visibleEdges) {
-      const gates = gatesForEdge(edge);
-      for (const [path, gate] of [[edge.sourcePath, gates.source], [edge.targetPath, gates.target]] as const) {
-        if (!textPaths.has(path)) continue;
-        const set = ports.get(path) ?? new Set<GateSide>();
-        set.add(gate);
-        ports.set(path, set);
-      }
-    }
-    return ports;
-  }, [scene.nodes, visibleEdges]);
 
   /** Render live counts only for viewport-intersecting regular rows with captured scene keys, retaining transient section gate ownership. */
   const renderNode = (baseNode: PositionedNode, displayNode: PositionedNode, hydrateCounts = true) => {
