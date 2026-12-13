@@ -187,6 +187,7 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
     const end = {x:start.x+119,y:start.y+33};
     await mouse('mouseMoved',start);
     const hover = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(hover.opacity,'1','A card hint must be readable while the pointer stays on the card.');
     assert.match(hover.hint,/Shift\+drag moves neighbors too\. Control\+Shift\+drag reaches two connections away\./);
     await mouse('mousePressed',start,{button:'left',clickCount:1,modifiers:8});
     await mouse('mouseMoved',end,{button:'left',buttons:1});
@@ -204,7 +205,12 @@ test('Elastic drags capture the connection depth, preview incident routes, and c
     await mouse('mouseReleased',end,{button:'left',clickCount:1});
     let settled = await host.evaluate('window.elasticProbe.state()');
     assert.doesNotMatch(settled.hint,/Release to place/);
-    assert.equal(settled.opacity,'0.2');
+    assert.equal(settled.hint,hover.hint,'The moved card is still under the pointer after release.');
+    assert.equal(settled.opacity,'1');
+    await mouse('mouseMoved',{x:480,y:770});
+    const away = await host.evaluate('window.elasticProbe.state()');
+    assert.equal(away.hint,idle.hint);
+    assert.equal(away.opacity,'0.2');
     assert.deepEqual(settled.commits,[{id:'a',depth:1,delta:{x:119,y:33}}]);
     assert.deepEqual(settled.a,live.a);
     assert.deepEqual(settled.b,live.b);
@@ -1089,14 +1095,21 @@ test('Compass hints follow node kind, area editing and the captured lateral gate
       await mouse('mouseMoved',points[kind]);
       const hovered = await state();
       assert.equal(hovered.text,expected,kind);
+      assert.equal(hovered.opacity,'1',kind);
       assert.equal(hovered.live,null);
       assert.equal(hovered.dimmed,false);
     }
+    await mouse('mouseMoved',{x:480,y:770});
+    const idle = await state();
+    assert.equal(idle.text,baseline.text);
+    assert.equal(idle.opacity,'0.2');
     await host.evaluate('window.compassHints.surface("sidepanel")');
     await state();
     for (const kind of ['Web','Missing']) {
       await mouse('mouseMoved',points[kind]);
-      assert.doesNotMatch((await state()).text,/Double-click/);
+      const fallback = await state();
+      assert.doesNotMatch(fallback.text,/Double-click/);
+      assert.equal(fallback.opacity,'0.2','A node without an available action leaves static guidance dim.');
     }
     await host.evaluate('window.compassHints.surface("leaf")');
     await host.evaluate('window.compassHints.areas(true)');

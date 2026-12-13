@@ -1,5 +1,6 @@
 /**
- * View-local instructions for the current gesture, editor or rendered occurrence. Pointer
+ * View-local instructions for the current gesture, editor or rendered occurrence. Hints
+ * tied to a hovered item stay bright while the pointer must remain on that item. Pointer
  * changes update only the hint strip, independently of delayed highlighting and camera paint.
  * The graph supplies accepted drop intent and live display facts, never a graph reader.
  */
@@ -43,7 +44,7 @@ type Props = {
   highlightRequiresAlt: boolean;
 };
 
-/** Present one task at a time. Only active drag feedback uses the live region. */
+/** Present one task at a time. Only gestures use the live region, even when hover hints are bright. */
 export function PlexCanvasHints({ref, translate, environment, bindings, nodes, elastic, drop,
   editingAreas, resizingArea, editorOpen, selected, canOpenNode, clickTogglesBranch, gatesVisible, highlightRequiresAlt}: Props) {
   const [target, setTarget] = useState<{id: string; gate?: GateRole} | null>(null);
@@ -99,9 +100,8 @@ export function PlexCanvasHints({ref, translate, environment, bindings, nodes, e
     return opens && page.file && mod ? translate("tips.file", {mod}) : null;
   };
 
-  const editingCard = elastic?.editingTextCard && (elastic.textEditorWritable ?? !elastic.readOnly);
   /** Direct manipulation takes precedence over editors, selection and navigation suggestions. */
-  const instruction = (): string => {
+  const gestureTip = (): string | null => {
     if (drop === "left" || drop === "right") return alt && mod
       ? translate("tips.lateralDrag", {alt, mod, sequence: translate(drop === "left" ? "role.previous" : "role.next"),
         side: translate(drop === "left" ? "role.friend" : "role.challenger")})
@@ -109,11 +109,10 @@ export function PlexCanvasHints({ref, translate, environment, bindings, nodes, e
     if (drop) return translate(drop);
     if (moving) return translate(moving > 1 ? "tips.moveCards" : "tips.moveCard");
     if (resizing || resizingArea) return translate("tips.resize");
-    if (editingCard) return translate("tips.editCard");
-    if (editingAreas) return translate("tips.areas");
-    const node = target && nodes.get(target.id);
-    const hover = node && nodeTip(node, target.gate);
-    if (hover) return hover;
+    return null;
+  };
+  /** Persistent instructions remain available when the pointer leaves the item. */
+  const staticTip = (): string => {
     if (editorOpen) return action("graph.focus", "embedded-editor") ?? translate("tips.pan");
     if (selected) {
       const keys = pair(action("node.activate"), action("node.context-menu"));
@@ -126,8 +125,12 @@ export function PlexCanvasHints({ref, translate, environment, bindings, nodes, e
       action("find.focus") ?? action("keyboard.help"));
   };
 
-  const active = Boolean(drop || moving || resizing || resizingArea);
-  return <CanvasUsageTips contextual={active} introductory={Boolean(editingCard || editingAreas)}>
-    {instruction()}
+  const gesture = gestureTip();
+  const editingCard = elastic?.editingTextCard && (elastic.textEditorWritable ?? !elastic.readOnly);
+  const editing = editingCard ? translate("tips.editCard") : editingAreas ? translate("tips.areas") : null;
+  const node = !gesture && !editing && target ? nodes.get(target.id) : null;
+  const hover = node && nodeTip(node, target?.gate);
+  return <CanvasUsageTips contextual={gesture ? "gesture" : hover ? "hover" : undefined} introductory={Boolean(editing)}>
+    {gesture ?? editing ?? hover ?? staticTip()}
   </CanvasUsageTips>;
 }

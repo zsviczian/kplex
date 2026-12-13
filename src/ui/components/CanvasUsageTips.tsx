@@ -1,11 +1,12 @@
-/** Stationary, click-through canvas instructions. Only the owning viewport observes pointer
- * movement so cards, controls and drop targets under the text keep their normal hit tests. */
+/** Stationary, click-through canvas instructions for passive, hover and gesture hints.
+ * The owning viewport observes pointer movement so cards, controls and drop targets
+ * under the text keep their normal hit tests. */
 import {useEffect, useRef, type ReactNode} from "react";
 
-/** Keep active gestures legible throughout capture. Longer modes briefly introduce their
- * instruction, then use the same hover behavior as navigation hints. */
-export function CanvasUsageTips({children, contextual = false, introductory = false}: {
-  children?: ReactNode; contextual?: boolean; introductory?: boolean;
+/** Hover and captured gestures need full contrast while the pointer is occupied.
+ * Only gestures announce updates, so browsing items stays quiet for screen readers. */
+export function CanvasUsageTips({children, contextual, introductory = false}: {
+  children?: ReactNode; contextual?: "gesture" | "hover"; introductory?: boolean;
 }) {
   const text = useRef<HTMLSpanElement>(null);
   useEffect(/** Listen only while this viewport has a visible hint. */ () => {
@@ -34,7 +35,7 @@ export function CanvasUsageTips({children, contextual = false, introductory = fa
   }, [Boolean(children)]);
   if (!children) return null;
   return <div className={`kplex-canvas-usage-tips${contextual ? " is-contextual" : ""}${introductory ? " is-introductory" : ""}`}
-    role={contextual ? "status" : undefined} aria-live={contextual ? "polite" : undefined}>
+    role={contextual === "gesture" ? "status" : undefined} aria-live={contextual === "gesture" ? "polite" : undefined}>
     <span ref={text}>{children}</span>
   </div>;
 }
