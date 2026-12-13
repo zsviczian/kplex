@@ -51,10 +51,14 @@ export class PublishDestinationModal extends KplexModal {
     contentEl.replaceChildren();
     this.setTitle(t("publish.replaceFolderContents"));
     contentEl.createEl("p", {text: t("publish.confirmReplaceFolder", {folder: folder.path})});
+    let includeHiddenFolders = false;
+    new FormSetting(contentEl).setName(t("publish.replaceHiddenFolders"))
+      .setDesc(t("publish.replaceHiddenFoldersHelp"))
+      .addToggle(toggle => toggle.setValue(false).onChange(value => {includeHiddenFolders = value;}));
     const actions = formActions(contentEl);
     actions.addButton(button => button.setButtonText(t("publish.editSelection")).onClick(() => this.showChoices()));
     actions.addButton(button => button.setButtonText(t("publish.confirmReplaceAndExport")).setDestructive()
-      .onClick(() => this.finish("replace")));
+      .onClick(() => this.finish(includeHiddenFolders ? "replace-all" : "replace")));
   }
 
   /** Close after recording the explicit choice. */

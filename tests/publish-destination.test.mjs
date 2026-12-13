@@ -113,6 +113,13 @@ test("desktop exports write exclusively to the chosen native path, report progre
       {...rootOptions, overwrite: {folder: await native.inspectPublicationFolder(rootDestination), mode: "keep"}}), {reason: "conflict"});
     assert.equal(await readFile(join(outside, "publication.css"), "utf8"), "outside contents");
 
+    const hiddenFolders = [".git", ".github", ".deploy"];
+    for (const folder of hiddenFolders) {
+      await mkdir(join(selectedPath, folder));
+      await writeFile(join(selectedPath, folder, "keep.txt"), folder);
+    }
+    await writeFile(join(selectedPath, ".old-hidden-file"), "ordinary dotfile");
+    await symlink(outside, join(selectedPath, ".linked"), "junction");
     const stale = await native.inspectPublicationFolder(rootDestination);
     await writeFile(join(selectedPath, "added.txt"), "added while confirming");
     await assert.rejects(native.writePublicationFolder(rootDestination, "Different title", "site", files, signal, () => true,
@@ -132,8 +139,29 @@ test("desktop exports write exclusively to the chosen native path, report progre
     assert.deepEqual(await native.writePublicationFolder(rootDestination, "Different title", "site",
       [file("index.html", "clean replacement"), file("publication.json", "{}"), file(".nojekyll", "")],
       signal, () => true, {...rootOptions, overwrite: {folder: replaceFolder, mode: "replace"}}), rootOutput);
-    assert.deepEqual((await readdir(selectedPath)).sort(), [".nojekyll", "index.html", "publication.json"]);
+    assert.deepEqual((await readdir(selectedPath)).sort(), [...hiddenFolders, ".linked", ".nojekyll", "index.html", "publication.json"].sort());
+    for (const folder of hiddenFolders) assert.equal(await readFile(join(selectedPath, folder, "keep.txt"), "utf8"), folder);
+    assert.equal(await realpath(join(selectedPath, ".linked")), await realpath(outside));
     assert.equal(await readFile(join(selectedPath, "index.html"), "utf8"), "clean replacement");
+    assert.equal(await readFile(join(outside, "publication.css"), "utf8"), "outside contents");
+
+    await rename(join(selectedPath, ".git"), join(selectedPath, ".git-original"));
+    await writeFile(join(selectedPath, ".git"), "gitdir: ../worktree");
+    await native.writePublicationFolder(rootDestination, "Different title", "site", files, signal, () => true,
+      {...rootOptions, overwrite: {folder: await native.inspectPublicationFolder(rootDestination), mode: "replace"}});
+    assert.equal(await readFile(join(selectedPath, ".git"), "utf8"), "gitdir: ../worktree");
+    const beforeReplaceAll = (await readdir(selectedPath)).sort();
+    const cancelReplaceAll = new AbortController();
+    await assert.rejects(native.writePublicationFolder(rootDestination, "Different title", "site", files, cancelReplaceAll.signal, () => {
+      if (!existsSync(join(selectedPath, ".git"))) cancelReplaceAll.abort();
+      cancelReplaceAll.signal.throwIfAborted();
+      return true;
+    }, {...rootOptions, overwrite: {folder: await native.inspectPublicationFolder(rootDestination), mode: "replace-all"}}), {name: "AbortError"});
+    assert.deepEqual((await readdir(selectedPath)).sort(), beforeReplaceAll);
+    assert.equal(await readFile(join(selectedPath, ".git"), "utf8"), "gitdir: ../worktree");
+    await native.writePublicationFolder(rootDestination, "Different title", "site", files, signal, () => true,
+      {...rootOptions, overwrite: {folder: await native.inspectPublicationFolder(rootDestination), mode: "replace-all"}});
+    assert.deepEqual((await readdir(selectedPath)).sort(), [".nojekyll", "index.html", "publication.json", "runtime"]);
     assert.equal(await readFile(join(outside, "publication.css"), "utf8"), "outside contents");
 
     selectedPath = join(parent, "Cancel in place");

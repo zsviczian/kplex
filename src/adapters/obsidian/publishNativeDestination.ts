@@ -122,7 +122,7 @@ async function inspectOccupiedFolder(files: NativeFiles, paths: typeof import("n
   return {path: root, canReplace,
     /** Stage the publication first. Preserve the originals until all of the new paths are installed. */
     async write(mode, outputPaths, stage, checked, committed) {
-      if (updatingFolders.has(root) || mode === "replace" && !canReplace) throw new PublicationFolderError("unavailable");
+      if (updatingFolders.has(root) || mode !== "keep" && !canReplace) throw new PublicationFolderError("unavailable");
       updatingFolders.add(root);
       let cleanupFolder: string | undefined;
       try {
@@ -155,12 +155,15 @@ async function inspectOccupiedFolder(files: NativeFiles, paths: typeof import("n
           await files.mkdir(previous);
           await stage(desktopDirectory(files, join, next, await files.lstat(next, {bigint: true})));
           await checkDirectory(files, root, identity);
-          if (mode === "replace") {
+          if (mode !== "keep") {
             const currentNames = (await files.readdir(root)).filter(name => name !== paths.basename(staging));
             if (currentNames.length !== inventory.size || currentNames.some(name => !inventory.has(name))) {
               throw new PublicationFolderError("changed");
             }
             for (const [name, before] of inventory) {
+              // Keep Git worktree pointers and hidden folders without following junctions.
+              if (mode === "replace" && name.startsWith(".")
+                && (before.isDirectory() || before.isSymbolicLink() || name.toLowerCase() === ".git")) continue;
               await save(paths.join(root, name), before);
             }
           }

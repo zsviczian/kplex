@@ -13,7 +13,7 @@ export type PublicationFileDestination = Readonly<{
   write(parts: PublicationOutputFile["parts"], checked: () => void): Promise<void>;
   openOutput?: (target: PublicationOpenTarget) => Promise<boolean>;
 }>;
-export type PublicationOverwriteMode = "keep" | "replace";
+export type PublicationOverwriteMode = "keep" | "replace" | "replace-all";
 export type PublicationOccupiedFolder = Readonly<{
   path: string;
   canReplace: boolean;
@@ -206,7 +206,7 @@ export async function writePublicationFolder(
       checked();
     };
     if (overwrite) {
-      if (placement !== "root" || overwrite.mode === "replace" && (!overwrite.folder.write || !overwrite.folder.canReplace)) {
+      if (placement !== "root" || overwrite.mode !== "keep" && (!overwrite.folder.write || !overwrite.folder.canReplace)) {
         throw new PublicationFolderError("unavailable");
       }
       if (overwrite.folder.write) {

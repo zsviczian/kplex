@@ -556,7 +556,7 @@ Use `npx skills update kplex-obsidian-cli` to pick up changes. The skill uses K-
 
 ## Publish a static site
 
-On desktop, **K-Plex: Publish static site** lets you review selected notes and export a read-only graph with linked notes and drawings. Site and offline folder exports can use the folder you choose or create a subfolder. **Export offline HTML** opens Save As for a single self-contained file.
+On desktop, **K-Plex: Publish static site** lets you review selected notes and export a read-only graph with linked notes and drawings. Site and offline folder exports can use the folder you choose or create a subfolder. When replacing the contents of the selected folder, K-Plex keeps `.git` and other top-level folders whose names start with a dot unless you turn on **Delete hidden folders** in the confirmation. **Export offline HTML** opens Save As for a single self-contained file.
 
 **Local preview.** Opening a site export from K-Plex starts a read-only HTTP server inside desktop Obsidian. It listens only on `127.0.0.1` and serves the exported files. The preview ends when K-Plex unloads or you open another site preview. Offline exports open directly in the browser.
 
