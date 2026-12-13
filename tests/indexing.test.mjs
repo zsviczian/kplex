@@ -488,6 +488,8 @@ for (const file of [
   "src/core/plex/views/presentation.ts",
   "src/core/plex/views/decorations.ts",
   "src/core/plex/views/crossLinks.ts",
+  "src/core/plex/connectorGeometry.ts",
+  "src/ui/plexViews/nodeConnections.ts",
   "src/core/plex/views/elastic/canvasGeometry.ts",
   "src/core/plex/views/elastic/configuration.ts",
   "src/core/plex/views/elastic/definition.ts",
@@ -5421,10 +5423,10 @@ try {
     const edgeJs = ts.transpileModule(`${paint}\nconst markerFor = plexMarker;\n${plexGraphSource.slice(edgeStart, edgeEnd)}`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None, jsx: ts.JsxEmit.React },
     }).outputText;
-    const Edge = new Function("React", "LinkDirection", "RelationType", "edgePhysicalOccurrence", "gatesForEdge", "gatePoint", "edgeGeometry", "alphaHexToCss", "relationLabel", "NATIVE_LINK_STROKE", "NATIVE_LINK_TEXT", "DEFAULT_RENDERED_LINK_WIDTH", "edgeViewportEndpoints", "edgeViewportClip", `${edgeJs}; return Edge;`)(
+    const Edge = new Function("React", "LinkDirection", "RelationType", "edgePhysicalOccurrence", "gatesForEdge", "thoughtConnectorPoints", "edgeGeometry", "alphaHexToCss", "relationLabel", "NATIVE_LINK_STROKE", "NATIVE_LINK_TEXT", "DEFAULT_RENDERED_LINK_WIDTH", "edgeViewportEndpoints", "edgeViewportClip", `${edgeJs}; return Edge;`)(
       { createElement: (type, props, ...children) => typeof type === "function" ? type(props) : ({ type, props, children }) }, LinkDirection, RelationType,
       require(join(temp, "src/ui/plexViews/scene.js")).edgePhysicalOccurrence,
-      () => ({ source: "left", target: "right" }), () => ({ x: 0, y: 0 }),
+      () => ({ source: "left", target: "right" }), require(join(temp, "src/ui/plexViews/nodeConnections.js")).thoughtConnectorPoints,
       () => ({ d: "M0 0L1 1", midpoint: { x: 0, y: 0 } }), value => value, value => value,
       require(join(temp, "src/index/style.js")).NATIVE_LINK_STROKE, require(join(temp, "src/index/style.js")).NATIVE_LINK_TEXT,
       require(join(temp, "src/index/style.js")).DEFAULT_RENDERED_LINK_WIDTH,
