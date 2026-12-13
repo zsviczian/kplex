@@ -732,7 +732,16 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
       const reflow = await ready(() => window.document.querySelector("[data-kplex-tooltip-disabled-reason]"), "Disabled Reflow has no explanation");
       check(reflow.querySelector("input").disabled, "Elastic Reflow became available");
       reflow.scrollIntoView({block: "nearest"});
-      mouse("mouseMove", point(reflow));
+      // The menu can re-anchor when the selected view changes the toolbar width.
+      // Measure again after layout settles so trusted hover lands on Reflow.
+      let previousPoint;
+      const settled = await ready(() => {
+        const current = hitPoint(reflow);
+        const stable = current && current.x === previousPoint?.x && current.y === previousPoint?.y;
+        previousPoint = current;
+        return stable && current;
+      }, "Disabled Reflow did not settle on a visible hit target");
+      mouse("mouseMove", settled);
       await ready(() => window.document.querySelector(".kplex-control-tooltip")?.textContent.includes(translator("elastic.reflowUnavailable")),
         "The disabled Reflow option did not show its explanatory tooltip");
     }
@@ -1061,14 +1070,16 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         "Native Markdown embed did not load the Canvas image");
       check([...card(first).querySelectorAll("[data-kplex-gate]")].filter(element => getComputedStyle(element).visibility === "visible").length === 4,
         "With gates enabled the text card did not show all four connection points");
+      /** Sample the displayed instruction while the pointer is still captured. */
+      function activeHint() {
+        const hint = root().querySelector(".kplex-canvas-usage-tips");
+        return hint && {text: hint.textContent, opacity: getComputedStyle(hint).opacity};
+      }
       /** During capture a local connection must be legible without hovering away from the destination. */
       async function link(from, fromSide, to, toSide) {
         const a = await ready(() => hitPoint(gate(from, fromSide)), "Source gate cannot be hit");
         const b = await ready(() => hitPoint(gate(to, toSide)), "Target gate cannot be hit");
-        const feedback = await drag(gate(from, fromSide), b.x - a.x, b.y - a.y, /** Sample before pointer release. */ () => {
-          const hint = root().querySelector(".kplex-canvas-usage-tips");
-          return hint && {text: hint.textContent, opacity: getComputedStyle(hint).opacity};
-        });
+        const feedback = await drag(gate(from, fromSide), b.x - a.x, b.y - a.y, activeHint);
         check(p.settings.showCanvasHints ? feedback?.text === translator("tips.localLink") && feedback.opacity === "1" : !feedback,
           "The local link gesture did not show its full-strength canvas hint");
         return ready(() => session().textCardConnections(from).find(({edge}) =>
@@ -1094,7 +1105,9 @@ async function nativeAcceptance(key, name, captureDir, runScale, fileHandoffOnly
         check(getComputedStyle(handle).cursor === cursor, "Wrong resize cursor for " + region);
         check(!handle.querySelector("svg"), "The resize region shows an icon");
         const start = cardBounds();
-        await drag(handle, dx, dy);
+        const feedback = await drag(handle, dx, dy, activeHint);
+        check(p.settings.showCanvasHints ? feedback?.text === translator("tips.resize") && feedback.opacity === "1" : !feedback,
+          "Resize did not show its full-strength canvas hint for " + region);
         const next = await ready(() => {
           const current = cardBounds();
           return (dx ? current.width > start.width : current.height > start.height) && current;
