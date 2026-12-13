@@ -33,6 +33,7 @@ const output=await build({stdin:{resolveDir:process.cwd(),loader:'ts',contents:`
 export {ActionManager} from './src/application/ActionManager';
 export {actionNodeRef,resolveActionPage} from './src/adapters/obsidian/actionNode';
 export {ELASTIC_VIEW_ID} from './src/core/plex/views/elastic/configuration';
+export {savedNodePath} from './src/core/plex/savedCanvasDestination';
 import {eligibleRelationshipOwner} from './src/adapters/obsidian/relationshipOwner';
 import {normalizeFieldName} from './src/core/contracts/fieldName';
 import {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';
@@ -70,7 +71,7 @@ function fixture(surface='sidepanel'){
  const dependencies={plugin:host,hostLeaf:leaf,documentSession,activePathRef,activePageRef,activeFileRef,ELASTIC_VIEW_ID:M.ELASTIC_VIEW_ID,elastic:undefined,
   pendingDocumentFollowRef:{current:null},pendingDocumentDemandRef:{current:null},pendingFileExplorerDropRef:{current:null},pendingEditorNavigation:{current:null},
   graphActionPorts:{current:{prepareNavigation(){}}},wander:{pause(){}},releasePendingDocumentDemand(){},
-  setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},setHistoryCanvas(){},actionNodeRef:M.actionNodeRef,isObsidianUri:()=>false};
+  setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},setHistoryCanvas(){},savedNodePath:M.savedNodePath,actionNodeRef:M.actionNodeRef,isObsidianUri:()=>false};
  const activate=callback(activateSource,dependencies);
  host.notifyNavigation=path=>assert.equal(activate(pages.get(path),true,true,'user',true),true);
  const manager=new M.ActionManager({readCommandContext:()=>{

@@ -14,15 +14,17 @@ const actionBuild=await build({entryPoints:['src/application/ActionManager.ts'],
 const {ActionManager}=await import('data:text/javascript;base64,'+Buffer.from(actionBuild.outputFiles[0].text).toString('base64'));
 const actionNodeRef = page => ({identity:page.path,path:page.path,kind:page.file?"file":"ghost"});
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
-const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE}} =
+const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
+  isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory}} =
   loadPortableModules(["src/ui/components/DoubleTapGesture.ts", "src/adapters/obsidian/urlIdentity.ts", "src/core/graph/model.ts",
     "src/adapters/obsidian/deletedFileNavigation.ts", "src/adapters/obsidian/graphFolder.ts", "src/ui/features/urlEmbed.ts",
-    "src/ui/KplexYouTubePlayerView.ts"], {obsidian: "exports.ItemView = class {}; exports.Platform = {};"});
+    "src/ui/KplexYouTubePlayerView.ts", "src/core/plex/savedCanvasDestination.ts"], {obsidian: "exports.ItemView = class {}; exports.Platform = {};"});
 
 /** Extract a real plugin method or App follow callback without invoking native plugin startup. */
 function production(name, dependencies = {}, filename = "src/main.ts") {
   dependencies = {isEmbeddedMarkdownLeaf: leaf => Boolean(leaf?.embedded), nativeLeafId: (_workspace, leaf) => leaf?.id ?? null,
-    isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE, elastic: undefined, ELASTIC_VIEW_ID: "elastic", ...dependencies};
+    isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
+    isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory, elastic: undefined, ELASTIC_VIEW_ID: "elastic", ...dependencies};
   if(filename === "src/ui/App.tsx" && ["activatePendingDocumentFollow","activateDeletedFilePlaceholder","centerPublication","presentationPublication","reconcileDocumentFollowVisibility"].includes(name)) {
     dependencies.acquirePendingDocumentDemand ??= production("acquirePendingDocumentDemand", dependencies, filename);
   }
@@ -37,6 +39,9 @@ function production(name, dependencies = {}, filename = "src/main.ts") {
     if (dependencies.documentSession) {dependencies.documentSession.plexView ??= {};dependencies.documentSession.plexView.editors ??= {bindings:[]};dependencies.documentSession.plexView.definition ??= {id:"classic"};}
   }
   if (filename === "src/ui/App.tsx" && (name === "activate" || name === "goHistory")) dependencies.setHistoryCanvas ??= () => {};
+  if (filename === "src/ui/App.tsx" && name === "goHistory") {
+    dependencies.navigateSavedNode = production("navigateSavedNode", dependencies, filename);
+  }
   const source = ts.createSourceFile(filename, readFileSync(new URL(`../${filename}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
   let expression;
   /** Preserve the production implementation and its asynchronous boundaries verbatim. */
@@ -65,6 +70,7 @@ function production(name, dependencies = {}, filename = "src/main.ts") {
       const text = node.getText(source);
       expression = `${node.modifiers?.some(item => item.kind === ts.SyntaxKind.AsyncKeyword) ? "async " : ""}function ${name}${text.slice(text.indexOf("("))}`;
     }
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) expression = node.getText(source);
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
       const value = node.initializer;
       expression = ts.isCallExpression(value) && value.expression.getText(source) === "useCallback" ? value.arguments[0].getText(source) : value.getText(source);
@@ -964,7 +970,7 @@ test("native URL follow retains hidden/unpublished intent, fences owner changes 
   state.visible=true;complete();assert.equal(state.documentSession.centerPath,null);assert.deepEqual(state.demands,[]);
   native={path:"opaque:url",url};pages.set(native.path,{path:native.path,url,file:null});complete();complete();
   assert.equal(state.documentSession.centerPath,"opaque:url");assert.equal(state.documentSession.pendingUrl,null);
-  assert.deepEqual(state.plugin.settings.navigationHistory,["A.md","opaque:url"]);
+  assert.deepEqual(state.plugin.settings.navigationHistory,["A.md",{kind:"node",path:"opaque:url",view:"classic"}]);
   state.activePathRef.current="A.md";state.documentSession.pendingUrl=intent;state.documentSession.revision++;complete();
   assert.equal(state.documentSession.pendingUrl,null);assert.equal(state.documentSession.centerPath,"opaque:url");
   state.documentSession.pendingUrl={...intent,revision:state.documentSession.revision};native={path:"other:url",url:"https://example.com/newer"};complete();
@@ -1206,21 +1212,29 @@ test('legacy opt-in expand primary still toggles its exact branch while center p
  assert.deepEqual(requests.at(-1),['node.activate',page,'B1','destination'],'Centering reuses navigation/root/editor preflight');
 });
 
-test('history navigation explicitly requests the selected saved node as the rooted map destination',()=>{
- const A={path:'A.md'},B={path:'B.md'},activations=[],cursors=[];
- const back=production('goHistory',{plugin:{settings:{navigationHistory:['A.md','B.md']},index:{get:path=>path==='A.md'?A:B}},historyCursor:1,setHistoryCursor:value=>cursors.push(value),activate:(...args)=>activations.push(args)},'src/ui/App.tsx');
- back(-1);assert.deepEqual(cursors,[0]);assert.deepEqual(activations,[[A,false,true,'user',true]]);
- const rejected=[];production('goHistory',{plugin:{settings:{navigationHistory:['A.md','B.md']},index:{get:()=>A}},historyCursor:1,setHistoryCursor:value=>rejected.push(value),activate:()=>false},'src/ui/App.tsx')(-1);assert.deepEqual(rejected,[],'An editor-blocked root cannot advance the history cursor');
+test('history navigation explicitly requests the selected saved node in its recorded view',async()=>{
+ const A={path:'A.md'},B={path:'B.md'},activations=[],cursors=[],selected=[];
+ const view={definition:{id:'elastic'},registry:{fallbackId:'classic',resolve:id=>({id})},async requestSelection(id){selected.push(id);this.definition={id};return true;}};
+ const plugin={settings:{navigationHistory:[{kind:'node',path:'A.md',view:'mindmap'},'B.md']},
+   app:{vault:{getFileByPath:()=>null}},index:{get:path=>path==='A.md'?A:B}};
+ const context={plugin,documentSession:{plexView:view},historyCursor:1,setHistoryCursor:value=>cursors.push(value)};
+ const back=production('goHistory',{...context,activate:(...args)=>{activations.push(args);return true;}},'src/ui/App.tsx');
+ assert.equal(await back(-1),true);assert.deepEqual(cursors,[0]);assert.deepEqual(selected,['mindmap']);
+ assert.deepEqual(activations,[[A,false,true,'user',true]]);
+ plugin.settings.navigationHistory[0]='A.md';
+ assert.equal(await back(-1),true);assert.deepEqual(selected,['mindmap','classic'],'Legacy entries use the default graph view');
+ const rejected=production('goHistory',{...context,activate:()=>false},'src/ui/App.tsx');
+ assert.equal(await rejected(-1),false);assert.deepEqual(cursors,[0,0],'An editor-blocked root cannot advance the history cursor');
 });
 
-test('history back routes a Canvas file through exact-document opening and retains its saved slot',()=>{
+test('history back routes a Canvas file through exact-document opening and retains its saved slot',async()=>{
  const file={path:'Research.canvas',extension:'canvas'},opens=[];
  const back=production('goHistory',{
   plugin:{settings:{navigationHistory:[{kind:'elastic-canvas',path:file.path},'Note.md']},
    app:{vault:{getFileByPath:path=>path===file.path?file:null}},index:{get:()=>assert.fail('A Canvas destination cannot become a graph node')}},
   historyCursor:1,openElasticFile:(...args)=>{opens.push(args);return Promise.resolve(true);},
  },'src/ui/App.tsx');
- back(-1);assert.deepEqual(opens,[[file,false]]);
+ assert.equal(await back(-1),true);assert.deepEqual(opens,[[file,false]]);
 });
 
 test('color publication never promotes a pending native follow or expands its demand',()=>{
@@ -1320,13 +1334,13 @@ test('F4 and center drops reroot only their owning rooted canvas and refuse edit
 
 
 test('Compass explicit navigation saves its occurrence editor before accepting only the latest destination',async()=>{
- const f=appFollowFixture();let finish,live=true,calls=0;const view={editors:{bindings:[{id:'native'}]},definition:{},capture:()=>()=>live};
+ const f=appFollowFixture();let finish,live=true,calls=0;const view={editors:{bindings:[{id:'native'}]},definition:{id:'classic'},capture:()=>()=>live};
  f.state.documentSession.plexView=view;f.state.graphActionPorts.current={prepareEditorTransition:()=>{calls++;return new Promise(resolve=>finish=resolve)}};
  let activate;const deps={...f.dependencies,pendingEditorNavigation:{current:null},resolveActionPage:(index,ref)=>index.get(ref.identity)??null,activate:(...args)=>activate(...args)};
  activate=production('activate',deps,'src/ui/App.tsx');
  assert.equal(activate(f.pages.get('B.md')),true);assert.equal(activate(f.pages.get('C.md')),true);assert.equal(calls,1);
  assert.equal(f.state.renderPath,'A.md');assert.deepEqual(f.state.companions,[]);view.editors.bindings=[];finish(true);await Promise.resolve();await Promise.resolve();
- assert.equal(f.state.renderPath,'C.md');assert.deepEqual(f.state.plugin.settings.navigationHistory,['A.md','C.md']);assert(f.state.companions.every(([,page])=>page.path==='C.md'));
+ assert.equal(f.state.renderPath,'C.md');assert.deepEqual(f.state.plugin.settings.navigationHistory,['A.md',{kind:'node',path:'C.md',view:'classic'}]);assert(f.state.companions.every(([,page])=>page.path==='C.md'));
 });
 test('Compass save failure, retired lifetime and passive follow cannot remove a bound editor through navigation',async()=>{
  for(const mode of ['failure','retired','follow']){const f=appFollowFixture();let finish,live=true,calls=0;f.state.documentSession.plexView={editors:{bindings:[{id:'native'}]},definition:{},capture:()=>()=>live};

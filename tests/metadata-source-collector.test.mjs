@@ -39,6 +39,7 @@ for (const file of [
   "src/adapters/obsidian/dailyNotes.ts",
   "src/core/plex/periodicPins.ts",
   "src/core/plex/savedPins.ts",
+  "src/core/plex/savedCanvasDestination.ts",
   "src/adapters/obsidian/metadataSourceCollector.ts",
 ]) compile(file);
 

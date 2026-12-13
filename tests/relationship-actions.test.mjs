@@ -188,7 +188,8 @@ function historyFixture(targetKind="history") {
     constructor(){this.items=[];}
     addItem(configure){const item={setTitle(value){this.title=value;return this;},setIcon(){return this;},onClick(callback){this.click=callback;return this;}};configure(item);this.items.push(item);return this;}
   }
-  const ownerDocument={elementFromPoint:()=>({closest:()=>({dataset:targetKind==="pinned"?{kplexPinnedPath:target.path}:{kplexHistoryPath:target.path}})})};
+  const chip={dataset:targetKind==="pinned"?{kplexPinnedPath:target.path}:{kplexHistoryPath:target.path}};
+  const ownerDocument={elementFromPoint:()=>({closest:selector=>selector.includes("kplex-history-path")&&selector.includes("kplex-pinned-path")?chip:null})};
   const snapshot={mounted:true,interactionRevision:1,center:{identity:origin.path}};
   const dependencies={structuralDropKind,Menu,captureSurfaceContinuation,viewport:{current:{isConnected:true,ownerDocument}},actionSurfaceId:"history-fixture",index:{get:path=>path===origin.path?origin:path===target.path?target:undefined,gateNeighbourPaths:(current,gate)=>{assert.equal(current,origin);return blocked.get(gate)??new Set();}},translate:key=>key,hostLeaf:{},clearHoverIntent:()=>{},
     plugin:{openStructuralNodeDrop:(origin,target)=>{if(!structuralDropKind(origin,target))return false;structural.push({origin,target});return true;},actionManager:{readSnapshot:()=>snapshot},showKplexMenuAtPosition:(menu,coordinates,document,leaf)=>{assert.equal(document,ownerDocument);assert.equal(leaf,dependencies.hostLeaf);assert.deepEqual(coordinates,{x:30,y:40});menus.push(menu);},openRelationModal:options=>actions.push(options)}};

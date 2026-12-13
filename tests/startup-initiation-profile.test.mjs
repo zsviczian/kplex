@@ -7,6 +7,8 @@ import ts from 'typescript';
 import {loadPortableModules} from './support/portableTypeScript.mjs';
 import {instrumentInitiationSources,initiationBanner,initiationFooter,replaceProfileAnchor} from '../scripts/testing/obsidian/buildStartupProfile.mjs';
 const pinContracts=loadPortableModules(['src/core/plex/periodicPins.ts','src/core/plex/savedPins.ts','src/core/plex/appearanceThemes.ts','src/core/contracts/appearance.ts']).exports;
+const {savedNodeHistory,elasticWorkspaceIntent}=loadPortableModules(
+ ['src/core/plex/savedCanvasDestination.ts','src/core/plex/views/elastic/workspaceIntent.ts']).exports;
 const {LocalVideoThumbnails,PublicationSitePreview}=loadPortableModules(
  ['src/adapters/obsidian/localVideoThumbnails.ts','src/adapters/obsidian/publishSitePreview.ts'],
  {obsidian:'exports.Platform = {isDesktop: true};'}).exports;
@@ -35,7 +37,7 @@ function settingsRegistrationFixture(alreadyReady=false){
  const navigationFile=ts.createSourceFile('settingsNavigation.ts',readFileSync(new URL('../src/adapters/obsidian/settingsNavigation.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
  const navigationSource=navigationFile.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name.text==='navigatePluginSettings').getText(navigationFile).replace(/^export /,'');
  const navigate=Function(ts.transpileModule(navigationSource,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';return navigatePluginSettings;')();
- const Lifecycle=Function('window','KplexSettingTab','fixedPinPaths','registerFileMenus','KPLEX_VIEW_TYPE','Notice','console','navigatePluginSettings',code+';return SettingsLifecycle;')(clock,Tab,()=>[],()=>{},'plex',class{constructor(message){notices.push(message);}},{error:(...args)=>errors.push(args)},navigate);
+ const Lifecycle=Function('window','KplexSettingTab','fixedPinPaths','savedNodeHistory','registerFileMenus','KPLEX_VIEW_TYPE','Notice','console','navigatePluginSettings',code+';return SettingsLifecycle;')(clock,Tab,()=>[],savedNodeHistory,()=>{},'plex',class{constructor(message){notices.push(message);}},{error:(...args)=>errors.push(args)},navigate);
  const owner=new Lifecycle();Object.assign(owner,{app:{workspace:{onLayoutReady:callback=>{ready=callback;if(alreadyReady)callback();},getLeavesOfType:()=>[]}},
   whenInitialized:async()=>true, settings:{navigationHistory:[],pinnedNodes:[]},manifest:{id:'k-plex'},translator:key=>key,index:{primeSavedNavigation:()=>calls.push('prime')},startupDiagnostics:{mark(){}},layoutReadyWaiters:new Set(),
   installPreRestoreChangeFence(){calls.push('fence');},updateStyleSettings:async()=>{},captureAppearanceOwner:()=>({}),registerOntologyContextMenu(){},prepareIndexIfRequested(){},
@@ -113,7 +115,7 @@ function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
  if(nativeCss)Object.defineProperty(NativePlugin.prototype,'loadCSS',{configurable:true,writable:true,value:function(...args){calls.push(['css',this,args]);enteredCss();return css.then(value=>{cssAttached=true;this.register(()=>{cssAttached=false;});return value;});}});
  class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}}
  class Tab{disposeOntologySettings(){}disposeActionSettings(){}}
- const dependencies={NativePlugin,window:mainWindow,installNativeStartupGate:nativeStartupGateFor(mainWindow),NodeLinkClipboard:class{dispose(){}},LocalVideoThumbnails,PublicationSitePreview,createObsidianTranslator:()=>key=>key,TFile:File,TFolder:Folder,
+ const dependencies={NativePlugin,window:mainWindow,installNativeStartupGate:nativeStartupGateFor(mainWindow),NodeLinkClipboard:class{dispose(){}},LocalVideoThumbnails,PublicationSitePreview,createObsidianTranslator:()=>key=>key,TFile:File,TFolder:Folder,savedNodeHistory,
   migrateAndMergeSettings:raw=>structuredClone(raw),startupIndexPolicy:settings=>({device:'desktop',mode:settings.indexingMode,beforeView:false}),readObsidianPresentationEnvironment:()=>({device:'desktop',keyConvention:'windows'}),migrateActionPreferences:raw=>({preferences:raw.actionPreferences,migrated:false,issues:[],skippedDefaults:[]}),captureSettingsPolicy:()=>({}),classifySettingsChange:()=>({render:false,nodeVisuals:false,semanticInvalidation:false}),appearanceThemes:pinContracts,STYLE_SETTINGS_KEYS:pinContracts.STYLE_SETTINGS_KEYS,isPeriodicPin:pinContracts.isPeriodicPin,resolveSavedPins:pinContracts.resolveSavedPins,GraphIndex:Index,
   createPublicApi:owner=>{calls.push('api');return{api:{v1:{configuration:{list:()=>owner.settings.lastActivePath}}},canvases:{},dispose(){calls.push('api-dispose');}};},publishPublicApiWindows:(_workspace,api)=>{mainWindow.kplexApi=api;return()=>{delete mainWindow.kplexApi;};},fixedPinPaths:()=>[],KPLEX_VIEW_TYPE:'plex',KPLEX_SIDEPANEL_VIEW_TYPE:'sidebar',KplexSettingTab:Tab,KplexView:class{},KplexSidepanelView:class{},OntologySuggester:class{},Notice:class{constructor(message){notices.push(message);}},console:{error:(...args)=>errors.push(args)},registerFileMenus(){}};
  Object.assign(dependencies,{KPLEX_YOUTUBE_VIEW_TYPE:'kplex-youtube-player',KplexYouTubePlayerView:class{}});
@@ -312,9 +314,11 @@ function pendingViewFixture({initialization}={}){
  const plugin={get settings(){if(initialization)return initialization.settings;if(!authoritative)throw Error('Read default settings before authority');return settings;},translator:key=>key,whenInitialized:()=>initialization?initialization.whenInitialized():pending,restorePlexFoldBeforeReveal(){},refreshIndexActivity(){},onKplexViewStateRestored(){calls.push('restored');},onKplexViewOpened:async()=>{calls.push('opened');},onKplexViewClosed(){calls.push('closed');}};
  class ItemView{constructor(owner){this.leaf=owner;this.app=owner.app;this.containerEl=owner.containerEl;this.contentEl=owner.contentEl;}async onOpen(){}async onClose(){}getState(){return{native:'preserved'};}async setState(){}}
  class Display{constructor(element){calls.push(['display-document',element.ownerDocument]);}ownCleanup(){}dispose(){}exitFullscreen(){}setHostActive(){}}
+ class ElasticSession{getIntent(){return {};}dispose(){}}
  const dependencies={ItemView,Scope:class{},KplexDocumentSession:null,KplexCenterPresentation:null,PlexViewSession:class{restore(value){this.value=value;}getState(){return this.value??{};}dispose(){}},PlexFootprints:class{dispose(){}},builtInPlexViews:{},nodeId:value=>value,nativeLeafId:(workspace,owner)=>workspace.getLeafById(owner.id)===owner?owner.id:null,KplexDisplayModes:Display,readObsidianPresentationEnvironment:()=>({device:'desktop'}),registerDisplayModeUnload:()=>()=>{},createRoot:()=>({render:node=>{calls.push('render');node.props.onReady();},unmount(){}}),KplexApp:()=>{},exports:{},require:()=>({jsx:(type,props)=>({type,props})}),console};
  const code=ts.transpileModule(docText+'\n'+centerText+'\n'+viewText,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  delete dependencies.KplexDocumentSession;delete dependencies.KplexCenterPresentation;
+ Object.assign(dependencies,{ElasticWorkspaceSession:ElasticSession,elasticWorkspaceIntent});
  const Type=Function(...Object.keys(dependencies),code+';return BaseKplexView;')(...Object.values(dependencies)),view=new Type(leaf,plugin);view.getSurface=()=> 'leaf';leaf.view=view;
  return{view,leaf,content,attrs,calls,settings,resolve:value=>{authoritative=value;resolveReady(value);}};
 }
