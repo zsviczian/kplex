@@ -42,6 +42,26 @@ test("completed publication preview and shell actions use only approved file han
     const offline = await native.publicationFileActions(owner, await directory.getFileHandle("index.html"));
     assert.equal(await offline.index(), true);
     assert.deepEqual(opened, ["selected/index.html"]);
+    assert.equal((await native.publicationHtmlActions(owner, await directory.getFileHandle("index.html"), preview, [])).browserPreview, false);
+
+    const saved = new File(["<!doctype html><p>saved output"], "Guide.html");
+    const selected = new File(["<!doctype html><p>saved output"], saved.name);
+    owner.electron.webUtils.getPathForFile = file => file === selected ? "chosen/Guide.html" : "";
+    const parts = [new TextEncoder().encode("<!doctype html>"), new TextEncoder().encode("<p>saved output")];
+    const pathless = await native.publicationHtmlActions(owner, {name: saved.name, getFile: async () => saved}, preview, parts);
+    assert.equal(pathless.folder, undefined);
+    assert.equal(pathless.browserPreview, true);
+    assert.equal(await pathless.index(), true);
+    const page = await fetch(url);
+    assert.equal(page.headers.get("content-length"), String(saved.size));
+    assert.equal(page.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(await page.text(), await saved.text());
+    assert.equal(await (await fetch(url, {method: "HEAD"})).text(), "");
+    assert.equal((await fetch(new URL("Guide.html", url))).status, 404);
+    assert.equal(pathless.locate(new File(["wrong"], "Private.html")), false, "refuse a differently named file");
+    assert.equal(pathless.locate(saved), false, "an opaque file does not grant reveal access");
+    assert.equal(pathless.locate(selected), true);
+    assert.deepEqual(revealed, ["selected/index.html", "chosen/Guide.html"]);
   } finally {preview.close();}
 
   const signal = new AbortController().signal, requests = [];

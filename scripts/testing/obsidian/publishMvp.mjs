@@ -170,7 +170,8 @@ async function scenario(app, c) {
     });
   };
   /** Offer owned handles and intercept shell actions while driving the installed publishing modal. */
-  const selectDestination = (choose, {save, openPath = async output => {openedOutputs.push(output);return '';}} = {}) => {
+  const selectDestination = (choose, {save, pathForFile = file => paths.get(file) ?? '',
+    openPath = async output => {openedOutputs.push(output);return '';}} = {}) => {
     check(originalElectron?.value?.shell, 'Native shell is unavailable');
     Object.defineProperty(window, 'showDirectoryPicker', {configurable: true, value: async options => {
       const result = await choose(win, options);
@@ -184,7 +185,7 @@ async function scenario(app, c) {
       return parent.getFileHandle(path.basename(result.filePath), {create: true});
     }});
     Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
-      webUtils: {getPathForFile: file => paths.get(file) ?? ''},
+      webUtils: {getPathForFile: pathForFile},
       shell: {...originalElectron.value.shell, openPath,
         showItemInFolder: item => {openedOutputs.push(path.dirname(item));},
         openExternal: async url => {openedSites.push(url);}}}});
@@ -1385,6 +1386,29 @@ async function scenario(app, c) {
       'An offline resource does not match its reviewed digest');
     for (const bytes of embedded.values()) check(!bytes.includes(Buffer.from(sentinel)), 'Private content leaked through offline encoding');
     cases.push('Native Save As kept the exact HTML name and unrelated files, showed both completion actions, and carried the reviewed resources');
+    const previewName = 'My pathless copy.html', previewPath = path.join(htmlDirectory, previewName);
+    selectDestination(async () => {throw Error('Offline HTML must use Save As');}, {
+      save: async () => ({canceled:false, filePath:previewPath}),
+      pathForFile: file => !paths.has(file) && file.name === previewName ? previewPath : '',
+    });
+    const previewsBeforeHtml = openedSites.length;
+    await click('publish.exportOffline');
+    await until(() => status() === translate('publish.exportHtmlComplete', {filename:previewName})
+      && openedSites.length === previewsBeforeHtml + 1, 'Pathless Save As did not automatically preview the saved HTML');
+    check(button('publish.openHtmlPreview') && button('publish.htmlLocateFolder') && !button('publish.openOffline')
+      && (await requestPreview(openedSites.at(-1))).bytes.equals(fs.readFileSync(previewPath)),
+    'Pathless completion did not offer both actions or streamed different HTML');
+    await click('publish.openHtmlPreview');
+    await until(() => openedSites.length === previewsBeforeHtml + 2, 'The pathless HTML preview button did not reopen the publication');
+    const locate = modal().querySelector('.kplex-publish-output-actions input[type=file]');
+    const fileSelection = new DataTransfer();
+    fileSelection.items.add(new File([fs.readFileSync(previewPath)], previewName, {type:'text/html'}));
+    locate.files = fileSelection.files;
+    const revealedBeforeHtml = openedOutputs.length;
+    locate.dispatchEvent(new Event('change', {bubbles:true}));
+    await until(() => openedOutputs.length === revealedBeforeHtml + 1 && openedOutputs.at(-1) === htmlDirectory,
+      'Selecting the saved HTML did not invoke the correct file-manager handoff');
+    cases.push('With no Save As path, the single HTML file automatically opened as a byte-identical local preview and could be revealed after a fresh selection.');
     c.progress = {phase: 'offline-folder-export', cases};
     setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container')?.click();
     const offlineFolder = await saveFolder('owned-publication-offline-folder', 'offline-folder');

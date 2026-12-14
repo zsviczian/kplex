@@ -39,7 +39,7 @@ import {choosePublicationFile, choosePublicationFolder, inspectPublicationFolder
   type PublicationOverwriteMode} from "./publishDestination";
 import {PublishDestinationModal, type PublicationDestinationChoice} from "./PublishDestinationModal";
 import type {PublicationDrawingDiagnostic} from "./publishDrawing";
-import {publicationFileActions, publicationFolderActions, type PublicationOpenActions} from "./publishNativeDestination";
+import {publicationHtmlActions, publicationFolderActions, type PublicationOpenActions} from "./publishNativeDestination";
 import {loadOfficialRuntimePack} from "./publishRuntimeDownload";
 import type {PublicationSitePreview} from "./publishSitePreview";
 import {publicationColorStyles} from "./publishTheme";
@@ -1086,7 +1086,7 @@ export class PublishModal extends KplexModal {
           if (!current()) throw new PublishGraphError("stale");
         });
         if (!work.current()) return;
-        const open = await publicationFileActions(owner, file.handle);
+        const open = await publicationHtmlActions(owner, file.handle, this.ports.sitePreview, outputs[0].parts);
         if (!work.current()) return;
         this.lastDestination = {name: file.name, format, open};
         this.status(t("publish.exportHtmlComplete", {filename: file.name}));
@@ -1475,13 +1475,28 @@ export class PublishModal extends KplexModal {
     const destination = this.lastDestination, controls = this.outputActions;
     if (!controls) return;
     controls.controlEl.replaceChildren();
-    const canOpen = this.step === "export" && !this.work && destination && (destination.open.folder || destination.open.index);
+    const canOpen = this.step === "export" && !this.work && destination
+      && (destination.format === "offline" || destination.open.folder || destination.open.index);
     controls.settingEl.hidden = !canOpen;
     if (!canOpen) return;
     const t = this.ports.translate;
-    controls.setDesc(destination.format === "offline" ? destination.name : t("publish.lastExportFolder", {folder: destination.name}));
+    controls.setDesc(destination.format !== "offline" ? t("publish.lastExportFolder", {folder: destination.name})
+      : destination.open.locate ? t("publish.htmlLocateHelp", {filename: destination.name})
+        : destination.open.folder ? destination.name : t("publish.htmlFindManually", {filename: destination.name}));
     if (destination.open.folder) controls.addButton(button => button.setButtonText(t("publish.showExportFolder")).onClick(() => {void this.openOutput("folder");}));
-    if (destination.open.index) controls.addButton(button => button.setButtonText(t(destination.format === "site" ? "publish.openSite" : "publish.openOffline"))
+    if (destination.open.locate) {
+      const input = controls.controlEl.createEl("input", {attr: {type: "file", accept: ".html,.htm", hidden: ""}});
+      input.addEventListener("change", () => {
+        const file = input.files?.[0];
+        input.value = "";
+        if (!file || this.lastDestination !== destination || this.work) return;
+        try {if (destination.open.locate?.(file)) return;} catch { /* The desktop shell could not reveal the selected file. */ }
+        new Notice(t("publish.htmlLocateFailed", {filename: destination.name}));
+      });
+      controls.addButton(button => button.setButtonText(t("publish.htmlLocateFolder")).onClick(() => input.click()));
+    }
+    if (destination.open.index) controls.addButton(button => button.setButtonText(t(destination.open.browserPreview
+      ? "publish.openHtmlPreview" : destination.format === "site" ? "publish.openSite" : "publish.openOffline"))
       .onClick(() => {void this.openOutput("index");}));
   }
 

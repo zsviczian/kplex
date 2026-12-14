@@ -9,7 +9,10 @@ type DesktopWindow = Window & {electron?: {
   shell?: {openPath?: (path: string) => Promise<string>; openExternal?: (url: string) => Promise<void>;
     showItemInFolder?: (path: string) => void};
 }};
-export type PublicationOpenActions = Readonly<Partial<Record<PublicationOpenTarget, () => Promise<boolean>>>>;
+export type PublicationOpenActions = Readonly<Partial<Record<PublicationOpenTarget, () => Promise<boolean>>> & {
+  browserPreview?: boolean;
+  locate?: (file: File) => boolean;
+}>;
 
 /** Ask the desktop shell to open or reveal a selected file when Chromium retains its native path. */
 export async function publicationFileActions(owner: Window, handle: FileSystemFileHandle): Promise<PublicationOpenActions> {
@@ -23,6 +26,28 @@ export async function publicationFileActions(owner: Window, handle: FileSystemFi
   return {
     ...(shell.openPath ? {index: async () => await shell.openPath?.(path) === ""} : {}),
     ...(shell.showItemInFolder ? {folder: async () => {shell.showItemInFolder?.(path);return true;}} : {}),
+  };
+}
+
+/** An opaque Save As handle can still preview the reviewed HTML and accept a separate user-selected Finder target. */
+export async function publicationHtmlActions(owner: Window, handle: FileSystemFileHandle, preview: PublicationSitePreview,
+  parts: readonly Uint8Array[]): Promise<PublicationOpenActions> {
+  const native = await publicationFileActions(owner, handle);
+  if (!Platform.isDesktop) return native;
+  const host: DesktopWindow = owner;
+  const {shell, webUtils} = host.electron ?? {};
+  const browserPreview = !native.index && Boolean(shell?.openExternal);
+  return {
+    ...native, browserPreview,
+    ...(browserPreview && {index: () => preview.openHtml(parts, async url => {await shell?.openExternal?.(url);})}),
+    ...(!native.folder && shell?.showItemInFolder && webUtils?.getPathForFile && {locate: file => {
+      // The chooser grants this specific HTML file. Never guess a path from the display name.
+      if (file.name !== handle.name) return false;
+      const path = webUtils.getPathForFile?.(file);
+      if (!path) return false;
+      shell.showItemInFolder?.(path);
+      return true;
+    }}),
   };
 }
 

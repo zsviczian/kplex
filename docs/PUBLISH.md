@@ -259,11 +259,13 @@ failed. If a note or an attachment caused the failure, the message identifies
 that file when available.
 **Cancel export** appears during generation and while writing new files. Confirmed
 replacement continues once deletion or overwriting begins. **Open publication
-in browser when finished** starts a local HTTP preview for site exports. The
-preview stays available while K-Plex is running or until you open another site
-preview. When the picker provides a native path, K-Plex can also open saved
-offline HTML or reveal its folder. Otherwise, open offline exports from the
-location you chose in the picker.
+in browser when finished** starts a local preview for site exports. After a
+single-file HTML export it opens the saved HTML when the picker provides a path,
+or opens a local preview of the same HTML when Save As keeps the path private.
+The preview stays available while K-Plex is running or until you open another
+preview. The saved HTML can be opened independently from the folder you chose.
+If **Show export folder…** prompts you to select the saved HTML, select it
+to reveal its location in Finder or your system file manager.
 K-Plex remembers these options, the export location mode, reader defaults,
 site runtime choice, pins, and color settings across exports. Download or
 choose a runtime pack for each new Publish dialog when exporting offline or
