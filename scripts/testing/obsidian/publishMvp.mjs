@@ -32,7 +32,10 @@ async function scenario(app, c) {
   const steps = ['selection', 'content', 'review', 'reader', 'export'];
   const currentStep = () => modal()?.querySelector('[data-publish-step]:not([hidden])')?.dataset.publishStep;
   const readyReview = () => plugin.publishModal?.hasReadyPreview();
-  const status = () => modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
+  const exportError = () => modal()?.querySelector('.kplex-publish-export-error:not(:empty)');
+  const status = () => exportError()?.textContent ?? modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
+  const packFeedback = () => modal()?.querySelector('[data-publish-pack-feedback]');
+  const packReady = () => !plugin.publishModal?.work && !!packFeedback()?.querySelector('.kplex-publish-pack-ready svg');
   const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
   const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
     row.querySelector('.setting-item-name')?.textContent === translate(key));
@@ -98,15 +101,16 @@ async function scenario(app, c) {
       };
       try {
         await click('publish.packDownload');
-        await until(() => ['publish.packReady', 'publish.packDownloadFailed'].some(key => status() === translate(key)), 'The runtime request did not finish');
-        check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
+        await until(() => !plugin.publishModal?.work, 'The runtime request did not finish');
+        check(packReady(), 'The downloaded runtime did not show a verification check: ' + packFeedback()?.textContent);
         check(requests === 1, 'The latest package URL was not requested once');
       } finally {window.fetch = fetch;}
     } else {
       choosePack(fs.readFileSync(c.pack));
-      await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
+      await until(packReady, 'Local runtime pack did not show a verification check');
     }
     check(button('publish.packDownload')?.disabled === false, 'Download must stay available after verifying a pack');
+    check(button('publish.packChooseFile')?.disabled === false, 'A verified pack must remain replaceable with a local file');
     await chooseMode('publish.siteRuntime', 'bundle');
   };
   const paths = new WeakMap();
@@ -202,7 +206,7 @@ async function scenario(app, c) {
     publishing.status = function (message) {observed.push(message);return originalStatus.call(this, message);};
     try {
       await click(trigger);
-      await until(() => !publishing.work && (status() === success || ['publish.drawing', 'publish.failed', 'publish.stale',
+      await until(() => !publishing.work && (status() === success || exportError() || ['publish.drawing', 'publish.failed', 'publish.stale',
         'publish.destinationFailed', 'publish.destinationUnavailable'].some(key => status() === translate(key))), 'Folder export did not finish');
     } finally {publishing.status = originalStatus;observer.disconnect();}
     check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status() + ' · ' +
@@ -1167,6 +1171,15 @@ async function scenario(app, c) {
     check(button('publish.export') && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled
       && !button('publish.cancelWork'), 'Offline export became available before pack verification');
     await loadPack();
+    choosePack('invalid runtime JSON');
+    await until(() => !publishing.work && packFeedback()?.textContent.includes(translate('publish.packInvalid')),
+      'An invalid runtime replacement did not explain the error beside the pack controls');
+    check(packReady() && publishing.runtimeFor('offline'),
+      'An invalid replacement discarded a verified runtime pack');
+    choosePack(fs.readFileSync(c.pack));
+    await until(() => packReady() && packFeedback().textContent.includes('kplex-web-runtime.json')
+      && !packFeedback().textContent.includes(translate('publish.packInvalid')),
+    'A valid replacement did not clear the error and identify the new runtime file');
     if (drawing) check(button('publish.export')?.disabled && modal().textContent.includes(svgPath),
       'The review offered to publish a drawing before its exact embedded SVG was approved');
     await stepTo('review');
@@ -1189,6 +1202,38 @@ async function scenario(app, c) {
     await click('publish.export');
     await until(() => status() === translate('publish.exportCancelled') && button('publish.export'), 'Dismissing the picker did not return to the completed preview');
     cases.push('Setup and note IDs gate the review, and the runtime enables both offline formats');
+    const failedOutput = path.join(c.directory, 'owned-invalid-attachment-publication');
+    fs.mkdirSync(failedOutput);
+    selectDestination(async () => ({canceled: false, filePaths: [failedOutput]}));
+    await chooseMode('publish.siteRuntime', 'cdn');
+    const readBinary = app.vault.readBinary;
+    app.vault.readBinary = function (file) {
+      return file === picture ? Promise.resolve(new Uint8Array([0]).buffer) : readBinary.call(this, file);
+    };
+    try {
+      await click('publish.export');
+      await until(() => !publishing.work && exportError(), 'Conversion failure did not show an export alert');
+      const expected = translate('publish.exportInvalidMedia', {path: picturePath});
+      check(exportError().textContent === expected && exportError().getAttribute('role') === 'alert'
+        && !modal().querySelector('.kplex-form-actions [role="status"]').textContent,
+      'Export should identify the failing attachment and how to proceed above the actions');
+      check(packReady() && !fs.readdirSync(failedOutput).length, 'A conversion failure changed the runtime or wrote export files');
+      for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+        win.setSize(width, 760);
+        document.body.classList.toggle('theme-light', mode === 'light'); document.body.classList.toggle('theme-dark', mode === 'dark');
+        await wait(200);
+        const alert = exportError().getBoundingClientRect(), action = button('publish.export').getBoundingClientRect();
+        check(alert.height > 0 && action.top >= alert.bottom, 'The export alert overlaps the actions');
+        check(sections.scrollWidth <= sections.clientWidth + 1, 'The runtime controls overflow their container');
+        fs.writeFileSync(path.join(c.directory, `export-feedback-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
+      }
+      cases.push('Verified runtime feedback survives a failed replacement. An invalid attachment during CDN site export is named above the actions and produces no files.');
+    } finally {
+      app.vault.readBinary = readBinary;
+      win.setBounds(bounds);
+      document.body.classList.toggle('theme-light', theme.light); document.body.classList.toggle('theme-dark', theme.dark);
+    }
+    await chooseMode('publish.siteRuntime', 'bundle');
     c.progress = {phase: 'native-export', cases};
     setting('publish.revealOnExport')?.querySelector('.checkbox-container')?.click();
     const {manifest, entries} = await saveSite('owned-publication');

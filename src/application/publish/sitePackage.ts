@@ -11,6 +11,9 @@ export type StaticFile = Readonly<{path: string; bytes: Uint8Array<ArrayBuffer>}
 export type PublicationSite = Readonly<{manifest: PublicationManifest; files: readonly StaticFile[]}>;
 type SiteContent = Omit<PublicationManifest, "version" | "runtimeVersion" | "resources" | "fullText">;
 
+/** Keep hosted package size errors distinct from other assembly failures. */
+export class PublicationSiteLimit extends Error {}
+
 /** Detect the exact player markup emitted from approved Canvas Markdown. */
 export function publicationHasCanvasVideo(canvases: PublicationManifest["canvases"]): boolean {
   return canvases?.some(canvas => canvas.cards.some(card => card.html?.includes('<a href="https://www.youtube.com/embed/'))) ?? false;
@@ -45,7 +48,7 @@ export async function assemblePublicationSite(
   const put = (path: string, data: Uint8Array<ArrayBuffer>): void => {
     if (!isPublicationPath(path) || entries.has(path)) throw new Error("Invalid or duplicate publication path");
     bytes += data.byteLength;
-    if (data.byteLength > 32 * 1024 * 1024 || bytes > PUBLICATION_MAX_BYTES) throw new Error("Publication exceeds package limit");
+    if (data.byteLength > 32 * 1024 * 1024 || bytes > PUBLICATION_MAX_BYTES) throw new PublicationSiteLimit("Publication exceeds package limit");
     entries.set(path, data);
   };
   /** Recheck export ownership after any asynchronous hashing or content work. */
@@ -92,7 +95,9 @@ export async function assemblePublicationSite(
   checked();
   const manifest = readPublicationManifest({...content, version: 2, runtimeVersion: runtime.version, fullText: options.search !== undefined, resources});
   const manifestBytes = encoder.encode(JSON.stringify(manifest) + "\n");
-  if (manifestBytes.byteLength > PUBLICATION_MANIFEST_MAX_BYTES || bytes + manifestBytes.byteLength > PUBLICATION_MAX_BYTES) throw new Error("Publication exceeds package limit");
+  if (manifestBytes.byteLength > PUBLICATION_MANIFEST_MAX_BYTES || bytes + manifestBytes.byteLength > PUBLICATION_MAX_BYTES) {
+    throw new PublicationSiteLimit("Publication exceeds package limit");
+  }
   files.push({path: "publication.json", bytes: manifestBytes});
   return {manifest, files};
 }

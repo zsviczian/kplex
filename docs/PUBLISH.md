@@ -183,8 +183,9 @@ layout** restores the exported arrangement.
 
 ![Published Exploration Canvas with its saved connector and the selected note open in the Sidecar](images/elastic-published-reader.png)
 
-Select **Download web runtime** to fetch the latest official pack, or choose
-a local pack. K-Plex checks the pack format and file checksums. A bundled site
+Select **Download latest runtime** to fetch the official pack, or **Choose
+runtime file** to use a local JSON file. A check mark alongside the filename
+confirms that K-Plex verified the pack and its file checksums. A bundled site
 or offline publication keeps the reader included when it was exported.
 
 The npm package distributes JavaScript modules, CSS, and notices. It also
@@ -249,6 +250,9 @@ specify the view in the fragment, for example
   already exists.
 
 The progress bar counts notes during conversion and files during writing.
+If export stops, the message above the export buttons explains which stage
+failed. If a note or an attachment caused the failure, the message identifies
+that file when available.
 **Cancel export** appears during generation and while writing new files. Confirmed
 replacement continues once deletion or overwriting begins. **Open publication
 in browser when finished** starts a local HTTP preview for site exports. The

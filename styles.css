@@ -4512,6 +4512,27 @@ body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-vi
 
 .kplex-publish-output-actions[hidden] { display: none; }
 
+.kplex-publish-pack-feedback {
+  display: grid;
+  gap: var(--size-4-1);
+  margin-block: var(--size-4-2);
+}
+.kplex-publish-pack-ready {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  font-weight: var(--font-semibold);
+}
+.kplex-publish-pack-ready > svg { flex: 0 0 auto; color: var(--text-success); }
+.kplex-publish-export-error:empty { display: none; }
+.kplex-publish-export-error {
+  flex: 0 0 auto;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-inline-start: var(--size-4-1) solid var(--text-error);
+  background-color: color-mix(in srgb, var(--text-error) 12%, transparent);
+  overflow-wrap: anywhere;
+}
+
 .kplex-publish-progress {
   display: block;
   width: min(14rem, 100%);

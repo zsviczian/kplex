@@ -9,7 +9,7 @@ import {DEFAULT_PUBLISH_DRAWING_PNG_SCALE, DEFAULT_PUBLISH_UUID_PROPERTY, isPubl
   parsePublishProfile, publicationCanvasPaths, publicationMediaAllowed, type PublishProfile, type PublishRule, type PublishSelectionIssue} from "../../application/publish/selection";
 import {officialCdnRuntime, offlineRuntimePath, readRuntimePack, RUNTIME_PACK_MAX_BYTES,
   type CdnRuntime, type PublicationDigest, type RuntimePack, type SiteRuntime} from "../../application/publish/runtimePack";
-import {assemblePublicationSite, publicationHasCanvasVideo, selectPublicationPins} from "../../application/publish/sitePackage";
+import {assemblePublicationSite, PublicationSiteLimit, publicationHasCanvasVideo, selectPublicationPins} from "../../application/publish/sitePackage";
 import {offlinePublicationFolder, offlinePublicationHtml, OfflinePublicationLimit} from "../../application/publish/offlinePackage";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {publicationNotePath, PUBLICATION_MAX_CANVASES} from "../../core/plex/publication";
@@ -27,7 +27,7 @@ import {fuzzyFilterStrings} from "../../ui/components/fuzzyFilterStrings";
 import {numberSlider} from "../../ui/numberSlider";
 import {PredicateRuleEditor} from "../../ui/predicates/PredicateRuleEditor";
 import {publicationExternalLink} from "../../ui/features/publicationContent";
-import {formActions, formField, formSelect, FormSetting, iconButton, KplexModal} from "./KplexModal";
+import {appendIcon, formActions, formField, formSelect, FormSetting, iconButton, KplexModal} from "./KplexModal";
 import {readCachedPropertyNames} from "./hiddenPropertyName";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
 import {capturePublishGraph, PublishGraphError} from "./publishGraph";
@@ -73,6 +73,7 @@ type PreviewGraph = Awaited<ReturnType<typeof capturePublishGraph>>;
 type Work = Readonly<{signal: AbortSignal; current: () => boolean}>;
 type FolderExportDestination = {folder: PublicationDestination; overwrite?: {folder: PublicationOccupiedFolder; mode: PublicationOverwriteMode}};
 type CompletedExport = Readonly<{name: string; format: PublicationExportFormat; open: PublicationOpenActions}>;
+type ExportPhase = "destination" | "content" | "package" | "write";
 type DrawingWarning = Readonly<{source: string; target?: string; drawing?: PublicationDrawingDiagnostic}>;
 type FindingPart = string | Readonly<{link: string; source?: string}>;
 const referenceWarningHeadings: Partial<Record<PublicationWarningCode, PlainTranslationKey>> = {
@@ -132,6 +133,7 @@ export class PublishModal extends KplexModal {
   private includeCanvasText = false;
   private pack: RuntimePack | null = null;
   private packFilename = "";
+  private packFeedback: PlainTranslationKey | null = null;
   private approvedMedia = new Set<string>();
   private approvedDrawingBacks = new Set<string>();
   private omitDrawings = false;
@@ -148,6 +150,7 @@ export class PublishModal extends KplexModal {
   private outputActions: ReturnType<typeof formActions> | null = null;
   private actions: ReturnType<typeof formActions> | null = null;
   private statusEl: HTMLElement | null = null;
+  private exportErrorEl: HTMLElement | null = null;
   private saveProfileButton: ButtonComponent | null = null;
   private savingProfile = false;
   private profileBaseline: PublishProfile;
@@ -344,6 +347,7 @@ export class PublishModal extends KplexModal {
         button.setButtonText(t("publish.deleteConfirm"));
       });
     });
+    this.exportErrorEl = this.contentEl.createDiv({cls: "kplex-publish-export-error", attr: {role: "alert"}});
     const actions = this.actions = formActions(this.contentEl);
     this.statusEl = actions.descEl;
     this.statusEl.setAttribute("role", "status");
@@ -363,6 +367,7 @@ export class PublishModal extends KplexModal {
       if (this.sectionsEl) this.stepScroll.set(this.step, this.sectionsEl.scrollTop);
       this.dismissFindingInteractions();
       this.conflictedExport = null;
+      this.exportErrorEl?.empty();
       this.step = step;
     }
     this.renderStep(refreshReview);
@@ -716,11 +721,12 @@ export class PublishModal extends KplexModal {
   }
 
   /** Work ownership fences every asynchronous command, including cancellation and draft edits. */
-  private async run(task: (work: Work) => Promise<void>, initial?: string): Promise<void> {
+  private async run(task: (work: Work) => Promise<void>, initial?: string, exportFailure?: (error: unknown) => void): Promise<void> {
     if (!this.opened || this.work) return;
     const t = this.ports.translate, controller = new (this.owner().AbortController)(), generation = this.generation;
     this.work = controller;
     this.conflictedExport = null;
+    this.exportErrorEl?.empty();
     delete this.contentEl.dataset.publishDrawingDiagnostic;
     const current = (): boolean => this.opened && !controller.signal.aborted && generation === this.generation;
     this.status(initial ?? t("publish.working"));this.updateActions();
@@ -732,12 +738,13 @@ export class PublishModal extends KplexModal {
       if (current() && error instanceof PublicationContentError && error.reason === "drawing-unsupported") {
         this.drawingFailure = {source: error.path ?? "", target: error.target, drawing: error.drawing};
       }
-      if (current()) this.status(error instanceof PublishGraphError ? t(error.reason === "stale" ? "publish.stale" : error.reason === "limit" ? "publish.scopeLimit" : "publish.unavailable")
-        : error instanceof PublicationFolderError ? t(error.reason === "unavailable" ? "publish.destinationUnavailable"
-          : error.reason === "conflict" ? "publish.destinationConflict"
-            : error.reason === "changed" ? "publish.destinationChanged"
-              : error.reason === "partial" ? "publish.destinationPartial" : "publish.destinationFailed")
-        : error instanceof PublicationContentError && error.reason === "drawing-unsupported" ? t("publish.drawing") : t("publish.failed"));
+      if (current()) {
+        if (error instanceof PublicationContentError && error.reason === "drawing-unsupported") this.status(t("publish.drawing"));
+        else if (exportFailure) exportFailure(error);
+        else this.status(error instanceof PublishGraphError
+          ? t(error.reason === "stale" ? "publish.stale" : error.reason === "limit" ? "publish.scopeLimit" : "publish.unavailable")
+          : t("publish.failed"));
+      }
     } finally {
       if (this.work === controller) {
         this.work = null;this.exporting = false;this.clearProgress();
@@ -756,37 +763,33 @@ export class PublishModal extends KplexModal {
   }
 
   /** File input grants inert bytes for this modal, subject to pack schema and integrity validation. */
-  private async importPack(file: File | undefined): Promise<void> {
-    if (!file || this.work) return;
-    const t = this.ports.translate;
-    await this.run(async work => {
-      try {
-        if (file.size > RUNTIME_PACK_MAX_BYTES * 2) throw Error("Runtime pack too large");
-        const contents = await file.text();
-        if (work.current()) await this.admitPack(JSON.parse(contents), file.name, work);
-      } catch {if (work.current()) this.status(t("publish.packInvalid"));}
-    });
+  private importPack(file: File | undefined): void {
+    if (!file) return;
+    void this.acquirePack(async () => {
+      if (file.size > RUNTIME_PACK_MAX_BYTES * 2) throw Error("Runtime pack too large");
+      return JSON.parse(await file.text()) as unknown;
+    }, "publish.packVerifying", "publish.packInvalid", file.name);
   }
 
-  /** The fetched asset and local file must pass the identical compatibility checks. */
-  private async admitPack(value: unknown, filename: string | undefined, work: Work): Promise<void> {
-    const t = this.ports.translate;
-    const pack = await readRuntimePack(value, this.digest(), work.signal);
-    if (!work.current()) return;
-    this.pack = pack;
-    this.packFilename = filename ?? `kplex-web-runtime-${pack.version}.json`;
-    this.status(t(this.readerPackWarning(pack) ?? "publish.packReady"));
-  }
-
-  /** Download the current official pack only in response to the author's explicit action. */
-  private async downloadPack(): Promise<void> {
-    const t = this.ports.translate;
+  /** Download and file selection share verification. Keep the existing pack if a replacement fails. */
+  private async acquirePack(load: (signal: AbortSignal) => Promise<unknown>,
+    loading: PlainTranslationKey, failure: PlainTranslationKey, filename?: string): Promise<void> {
     await this.run(async work => {
+      this.packFeedback = loading;
+      this.renderStep();
       try {
-        const pack = await loadOfficialRuntimePack(this.owner(), work.signal);
-        if (work.current()) await this.admitPack(pack, undefined, work);
-      } catch {if (work.current()) this.status(t("publish.packDownloadFailed"));}
-    }, t("publish.packDownloading"));
+        const value = await load(work.signal);
+        if (!work.current()) return;
+        const pack = await readRuntimePack(value, this.digest(), work.signal);
+        if (!work.current()) return;
+        this.pack = pack;
+        this.packFilename = filename ?? `kplex-web-runtime-${pack.version}.json`;
+        this.packFeedback = null;
+      } catch {if (work.current()) this.packFeedback = failure;}
+    }, "");
+    if (this.opened && this.step === "export" && !this.work) {
+      this.stepSections.get("export")?.querySelector<HTMLElement>("[data-publish-pack-feedback]")?.focus({preventScroll: true});
+    }
   }
 
   /** Resolve the exact selection and detached graph only for the current reviewed profile. */
@@ -989,6 +992,8 @@ export class PublishModal extends KplexModal {
     const pinned = preferences.includePins && runtime.pins ? this.ports.pinPaths() : [];
     const placement = retryFolder ? "subfolder" : preferences.folderPlacement;
     const previousDestination = this.lastDestination;
+    let phase: ExportPhase = "destination";
+    let sourcesCurrent = (): boolean => graph.isCurrent() && canvases?.isCurrent() !== false;
     await this.run(async work => {
       const owner = this.owner();
       const selection = format === "offline"
@@ -1000,20 +1005,23 @@ export class PublishModal extends KplexModal {
       this.drawingFailure = null;
       this.status(t("publish.exporting"));this.updateActions();
       const live = (): boolean => work.current() && graph.isCurrent() && canvases?.isCurrent() !== false;
-      if (!live()) {this.status(t("publish.stale"));return;}
+      if (!live()) throw new PublishGraphError("stale");
       const document = this.contentEl.ownerDocument;
       const notes = new Map(review.identities.map(({path, id}) => [path, id]));
       const pins = selectPublicationPins(pinned, notes, graph.webIds, canvases?.idsByPath);
+      phase = "content";
       const content = await capturePublicationContent({app: this.app, ownerDocument: document, notes, canvasTextCards: canvases?.textSources, current: live, signal: work.signal,
         drawingFormat: review.profile.drawingFormat, drawingPngScale: review.profile.drawingPngScale, drawingTheme: drawingMode,
         onProgress: (done, total) => {if (live()) this.showProgress(t("publish.convertingProgress", {done, total}), done, total);},
         approvedMedia: approved, approvedDrawingBacks, allowUnsupportedDrawings, mediaAllowed: file => publicationMediaAllowed(review.profile, file.path), yieldWork: () => this.yieldWork()});
-      const current = (): boolean => live() && content.isCurrent();
-      if (!current() || !scope.files.every(scope.fileIsCurrent)) {this.status(t("publish.stale"));return;}
+      sourcesCurrent = () => graph.isCurrent() && canvases?.isCurrent() !== false && content.isCurrent();
+      const current = (): boolean => work.current() && sourcesCurrent();
+      if (!current() || !scope.files.every(scope.fileIsCurrent)) throw new PublishGraphError("stale");
       const encoder = new TextEncoder();
       const files = [...content.notes].map(([id, note]) => ({path: publicationNotePath(id), bytes: encoder.encode(note.html)})).concat(content.assets);
       const search = review.profile.fullText ? [...content.notes].map(([id, note]) => ({id, text: note.text.slice(0, 100_000)})) : undefined;
       const nodes = graph.nodes.map(node => ({...node, asset: content.drawingAssets.get(node.id)}));
+      phase = "package";
       this.showProgress(t("publish.preparingFiles"));
       const theme = siteMode === "current" ? graph.theme
         : review.profile.theme ? publicationColorStyles(document, this.ports.settings(), siteMode) : undefined;
@@ -1028,20 +1036,14 @@ export class PublishModal extends KplexModal {
         theme, search, previewHint: compassControls.insecure});
       const yieldWork = (): Promise<void> => this.yieldWork();
       let outputs: readonly PublicationOutputFile[];
-      try {
-        const offline = {digest: this.digest(), current, signal: work.signal, yieldWork, licensesLabel: compassControls.licenses,
+      if (format === "site") outputs = site.files.map(({path, bytes}) => ({path, parts: [bytes]}));
+      else {
+        if (!("files" in runtime)) throw Error("Offline runtime missing");
+        const offline = {digest, current, signal: work.signal, yieldWork, licensesLabel: compassControls.licenses,
           /** Encode local bytes in the modal's owning native window. */
           base64: (bytes: Uint8Array<ArrayBuffer>) => owner.btoa(String.fromCharCode(...bytes))};
-        if (format === "site") outputs = site.files.map(({path, bytes}) => ({path, parts: [bytes]}));
-        else {
-          if (!("files" in runtime)) return;
-          outputs = format === "offline" ? [{path: "index.html", parts: await offlinePublicationHtml(site, runtime, offline)}]
-            : (await offlinePublicationFolder(site, runtime, offline)).map(({path, bytes}) => ({path, parts: [bytes]}));
-        }
-      } catch (error) {
-        if (!(error instanceof OfflinePublicationLimit)) throw error;
-        this.status(t("publish.scopeLimit"));
-        return;
+        outputs = format === "offline" ? [{path: "index.html", parts: await offlinePublicationHtml(site, runtime, offline)}]
+          : (await offlinePublicationFolder(site, runtime, offline)).map(({path, bytes}) => ({path, parts: [bytes]}));
       }
       if (!current() || (canvases && !await canvases.verify({signal: work.signal, current}))) {
         if (!work.current()) return;
@@ -1051,20 +1053,14 @@ export class PublishModal extends KplexModal {
       const progress = (done: number, total: number): void => {
         if (current()) this.showProgress(t("publish.writingProgress", {done, total}), done, total);
       };
+      phase = "write";
       progress(0, outputs.length);
       if (selection.format === "offline") {
         const file = selection.chosen;
-        try {
-          await file.write(outputs[0].parts, () => {
-            work.signal.throwIfAborted();
-            if (!current()) throw new PublishGraphError("stale");
-          });
-        } catch (error) {
-          if (!work.current() || error instanceof PublishGraphError) throw error;
-          this.status(t(error instanceof PublicationFolderError && error.reason === "changed"
-            ? "publish.htmlDestinationChanged" : "publish.htmlSaveFailed"));
-          return;
-        }
+        await file.write(outputs[0].parts, () => {
+          work.signal.throwIfAborted();
+          if (!current()) throw new PublishGraphError("stale");
+        });
         if (!work.current()) return;
         const open = await publicationFileActions(owner, file.handle);
         if (!work.current()) return;
@@ -1091,12 +1087,39 @@ export class PublishModal extends KplexModal {
         this.lastDestination = {name: output.name, format, open};
         this.status(t(format === "site" ? "publish.exportSiteComplete" : "publish.exportOfflineComplete", {folder: output.name}));
       }
-    }, t(retryFolder ? "publish.exporting" : format === "offline" ? "publish.choosingFile" : "publish.choosingFolder"));
+    }, t(retryFolder ? "publish.exporting" : format === "offline" ? "publish.choosingFile" : "publish.choosingFolder"), error => {
+      this.status("");
+      this.exportErrorEl?.setText(this.exportFailureText(error, phase, format, sourcesCurrent()));
+    });
     const completed = this.lastDestination;
     if (!completed?.open || completed === previousDestination || !this.opened) return;
     // Render the completed actions before launching a separate OS window.
     if (preferences.revealFolder) await this.openOutput("folder", completed);
     if (preferences.openBrowser && this.opened && this.lastDestination === completed && !this.work) await this.openOutput("index", completed);
+  }
+
+  /** Explain the failed stage without exposing exception payloads, native paths or generated content. */
+  private exportFailureText(error: unknown, phase: ExportPhase, format: PublicationExportFormat, current: boolean): string {
+    const t = this.ports.translate;
+    if (error instanceof PublicationFolderError && error.reason === "partial") return t("publish.destinationPartial");
+    if (!current || error instanceof PublishGraphError || error instanceof PublicationContentError && error.reason === "stale") {
+      return t("publish.stale");
+    }
+    if (error instanceof OfflinePublicationLimit || error instanceof PublicationSiteLimit) return t("publish.scopeLimit");
+    if (error instanceof PublicationContentError) {
+      const path = error.path;
+      if (error.reason === "limit") return path ? t("publish.exportSourceLimit", {path}) : t("publish.scopeLimit");
+      if (path && error.reason === "dirty") return t("publish.exportDirtyNote", {path});
+      if (path && error.reason === "media-invalid") return t("publish.exportInvalidMedia", {path});
+    }
+    if (error instanceof PublicationFolderError) {
+      if (error.reason === "unavailable") return t("publish.destinationUnavailable");
+      if (error.reason === "conflict") return t("publish.destinationConflict");
+      if (error.reason === "changed") return t(format === "offline" ? "publish.htmlDestinationChanged" : "publish.destinationChanged");
+    }
+    if (phase === "content") return t("publish.exportContentFailed");
+    if (phase === "package") return t("publish.exportPackageFailed");
+    return t(format === "offline" ? "publish.htmlSaveFailed" : "publish.destinationFailed");
   }
 
   /** Keep native progress measurable and status readable even for assistive technology. */
@@ -1337,19 +1360,24 @@ export class PublishModal extends KplexModal {
       .setValue(elastic ? "bundle" : this.preferences.siteRuntime).setDisabled(elastic || Boolean(this.work)).onChange(value => {
         if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
       }));
-    const warningKey = this.readerPackWarning(this.pack);
-    if (warningKey) {
-      const warning = t(warningKey);
-      if (this.statusText !== warning) root.createEl("p", {text: warning});
-    } else if (!this.pack) root.createEl("p", {text: t("publish.offlineRuntimeRequired")});
-    new FormSetting(root).setDesc(t("publish.packDownloadHelp")).addButton(button => {
-      button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {void this.downloadPack();});
-    });
-    const pack = formSelect(new FormSetting(root).setName(t("publish.pack")).setDesc(
-      this.pack ? t("publish.packFile", {filename: this.packFilename}) : t("publish.packHelp")));
+    const pack = formSelect(new FormSetting(root).setName(t("publish.pack")).setDesc(t("publish.packDownloadHelp")));
+    pack.settingEl.addClass("kplex-publish-setup-actions");
     const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
-    fileInput.addEventListener("change", () => {void this.importPack(fileInput.files?.[0]);});
-    pack.addButton(button => button.setButtonText(t("publish.choose")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
+    fileInput.addEventListener("change", () => this.importPack(fileInput.files?.[0]));
+    pack.addButton(button => button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {
+      void this.acquirePack(signal => loadOfficialRuntimePack(this.owner(), signal), "publish.packDownloading", "publish.packDownloadFailed");
+    }));
+    pack.addButton(button => button.setButtonText(t("publish.packChooseFile")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
+    const feedback = root.createDiv({cls: "kplex-publish-pack-feedback",
+      attr: {role: "status", tabindex: "-1", "data-publish-pack-feedback": ""}});
+    if (this.pack) {
+      const verified = feedback.createDiv({cls: "kplex-publish-pack-ready", text: t("publish.packFile", {filename: this.packFilename})});
+      appendIcon(verified, "check");
+    }
+    const warning = this.readerPackWarning(this.pack);
+    if (warning) feedback.createDiv({text: t(warning)});
+    else if (!this.pack && !this.packFeedback) feedback.createDiv({text: t("publish.offlineRuntimeRequired")});
+    if (this.packFeedback) feedback.createDiv({text: t(this.packFeedback)});
     for (const [key, label] of [
       ["openBrowser", "publish.openBrowserOnExport"], ["revealFolder", "publish.revealOnExport"],
     ] as const) {
