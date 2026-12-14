@@ -30,7 +30,7 @@ import {publicationExternalLink} from "../../ui/features/publicationContent";
 import {appendIcon, formActions, formField, formSelect, FormSetting, iconButton, KplexModal} from "./KplexModal";
 import {readCachedPropertyNames} from "./hiddenPropertyName";
 import {createPublishSelection, type NativePublishSelection, type PublishSelectionPreview, type PublishUuidOutcome} from "./publishSelection";
-import {capturePublishGraph, PublishGraphError} from "./publishGraph";
+import {capturePublishGraph, PublishGraphError, type PublishGraphProgress} from "./publishGraph";
 import {inspectPublicationCanvases, withPublishedCanvasText, type PublicationCanvasReview} from "./publishCanvases";
 import {capturePublicationContent, inspectPublicationContent, PublicationContentError, type PublicationWarningCode} from "./publishContent";
 import {choosePublicationFile, choosePublicationFolder, inspectPublicationFolder, PublicationFolderError, writePublicationFolder,
@@ -66,6 +66,7 @@ type PublishPorts = Readonly<{
   sitePreview: PublicationSitePreview;
   pinPaths: () => readonly string[];
   indexActivity: () => void;
+  indexStatus: Readonly<{read: () => Readonly<{activeWork: boolean; label: string}>; subscribe: (listener: () => void) => () => void}>;
   closed: () => void;
 }>;
 type PreviewContent = Awaited<ReturnType<typeof inspectPublicationContent>>;
@@ -134,6 +135,7 @@ export class PublishModal extends KplexModal {
   private pack: RuntimePack | null = null;
   private packFilename = "";
   private packFeedback: PlainTranslationKey | null = null;
+  private reviewing = false;
   private approvedMedia = new Set<string>();
   private approvedDrawingBacks = new Set<string>();
   private omitDrawings = false;
@@ -211,7 +213,7 @@ export class PublishModal extends KplexModal {
     this.generation++;
     this.work?.abort();
     this.work = null;
-    this.exporting = false;
+    this.exporting = this.reviewing = false;
     this.lastDestination = this.conflictedExport = null;
     this.canvases = null;
     this.graphAudit = null;
@@ -747,7 +749,7 @@ export class PublishModal extends KplexModal {
       }
     } finally {
       if (this.work === controller) {
-        this.work = null;this.exporting = false;this.clearProgress();
+        this.work = null;this.exporting = this.reviewing = false;this.clearProgress();
       }
       if (this.opened) {
         if (this.step === "export" && this.drawingFailure) this.showStep("review");
@@ -809,45 +811,66 @@ export class PublishModal extends KplexModal {
     this.retireReview();
     this.showStep("review");
     await this.run(async work => {
+      this.reviewing = true;
+      this.updateActions();
       const root = this.stepSections.get("review")!;
       const label = t("publish.working");
       const message = root.createDiv({text: label});
       const progress = root.createEl("progress", {cls: "kplex-publish-progress", attr: {"aria-label": label}});
+      const indexWait = root.createDiv({cls: "kplex-publish-index-wait", attr: {hidden: ""}});
+      indexWait.createEl("p", {text: t("publish.waitingForIndex")});
+      const indexActivity = indexWait.createDiv({cls: "kplex-publish-index-activity", attr: {"data-publish-index-activity": ""}});
+      const show = (text: string, done?: number, total?: number): void => {
+        message.setText(text);
+        progress.setAttribute("aria-label", text);
+        if (done !== undefined && total) {progress.max = total;progress.value = done;}
+        else progress.removeAttribute("value");
+      };
       const review = await this.#selection.preview(profile, work.current, (phase, done, total) => {
         if (!work.current()) return;
-        const status = t(phase === "metadata" ? "publish.metadataProgress" : "publish.filteringProgress", {done, total});
-        message.setText(status);
-        progress.max = total;
-        progress.value = done;
-        progress.setAttribute("aria-valuetext", status);
+        show(t(phase === "metadata" ? "publish.metadataProgress" : "publish.filteringProgress", {done, total}), done, total);
       });
       if (!work.current()) return;
       this.review = review;
       this.status(review.issues.length ? this.issueText(review.issues[0]) : "");
       if (!review.reviewId || review.changes.length) return;
-      const graphLabel = allowPreparation ? t("publish.checkingRelationships") : label;
-      message.setText(graphLabel);
-      progress.setAttribute("aria-label", graphLabel);
-      progress.removeAttribute("value");
-      progress.removeAttribute("aria-valuetext");
       const scope = this.#selection.capture(review.reviewId);
       if (!scope) {this.status(t("publish.stale"));return;}
+      const refreshIndexActivity = (): void => {
+        if (!work.current() || indexWait.hidden) return;
+        const status = this.ports.indexStatus.read();
+        const activity = status.activeWork ? status.label : "";
+        if (indexActivity.textContent !== activity) indexActivity.setText(activity);
+      };
       let graph: PreviewGraph;
-      try {graph = await this.captureGraph(scope, work.signal, allowPreparation);}
-      catch (error) {
+      const unsubscribe = this.ports.indexStatus.subscribe(refreshIndexActivity);
+      try {
+        graph = await this.captureGraph(scope, work.signal, allowPreparation, update => {
+          if (!work.current()) return;
+          indexWait.hidden = update.phase !== "vault" && !(update.phase === "notes" && update.waiting);
+          if (update.phase === "notes") show(t("publish.relationshipProgress", {done: update.done, total: update.total}), update.done, update.total);
+          else show(t(update.phase === "vault" ? "publish.checkingRelationships" : "publish.reviewingWebLinks"));
+          refreshIndexActivity();
+        });
+      } catch (error) {
         if (error instanceof PublishGraphError && error.reason === "approval") {this.prepareAvailable = true;return;}
         throw error;
+      } finally {
+        unsubscribe();
+        indexWait.hidden = true;
       }
       if (!work.current()) return;
       if (!graph.isCurrent()) {this.status(t("publish.stale"));return;}
       this.graph = graph;
       const canvasPaths = publicationCanvasPaths(profile);
       if (canvasPaths.length) {
+        show(t("publish.reviewingCanvases"));
         const canvases = await this.captureCanvases(review, graph, work, false);
         if (!work.current()) return;
         if (!canvases?.isCurrent()) {this.status(t("publish.stale"));return;}
         this.canvases = canvases;
       }
+      show(t("publish.reviewingContent"));
       await this.reviewContent(review, graph, work, this.approvedDrawingBacks);
     }, "");
   }
@@ -925,11 +948,12 @@ export class PublishModal extends KplexModal {
   }
 
   /** A graph request always uses the exact selection lease and host configuration revision. */
-  private async captureGraph(scope: NativePublishSelection, signal: AbortSignal, allowPreparation: boolean): Promise<PreviewGraph> {
+  private async captureGraph(scope: NativePublishSelection, signal: AbortSignal, allowPreparation: boolean,
+    onProgress: (progress: PublishGraphProgress) => void): Promise<PreviewGraph> {
     if (allowPreparation) {this.graphAudit = signal;this.ports.indexActivity();}
     try {
       return await capturePublishGraph({app: this.app, index: this.ports.index, settings: this.ports.settings, revision: this.ports.revision,
-        presentationSettings: this.ports.presentationSettings, owner: this.owner(), document: this.contentEl.ownerDocument, scope, signal, allowPreparation});
+        presentationSettings: this.ports.presentationSettings, owner: this.owner(), document: this.contentEl.ownerDocument, scope, signal, allowPreparation, onProgress});
     } finally {
       if (this.graphAudit === signal) {this.graphAudit = null;this.ports.indexActivity();}
     }
@@ -1360,24 +1384,36 @@ export class PublishModal extends KplexModal {
       .setValue(elastic ? "bundle" : this.preferences.siteRuntime).setDisabled(elastic || Boolean(this.work)).onChange(value => {
         if (value === "cdn" || value === "bundle") this.setExportPreferences({siteRuntime: value});
       }));
-    const pack = formSelect(new FormSetting(root).setName(t("publish.pack")).setDesc(t("publish.packDownloadHelp")));
-    pack.settingEl.addClass("kplex-publish-setup-actions");
-    const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
-    fileInput.addEventListener("change", () => this.importPack(fileInput.files?.[0]));
-    pack.addButton(button => button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {
-      void this.acquirePack(signal => loadOfficialRuntimePack(this.owner(), signal), "publish.packDownloading", "publish.packDownloadFailed");
-    }));
-    pack.addButton(button => button.setButtonText(t("publish.packChooseFile")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
-    const feedback = root.createDiv({cls: "kplex-publish-pack-feedback",
-      attr: {role: "status", tabindex: "-1", "data-publish-pack-feedback": ""}});
+    const pack = new FormSetting(root);
     if (this.pack) {
-      const verified = feedback.createDiv({cls: "kplex-publish-pack-ready", text: t("publish.packFile", {filename: this.packFilename})});
-      appendIcon(verified, "check");
+      pack.settingEl.addClass("kplex-publish-pack-ready");
+      pack.setName(t("publish.packFile", {filename: this.packFilename}));
+      pack.nameEl.setAttrs({role: "status", tabindex: "-1", "data-publish-pack-feedback": ""});
+      appendIcon(pack.nameEl, "check");
+      pack.addButton(button => iconButton(button, t("publish.packRemove"), "trash-2").setDisabled(Boolean(this.work)).onClick(() => {
+        this.pack = null;this.packFilename = "";this.packFeedback = null;
+        this.renderStep();
+        root.querySelector<HTMLElement>("[data-publish-pack-download]")?.focus({preventScroll: true});
+      }));
+    } else {
+      formSelect(pack.setName(t("publish.pack")).setDesc(t("publish.packDownloadHelp")));
+      pack.settingEl.addClass("kplex-publish-setup-actions");
+      const fileInput = pack.controlEl.createEl("input", {attr: {type: "file", accept: ".json", "aria-label": t("publish.pack"), hidden: ""}});
+      fileInput.addEventListener("change", () => this.importPack(fileInput.files?.[0]));
+      pack.addButton(button => {
+        button.buttonEl.dataset.publishPackDownload = "";
+        button.setButtonText(t("publish.packDownload")).setDisabled(Boolean(this.work)).onClick(() => {
+          void this.acquirePack(signal => loadOfficialRuntimePack(this.owner(), signal), "publish.packDownloading", "publish.packDownloadFailed");
+        });
+      });
+      pack.addButton(button => button.setButtonText(t("publish.packChooseFile")).setDisabled(Boolean(this.work)).onClick(() => fileInput.click()));
     }
     const warning = this.readerPackWarning(this.pack);
-    if (warning) feedback.createDiv({text: t(warning)});
-    else if (!this.pack && !this.packFeedback) feedback.createDiv({text: t("publish.offlineRuntimeRequired")});
-    if (this.packFeedback) feedback.createDiv({text: t(this.packFeedback)});
+    const feedback = this.packFeedback ?? warning ?? (!this.pack ? "publish.offlineRuntimeRequired" : null);
+    if (feedback) {
+      root.createDiv({cls: "kplex-publish-pack-feedback", text: t(feedback),
+        attr: {role: "status", tabindex: "-1", "data-publish-pack-feedback": ""}});
+    }
     for (const [key, label] of [
       ["openBrowser", "publish.openBrowserOnExport"], ["revealFolder", "publish.revealOnExport"],
     ] as const) {
@@ -1551,6 +1587,9 @@ export class PublishModal extends KplexModal {
     this.renderCompletion();
     actions.controlEl.replaceChildren();
     if (this.work) {
+      if (this.reviewing && !this.work.signal.aborted) actions.addButton(button => button.setButtonText(t("publish.cancelReview")).onClick(() => {
+        this.work?.abort();this.status(t("publish.reviewCancelled"));this.updateActions();
+      }));
       if (this.exporting && !this.work.signal.aborted) actions.addButton(button => button.setButtonText(t("publish.cancelWork")).onClick(() => {
         this.work?.abort();this.status(t("publish.exportCancelled"));this.updateActions();
       }));

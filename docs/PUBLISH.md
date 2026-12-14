@@ -56,7 +56,9 @@ before generating files. If the review needs more relationship data, select
 **Check vault relationships** to look across the vault for links to the notes
 you selected. This can take a while in a large vault. The publication uses
 your current note selection. If the check cannot finish, wait for indexing to
-settle before retrying.
+settle before retrying. During the check, review shows progress through the
+selected notes and any active indexing work it is waiting on. **Stop review**
+returns you to the wizard so you can retry later.
 
 The **Exploration canvases** review lists each chosen file and its included and
 omitted card counts. Local connections between included cards and saved
@@ -185,8 +187,10 @@ layout** restores the exported arrangement.
 
 Select **Download latest runtime** to fetch the official pack, or **Choose
 runtime file** to use a local JSON file. A check mark alongside the filename
-confirms that K-Plex verified the pack and its file checksums. A bundled site
-or offline publication keeps the reader included when it was exported.
+confirms that K-Plex verified the pack and its file checksums. Use the trash
+icon on that row to clear the pack from the wizard and choose another. This
+leaves any runtime file you selected on disk. A bundled site or offline
+publication keeps the reader included when it was exported.
 
 The npm package distributes JavaScript modules, CSS, and notices. It also
 contains `runtime-pack.json`, an export bundle holding those same files with

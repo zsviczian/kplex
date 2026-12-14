@@ -35,7 +35,7 @@ async function scenario(app, c) {
   const exportError = () => modal()?.querySelector('.kplex-publish-export-error:not(:empty)');
   const status = () => exportError()?.textContent ?? modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
   const packFeedback = () => modal()?.querySelector('[data-publish-pack-feedback]');
-  const packReady = () => !plugin.publishModal?.work && !!packFeedback()?.querySelector('.kplex-publish-pack-ready svg');
+  const packReady = () => !plugin.publishModal?.work && !!packFeedback()?.closest('.kplex-publish-pack-ready') && !!packFeedback()?.querySelector('svg');
   const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
   const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
     row.querySelector('.setting-item-name')?.textContent === translate(key));
@@ -88,6 +88,10 @@ async function scenario(app, c) {
   };
   const loadPack = async () => {
     await stepTo('export');
+    if (packReady()) {
+      await chooseMode('publish.siteRuntime', 'bundle');
+      return;
+    }
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
     if (c.download) {
       const fetch = window.fetch, expected = 'https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/runtime-pack.json';
@@ -109,8 +113,8 @@ async function scenario(app, c) {
       choosePack(fs.readFileSync(c.pack));
       await until(packReady, 'Local runtime pack did not show a verification check');
     }
-    check(button('publish.packDownload')?.disabled === false, 'Download must stay available after verifying a pack');
-    check(button('publish.packChooseFile')?.disabled === false, 'A verified pack must remain replaceable with a local file');
+    check(!button('publish.packDownload') && !button('publish.packChooseFile') && button('publish.packRemove'),
+      'The ready row and remove action must replace both runtime acquisition buttons');
     await chooseMode('publish.siteRuntime', 'bundle');
   };
   const paths = new WeakMap();
@@ -1114,10 +1118,12 @@ async function scenario(app, c) {
     c.progress = {phase: 'runtime-and-graph', cases};
     const publishing = plugin.publishModal;
     const graph = publishing.captureGraph;
+    const graphProgress = [];
     const beforeGraph = {mode: plugin.index.isOnDemandMode() ? 'on-demand' : 'eager',
       diagnostics: plugin.index.getSemanticPreparationDiagnostics()};
-    publishing.captureGraph = async function (...args) {
-      try {const result = await graph.apply(this, args);c.progress.graph = 'captured';return result;}
+    publishing.captureGraph = async function (scope, signal, allowPreparation, report) {
+      const progress = update => {graphProgress.push(update);report?.(update);};
+      try {const result = await graph.call(this, scope, signal, allowPreparation, progress);c.progress.graph = 'captured';return result;}
       catch(error){
         c.progress.graph = {error: String(error), authority: plugin.index.sourceAcquisition.hasSemanticDependencies(),
           coverage: files.map(file => ({name: file.basename, ...plugin.index.viewScopeCoverage(file.path)})),
@@ -1127,14 +1133,23 @@ async function scenario(app, c) {
     };
     const index = plugin.index;
     const originalCoverage = index.viewScopeCoverage, originalPreparation = index.preparePublicationAuthority;
-    let preparationRequests = 0;
+    const originalStatus = publishing.ports.indexStatus;
+    const progressListeners = new Set();
+    const hydration = translate('index.statusLoadingCache');
+    let activeLabels = hydration, preparationRequests = 0, releaseHeldPreparation;
+    const heldPreparation = new Promise(resolve => {releaseHeldPreparation = resolve;});
+    publishing.ports.indexStatus = {
+      read: () => ({activeWork:true, label:activeLabels}),
+      subscribe(listener) {progressListeners.add(listener);return () => progressListeners.delete(listener);},
+    };
     // Simulate incomplete coverage on the edited note until explicit consent reaches the real preparation owner.
     index.viewScopeCoverage = function (filePath) {
       const coverage = originalCoverage.call(this, filePath);
-      return filePath === home.path && preparationRequests === 0 ? {...coverage, complete: false} : coverage;
+      return filePath === home.path && preparationRequests < 2 ? {...coverage, complete: false} : coverage;
     };
     index.preparePublicationAuthority = function (current) {
       preparationRequests++;
+      if (preparationRequests === 1) return heldPreparation;
       return originalPreparation.call(this, current);
     };
     try {
@@ -1155,12 +1170,32 @@ async function scenario(app, c) {
         fs.writeFileSync(path.join(c.directory, `review-relationships-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
       }
       await click('publish.prepare');
+      const activity = () => modal()?.querySelector('[data-publish-index-activity]');
+      await until(() => preparationRequests === 1, 'The fixture did not hold the approved review');
+      check(activity()?.textContent === hydration && button('publish.cancelReview'),
+        'The pending review did not display the index activity and Stop review');
+      const urls = translate('indexing.urlsProgress', {processed:4, total:12});
+      activeLabels = [hydration, urls].join('\n');
+      for (const listener of progressListeners) listener();
+      check(activity().textContent === activeLabels && getComputedStyle(activity()).whiteSpace === 'pre-line'
+        && activity().parentElement.textContent.includes(translate('publish.waitingForIndex')),
+      'The review did not explain its wait and show simultaneous index activity');
+      fs.writeFileSync(path.join(c.directory, 'review-index-wait.png'), (await win.webContents.capturePage()).toPNG());
+      await click('publish.cancelReview');
+      await until(() => !publishing.work && status() === translate('publish.reviewCancelled'), 'Stop review did not end the wait');
+      check(progressListeners.size === 0 && !readyReview() && preparationRequests === 1, 'Stopping review leaked an index subscription or retried preparation');
+      releaseHeldPreparation(false);
+      await click('publish.preview');
+      await until(() => button('publish.prepare'), 'A fresh review did not offer to check vault relationships');
+      await click('publish.prepare');
       await until(() => !publishing.work, 'The approved relationship check did not finish', 130_000);
-      check(preparationRequests === 1, 'The review action must request relationship preparation exactly once');
+      check(preparationRequests === 2 && progressListeners.size === 0, 'The retry must request preparation once and retire the listener');
       check(index.isOnDemandMode() === (beforeGraph.mode === 'on-demand'), 'Publication changed the indexing mode');
       cases.push('Publication explains ID reindexing and checks incoming relationships only on approval. The review action fits at both tested widths.');
     } finally {
+      releaseHeldPreparation(false);
       index.viewScopeCoverage = originalCoverage; index.preparePublicationAuthority = originalPreparation;
+      publishing.ports.indexStatus = originalStatus;
       win.setBounds(bounds);
       document.body.classList.toggle('theme-light', theme.light); document.body.classList.toggle('theme-dark', theme.dark);
     }
@@ -1172,15 +1207,20 @@ async function scenario(app, c) {
       await click('publish.preview');
       await awaitReviewedSite();
     }
+    check(graphProgress.some(update => update.phase === 'notes' && update.done === 2 && update.total === 2),
+      'Publication did not report progress through the selected notes');
+    cases.push('Publication shows simultaneous index activity while waiting, stops on request, and reports selected-note counts on retry.');
     await stepTo('export');
     check(button('publish.export') && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled
       && !button('publish.cancelWork'), 'Offline export became available before pack verification');
     await loadPack();
+    await click('publish.packRemove');
+    check(!packReady() && !publishing.runtimeFor('offline') && button('publish.packChooseFile') && button('publish.packDownload')
+      && document.activeElement === button('publish.packDownload'), 'Removing the pack did not restore acquisition controls and focus');
     choosePack('invalid runtime JSON');
     await until(() => !publishing.work && packFeedback()?.textContent.includes(translate('publish.packInvalid')),
       'An invalid runtime replacement did not explain the error beside the pack controls');
-    check(packReady() && publishing.runtimeFor('offline'),
-      'An invalid replacement discarded a verified runtime pack');
+    check(!packReady() && !publishing.runtimeFor('offline'), 'An invalid pack enabled offline export');
     choosePack(fs.readFileSync(c.pack));
     await until(() => packReady() && packFeedback().textContent.includes('kplex-web-runtime.json')
       && !packFeedback().textContent.includes(translate('publish.packInvalid')),
@@ -1232,7 +1272,7 @@ async function scenario(app, c) {
         check(sections.scrollWidth <= sections.clientWidth + 1, 'The runtime controls overflow their container');
         fs.writeFileSync(path.join(c.directory, `export-feedback-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
       }
-      cases.push('Verified runtime feedback survives a failed replacement. An invalid attachment during CDN site export is named above the actions and produces no files.');
+      cases.push('A verified runtime replaces acquisition controls until removed. An invalid attachment during CDN site export is named above the actions and produces no files.');
     } finally {
       app.vault.readBinary = readBinary;
       win.setBounds(bounds);

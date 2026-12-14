@@ -20,10 +20,14 @@ import {publicationColors} from "./publishTheme";
 import {publicationIcons} from "./publishIcons";
 import {webUrlOrigin} from "./urlIdentity";
 
+export type PublishGraphProgress = Readonly<{phase: "vault" | "web-links"}>
+  | Readonly<{phase: "notes"; done: number; total: number; waiting: boolean}>;
+
 type GraphPorts = Readonly<{
   app: App; index: GraphIndex; settings: () => KplexSettings; revision: () => number;
   owner: Window; document: Document; scope: NativePublishSelection; signal: AbortSignal; allowPreparation: boolean;
   presentationSettings?: () => KplexSettings;
+  onProgress: (progress: PublishGraphProgress) => void;
 }>;
 
 export class PublishGraphError extends Error {
@@ -179,23 +183,28 @@ export async function capturePublishGraph(ports: GraphPorts) {
   checked();
   if (scope.files.some(file => !complete(file))) {
     if (!ports.allowPreparation) throw new PublishGraphError("approval");
+    ports.onProgress({phase: "vault"});
     if (!await awaitPublicationAuthority(index, owner, signal, isCurrent, deadline)) {
       checked();
       throw new PublishGraphError("incomplete");
     }
     checked();
   }
-  for (let offset = 0; offset < scope.files.length; offset += 8) {
+  const total = scope.files.length;
+  ports.onProgress({phase: "notes", done: 0, total, waiting: false});
+  for (let offset = 0; offset < total; offset += 8) {
     checked();
     const batch = scope.files.slice(offset, offset + 8);
     const release = batch.filter(file => !complete(file)).map(file => index.acquireSemanticDemand(file.path, true));
     try {
+      if (release.length) ports.onProgress({phase: "notes", done: offset, total, waiting: true});
       while (batch.some(file => !complete(file))) {
         if (owner.performance.now() >= deadline) throw new PublishGraphError("incomplete");
         if (batch.every(file => complete(file) || !index.viewScopeCoverage(file.path).pending) && !index.hasActiveSourcePreparation()) throw new PublishGraphError("incomplete");
         await new Promise<void>(done => owner.setTimeout(done, 35));
         checked();
       }
+      if (release.length) ports.onProgress({phase: "notes", done: offset, total, waiting: false});
       for (const file of batch) {
         const source = identities.get(file.path), page = index.get(file.path);
         if (!source || !page || page.file !== file || !complete(file)) throw new PublishGraphError("incomplete");
@@ -213,11 +222,13 @@ export async function capturePublishGraph(ports: GraphPorts) {
         }
       }
     } finally { for (const dispose of release.reverse()) dispose(); }
+    ports.onProgress({phase: "notes", done: offset + batch.length, total, waiting: false});
     // Settled global scans also yield so generation can be cancelled under large profiles.
-    if (offset + batch.length < scope.files.length) await new Promise<void>(done => owner.setTimeout(done, 0));
+    if (offset + batch.length < total) await new Promise<void>(done => owner.setTimeout(done, 0));
   }
   // Only an indexed parent of an admitted URL can add its site root. Never follow
   // unrelated outgoing links from that root into the exported graph.
+  if (webPages.size) ports.onProgress({phase: "web-links"});
   let originSlice = owner.performance.now();
   for (const {page} of webPages.values()) {
     const origin = page.url && webUrlOrigin(page.url);
