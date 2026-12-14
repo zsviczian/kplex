@@ -52,10 +52,11 @@ notes that reference them.
 ## 3. Review publication
 
 Select **Preview publication** to see the exact notes and relationship count
-before generating files. If complete relationship data needs preparation,
-**Prepare publication graph** can check sources across the vault using your
-current indexing mode. If coverage remains unavailable, wait for indexing to
-settle or narrow the selection.
+before generating files. If the review needs more relationship data, select
+**Check vault relationships** to look across the vault for links to the notes
+you selected. This can take a while in a large vault. The publication uses
+your current note selection. If the check cannot finish, wait for indexing to
+settle before retrying.
 
 The **Exploration canvases** review lists each chosen file and its included and
 omitted card counts. Local connections between included cards and saved
@@ -125,8 +126,10 @@ If the preview proposes note IDs, check the listed changes and select
 **Apply these note IDs** to approve those edits. K-Plex writes the reviewed
 property through Obsidian, using `kplex-id` by default. Valid unique IDs are
 preserved. Resolve duplicate IDs in Obsidian or exclude the affected notes.
-An interrupted write can leave already-saved IDs in place. Check the results
-and refresh the preview before exporting.
+K-Plex reindexes the notes updated with an ID. This can take a while in a
+large vault. An interrupted write can leave already-saved IDs in place.
+Check the results, give indexing time to settle, and select **Preview
+publication** again.
 
 In Publication review, click a linked finding to inspect it. Use Ctrl/Cmd
 hover for Obsidian's Page preview, or right-click a vault file for the native

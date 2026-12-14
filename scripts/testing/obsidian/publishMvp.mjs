@@ -1085,6 +1085,10 @@ async function scenario(app, c) {
     c.progress = {phase: 'profile-and-privacy-preview', cases};
     await click('publish.preview');
     await until(() => button('publish.applyIds') && !button('publish.applyIds').disabled, 'UUID review is absent');
+    const idAction = button('publish.applyIds');
+    const idHelp = document.getElementById(idAction.getAttribute('aria-describedby'));
+    check(idAction.closest('.kplex-form-actions') && idHelp?.textContent === translate('publish.idsPending'),
+      'The ID action must explain reindexing before editing the selected notes');
     check(await app.vault.read(home) === homeText, 'Opening or previewing wrote a note');
     check(app.metadataCache.getFileCache(guide)?.frontmatter?.['kplex-id'] === guideId, 'Existing UUID changed before approval');
     check(!button('publish.export') && !button('publish.exportOffline') && !button('publish.cancelWork') && !modal().querySelector('input[type=file]'),
@@ -1112,8 +1116,53 @@ async function scenario(app, c) {
         throw error;
       }
     };
-    await click('publish.preview');
-    await awaitReviewedSite();
+    const index = plugin.index;
+    const originalCoverage = index.viewScopeCoverage, originalPreparation = index.preparePublicationAuthority;
+    let preparationRequests = 0;
+    // Simulate incomplete coverage on the edited note until explicit consent reaches the real preparation owner.
+    index.viewScopeCoverage = function (filePath) {
+      const coverage = originalCoverage.call(this, filePath);
+      return filePath === home.path && preparationRequests === 0 ? {...coverage, complete: false} : coverage;
+    };
+    index.preparePublicationAuthority = function (current) {
+      preparationRequests++;
+      return originalPreparation.call(this, current);
+    };
+    try {
+      await click('publish.preview');
+      await until(() => button('publish.prepare'), 'Incomplete coverage did not ask for approval');
+      const action = button('publish.prepare'), help = document.getElementById(action.getAttribute('aria-describedby'));
+      check(preparationRequests === 0, 'Preview started relationship preparation without approval');
+      check(action.closest('.kplex-form-actions') && help?.textContent === translate('publish.prepareHelp')
+        && !status()?.includes(translate('publish.prepareHelp')), 'The relationship check needs one explanation and a footer action');
+      for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+        win.setSize(width, 760);
+        document.body.classList.toggle('theme-light', mode === 'light'); document.body.classList.toggle('theme-dark', mode === 'dark');
+        await wait(200);
+        const description = help.getBoundingClientRect(), control = action.getBoundingClientRect();
+        check(description.width > 0 && description.height > 0 && control.top >= description.bottom,
+          'The review action overlaps its explanation');
+        check(sections.scrollWidth <= sections.clientWidth + 1, 'The review overflows horizontally');
+        fs.writeFileSync(path.join(c.directory, `review-relationships-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
+      }
+      await click('publish.prepare');
+      await until(() => !publishing.work, 'The approved relationship check did not finish', 130_000);
+      check(preparationRequests === 1, 'The review action must request relationship preparation exactly once');
+      check(index.isOnDemandMode() === (beforeGraph.mode === 'on-demand'), 'Publication changed the indexing mode');
+      cases.push('Publication explains ID reindexing and checks incoming relationships only on approval. The review action fits at both tested widths.');
+    } finally {
+      index.viewScopeCoverage = originalCoverage; index.preparePublicationAuthority = originalPreparation;
+      win.setBounds(bounds);
+      document.body.classList.toggle('theme-light', theme.light); document.body.classList.toggle('theme-dark', theme.dark);
+    }
+    if (!readyReview()) {
+      check(status() === translate('publish.stale'), 'The approved relationship check failed: ' + JSON.stringify(c.progress.graph));
+      // The first audit can finish while Obsidian is still publishing metadata from the ID edit.
+      await until(() => !plugin.index.hasActiveSourcePreparation() && app.metadataCache.isCacheClean?.() !== false,
+        'The source changes after ID approval did not settle');
+      await click('publish.preview');
+      await awaitReviewedSite();
+    }
     await stepTo('export');
     check(button('publish.export') && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled
       && !button('publish.cancelWork'), 'Offline export became available before pack verification');

@@ -137,6 +137,7 @@ export class PublishModal extends KplexModal {
   private omitDrawings = false;
   private drawingFailure: DrawingWarning | null = null;
   private prepareAvailable = false;
+  private readonly reviewHelpId = `${this.suggestionOwnerId}-publish-review-help`;
   private confirmDelete = false;
   private sectionsEl: HTMLElement | null = null;
   private readonly stepSections = new Map<PublishStep, HTMLElement>();
@@ -821,7 +822,9 @@ export class PublishModal extends KplexModal {
       this.review = review;
       this.status(review.issues.length ? this.issueText(review.issues[0]) : "");
       if (!review.reviewId || review.changes.length) return;
-      message.setText(label);
+      const graphLabel = allowPreparation ? t("publish.checkingRelationships") : label;
+      message.setText(graphLabel);
+      progress.setAttribute("aria-label", graphLabel);
       progress.removeAttribute("value");
       progress.removeAttribute("aria-valuetext");
       const scope = this.#selection.capture(review.reviewId);
@@ -829,7 +832,7 @@ export class PublishModal extends KplexModal {
       let graph: PreviewGraph;
       try {graph = await this.captureGraph(scope, work.signal, allowPreparation);}
       catch (error) {
-        if (error instanceof PublishGraphError && error.reason === "approval") {this.prepareAvailable = true;this.status(t("publish.prepareHelp"));return;}
+        if (error instanceof PublishGraphError && error.reason === "approval") {this.prepareAvailable = true;return;}
         throw error;
       }
       if (!work.current()) return;
@@ -939,7 +942,7 @@ export class PublishModal extends KplexModal {
       if (!this.opened || this.generation !== generation) return;
       this.review = null;
       this.ids = result;
-      this.status(this.ports.translate("publish.idsApplied"));
+      this.status(this.ports.translate(result.state === "complete" ? "publish.idsApplied" : "publish.idsReviewOutcome"));
     });
   }
 
@@ -1138,12 +1141,10 @@ export class PublishModal extends KplexModal {
           review.changes.map(({path, property, before, after}) => [
             {link: path}, ` · ${property} · ${before === undefined ? "∅" : JSON.stringify(before)} → ${after}`,
           ]));
-        if (review.reviewId) new FormSetting(root).setDesc(t("publish.idsPending")).addButton(button => button
-          .setButtonText(t("publish.applyIds")).setCta().setDisabled(Boolean(this.work)).onClick(() => {void this.applyIds();}));
+        if (review.reviewId) root.createEl("p", {text: t("publish.idsPending"), attr: {id: this.reviewHelpId}});
       }
     }
-    if (this.prepareAvailable) new FormSetting(root).setDesc(t("publish.prepareHelp")).addButton(button => button.setButtonText(t("publish.prepare"))
-      .setCta().setDisabled(Boolean(this.work)).onClick(() => {void this.preview(true);}));
+    if (this.prepareAvailable) root.createEl("p", {text: t("publish.prepareHelp"), attr: {id: this.reviewHelpId}});
     if (graph) {
       new FormSetting(root).setName(t("publish.relations")).setDesc(String(graph.relations.length));
       const links = graph.nodes.flatMap(node => node.url ? [[node.title, " · ", {link: node.url}]] : []);
@@ -1545,8 +1546,18 @@ export class PublishModal extends KplexModal {
       });
       return;
     }
+    if (this.step === "review") {
+      const needsIds = this.review?.reviewId && this.review.changes.length;
+      if (needsIds || this.prepareAvailable) {
+        actions.addButton(button => {
+          button.setButtonText(t(needsIds ? "publish.applyIds" : "publish.prepare")).setCta()
+            .onClick(() => {void (needsIds ? this.applyIds() : this.preview(true));});
+          button.buttonEl.setAttribute("aria-describedby", this.reviewHelpId);
+        });
+        return;
+      }
+    }
     if (this.step === "content" || this.step === "export" || this.step === "review" && !this.hasReadyPreview()) {
-      if (this.step === "review" && ((this.review?.reviewId && this.review.changes.length) || this.prepareAvailable)) return;
       actions.addButton(button => button.setButtonText(t("publish.preview")).setCta().onClick(() => {void this.preview();}));
       return;
     }
