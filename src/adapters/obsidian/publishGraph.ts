@@ -157,6 +157,9 @@ export async function capturePublishGraph(ports: GraphPorts) {
     if (row.role === "sibling") return;
     const link = resolveLinkStyle(row, settings, page);
     const reverse = row.linkDirection === (settings.inverseArrowDirection ? LinkDirection.TO : LinkDirection.FROM);
+    // Older styles store an explicit no-arrowhead override as null. A missing value still allows the reader's direction fallback.
+    const startHead = link.startArrowHead === null ? "none" : link.startArrowHead;
+    const endHead = link.endArrowHead === null ? "none" : link.endArrowHead;
     // Visible ontology captions and the public-property allowlist are independent.
     const definition = row.typeDefinition;
     const caption = link.showLabel && hasDirectionalCaption(definition, pairs)
@@ -168,7 +171,7 @@ export async function capturePublishGraph(ports: GraphPorts) {
       style: {stroke: color.resolve(link.strokeColor), width: link.strokeWidth,
         labelColor: publicLabel ? color.resolve(link.textColor) : undefined,
         labelSize: publicLabel && link.fontSize !== undefined && link.fontSize >= 6 && link.fontSize <= 96 ? link.fontSize : undefined,
-        startHead: reverse ? link.endArrowHead : link.startArrowHead, endHead: reverse ? link.startArrowHead : link.endArrowHead}});
+        startHead: reverse ? endHead : startHead, endHead: reverse ? startHead : endHead}});
     if (relations.length > PUBLICATION_MAX_RELATIONS) throw new PublishGraphError("limit");
   }
   const complete = (file: TFile): boolean => index.viewScopeCoverage(file.path).complete;

@@ -959,6 +959,11 @@ async function scenario(app, c) {
     const homeText = `# Welcome\n\nSee [[${folder}/Guide|Reader guide]] and [[${folder}/${sentinel}]].\n\nSafe body marker.\n\n![[${picturePath}]]\n\n![[${svgPath}]]`;
     const childField = plugin.settings.hierarchy.children[0];
     check(childField, 'A known native child-field configuration is required');
+    const childDefinition = childField.toLowerCase().replace(/\s+/g, '-').trim();
+    // Imported styles may carry a null marker to suppress one endpoint. The web format uses "none".
+    plugin.settings.hierarchyLinkStyles = {...previousLinkStyles, [childDefinition]: {
+      ...previousLinkStyles[childDefinition], showLabel: true, startArrowHead: null, endArrowHead: 'triangle',
+    }};
     const sideRefs = c.drawing ? `\n\n![[${folder}/Two-sided drawing|180]]\n\n![[${folder}/Embed Markdown drawing]]\n\n![[${folder}/Embed Markdown drawing#^as-image|125]]\n\n![[${folder}/Two-sided drawing#Authored heading]]\n\n![[${folder}/Two-sided drawing#Drawing]]` : '';
     const home = await create('Home', homeText), guide = await create('Guide', `---\nkplex-id: ${guideId}\n${JSON.stringify(childField)}: ${JSON.stringify(`[[${folder}/Home]]`)}\n---\n# Guide\n\nPublished guide text.${sideRefs}`);
     const hidden = await create(sentinel, `---\nkplex-id: c777cb08-b740-46cb-8168-28fbad70ea67\n---\n${sentinel} in private body.`);
@@ -1240,10 +1245,15 @@ async function scenario(app, c) {
     await until(() => openedOutputs.some(output => path.basename(output) === 'Owned publication'), 'Completed output did not auto-open the export folder');
     check(manifest.version === 2 && manifest.entry === reviewedId, 'Unexpected public entry');
     check(manifest.nodes.length === (drawing ? 5 : 2) && manifest.nodes.some(node => node.id === guideId), 'Selected documents split from private ones incorrectly');
-    check(manifest.relations.some(row => row.source === guideId && row.target === reviewedId && row.role === 'child'
-      && row.relationType === 1 && row.definition === childField.toLowerCase().replace(/\s+/g, '-').trim())
+    const child = manifest.relations.find(row => row.source === guideId && row.target === reviewedId && row.role === 'child'
+      && row.relationType === 1 && row.definition === childDefinition);
+    check(child
       && manifest.relations.some(row => row.source === reviewedId && row.target === guideId && row.role === 'parent' && row.relationType === 1),
     'Package did not preserve the native defined relation and inverse role');
+    const reverse = child.direction === (plugin.settings.inverseArrowDirection ? 1 : 2);
+    check(child.style?.startHead === (reverse ? 'triangle' : 'none') && child.style?.endHead === (reverse ? 'none' : 'triangle'),
+      'Publication lost the legacy no-arrowhead override or swapped its endpoint');
+    cases.push('Legacy null arrowheads exported as explicit none and retained the opposite triangle marker.');
     for (const [name, bytes] of entries) check(!name.includes(sentinel) && !bytes.includes(Buffer.from(sentinel)), 'Excluded sentinel leaked');
     check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.png')), 'Approved referenced image was not carried into the site');
     check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.svg')), 'Approved Stopwatch SVG was not carried into the site');
