@@ -4512,6 +4512,35 @@ body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-vi
 
 .kplex-publish-output-actions[hidden] { display: none; }
 
+.kplex-publish-pack-feedback {
+  margin-block: var(--size-4-2);
+}
+.modal.kplex-publish-modal .kplex-publish-pack-ready {
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border: var(--border-width) solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+}
+.kplex-publish-pack-ready .setting-item-info { min-width: 0; }
+.kplex-publish-pack-ready .setting-item-name {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  font-weight: var(--font-semibold);
+}
+.kplex-publish-pack-ready .setting-item-name > svg { flex: 0 0 auto; color: var(--text-success); }
+.kplex-publish-index-wait { color: var(--text-muted); }
+.kplex-publish-index-activity { white-space: pre-line; }
+.kplex-publish-export-error:empty { display: none; }
+.kplex-publish-export-error {
+  flex: 0 0 auto;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-inline-start: var(--size-4-1) solid var(--text-error);
+  background-color: color-mix(in srgb, var(--text-error) 12%, transparent);
+  overflow-wrap: anywhere;
+}
+
 .kplex-publish-progress {
   display: block;
   width: min(14rem, 100%);

@@ -108,6 +108,7 @@ const context = await esbuild.context({
   outfile: "dist/main.js",
   charset: "utf8",
   minify: prod,
+  metafile: prod,
   write: !prod,
   plugins: prod ? [compactLocalization(fileURLToPath(new URL(".", import.meta.url)))] : [{
     name: "watch-build-identity",
@@ -130,7 +131,12 @@ const context = await esbuild.context({
 
 if (prod) {
   try {
-    const {outputFiles} = await context.rebuild();
+    const {outputFiles, metafile} = await context.rebuild();
+    // The dependency graph distinguishes plugin runtime imports from Node-based build tooling.
+    const filesystem = /^(?:node:)?fs(?:\/|$)/;
+    const runtimeImports = Object.entries(metafile.inputs).flatMap(([file, input]) =>
+      input.imports.filter(({path}) => filesystem.test(path)).map(({path}) => file + " imports " + path));
+    if (runtimeImports.length) throw new Error("Runtime Node filesystem access is prohibited:\n" + runtimeImports.join("\n"));
     const sourceStyles = await readFile("styles.css", "utf8");
     const [code, styles] = await Promise.all([
       optimizeJavaScript(outputFiles[0].text),

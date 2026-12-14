@@ -3427,6 +3427,7 @@ export default class KplexPlugin extends Plugin {
         saveProfiles: (opening, next, current) => this.savePublicationProfiles(opening, next, current),
         saveExportPreferences: patch => this.savePublicationExportPreferences(patch),
         indexActivity: () => {if (!this.unloading) this.refreshIndexActivity(true);},
+        indexStatus: {read: () => this.getIndexStatus(), subscribe: listener => this.subscribeIndexStatus(listener)},
         closed: () => {if (this.publishModal === modal) this.publishModal = null;}});
       this.publishModal = modal;
       modal.open();

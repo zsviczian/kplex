@@ -33,14 +33,12 @@ export class PublishDestinationModal extends KplexModal {
     this.setTitle(t("publish.destinationOccupied"));
     contentEl.createEl("p", {text: t("publish.destinationOccupiedPath", {folder: folder.path})});
     new FormSetting(contentEl).setName(t("publish.keepFolderContents"))
-      .setDesc(t(folder.write ? "publish.keepFolderContentsHelp" : "publish.destinationOverwriteUnavailable"))
+      .setDesc(t("publish.keepFolderContentsHelp"))
       .addButton(button => button.setButtonText(t("publish.keepAndExport")).setCta().onClick(() => this.finish("keep")));
-    if (folder.write) {
-      new FormSetting(contentEl).setName(t("publish.replaceFolderContents"))
-        .setDesc(t(folder.canReplace ? "publish.replaceFolderContentsHelp" : "publish.replaceFolderUnavailable"))
-        .addButton(button => button.setButtonText(t("publish.replaceAndExport")).setDestructive().setDisabled(!folder.canReplace)
-          .onClick(() => this.confirmReplace()));
-    }
+    new FormSetting(contentEl).setName(t("publish.replaceFolderContents"))
+      .setDesc(t(folder.canReplace ? "publish.replaceFolderContentsHelp" : "publish.replaceFolderUnavailable"))
+      .addButton(button => button.setButtonText(t("publish.replaceAndExport")).setDestructive().setDisabled(!folder.canReplace)
+        .onClick(() => this.confirmReplace()));
     formActions(contentEl).addButton(button =>
       button.setButtonText(t("publish.chooseAnotherFolder")).onClick(() => this.finish("choose")));
   }

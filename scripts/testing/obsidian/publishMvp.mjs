@@ -18,6 +18,8 @@ async function scenario(app, c) {
   const restoreHelpFiles = [];
   let openHelpDrawing;
   const originalElectron = Object.getOwnPropertyDescriptor(window, 'electron');
+  const pickerKeys = ['showDirectoryPicker', 'showSaveFilePicker'];
+  const originalPickers = new Map(pickerKeys.map(key => [key, Object.getOwnPropertyDescriptor(window, key)]));
   const automate = window.ExcalidrawAutomate, eaMethod = 'renderMarkdownDrawingEmbed';
   const renderEmbed = automate?.[eaMethod], eaDescriptor = automate && Object.getOwnPropertyDescriptor(automate, eaMethod);
   const eaFormats = new Set();
@@ -30,7 +32,10 @@ async function scenario(app, c) {
   const steps = ['selection', 'content', 'review', 'reader', 'export'];
   const currentStep = () => modal()?.querySelector('[data-publish-step]:not([hidden])')?.dataset.publishStep;
   const readyReview = () => plugin.publishModal?.hasReadyPreview();
-  const status = () => modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
+  const exportError = () => modal()?.querySelector('.kplex-publish-export-error:not(:empty)');
+  const status = () => exportError()?.textContent ?? modal()?.querySelector('.kplex-form-actions [role="status"]')?.textContent;
+  const packFeedback = () => modal()?.querySelector('[data-publish-pack-feedback]');
+  const packReady = () => !plugin.publishModal?.work && !!packFeedback()?.closest('.kplex-publish-pack-ready') && !!packFeedback()?.querySelector('svg');
   const button = key => [...(modal()?.querySelectorAll('button') ?? [])].find(element => element.textContent === translate(key));
   const setting = key => [...(modal()?.querySelectorAll('.setting-item') ?? [])].find(row =>
     row.querySelector('.setting-item-name')?.textContent === translate(key));
@@ -83,6 +88,10 @@ async function scenario(app, c) {
   };
   const loadPack = async () => {
     await stepTo('export');
+    if (packReady()) {
+      await chooseMode('publish.siteRuntime', 'bundle');
+      return;
+    }
     await until(() => modal()?.querySelector('input[type=file]'), 'The runtime pack step did not appear after preview');
     if (c.download) {
       const fetch = window.fetch, expected = 'https://cdn.jsdelivr.net/npm/@zsviczian/kplex-web@latest/runtime-pack.json';
@@ -96,22 +105,87 @@ async function scenario(app, c) {
       };
       try {
         await click('publish.packDownload');
-        await until(() => ['publish.packReady', 'publish.packDownloadFailed'].some(key => status() === translate(key)), 'The runtime request did not finish');
-        check(status() === translate('publish.packReady'), 'The downloaded runtime did not validate');
+        await until(() => !plugin.publishModal?.work, 'The runtime request did not finish');
+        check(packReady(), 'The downloaded runtime did not show a verification check: ' + packFeedback()?.textContent);
         check(requests === 1, 'The latest package URL was not requested once');
       } finally {window.fetch = fetch;}
     } else {
       choosePack(fs.readFileSync(c.pack));
-      await until(() => status() === translate('publish.packReady'), 'Local runtime pack did not validate');
+      await until(packReady, 'Local runtime pack did not show a verification check');
     }
-    check(button('publish.packDownload')?.disabled === false, 'Download must stay available after verifying a pack');
+    check(!button('publish.packDownload') && !button('publish.packChooseFile') && button('publish.packRemove'),
+      'The ready row and remove action must replace both runtime acquisition buttons');
     await chooseMode('publish.siteRuntime', 'bundle');
   };
-  /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
-  const selectDestination = (choose, {save, openPath = async output => {openedOutputs.push(output);return '';}} = {}) => {
-    check(originalElectron?.value?.remote && originalElectron?.value?.shell, 'Native destination APIs unavailable');
+  const paths = new WeakMap();
+  /** Give the native modal handles confined to fixture output. Chromium tests separately exercise real handle semantics. */
+  const fixtureHandle = (absolute, kind) => {
+    const relative = path.relative(c.directory, absolute);
+    check(!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative), 'Fixture file escaped the output root');
+    const handle = {
+      name: path.basename(absolute), kind,
+      async isSameEntry(other) {return paths.get(other) === absolute && other.kind === kind;},
+    };
+    paths.set(handle, absolute);
+    if (kind === 'file') return Object.assign(handle, {
+      async getFile() {
+        const file = new File([fs.readFileSync(absolute)], handle.name, {lastModified: fs.statSync(absolute).mtimeMs});
+        paths.set(file, absolute);
+        return file;
+      },
+      async createWritable() {
+        const parts = [];
+        return {async write(part) {parts.push(Buffer.from(part));}, async close() {fs.writeFileSync(absolute, Buffer.concat(parts));}, async abort() {parts.length = 0;}};
+      },
+    });
+    const child = (name, childKind, create) => {
+      check(path.basename(name) === name && name !== '.' && name !== '..', 'Invalid fixture child');
+      const target = path.join(absolute, name);
+      if (!fs.existsSync(target)) {
+        if (!create) throw new DOMException('Missing entry', 'NotFoundError');
+        if (childKind === 'directory') fs.mkdirSync(target);
+        else fs.writeFileSync(target, '', {flag: 'wx'});
+      }
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink() || (childKind === 'directory' ? !stat.isDirectory() : !stat.isFile())) {
+        throw new DOMException('Wrong entry kind', 'TypeMismatchError');
+      }
+      return fixtureHandle(target, childKind);
+    };
+    return Object.assign(handle, {
+      getDirectoryHandle: async (name, options) => child(name, 'directory', options?.create),
+      getFileHandle: async (name, options) => child(name, 'file', options?.create),
+      async *values() {
+        for (const entry of fs.readdirSync(absolute, {withFileTypes: true})) {
+          if (entry.isFile() || entry.isDirectory()) yield child(entry.name, entry.isDirectory() ? 'directory' : 'file', false);
+        }
+      },
+      async removeEntry(name, options) {
+        check(path.basename(name) === name && name !== '.' && name !== '..', 'Invalid fixture removal');
+        const target = path.join(absolute, name);
+        if (options?.recursive) fs.rmSync(target, {recursive: true});
+        else if (fs.lstatSync(target).isDirectory()) fs.rmdirSync(target);
+        else fs.unlinkSync(target);
+      },
+    });
+  };
+  /** Offer owned handles and intercept shell actions while driving the installed publishing modal. */
+  const selectDestination = (choose, {save, pathForFile = file => paths.get(file) ?? '',
+    openPath = async output => {openedOutputs.push(output);return '';}} = {}) => {
+    check(originalElectron?.value?.shell, 'Native shell is unavailable');
+    Object.defineProperty(window, 'showDirectoryPicker', {configurable: true, value: async options => {
+      const result = await choose(win, options);
+      if (result.canceled) throw new DOMException('Canceled picker', 'AbortError');
+      return fixtureHandle(result.filePaths[0], 'directory');
+    }});
+    Object.defineProperty(window, 'showSaveFilePicker', {configurable: true, value: async options => {
+      const result = await save(win, options);
+      if (result.canceled) throw new DOMException('Canceled picker', 'AbortError');
+      const parent = fixtureHandle(path.dirname(result.filePath), 'directory');
+      return parent.getFileHandle(path.basename(result.filePath), {create: true});
+    }});
     Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
-      remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose, showSaveDialog: save}},
+      webUtils: {getPathForFile: pathForFile},
       shell: {...originalElectron.value.shell, openPath,
         showItemInFolder: item => {openedOutputs.push(path.dirname(item));},
         openExternal: async url => {openedSites.push(url);}}}});
@@ -123,7 +197,7 @@ async function scenario(app, c) {
     fs.mkdirSync(destination);
     let pickerCalls = 0;
     selectDestination(async (owner, options) => {
-      check(owner === win && options.properties.includes('openDirectory'), 'The native chooser lost its window or directory option');
+      check(owner === win && options.mode === 'readwrite' && options.id === 'kplex-publication', 'The native chooser lost its window or directory option');
       pickerCalls++;
       return {canceled: false, filePaths: [destination]};
     });
@@ -137,7 +211,7 @@ async function scenario(app, c) {
     publishing.status = function (message) {observed.push(message);return originalStatus.call(this, message);};
     try {
       await click(trigger);
-      await until(() => !publishing.work && (status() === success || ['publish.drawing', 'publish.failed', 'publish.stale',
+      await until(() => !publishing.work && (status() === success || exportError() || ['publish.drawing', 'publish.failed', 'publish.stale',
         'publish.destinationFailed', 'publish.destinationUnavailable'].some(key => status() === translate(key))), 'Folder export did not finish');
     } finally {publishing.status = originalStatus;observer.disconnect();}
     check(status() === success && pickerCalls === 1, 'Folder export rejected · ' + status() + ' · ' +
@@ -354,6 +428,9 @@ async function scenario(app, c) {
     const sentinel = path.join(publishedRoot, 'keep.txt'), nested = path.join(publishedRoot, 'notes', 'keep.txt');
     fs.writeFileSync(sentinel, 'keep in root');
     fs.writeFileSync(nested, 'keep alongside notes');
+    const gitConfig = path.join(publishedRoot, '.git', 'config');
+    fs.mkdirSync(path.dirname(gitConfig));
+    fs.writeFileSync(gitConfig, 'owned test metadata');
     const alternateRoot = path.join(c.directory, 'another destination');
     fs.mkdirSync(alternateRoot);
     let pickerCalls = 0;
@@ -369,7 +446,7 @@ async function scenario(app, c) {
       promptButton(key).click();
     };
     await click('publish.export');
-    await until(() => prompt()?.textContent.includes(publishedRoot), 'The non-empty destination prompt did not identify the chosen folder');
+    await until(() => prompt()?.textContent.includes(path.basename(publishedRoot)), 'The non-empty destination prompt did not identify the chosen folder');
     const choiceKeys = ['publish.keepAndExport', 'publish.replaceAndExport', 'publish.chooseAnotherFolder'];
     for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
       win.setSize(width, 760);
@@ -389,7 +466,7 @@ async function scenario(app, c) {
     document.body.classList.toggle('theme-light', theme.light);
     document.body.classList.toggle('theme-dark', theme.dark);
     await chooseDestinationAction('publish.replaceAndExport');
-    check(promptButton('publish.confirmReplaceAndExport') && prompt().textContent.includes(publishedRoot)
+    check(promptButton('publish.confirmReplaceAndExport') && prompt().textContent.includes(path.basename(publishedRoot))
       && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry) && fs.existsSync(sentinel),
     'Replacement touched the previous output before confirmation');
     await chooseDestinationAction('publish.editSelection');
@@ -423,6 +500,7 @@ async function scenario(app, c) {
     await until(() => !plugin.publishModal.work && openedSites.length === 4 && button('publish.openSite'),
       'Confirmed replacement did not complete and auto-open the publication');
     check(!fs.existsSync(sentinel) && !fs.existsSync(nested)
+      && fs.readFileSync(gitConfig, 'utf8') === 'owned test metadata'
       && !fs.readdirSync(publishedRoot).some(name => name.startsWith('.kplex-export-'))
       && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals((await requestPreview(openedSites.at(-1))).bytes),
     'Confirmed replacement left stale contents behind or failed to write the publication');
@@ -886,6 +964,11 @@ async function scenario(app, c) {
     const homeText = `# Welcome\n\nSee [[${folder}/Guide|Reader guide]] and [[${folder}/${sentinel}]].\n\nSafe body marker.\n\n![[${picturePath}]]\n\n![[${svgPath}]]`;
     const childField = plugin.settings.hierarchy.children[0];
     check(childField, 'A known native child-field configuration is required');
+    const childDefinition = childField.toLowerCase().replace(/\s+/g, '-').trim();
+    // Imported styles may carry a null marker to suppress one endpoint. The web format uses "none".
+    plugin.settings.hierarchyLinkStyles = {...previousLinkStyles, [childDefinition]: {
+      ...previousLinkStyles[childDefinition], showLabel: true, startArrowHead: null, endArrowHead: 'triangle',
+    }};
     const sideRefs = c.drawing ? `\n\n![[${folder}/Two-sided drawing|180]]\n\n![[${folder}/Embed Markdown drawing]]\n\n![[${folder}/Embed Markdown drawing#^as-image|125]]\n\n![[${folder}/Two-sided drawing#Authored heading]]\n\n![[${folder}/Two-sided drawing#Drawing]]` : '';
     const home = await create('Home', homeText), guide = await create('Guide', `---\nkplex-id: ${guideId}\n${JSON.stringify(childField)}: ${JSON.stringify(`[[${folder}/Home]]`)}\n---\n# Guide\n\nPublished guide text.${sideRefs}`);
     const hidden = await create(sentinel, `---\nkplex-id: c777cb08-b740-46cb-8168-28fbad70ea67\n---\n${sentinel} in private body.`);
@@ -1011,11 +1094,15 @@ async function scenario(app, c) {
     plugin.publishModal.close();
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await until(modal, 'The original saved profile did not reopen');
-    await click('publish.save');
-    await until(() => status() === translate('publish.saved'), 'Profile queue did not save');
+    await stepTo('content');
+    check(button('publish.save')?.disabled === true, 'An unchanged saved profile offered to save again');
     c.progress = {phase: 'profile-and-privacy-preview', cases};
     await click('publish.preview');
     await until(() => button('publish.applyIds') && !button('publish.applyIds').disabled, 'UUID review is absent');
+    const idAction = button('publish.applyIds');
+    const idHelp = document.getElementById(idAction.getAttribute('aria-describedby'));
+    check(idAction.closest('.kplex-form-actions') && idHelp?.textContent === translate('publish.idsPending'),
+      'The ID action must explain reindexing before editing the selected notes');
     check(await app.vault.read(home) === homeText, 'Opening or previewing wrote a note');
     check(app.metadataCache.getFileCache(guide)?.frontmatter?.['kplex-id'] === guideId, 'Existing UUID changed before approval');
     check(!button('publish.export') && !button('publish.exportOffline') && !button('publish.cancelWork') && !modal().querySelector('input[type=file]'),
@@ -1032,10 +1119,12 @@ async function scenario(app, c) {
     c.progress = {phase: 'runtime-and-graph', cases};
     const publishing = plugin.publishModal;
     const graph = publishing.captureGraph;
+    const graphProgress = [];
     const beforeGraph = {mode: plugin.index.isOnDemandMode() ? 'on-demand' : 'eager',
       diagnostics: plugin.index.getSemanticPreparationDiagnostics()};
-    publishing.captureGraph = async function (...args) {
-      try {const result = await graph.apply(this, args);c.progress.graph = 'captured';return result;}
+    publishing.captureGraph = async function (scope, signal, allowPreparation, report) {
+      const progress = update => {graphProgress.push(update);report?.(update);};
+      try {const result = await graph.call(this, scope, signal, allowPreparation, progress);c.progress.graph = 'captured';return result;}
       catch(error){
         c.progress.graph = {error: String(error), authority: plugin.index.sourceAcquisition.hasSemanticDependencies(),
           coverage: files.map(file => ({name: file.basename, ...plugin.index.viewScopeCoverage(file.path)})),
@@ -1043,12 +1132,100 @@ async function scenario(app, c) {
         throw error;
       }
     };
-    await click('publish.preview');
-    await awaitReviewedSite();
+    const index = plugin.index;
+    const originalCoverage = index.viewScopeCoverage, originalPreparation = index.preparePublicationAuthority;
+    const originalStatus = publishing.ports.indexStatus;
+    const progressListeners = new Set();
+    const hydration = translate('index.statusLoadingCache');
+    let activeLabels = hydration, preparationRequests = 0, releaseHeldPreparation;
+    const heldPreparation = new Promise(resolve => {releaseHeldPreparation = resolve;});
+    publishing.ports.indexStatus = {
+      read: () => ({activeWork:true, label:activeLabels}),
+      subscribe(listener) {progressListeners.add(listener);return () => progressListeners.delete(listener);},
+    };
+    // Simulate incomplete coverage on the edited note until explicit consent reaches the real preparation owner.
+    index.viewScopeCoverage = function (filePath) {
+      const coverage = originalCoverage.call(this, filePath);
+      return filePath === home.path && preparationRequests < 2 ? {...coverage, complete: false} : coverage;
+    };
+    index.preparePublicationAuthority = function (current) {
+      preparationRequests++;
+      if (preparationRequests === 1) return heldPreparation;
+      return originalPreparation.call(this, current);
+    };
+    try {
+      await click('publish.preview');
+      await until(() => button('publish.prepare'), 'Incomplete coverage did not ask for approval');
+      const action = button('publish.prepare'), help = document.getElementById(action.getAttribute('aria-describedby'));
+      check(preparationRequests === 0, 'Preview started relationship preparation without approval');
+      check(action.closest('.kplex-form-actions') && help?.textContent === translate('publish.prepareHelp')
+        && !status()?.includes(translate('publish.prepareHelp')), 'The relationship check needs one explanation and a footer action');
+      for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+        win.setSize(width, 760);
+        document.body.classList.toggle('theme-light', mode === 'light'); document.body.classList.toggle('theme-dark', mode === 'dark');
+        await wait(200);
+        const description = help.getBoundingClientRect(), control = action.getBoundingClientRect();
+        check(description.width > 0 && description.height > 0 && control.top >= description.bottom,
+          'The review action overlaps its explanation');
+        check(sections.scrollWidth <= sections.clientWidth + 1, 'The review overflows horizontally');
+        fs.writeFileSync(path.join(c.directory, `review-relationships-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
+      }
+      await click('publish.prepare');
+      const activity = () => modal()?.querySelector('[data-publish-index-activity]');
+      await until(() => preparationRequests === 1, 'The fixture did not hold the approved review');
+      check(activity()?.textContent === hydration && button('publish.cancelReview'),
+        'The pending review did not display the index activity and Stop review');
+      const urls = translate('indexing.urlsProgress', {processed:4, total:12});
+      activeLabels = [hydration, urls].join('\n');
+      for (const listener of progressListeners) listener();
+      check(activity().textContent === activeLabels && getComputedStyle(activity()).whiteSpace === 'pre-line'
+        && activity().parentElement.textContent.includes(translate('publish.waitingForIndex')),
+      'The review did not explain its wait and show simultaneous index activity');
+      fs.writeFileSync(path.join(c.directory, 'review-index-wait.png'), (await win.webContents.capturePage()).toPNG());
+      await click('publish.cancelReview');
+      await until(() => !publishing.work && status() === translate('publish.reviewCancelled'), 'Stop review did not end the wait');
+      check(progressListeners.size === 0 && !readyReview() && preparationRequests === 1, 'Stopping review leaked an index subscription or retried preparation');
+      releaseHeldPreparation(false);
+      await click('publish.preview');
+      await until(() => button('publish.prepare'), 'A fresh review did not offer to check vault relationships');
+      await click('publish.prepare');
+      await until(() => !publishing.work, 'The approved relationship check did not finish', 130_000);
+      check(preparationRequests === 2 && progressListeners.size === 0, 'The retry must request preparation once and retire the listener');
+      check(index.isOnDemandMode() === (beforeGraph.mode === 'on-demand'), 'Publication changed the indexing mode');
+      cases.push('Publication explains ID reindexing and checks incoming relationships only on approval. The review action fits at both tested widths.');
+    } finally {
+      releaseHeldPreparation(false);
+      index.viewScopeCoverage = originalCoverage; index.preparePublicationAuthority = originalPreparation;
+      publishing.ports.indexStatus = originalStatus;
+      win.setBounds(bounds);
+      document.body.classList.toggle('theme-light', theme.light); document.body.classList.toggle('theme-dark', theme.dark);
+    }
+    if (!readyReview()) {
+      check(status() === translate('publish.stale'), 'The approved relationship check failed: ' + JSON.stringify(c.progress.graph));
+      // The first audit can finish while Obsidian is still publishing metadata from the ID edit.
+      await until(() => !plugin.index.hasActiveSourcePreparation() && app.metadataCache.isCacheClean?.() !== false,
+        'The source changes after ID approval did not settle');
+      await click('publish.preview');
+      await awaitReviewedSite();
+    }
+    check(graphProgress.some(update => update.phase === 'notes' && update.done === 2 && update.total === 2),
+      'Publication did not report progress through the selected notes');
+    cases.push('Publication shows simultaneous index activity while waiting, stops on request, and reports selected-note counts on retry.');
     await stepTo('export');
     check(button('publish.export') && button('publish.exportOffline')?.disabled && button('publish.exportOfflineFolder')?.disabled
       && !button('publish.cancelWork'), 'Offline export became available before pack verification');
     await loadPack();
+    await click('publish.packRemove');
+    check(!packReady() && !publishing.runtimeFor('offline') && button('publish.packChooseFile') && button('publish.packDownload')
+      && document.activeElement === button('publish.packDownload'), 'Removing the pack did not restore acquisition controls and focus');
+    choosePack('invalid runtime JSON');
+    await until(() => !publishing.work && packFeedback()?.textContent.includes(translate('publish.packInvalid')),
+      'An invalid runtime replacement did not explain the error beside the pack controls');
+    check(!packReady() && !publishing.runtimeFor('offline'), 'An invalid pack enabled offline export');
+    choosePack(fs.readFileSync(c.pack));
+    await until(() => packReady() && packFeedback().textContent.includes('kplex-web-runtime.json')
+      && !packFeedback().textContent.includes(translate('publish.packInvalid')),
+    'A valid replacement did not clear the error and identify the new runtime file');
     if (drawing) check(button('publish.export')?.disabled && modal().textContent.includes(svgPath),
       'The review offered to publish a drawing before its exact embedded SVG was approved');
     await stepTo('review');
@@ -1071,16 +1248,53 @@ async function scenario(app, c) {
     await click('publish.export');
     await until(() => status() === translate('publish.exportCancelled') && button('publish.export'), 'Dismissing the picker did not return to the completed preview');
     cases.push('Setup and note IDs gate the review, and the runtime enables both offline formats');
+    const failedOutput = path.join(c.directory, 'owned-invalid-attachment-publication');
+    fs.mkdirSync(failedOutput);
+    selectDestination(async () => ({canceled: false, filePaths: [failedOutput]}));
+    await chooseMode('publish.siteRuntime', 'cdn');
+    const readBinary = app.vault.readBinary;
+    app.vault.readBinary = function (file) {
+      return file === picture ? Promise.resolve(new Uint8Array([0]).buffer) : readBinary.call(this, file);
+    };
+    try {
+      await click('publish.export');
+      await until(() => !publishing.work && exportError(), 'Conversion failure did not show an export alert');
+      const expected = translate('publish.exportInvalidMedia', {path: picturePath});
+      check(exportError().textContent === expected && exportError().getAttribute('role') === 'alert'
+        && !modal().querySelector('.kplex-form-actions [role="status"]').textContent,
+      'Export should identify the failing attachment and how to proceed above the actions');
+      check(packReady() && !fs.readdirSync(failedOutput).length, 'A conversion failure changed the runtime or wrote export files');
+      for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
+        win.setSize(width, 760);
+        document.body.classList.toggle('theme-light', mode === 'light'); document.body.classList.toggle('theme-dark', mode === 'dark');
+        await wait(200);
+        const alert = exportError().getBoundingClientRect(), action = button('publish.export').getBoundingClientRect();
+        check(alert.height > 0 && action.top >= alert.bottom, 'The export alert overlaps the actions');
+        check(sections.scrollWidth <= sections.clientWidth + 1, 'The runtime controls overflow their container');
+        fs.writeFileSync(path.join(c.directory, `export-feedback-${mode}-${width}.png`), (await win.webContents.capturePage()).toPNG());
+      }
+      cases.push('A verified runtime replaces acquisition controls until removed. An invalid attachment during CDN site export is named above the actions and produces no files.');
+    } finally {
+      app.vault.readBinary = readBinary;
+      win.setBounds(bounds);
+      document.body.classList.toggle('theme-light', theme.light); document.body.classList.toggle('theme-dark', theme.dark);
+    }
+    await chooseMode('publish.siteRuntime', 'bundle');
     c.progress = {phase: 'native-export', cases};
     setting('publish.revealOnExport')?.querySelector('.checkbox-container')?.click();
     const {manifest, entries} = await saveSite('owned-publication');
     await until(() => openedOutputs.some(output => path.basename(output) === 'Owned publication'), 'Completed output did not auto-open the export folder');
     check(manifest.version === 2 && manifest.entry === reviewedId, 'Unexpected public entry');
     check(manifest.nodes.length === (drawing ? 5 : 2) && manifest.nodes.some(node => node.id === guideId), 'Selected documents split from private ones incorrectly');
-    check(manifest.relations.some(row => row.source === guideId && row.target === reviewedId && row.role === 'child'
-      && row.relationType === 1 && row.definition === childField.toLowerCase().replace(/\s+/g, '-').trim())
+    const child = manifest.relations.find(row => row.source === guideId && row.target === reviewedId && row.role === 'child'
+      && row.relationType === 1 && row.definition === childDefinition);
+    check(child
       && manifest.relations.some(row => row.source === reviewedId && row.target === guideId && row.role === 'parent' && row.relationType === 1),
     'Package did not preserve the native defined relation and inverse role');
+    const reverse = child.direction === (plugin.settings.inverseArrowDirection ? 1 : 2);
+    check(child.style?.startHead === (reverse ? 'triangle' : 'none') && child.style?.endHead === (reverse ? 'none' : 'triangle'),
+      'Publication lost the legacy no-arrowhead override or swapped its endpoint');
+    cases.push('Legacy null arrowheads exported as explicit none and retained the opposite triangle marker.');
     for (const [name, bytes] of entries) check(!name.includes(sentinel) && !bytes.includes(Buffer.from(sentinel)), 'Excluded sentinel leaked');
     check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.png')), 'Approved referenced image was not carried into the site');
     check([...entries.keys()].some(name => name.startsWith('assets/') && name.endsWith('.svg')), 'Approved Stopwatch SVG was not carried into the site');
@@ -1129,8 +1343,8 @@ async function scenario(app, c) {
     const opener = new Promise(resolve => {releaseOpen = resolve;});
     selectDestination(async () => {throw Error('Offline HTML must use Save As');}, {
       save: async (owner, options) => {
-        check(owner === win && options.defaultPath.endsWith('Owned publication.html')
-          && options.properties.includes('showOverwriteConfirmation'), 'Save As lost its owner, suggested name or overwrite policy');
+        check(owner === win && options.suggestedName === 'Owned publication.html'
+          && options.types[0].accept['text/html'].includes('.htm'), 'Save As lost its owner, suggested name or overwrite policy');
         pickerCalls++;
         return canceled ? {canceled: true} : {canceled: false, filePath: htmlPath};
       },
@@ -1172,6 +1386,29 @@ async function scenario(app, c) {
       'An offline resource does not match its reviewed digest');
     for (const bytes of embedded.values()) check(!bytes.includes(Buffer.from(sentinel)), 'Private content leaked through offline encoding');
     cases.push('Native Save As kept the exact HTML name and unrelated files, showed both completion actions, and carried the reviewed resources');
+    const previewName = 'My pathless copy.html', previewPath = path.join(htmlDirectory, previewName);
+    selectDestination(async () => {throw Error('Offline HTML must use Save As');}, {
+      save: async () => ({canceled:false, filePath:previewPath}),
+      pathForFile: file => !paths.has(file) && file.name === previewName ? previewPath : '',
+    });
+    const previewsBeforeHtml = openedSites.length;
+    await click('publish.exportOffline');
+    await until(() => status() === translate('publish.exportHtmlComplete', {filename:previewName})
+      && openedSites.length === previewsBeforeHtml + 1, 'Pathless Save As did not automatically preview the saved HTML');
+    check(button('publish.openHtmlPreview') && button('publish.htmlLocateFolder') && !button('publish.openOffline')
+      && (await requestPreview(openedSites.at(-1))).bytes.equals(fs.readFileSync(previewPath)),
+    'Pathless completion did not offer both actions or streamed different HTML');
+    await click('publish.openHtmlPreview');
+    await until(() => openedSites.length === previewsBeforeHtml + 2, 'The pathless HTML preview button did not reopen the publication');
+    const locate = modal().querySelector('.kplex-publish-output-actions input[type=file]');
+    const fileSelection = new DataTransfer();
+    fileSelection.items.add(new File([fs.readFileSync(previewPath)], previewName, {type:'text/html'}));
+    locate.files = fileSelection.files;
+    const revealedBeforeHtml = openedOutputs.length;
+    locate.dispatchEvent(new Event('change', {bubbles:true}));
+    await until(() => openedOutputs.length === revealedBeforeHtml + 1 && openedOutputs.at(-1) === htmlDirectory,
+      'Selecting the saved HTML did not invoke the correct file-manager handoff');
+    cases.push('With no Save As path, the single HTML file automatically opened as a byte-identical local preview and could be revealed after a fresh selection.');
     c.progress = {phase: 'offline-folder-export', cases};
     setting('publish.openBrowserOnExport')?.querySelector('.checkbox-container')?.click();
     const offlineFolder = await saveFolder('owned-publication-offline-folder', 'offline-folder');
@@ -1286,6 +1523,10 @@ async function scenario(app, c) {
     await clean('desktop output hooks', () => {
       if (originalElectron) Object.defineProperty(window, 'electron', originalElectron);
       else delete window.electron;
+      for (const [key, descriptor] of originalPickers) {
+        if (descriptor) Object.defineProperty(window, key, descriptor);
+        else delete window[key];
+      }
     });
     for (const {file, bytes, reviewed} of restoreHelpFiles) if (reviewed !== undefined && reviewed !== bytes) await clean('restore owned Help file', async () => {
       check(app.vault.getFileByPath(file.path) === file && await app.vault.read(file) === reviewed, 'The reviewed Help file changed during testing');

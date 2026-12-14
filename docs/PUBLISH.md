@@ -52,10 +52,13 @@ notes that reference them.
 ## 3. Review publication
 
 Select **Preview publication** to see the exact notes and relationship count
-before generating files. If complete relationship data needs preparation,
-**Prepare publication graph** can check sources across the vault using your
-current indexing mode. If coverage remains unavailable, wait for indexing to
-settle or narrow the selection.
+before generating files. If the review needs more relationship data, select
+**Check vault relationships** to look across the vault for links to the notes
+you selected. This can take a while in a large vault. The publication uses
+your current note selection. If the check cannot finish, wait for indexing to
+settle before retrying. During the check, review shows progress through the
+selected notes and any active indexing work it is waiting on. **Stop review**
+returns you to the wizard so you can retry later.
 
 The **Exploration canvases** review lists each chosen file and its included and
 omitted card counts. Local connections between included cards and saved
@@ -125,8 +128,10 @@ If the preview proposes note IDs, check the listed changes and select
 **Apply these note IDs** to approve those edits. K-Plex writes the reviewed
 property through Obsidian, using `kplex-id` by default. Valid unique IDs are
 preserved. Resolve duplicate IDs in Obsidian or exclude the affected notes.
-An interrupted write can leave already-saved IDs in place. Check the results
-and refresh the preview before exporting.
+K-Plex reindexes the notes updated with an ID. This can take a while in a
+large vault. An interrupted write can leave already-saved IDs in place.
+Check the results, give indexing time to settle, and select **Preview
+publication** again.
 
 In Publication review, click a linked finding to inspect it. Use Ctrl/Cmd
 hover for Obsidian's Page preview, or right-click a vault file for the native
@@ -180,9 +185,12 @@ layout** restores the exported arrangement.
 
 ![Published Exploration Canvas with its saved connector and the selected note open in the Sidecar](images/elastic-published-reader.png)
 
-Select **Download web runtime** to fetch the latest official pack, or choose
-a local pack. K-Plex checks the pack format and file checksums. A bundled site
-or offline publication keeps the reader included when it was exported.
+Select **Download latest runtime** to fetch the official pack, or **Choose
+runtime file** to use a local JSON file. A check mark alongside the filename
+confirms that K-Plex verified the pack and its file checksums. Use the trash
+icon on that row to clear the pack from the wizard and choose another. This
+leaves any runtime file you selected on disk. A bundled site or offline
+publication keeps the reader included when it was exported.
 
 The npm package distributes JavaScript modules, CSS, and notices. It also
 contains `runtime-pack.json`, an export bundle holding those same files with
@@ -202,7 +210,9 @@ For site and offline folder exports, choose **Create a subfolder** under
 **Save files in** to let K-Plex name a new folder. Choose **Use selected folder**
 to use an exact folder name. If that folder has contents, you can keep unrelated
 files and replace conflicting export files, confirm replacement of the folder's
-contents, or choose another folder.
+contents, or choose another folder. Replacement permanently deletes the confirmed
+contents. Top-level dot folders and Git worktree pointers stay in place unless
+**Delete hidden folders** is on.
 
 Choose **Mind Map** from **Graph options** to explore branches. Use the + and −
 buttons to expand and collapse a branch, or click a note to make it the new
@@ -244,12 +254,18 @@ specify the view in the fragment, for example
   already exists.
 
 The progress bar counts notes during conversion and files during writing.
-**Cancel export** appears during generation and writing. On supported desktop
-hosts, **Open publication in browser when finished** opens the saved HTML file
-or starts a local HTTP preview for a site export. The preview
-opens on your computer and stays available while K-Plex is running or until
-you open another site preview. **Open export folder when finished** is a
-separate control. Both actions are also available below the export buttons.
+If export stops, the message above the export buttons explains which stage
+failed. If a note or an attachment caused the failure, the message identifies
+that file when available.
+**Cancel export** appears during generation and while writing new files. Confirmed
+replacement continues once deletion or overwriting begins. **Open publication
+in browser when finished** starts a local preview for site exports. After a
+single-file HTML export it opens the saved HTML when the picker provides a path,
+or opens a local preview of the same HTML when Save As keeps the path private.
+The preview stays available while K-Plex is running or until you open another
+preview. The saved HTML can be opened independently from the folder you chose.
+If **Show export folder…** prompts you to select the saved HTML, select it
+to reveal its location in Finder or your system file manager.
 K-Plex remembers these options, the export location mode, reader defaults,
 site runtime choice, pins, and color settings across exports. Download or
 choose a runtime pack for each new Publish dialog when exporting offline or
