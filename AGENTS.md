@@ -58,7 +58,8 @@ Do not claim a successful build from a stub-only/type-harness check. When Obsidi
 
 ## Code-scanner hygiene
 
-See [coding standards](CODING_STANDARDS.md#code-scanner-hygiene).
+Direct Node.js filesystem access is prohibited in the shipped plugin, including bundled dependencies.
+Follow the [filesystem and scanner rules](CODING_STANDARDS.md#code-scanner-hygiene).
 
 ## Obsidian API discipline
 

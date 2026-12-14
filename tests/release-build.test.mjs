@@ -106,6 +106,24 @@ test("production artifacts are identical with clean, dirty and absent Git metada
   } finally {await rm(root, {recursive: true, force: true});}
 });
 
+test("production build rejects a dependency that loads the Node filesystem", async () => {
+  const root = await mkdtemp(join(tmpdir(), "kplex-fs-build-"));
+  try {
+    await copyBuildConfiguration(root);
+    await writeFile(join(root, "manifest.json"), JSON.stringify({id: "k-plex", version: "3.2.1"}));
+    await writeFile(join(root, "styles.css"), "");
+    await writeFile(join(root, "src/main.ts"), 'export {desktop} from "./dependency";');
+    await writeFile(join(root, "src/dependency.ts"), 'export const desktop = () => import("fs/promises");');
+    await symlink(fileURLToPath(new URL("../node_modules", import.meta.url)), join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+    const env = {...process.env};
+    delete env.KPLEX_RELEASE_TAG;
+    const result = spawnSync(process.execPath, ["esbuild.config.mjs", "production"], {cwd: root, env, encoding: "utf8", timeout: 30000});
+    assert.equal(result.status, 1, String(result.error ?? result.stderr));
+    assert.match(result.stderr, /src\/dependency\.ts imports fs\/promises/);
+    await assert.rejects(readFile(join(root, "dist/main.js")), {code: "ENOENT"});
+  } finally {await rm(root, {recursive: true, force: true});}
+});
+
 test("development watch refreshes identity on actual source rebuilds", {timeout: 45000}, async () => {
   const root = await mkdtemp(join(tmpdir(), "kplex-watch-build-"));
   let child;

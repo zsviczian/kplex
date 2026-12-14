@@ -18,6 +18,8 @@ async function scenario(app, c) {
   const restoreHelpFiles = [];
   let openHelpDrawing;
   const originalElectron = Object.getOwnPropertyDescriptor(window, 'electron');
+  const pickerKeys = ['showDirectoryPicker', 'showSaveFilePicker'];
+  const originalPickers = new Map(pickerKeys.map(key => [key, Object.getOwnPropertyDescriptor(window, key)]));
   const automate = window.ExcalidrawAutomate, eaMethod = 'renderMarkdownDrawingEmbed';
   const renderEmbed = automate?.[eaMethod], eaDescriptor = automate && Object.getOwnPropertyDescriptor(automate, eaMethod);
   const eaFormats = new Set();
@@ -107,11 +109,74 @@ async function scenario(app, c) {
     check(button('publish.packDownload')?.disabled === false, 'Download must stay available after verifying a pack');
     await chooseMode('publish.siteRuntime', 'bundle');
   };
-  /** Inject only the desktop choice and output shell. All writes use the actual native destination. */
+  const paths = new WeakMap();
+  /** Give the native modal handles confined to fixture output. Chromium tests separately exercise real handle semantics. */
+  const fixtureHandle = (absolute, kind) => {
+    const relative = path.relative(c.directory, absolute);
+    check(!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative), 'Fixture file escaped the output root');
+    const handle = {
+      name: path.basename(absolute), kind,
+      async isSameEntry(other) {return paths.get(other) === absolute && other.kind === kind;},
+    };
+    paths.set(handle, absolute);
+    if (kind === 'file') return Object.assign(handle, {
+      async getFile() {
+        const file = new File([fs.readFileSync(absolute)], handle.name, {lastModified: fs.statSync(absolute).mtimeMs});
+        paths.set(file, absolute);
+        return file;
+      },
+      async createWritable() {
+        const parts = [];
+        return {async write(part) {parts.push(Buffer.from(part));}, async close() {fs.writeFileSync(absolute, Buffer.concat(parts));}, async abort() {parts.length = 0;}};
+      },
+    });
+    const child = (name, childKind, create) => {
+      check(path.basename(name) === name && name !== '.' && name !== '..', 'Invalid fixture child');
+      const target = path.join(absolute, name);
+      if (!fs.existsSync(target)) {
+        if (!create) throw new DOMException('Missing entry', 'NotFoundError');
+        if (childKind === 'directory') fs.mkdirSync(target);
+        else fs.writeFileSync(target, '', {flag: 'wx'});
+      }
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink() || (childKind === 'directory' ? !stat.isDirectory() : !stat.isFile())) {
+        throw new DOMException('Wrong entry kind', 'TypeMismatchError');
+      }
+      return fixtureHandle(target, childKind);
+    };
+    return Object.assign(handle, {
+      getDirectoryHandle: async (name, options) => child(name, 'directory', options?.create),
+      getFileHandle: async (name, options) => child(name, 'file', options?.create),
+      async *values() {
+        for (const entry of fs.readdirSync(absolute, {withFileTypes: true})) {
+          if (entry.isFile() || entry.isDirectory()) yield child(entry.name, entry.isDirectory() ? 'directory' : 'file', false);
+        }
+      },
+      async removeEntry(name, options) {
+        check(path.basename(name) === name && name !== '.' && name !== '..', 'Invalid fixture removal');
+        const target = path.join(absolute, name);
+        if (options?.recursive) fs.rmSync(target, {recursive: true});
+        else if (fs.lstatSync(target).isDirectory()) fs.rmdirSync(target);
+        else fs.unlinkSync(target);
+      },
+    });
+  };
+  /** Offer owned handles and intercept shell actions while driving the installed publishing modal. */
   const selectDestination = (choose, {save, openPath = async output => {openedOutputs.push(output);return '';}} = {}) => {
-    check(originalElectron?.value?.remote && originalElectron?.value?.shell, 'Native destination APIs unavailable');
+    check(originalElectron?.value?.shell, 'Native shell is unavailable');
+    Object.defineProperty(window, 'showDirectoryPicker', {configurable: true, value: async options => {
+      const result = await choose(win, options);
+      if (result.canceled) throw new DOMException('Canceled picker', 'AbortError');
+      return fixtureHandle(result.filePaths[0], 'directory');
+    }});
+    Object.defineProperty(window, 'showSaveFilePicker', {configurable: true, value: async options => {
+      const result = await save(win, options);
+      if (result.canceled) throw new DOMException('Canceled picker', 'AbortError');
+      const parent = fixtureHandle(path.dirname(result.filePath), 'directory');
+      return parent.getFileHandle(path.basename(result.filePath), {create: true});
+    }});
     Object.defineProperty(window, 'electron', {...originalElectron, value: {...originalElectron.value,
-      remote: {...originalElectron.value.remote, getCurrentWindow: () => win, dialog: {showOpenDialog: choose, showSaveDialog: save}},
+      webUtils: {getPathForFile: file => paths.get(file) ?? ''},
       shell: {...originalElectron.value.shell, openPath,
         showItemInFolder: item => {openedOutputs.push(path.dirname(item));},
         openExternal: async url => {openedSites.push(url);}}}});
@@ -123,7 +188,7 @@ async function scenario(app, c) {
     fs.mkdirSync(destination);
     let pickerCalls = 0;
     selectDestination(async (owner, options) => {
-      check(owner === win && options.properties.includes('openDirectory'), 'The native chooser lost its window or directory option');
+      check(owner === win && options.mode === 'readwrite' && options.id === 'kplex-publication', 'The native chooser lost its window or directory option');
       pickerCalls++;
       return {canceled: false, filePaths: [destination]};
     });
@@ -354,6 +419,9 @@ async function scenario(app, c) {
     const sentinel = path.join(publishedRoot, 'keep.txt'), nested = path.join(publishedRoot, 'notes', 'keep.txt');
     fs.writeFileSync(sentinel, 'keep in root');
     fs.writeFileSync(nested, 'keep alongside notes');
+    const gitConfig = path.join(publishedRoot, '.git', 'config');
+    fs.mkdirSync(path.dirname(gitConfig));
+    fs.writeFileSync(gitConfig, 'owned test metadata');
     const alternateRoot = path.join(c.directory, 'another destination');
     fs.mkdirSync(alternateRoot);
     let pickerCalls = 0;
@@ -369,7 +437,7 @@ async function scenario(app, c) {
       promptButton(key).click();
     };
     await click('publish.export');
-    await until(() => prompt()?.textContent.includes(publishedRoot), 'The non-empty destination prompt did not identify the chosen folder');
+    await until(() => prompt()?.textContent.includes(path.basename(publishedRoot)), 'The non-empty destination prompt did not identify the chosen folder');
     const choiceKeys = ['publish.keepAndExport', 'publish.replaceAndExport', 'publish.chooseAnotherFolder'];
     for (const [width, mode] of [[1000, 'light'], [630, 'dark']]) {
       win.setSize(width, 760);
@@ -389,7 +457,7 @@ async function scenario(app, c) {
     document.body.classList.toggle('theme-light', theme.light);
     document.body.classList.toggle('theme-dark', theme.dark);
     await chooseDestinationAction('publish.replaceAndExport');
-    check(promptButton('publish.confirmReplaceAndExport') && prompt().textContent.includes(publishedRoot)
+    check(promptButton('publish.confirmReplaceAndExport') && prompt().textContent.includes(path.basename(publishedRoot))
       && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals(entry) && fs.existsSync(sentinel),
     'Replacement touched the previous output before confirmation');
     await chooseDestinationAction('publish.editSelection');
@@ -423,6 +491,7 @@ async function scenario(app, c) {
     await until(() => !plugin.publishModal.work && openedSites.length === 4 && button('publish.openSite'),
       'Confirmed replacement did not complete and auto-open the publication');
     check(!fs.existsSync(sentinel) && !fs.existsSync(nested)
+      && fs.readFileSync(gitConfig, 'utf8') === 'owned test metadata'
       && !fs.readdirSync(publishedRoot).some(name => name.startsWith('.kplex-export-'))
       && fs.readFileSync(path.join(publishedRoot, 'index.html')).equals((await requestPreview(openedSites.at(-1))).bytes),
     'Confirmed replacement left stale contents behind or failed to write the publication');
@@ -1011,8 +1080,8 @@ async function scenario(app, c) {
     plugin.publishModal.close();
     app.commands.executeCommandById('k-plex:kplex-publish-static-site');
     await until(modal, 'The original saved profile did not reopen');
-    await click('publish.save');
-    await until(() => status() === translate('publish.saved'), 'Profile queue did not save');
+    await stepTo('content');
+    check(button('publish.save')?.disabled === true, 'An unchanged saved profile offered to save again');
     c.progress = {phase: 'profile-and-privacy-preview', cases};
     await click('publish.preview');
     await until(() => button('publish.applyIds') && !button('publish.applyIds').disabled, 'UUID review is absent');
@@ -1129,8 +1198,8 @@ async function scenario(app, c) {
     const opener = new Promise(resolve => {releaseOpen = resolve;});
     selectDestination(async () => {throw Error('Offline HTML must use Save As');}, {
       save: async (owner, options) => {
-        check(owner === win && options.defaultPath.endsWith('Owned publication.html')
-          && options.properties.includes('showOverwriteConfirmation'), 'Save As lost its owner, suggested name or overwrite policy');
+        check(owner === win && options.suggestedName === 'Owned publication.html'
+          && options.types[0].accept['text/html'].includes('.htm'), 'Save As lost its owner, suggested name or overwrite policy');
         pickerCalls++;
         return canceled ? {canceled: true} : {canceled: false, filePath: htmlPath};
       },
@@ -1286,6 +1355,10 @@ async function scenario(app, c) {
     await clean('desktop output hooks', () => {
       if (originalElectron) Object.defineProperty(window, 'electron', originalElectron);
       else delete window.electron;
+      for (const [key, descriptor] of originalPickers) {
+        if (descriptor) Object.defineProperty(window, key, descriptor);
+        else delete window[key];
+      }
     });
     for (const {file, bytes, reviewed} of restoreHelpFiles) if (reviewed !== undefined && reviewed !== bytes) await clean('restore owned Help file', async () => {
       check(app.vault.getFileByPath(file.path) === file && await app.vault.read(file) === reviewed, 'The reviewed Help file changed during testing');
