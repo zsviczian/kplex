@@ -275,4 +275,10 @@ test("release workflow delegates tag/channel preparation before existing attesta
   for (const permission of ["id-token: write", "contents: write", "attestations: write"]) assert(workflow.includes(permission));
   assert.match(workflow, /node-version-file: '\.nvmrc'/);
   assert.match(workflow, /node --test tests\/release-metadata\.test\.mjs tests\/release-build\.test\.mjs/);
+  const pluginFiles = ["dist/main.js", "dist/styles.css", "dist/manifest.json"];
+  for (const key of ["subject-path", "files"]) {
+    const block = workflow.match(new RegExp(`^ {10}${key}: \\|\\r?\\n((?: {12}\\S[^\\r\\n]*\\r?\\n)+)`, "m"))?.[1];
+    assert.deepEqual(block?.trim().split(/\r?\n/).map(line => line.trim()), pluginFiles, `Unexpected release assets under ${key}`);
+  }
+  assert.doesNotMatch(workflow, /^\s*npm run build:web\b/m);
 });

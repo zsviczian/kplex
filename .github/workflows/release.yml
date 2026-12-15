@@ -28,7 +28,7 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Use the exact tagged manifest for both builds without changing either source manifest.
+      # Use the exact tagged manifest without changing either source manifest.
       - name: Install dependencies and build
         env:
           KPLEX_RELEASE_TAG: ${{ github.ref_name }}
@@ -36,8 +36,7 @@ jobs:
           npm ci
           npm run lint
           node --test tests/release-metadata.test.mjs tests/release-build.test.mjs
-          npm run build 
-          npm run build:web
+          npm run build
 
       # Select and validate the actual shipped manifest before signing or publishing it.
       - name: Validate release metadata and built manifest
@@ -51,8 +50,9 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            dist/*
-            dist-web/kplex-web-runtime-${{ steps.release-metadata.outputs.release_version }}.json
+            dist/main.js
+            dist/styles.css
+            dist/manifest.json
 
       # 7. Automatically create a GitHub Release and attach the files
       - name: Create GitHub Release
@@ -63,7 +63,6 @@ jobs:
             dist/main.js
             dist/styles.css
             dist/manifest.json
-            dist-web/kplex-web-runtime-${{ steps.release-metadata.outputs.release_version }}.json
           fail_on_unmatched_files: true
           prerelease: ${{ steps.release-metadata.outputs.is_prerelease == 'true' }}
         env:

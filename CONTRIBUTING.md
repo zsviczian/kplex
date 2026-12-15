@@ -136,22 +136,20 @@ the release tag exactly. Before committing a beta, confirm that `manifest.json`,
 ```bash
 git diff --exit-code origin/main -- manifest.json package.json package-lock.json versions.json
 KPLEX_RELEASE_TAG=0.5.0-beta-1 npm run build
-KPLEX_RELEASE_TAG=0.5.0-beta-1 npm run build:web
 node scripts/check-release-metadata.mjs --tag 0.5.0-beta-1 --dist
 ```
 
-In PowerShell, set `$env:KPLEX_RELEASE_TAG = "0.5.0-beta-1"` before both build
-commands and clear it afterward. The beta check must report `0.5.0-beta-1 (prerelease)`.
+In PowerShell, set `$env:KPLEX_RELEASE_TAG = "0.5.0-beta-1"` before the build
+and clear it afterward. The beta check must report `0.5.0-beta-1 (prerelease)`.
 
 `npm run build:web` fetches the exact browser-reader revision in
 `web-runtime.lock.json` from [K-Plex Web](https://github.com/zsviczian/kplex-web)
 and builds it against this plugin revision's
 [shared sources](packages/web-shared/README.md).
 For joint development, set `KPLEX_WEB_CHECKOUT` to an explicit local checkout of
-the reader. The default pinned build is used for GitHub release assets.
+the reader. CI uses the pinned reader build for publishing tests. K-Plex Web
+distributes the reader and runtime pack through its own npm package.
 Inspect `dist/manifest.json` and confirm that it contains the full beta version.
-The beta web runtime asset filename includes that version. Its internal
-compatibility version stays numeric so existing readers can open its publications.
 
 After review, tag the beta commit with `0.5.0-beta-1`. Pushing the tag triggers
 GitHub Actions to select `manifest-beta.json`, embed the beta version in the
@@ -171,8 +169,9 @@ with `npm run release:prepare -- 0.5.0` to synchronize both manifests,
 Obsidian discovers updates from the root `manifest.json` on `main`. When
 publishing, push the stable tag from the validated release commit to trigger
 the build. **Push the updated manifest to `main` as the final deployment
-step**, once the matching stable release and its plugin and Web runtime
-assets are available on GitHub.
+step**, once the matching stable release and its plugin assets are available on
+GitHub. The workflow attests and uploads `main.js`, `styles.css`, and
+`manifest.json`.
 
 The project grant is **AGPL-3.0-only**. Keep `LICENSE` verbatim and preserve third-party license records. Root `package.json`, the top-level lockfile and its root package entry share the manifest's numeric release version and package name; the project license agrees between `package.json` and the lockfile's root package entry. Dependency records remain unchanged when correcting metadata. The exact Obsidian dependency and locked version match `minAppVersion` (currently `1.13.0`).
 

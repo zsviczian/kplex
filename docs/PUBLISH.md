@@ -198,9 +198,9 @@ their lengths and SHA-256 digests. K-Plex validates the bundle and writes its
 browser files into each publication. For a local build, `npm run build:web`
 builds the reader revision in `web-runtime.lock.json` against the plugin checkout
 and creates `dist-web/kplex-web-runtime-<version>.json` for manual import.
-The [K-Plex Web project](https://github.com/zsviczian/kplex-web) owns the npm
-release and its version. You can also import a matching runtime pack from the
-[K-Plex release assets](https://github.com/zsviczian/kplex/releases).
+The K-Plex Web project owns the reader's npm release and version. For manual
+import, get `runtime-pack.json` from the K-Plex Web npm package.
+[K-Plex Web](https://github.com/zsviczian/kplex-web) · [npm package](https://www.npmjs.com/package/@zsviczian/kplex-web)
 After publishing, check that jsDelivr's `@latest/cdn.js` and
 `@latest/runtime-pack.json` serve the new release. Refresh stale aliases
 with the [jsDelivr cache tool](https://www.jsdelivr.com/tools/purge).
