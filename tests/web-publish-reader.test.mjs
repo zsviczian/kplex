@@ -981,6 +981,86 @@ test("the self-contained reader opens as a file with media, SVG navigation, relo
   }
 });
 
+for (const rejectedWrite of [null, "pushState", "replaceState"]) {
+  test(`single-file touch navigation ${rejectedWrite ? `survives rejected ${rejectedWrite}` : "works without synthesized card clicks"}`, async () => {
+    const run = createValidationRun("offline-touch-reader");
+    const path = join(run.directory, "publication.html");
+    let host;
+    try {
+      await writeFile(path, await publicationSite("offline"));
+      host = await chromiumHarness("window.sourceModules = {};");
+      await host.command("Emulation.setDeviceMetricsOverride", {width: 430, height: 830, deviceScaleFactor: 1, mobile: true});
+      await host.command("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 2});
+      await host.command("Network.enable");
+      await host.command("Network.setBlockedURLs", {urls: ["http://*", "https://*"]});
+      await host.command("Page.navigate", {url: pathToFileURL(path).href});
+      await waitFor(host, `${center(home)} && ${bodyContains("Introduction")}`);
+      await host.evaluate(`document.addEventListener("click", event => {
+        if (event.detail && event.target.closest("[data-publication-node]")) event.stopPropagation();
+      }, true)`);
+      /** Send a trusted stationary touch to a visible part of the target. */
+      async function tap(target) {
+        const point = await host.evaluate(`(() => {
+          const element = ${target};
+          if (!element) return null;
+          const {left, top, width, height} = element.getBoundingClientRect();
+          const x = left + width / 2, y = top + height / 2;
+          return element.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+        })()`);
+        assert(point, `Touch target must be visible: ${target}`);
+        await host.command("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [point]});
+        await host.command("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
+      }
+
+      const card = id => find(`.kplex-publication-viewport [data-publication-node="${id}"]`);
+      const root = find("[data-publication-center]");
+      if (rejectedWrite) {
+        // Model file previews that permit the initial history marker but reject URL rewrites.
+        await host.evaluate(`(() => {
+          const method = ${JSON.stringify(rejectedWrite)};
+          const write = history[method].bind(history);
+          history[method] = (state, title, url) => {
+            if (url !== undefined) throw new DOMException("Address is read-only", "SecurityError");
+            write(state, title);
+          };
+        })()`);
+      }
+      if (rejectedWrite !== "replaceState") {
+        await tap(card(map));
+        await waitFor(host, center(map));
+        assert.equal(await host.evaluate("location.hash"), rejectedWrite ? "" : `#node=${map}`);
+        await tap(find('button[aria-label="History back"]'));
+        await waitFor(host, center(home));
+      }
+      await tap(find('button[aria-label="Graph options"]'));
+      const mindMap = `[...document.querySelectorAll(".kplex-publication-canvas-menu button")]
+        .find(button => button.textContent.endsWith("Mind Map"))`;
+      await waitFor(host, `!!${mindMap}`);
+      await tap(mindMap);
+      await waitFor(host, `${root}.dataset.publicationOccurrence === "root"`);
+      if (rejectedWrite) {
+        await tap(find('button[aria-label="Graph options"]'));
+        const compass = mindMap.replace("Mind Map", "Compass");
+        await waitFor(host, `!!${compass}`);
+        await tap(compass);
+        await waitFor(host, `${root}.dataset.publicationOccurrence === "attention"`);
+        await tap(card(map));
+        await waitFor(host, `${center(map)} && ${bodyContains("shared topology")}`);
+        await tap(find('button[aria-label="History back"]'));
+        await waitFor(host, center(home));
+        await tap(find('button[aria-label="History forward"]'));
+        await waitFor(host, center(map));
+        assert.equal(await host.evaluate("location.hash"), "");
+      } else {
+        assert.match(await host.evaluate("location.hash"), /view=mindmap/);
+      }
+    } finally {
+      await host?.cleanup();
+      run.complete();
+    }
+  });
+}
+
 test("the split publication double-clicks with isolated verified data, full text and separate raw assets", async () => {
   const run = createValidationRun("publish-offline-split-browser");
   const index = join(run.directory, "index.html");
