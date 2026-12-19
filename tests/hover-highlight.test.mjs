@@ -52,8 +52,8 @@ test('listeners and timers belong to the actual document, including a second win
 test('all production hover targets forward the pointer modifier to one owner; preference stays outside themes',()=>{
  const graph=readFileSync('src/ui/PlexGraph.tsx','utf8'),node=readFileSync('src/ui/ThoughtNode.tsx','utf8');
  assert.match(graph,/scheduleHoverIntent\(\{ kind: "edge", id: edge.id \}, event\)/);
- assert.match(graph,/scheduleHoverIntent\(\{ kind: "node", path: baseNode.page.path \}, event\)/);
- assert.match(graph,/scheduleHoverIntent\(\{ kind: "gate", path: baseNode.page.path, gate \}, event\)/);
+ assert.match(graph,/scheduleHoverIntent\(\{kind: "node", path: baseNode\.page\.path\}, event\)/);
+ assert.match(graph,/scheduleHoverIntent\(\{kind: "gate", path: baseNode\.page\.path, gate\}, event\)/);
  assert.match(node,/onHoverNode\(node, e\)/);assert.match(node,/onHoverGate\(node, gate, e\)/);
  const themes=readFileSync('src/core/plex/appearanceThemes.ts','utf8');
  assert(!themes.includes('hoverHighlightRequiresAlt'));assert(!themes.includes('areaOutlineRequiresAlt'));assert(!themes.includes('gateTooltipRequiresAlt'));
