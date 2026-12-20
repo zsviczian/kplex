@@ -7300,6 +7300,15 @@ export class GraphIndex {
     // incoming owner. Keep the canonical read through source closure; this atomic commit has
     // already applied real relationship edits to that state, without granting any write proof.
     if (this.usesLocalForeground()) this.pendingBodyReadOwners.get(this.state)?.files.delete(commit.sourcePath);
+    // An equal-stat edit can keep the navigable graph and publish directly, with no local
+    // owner sweep to retire the displayed predecessor. Only release the committed file.
+    else for (const [center, page] of this.pendingSavedCenters) {
+      const owners = this.pendingBodyReadOwners.get(page);
+      if (owners?.files.delete(commit.sourcePath) && !owners.files.size) {
+        this.pendingBodyReadOwners.delete(page);
+        this.pendingSavedCenters.delete(center);
+      }
+    }
     for (const scope of [...this.semanticScopes.values(), ...this.onDemandHostScopes.values()]) {
       const owners = this.pendingBodyReadOwners.get(scope);
       owners?.files.delete(commit.sourcePath);
@@ -10127,6 +10136,11 @@ export class GraphIndex {
       applyEvidenceDecisionsToRelation(resolved, applyOntologyPrecedence(evidence));
       copy.neighbours.set(targetPath, resolved);
     }
+    // URL incidence cannot complete a clipped note or promote a cached count. The projection
+    // can change visible totals, so do not import a count-only proof from the original page.
+    const info = this.preparedPageInfo.get(page);
+    if (info?.completeRelations === false) this.preparedPageInfo.set(copy, info.gates ? { ...info, gates: undefined } : info);
+    if (this.cachedSnapshotPages.has(page)) this.cachedSnapshotPages.add(copy);
     this.urlProjectionCache.set(page, { epoch: this.relationViewCache,
       sourceRevision: this.plugin.getIndexSourceRevision(), hostRevision: this.hostPreview.observationRevision(),
       flushes: this.urlPresentationFlushes, page: copy, owners: observations });
@@ -10197,7 +10211,8 @@ export class GraphIndex {
     const preview = !this.onDemandBaselineReady && this.onDemandCachedScopes.size > 0
       && this.onDemandCachedSourceRevision === this.plugin.getIndexSourceRevision();
     if ((!this.pendingSavedCenters.size && !preview) || !page.file || page.transient || this.semanticDemandCounts.has(page.path)
-      || this.app.vault.getFileByPath(page.path) !== page.file || this.hasCurrentCanonicalCenter(page.path)) return;
+      || this.preparedPageInfo.get(page)?.completeRelations || this.app.vault.getFileByPath(page.path) !== page.file
+      || this.hasCurrentCanonicalCenter(page.path)) return;
     for (const path of this.semanticDemandCounts.keys()) {
       const pending = this.pendingSavedCenters.get(path);
       const center = pending ?? (preview && this.onDemandCachedScopes.get(path) === this.state
@@ -10206,7 +10221,8 @@ export class GraphIndex {
       if (!center?.file || center.file.path !== path || this.app.vault.getFileByPath(path) !== center.file
         || peer?.file !== page.file) continue;
       if (pending) {
-        if (!this.pendingBodyReadOwnerIsPresent(pending)) continue;
+        if (!(this.usesLocalForeground() || this.snapshotHydrationTask && !this.fullSnapshotHydrated)
+          || !this.pendingBodyReadOwnerIsPresent(pending)) continue;
       } else {
         const target = this.snapshotFileRevisions.get(peer);
         if (!this.cachedSnapshotPages.has(center) || !target || !fileRevisionMatches(page.file, target)) continue;
@@ -10277,6 +10293,7 @@ export class GraphIndex {
     const result = copy ?? page;
     const info = this.preparedPageInfo.get(page);
     if (info && copy) this.preparedPageInfo.set(copy, info);
+    if (copy && this.cachedSnapshotPages.has(page)) this.cachedSnapshotPages.add(copy);
     const hostSettings = this.hostPreviewSettings.get(page);
     if (hostSettings && copy) this.hostPreviewSettings.set(copy, hostSettings);
     const folderInfo = this.folderGateInfo.get(page);

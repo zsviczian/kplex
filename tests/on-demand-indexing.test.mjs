@@ -742,12 +742,12 @@ for(const mode of ['on-demand','eager']) test('displayed neighbor counts use its
 })()`));
 
 /** Exercise first save while a real finite saved preview or navigable relation graph is still on screen. */
-const startupSaves=['center','incoming','reverse-center','reverse-incoming','rename','policy','release'];
-for (const stage of ['pages','evidence']) for (const variant of stage==='pages'?startupSaves:['center','incoming','late-center','late-incoming'])
+const startupSaves=['center','incoming','url-center','complete-peer','reverse-center','reverse-incoming','rename','policy','release'];
+for (const stage of ['pages','evidence']) for (const variant of stage==='pages'?startupSaves:['center','incoming','late-center','late-incoming','late-equal-center'])
 test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant+')',async()=>scenario(`(async()=>{
-  const o=await onDemandFixture('saved-autosave-${stage}-${variant}',{indexingMode:'eager',showInferredNodes:true});
+  const o=await onDemandFixture('saved-autosave-${stage}-${variant}',{indexingMode:'eager',showInferredNodes:true,showURLNodes:true});
   const {f,index:seed}=o,variant=${JSON.stringify(variant)},incoming=variant.endsWith('incoming')||variant==='rename',M=sourceModules;
-  const reverse=variant.startsWith('reverse-'),late=variant.startsWith('late-');
+  const sameStat=variant==='late-equal-center',reverse=variant.startsWith('reverse-')||sameStat,late=variant.startsWith('late-');
   const heldMethod=${JSON.stringify(stage==='pages'?'iterateSnapshotPages':'iterateSnapshotEvidence')};
   let release,unlock,off,offPresentation,restore,index,allowRead,releaseVisible;
   const deadline=async(promise,label)=>{
@@ -757,8 +757,12 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
   };
   try{
     const center=f.add('A.md','Parent:: [[B]]'),outer=f.add('C.md','Parent:: [[A]]');
-    f.add('B.md','Parent:: [[Outside]]');f.add('Outside.md','');
+    const url=variant==='url-center'?'https://peer.example/link':'';
+    f.add('B.md','Parent:: [[Outside]]'+(url?'\\n'+url:''));f.add('Outside.md','');
     f.app.metadataCache.resolvedLinks={'A.md':{'B.md':1},'C.md':{'A.md':1},'B.md':{'Outside.md':1}};
+    if(variant==='complete-peer'){
+      f.add('X.md','Parent:: [[B]]');f.app.metadataCache.resolvedLinks['X.md']={'B.md':1};
+    }
     delete seed.sourceAcquisition.enableInventory;seed.plugin.startupDiagnostics.processed=()=>{};
     ok(await seed.rebuild(),'Initial full graph');await seed.sourceAcquisition.flush();seed.cancelPendingPersistence();
     ok(await seed.persistIndexedDbSnapshot(seed.snapshotPersistGeneration),'Real active generation persisted');seed.destroy();
@@ -770,6 +774,10 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
     if(!late)release=index.acquireSemanticDemand(center.path);
     restore=index.restorePersistedSnapshot(late?[]:[center.path],{deferEagerVocabulary:true,deferEagerUrlRestore:true});
     await deadline(start,'Missing hydration stage');
+    if(url){
+      await index.refreshUrlOwner('B.md',false);
+      ok(index.publishedUrlState.pages.get('B.md')?.neighbours.has(url),'The URL owner is published before reading clipped peer gates');
+    }
     if(late){
       release=index.acquireSemanticDemand(center.path);
       releaseVisible=index.acquirePresentationDemand(['A.md','B.md','C.md'].map(path=>index.get(path)),[center.path]);
@@ -791,6 +799,26 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
       equal(index.captureSemanticGateRead().read(peer,new Set([center.path]))?.get(center.path),['bottom'],
         'Visible gate membership follows the same explicit inverse role as the first-hop count');
     }
+    if(variant==='complete-peer'){
+      // Let the second center finish its optional parent closure before the first can replace its clipped preview.
+      const ensure=index.ensureSemanticScope.bind(index);
+      index.ensureSemanticScope=(path,...args)=>path===center.path?Promise.resolve():ensure(path,...args);
+      index.sourceAcquisition.enableInventory();await index.sourceAcquisition.reconcile();await index.sourceAcquisition.flush();
+      await index.publishHostMetadataPreview('X.md');
+      releaseVisible=index.acquireSemanticDemand('X.md');await index.ensureSemanticScope('X.md');
+      const scope=index.semanticScopes.get('X.md');
+      ok(scope,'The second center has a current direct scope');
+      index.plugin.settings.renderSiblings=true;
+      await index.prepareSemanticScope('X.md',scope.policyRevision,scope.demandRevision,
+        [index.semanticSourceRef(scope.pagesByPath.get('B.md')).id],scope);
+      const peer=index.get('B.md');
+      ok(index.preparedPageInfo.get(peer)?.completeRelations&&peer.neighbours.has('Outside.md'),
+        'X publishes the complete parent B before A acquires the outside relation');
+      equal(index.gateStats(peer).top.visibleCount,1,'A clipped first hop cannot shadow the selected complete parent');
+      equal(index.captureSemanticGateRead().read(peer,new Set(['Outside.md']))?.get('Outside.md'),['top'],
+        'Selected complete incidence also owns visible membership');
+      return true;
+    }
     let phase='first save';
     const losses=[],gates=[];
     const observe=()=>{
@@ -811,10 +839,10 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
       const entered=new Promise(resolve=>arrive=resolve);
       index.metadataParser.parse=async(...args)=>{arrive();await waiting;return parse(...args);};
       phase='save '+n;
-      f.texts.set(owner.path,reverse?f.texts.get(owner.path).replace('Parent::','Child::')
+      f.texts.set(owner.path,reverse?f.texts.get(owner.path).replace('Parent::',sameStat?'Child:: ':'Child::')
         :remove?'Declaration removed':f.texts.get(owner.path)+'\\nParagraph '+n);
       if(remove)f.app.metadataCache.resolvedLinks[owner.path]={};
-      owner.stat.mtime++;owner.stat.size=f.texts.get(owner.path).length;
+      if(!sameStat){owner.stat.mtime++;owner.stat.size=f.texts.get(owner.path).length;}
       f.app.vault.trigger('modify',owner);index.observeSnapshotMarkdownEdit(owner);observe();
       f.app.metadataCache.trigger('changed',owner);
       o.bump();void index.refreshVisiblePresentation(owner.path);index.refreshVisibleHostMetadataPreviews(owner.path,prior);observe();
@@ -852,7 +880,8 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
     ok(index.hasPendingSnapshotHydration()&&!index.isFullSnapshotHydrated(),'Saved generation still held');
     equal(losses,[],'Every observed frame kept the two explicit body edges');
     ok(!f.reads.slice(reads).includes('Outside.md'),'Neighbor counts never expand demand to a second-hop body');
-    if(!reverse)equal(gates,heldMethod==='iterateSnapshotPages'?[[0,1],[1,1]]:[[1,1]],'The first-hop lower bound can fill in without misclassifying the outer body declaration');
+    const children=url?2:1;
+    if(!reverse)equal(gates,heldMethod==='iterateSnapshotPages'?[[0,children],[1,children]]:[[1,children]],'The first-hop lower bound can fill in without misclassifying the outer body declaration');
     return true;
   }finally{off?.();offPresentation?.();allowRead?.();releaseVisible?.();release?.();index?.destroy();unlock?.();await restore;o.close();}
 })()`));
