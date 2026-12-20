@@ -43,6 +43,35 @@ const initialize = `(() => {
   return true;
 })()`;
 
+test('body-free startup keeps pending pin styles on the same note only, without reading extra bodies',async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initialize);
+  assert(await browser.evaluate(`(async()=>{
+   const M=sourceModules,{f,settings}=await startupSeed('pin-style-handoff');
+   Object.assign(settings,{indexingMode:'on-demand',pinnedNodes:['A.md','B.md','C.md'],noteTypeField:'Type',primaryTagField:'Style',tagStyleList:['#concept']});
+   const i=new M.GraphIndex({app:f.app,settings,getIndexSourceRevision:()=>0},f.app);
+   try{
+    for(const path of settings.pinnedNodes){
+     const file=f.files.get(path);
+     f.metadata.get(path).hostTags=['#concept'];
+     i.state.pages.set(path,{...i.hostFileSearchPage(file),file,mtime:file.stat.mtime,noteType:'Previous',primaryStyleTag:'#concept',styleTags:['#concept/sub']});
+    }
+    f.metadata.get('B.md').frontmatter.Type='Changed';
+    const replacement=f.add('C.md','');f.metadata.get('C.md').hostTags=['#concept'];
+    const reads=f.reads.length;
+    ok(await i.initializeOnDemandBaseline(),'Published structural graph');
+    const a=i.state.pages.get('A.md'),b=i.state.pages.get('B.md'),c=i.state.pages.get('C.md');
+    equal(i.getPresentationStatus(a).styleTags,'pending','Retaining presentation cannot certify the field');
+    equal(a.primaryStyleTag,'#concept','Unrelated pins keep their styled border');equal(a.noteType,'Previous','Pending type retained');
+    equal(a.styleTags[0],'#concept/sub','Additional presentation tags retained');
+    equal(b.noteType,'Changed','Ready fields still replace their previous values');
+    ok(c.file===replacement&&!c.primaryStyleTag&&!c.noteType,'Same-path replacements cannot inherit styles');
+    equal(f.reads.length,reads,'Presentation continuity needs no body reads');return true;
+   }finally{i.destroy();f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
 test('parser5 label upgrade preserves URL-free sources and a settled canvas across a new embed',async()=>{
  const browser=await chromiumHarness(bundle);try{
   await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initialize);

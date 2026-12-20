@@ -635,9 +635,12 @@ export default class KplexPlugin extends Plugin {
     this.index.primeSavedNavigation([this.settings.lastActivePath, ...savedNodeHistory(this.settings.navigationHistory).slice(-14), ...fixedPinPaths(this.settings.pinnedNodes)]);
     this.registerSavedPathListeners();
     // URL acquisition is independent of MetadataCache, local graph preparation and full Eager inventory.
-    this.registerEvent(this.app.vault.on("modify", /** Retire exact URL facts and cached frames on content edits, including equal-stat writes. */
+    this.registerEvent(this.app.vault.on("modify", /** Capture native saves before metadata catches up and retire exact URL facts and cached frames. */
       file => { if (file instanceof TFile) {
-        if (file.extension === "md") void this.index.refreshUrlOwner(file.path);
+        if (file.extension === "md") {
+          this.index.observeSnapshotMarkdownEdit(file);
+          void this.index.refreshUrlOwner(file.path);
+        }
         else this.localVideoThumbnails?.invalidate(file);
       } }));
     this.registerEvent(this.app.vault.on("create", /** Initial vault enumeration is validated by normal restart inventory; post-layout creates retire URL owners. */

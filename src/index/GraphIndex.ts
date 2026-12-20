@@ -357,6 +357,8 @@ type PreparedPhysicalAliases = Readonly<{ reason: "ready"; byPath: ReadonlyMap<s
   | Readonly<{ reason: "decode-budget" | "superseded" }>;
 
 const captureFileRevision = (file: TFile): FileRevision => ({ mtime: file.stat.mtime, size: file.stat.size });
+type SnapshotFileToken = { file: TFile; revision: FileRevision; ctime: number };
+const captureSnapshotFile = (file: TFile): SnapshotFileToken => ({ file, revision: captureFileRevision(file), ctime: file.stat.ctime });
 const fileRevisionMatches = (file: TFile, revision: FileRevision): boolean =>
   file.stat.mtime === revision.mtime && file.stat.size === revision.size;
 
@@ -464,6 +466,9 @@ export type SnapshotHydrationDiagnostics = {
   attempts: number;
   route: SnapshotHydrationRoute;
   firstFailure: SnapshotHydrationFailure | null;
+  retryFailure: SnapshotHydrationFailure | null;
+  observedSaves: number;
+  editedFiles: number;
 };
 
 /** Rank normalized text, jumping directly between matched code units in long paths/aliases. */
@@ -580,6 +585,9 @@ export class GraphIndex {
   private onDemandIndexed = new Map<string, { file: TFile; mtime: number; size: number; policyRevision: number; dirty?: boolean }>();
   /** Bounded fresh snapshot acceleration remains presentation-only until its owners are canonicalized. */
   private onDemandCachedScopes = new Map<string, ReturnType<typeof createGraphState>>();
+  /** One displayed center per live demand during its first private owner sweep. Read-only:
+   * the single-body preview and subsequent structural baseline can both omit incoming roles. */
+  private readonly pendingSavedCenters = new Map<string, GraphPage>();
   /** Host-known frontmatter overrides cover all direct host contributors, independently of body-owner caps. */
   private onDemandHostScopes = new Map<string, ReturnType<typeof createGraphState>>();
   /** Existing local read certificates survive strategy transfer, never authorizing source-backed writes. */
@@ -797,12 +805,16 @@ export class GraphIndex {
   private snapshotHydrationDiagnostics: SnapshotHydrationDiagnostics = {
     run: 0, phase: "idle", lastActivePhase: "idle", startedAt: null, phaseStartedAt: null, lastProgressAt: null,
     pages: 0, relations: 0, evidence: 0, outcome: "idle",
-    attempts: 0, route: "none", firstFailure: null,
+    attempts: 0, route: "none", firstFailure: null, retryFailure: null, observedSaves: 0, editedFiles: 0,
   };
   /** Only the latest real publisher is retained; no source identities or publication history. */
   private snapshotPublicationCause: SnapshotPublicationCause = "none";
   /** One early-attempt receipt: bounded file owners and at most one independently accounted body-free baseline. */
-  private snapshotForegroundWindow: { run: number; publication: number; commits: number; baselines: number; paths: Set<string> } | null = null;
+  private snapshotForegroundWindow: {
+    run: number; publication: number; commits: number; baselines: number; paths: Set<string>;
+    edits: Map<string, SnapshotFileToken> | null;
+    editCount: number;
+  } | null = null;
   private navigableSnapshotSourceRevision: number | null = null;
   /** Paths whose incidence was touched after the trusted warm publication, including old targets. */
   private retiredSnapshotPaths = new Set<string>();
@@ -904,6 +916,18 @@ export class GraphIndex {
     // Remove the old parsed-body localStorage payload. IndexedDB is now the only durable index
     // cache; localStorage is a poor fit for large vaults because serialization duplicates memory.
     void this.indexedDb.clearLegacyLocalStorage(app);
+  }
+
+  /** During compatible Eager decoding, retain only the last native save per owner. The receipt
+   * can downgrade a candidate to read-only repair, never validate a cached body or grant writes. */
+  observeSnapshotMarkdownEdit(file: TFile): void {
+    const window = this.snapshotForegroundWindow;
+    if (!window?.edits || file.extension !== "md" || this.app.vault.getFileByPath(file.path) !== file) return;
+    if (!window.edits.has(file.path) && window.edits.size >= SOURCE_MAX_BATCH_RECORDS) return;
+    window.edits.set(file.path, captureSnapshotFile(file));
+    window.editCount++;
+    this.snapshotHydrationDiagnostics.observedSaves = window.editCount;
+    this.snapshotHydrationDiagnostics.editedFiles = window.edits.size;
   }
 
   /** Lightweight dormant invalidation reuses the source owner's coalesced native observations. */
@@ -1251,7 +1275,22 @@ export class GraphIndex {
       if (!prepared || !current() || !prepared.facets.isCurrent()) return false;
       const search = await this.prepareSearchIndex(next, current, undefined, prepared.settings, prepared.facets);
       if (!search || !current()) return false;
+      const keepPinStyles = !classifySettingsChange(captureSettingsPolicy(this.presentationSettings), prepared.policy).presentationFacets;
       this.acceptPresentation(prepared);
+      // Replacing a preview with a body-free baseline must not collapse a styled pin's
+      // border and move the entire canvas. Only carry pending display fields on the same
+      // native note. Ready values (including empty ones) and all relationship facts win.
+      if (keepPinStyles) for (const path of fixedPinPaths(this.plugin.settings.pinnedNodes ?? [])) {
+        const page = next.pages.get(path), previous = this.state.pages.get(path);
+        if (page?.file?.extension !== "md" || previous?.file !== page.file || previous.mtime !== page.file.stat.mtime
+          || this.app.vault.getFileByPath(path) !== page.file) continue;
+        const status = this.presentationStatuses.get(page);
+        if (status?.noteType === "pending") page.noteType = previous.noteType;
+        if (status?.styleTags === "pending") {
+          page.primaryStyleTag = previous.primaryStyleTag;
+          page.styleTags = [...previous.styleTags];
+        }
+      }
       if (this.onDemandCachedScopes.size) this.retainLocalReadScopes();
       this.fullSemanticSettings = graphCompilerSettingsFromLegacy(this.plugin.settings);
       this.fullSnapshotHydrated = false;
@@ -1407,6 +1446,10 @@ export class GraphIndex {
       await patch;
     })().finally(() => {
       if (this.onDemandTasks.get(centerPath) === task) this.onDemandTasks.delete(centerPath);
+      // A newer save can retire this task before its replacement starts. Keep the same
+      // displayed center across that retry, never beyond the final live task.
+      if (current() || !this.usesLocalForeground() || this.diagnosticsClosed || this.persistentCachePurged
+        || !this.semanticDemandCounts.has(centerPath)) this.pendingSavedCenters.delete(centerPath);
       this.retryBuildBlockedOnDemandCenters();
       this.emitPresentation();
       if (!current() && !this.diagnosticsClosed && !this.persistentCachePurged
@@ -1431,8 +1474,11 @@ export class GraphIndex {
     const existing = this.onDemandPreviewTasks.get(centerPath);
     if (existing) return existing;
     const scope = this.onDemandHostScopes.get(centerPath);
+    // A previous display may remain readable across an autosave. It cannot satisfy the new
+    // body's request while a background writer prevents ordinary per-file publication.
     if (this.hasCurrentCanonicalCenter(centerPath) || this.hasCurrentOnDemandCachedScope(centerPath)
-      || scope && this.semanticPage(centerPath) === scope.pages.get(centerPath)) return Promise.resolve();
+      || scope && !this.pendingBodyReadOwnerIsPresent(scope)
+        && this.semanticPage(centerPath) === scope.pages.get(centerPath)) return Promise.resolve();
     /** A ready baseline retains its ordinary per-file/progressive owners unless background work blocks it. */
     const live = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged
       && (!this.onDemandBaselineReady || this.hasBlockingBackgroundBuild())
@@ -2093,6 +2139,7 @@ export class GraphIndex {
    * @param applyingPhysicalCreate Main's synchronous, proven native delta admission is open;
    * all other callers retain conservative retirement, independently of source validation. */
   invalidateHostStructure(applyingPhysicalCreate = false): void {
+    this.pendingSavedCenters.clear();
     // An event skipped by main's physical-create admission cannot preserve negative membership.
     // In particular, failed/retained hydration must not revive a certificate from its page preview.
     if (!applyingPhysicalCreate || this.building && !this.patchingMarkdown || this.snapshotHydrationTask || !this.hasPhysicalBaseline()) {
@@ -2215,6 +2262,24 @@ export class GraphIndex {
       && (this.onDemandBaselineReady || this.hasCurrentCanonicalCenter(path)));
   }
 
+  /** A view can open after the finite cache read, while the full evidence is still private.
+   * Its acquired scope or navigable relation page already contains body roles. The first
+   * structural publication cannot replace those roles until the selected owners are assessed. */
+  private startupCenterRead(center: string, previousSourceRevision: number): GraphPage | undefined {
+    const pending = this.pendingSavedCenters.get(center);
+    if (pending) return pending;
+    const cached = this.onDemandCachedScopes.get(center)?.pages.get(center);
+    if (this.snapshotHydrationTask && !this.onDemandBaselineReady && !this.fullSnapshotHydrated) {
+      const scope = this.semanticScopes.get(center);
+      if (scope?.policyRevision === this.semanticPolicyRevision && scope.completePaths.has(center)
+        && scope.sourceRevision === previousSourceRevision && this.semanticScopeReadAllowed(scope)) return scope.pagesByPath.get(center);
+      if (this.navigableSnapshotSourceRevision === previousSourceRevision && !this.retiredSnapshotPaths.has(center)) {
+        return this.state.pages.get(center);
+      }
+    }
+    return cached && this.cachedSnapshotPages.has(cached) ? cached : undefined;
+  }
+
   /**
    * Refresh affected demanded previews. A caller may supply the revision immediately before this
    * one known metadata event; unrelated or unbounded source revisions never renew warm freshness.
@@ -2235,6 +2300,31 @@ export class GraphIndex {
         this.emit();
       }
     }
+    // A local cover can already display body and incoming property relationships before a
+    // single source fingerprint exists. Bridge an observed native save through replacement
+    // without upgrading that cover's source, demand or write authority, even while paused.
+    const urlFile = this.app.vault.getFileByPath(changedPath);
+    const localRefresh = this.usesLocalForeground() && !this.hasCompiledEagerSource(changedPath);
+    const startupRead = this.snapshotHydrationTask && !this.onDemandBaselineReady && !this.fullSnapshotHydrated;
+    if ((localRefresh || startupRead) && urlFile?.extension === "md" && this.semanticDemandCounts.size
+      && this.sourceAcquisition.needsBodyRead(urlFile)) {
+      for (const center of this.semanticDemandCounts.keys()) {
+        const page = this.startupCenterRead(center, previousSourceRevision);
+        if (page?.file && this.app.vault.getFileByPath(center) === page.file
+          && (center === changedPath ? page : page.neighbours.get(changedPath)?.target)?.file === urlFile) {
+          this.retainPendingBodyRead(page, urlFile);
+          this.pendingSavedCenters.set(center, page);
+        }
+        const scope = this.onDemandHostScopes.get(center);
+        if (!scope) continue;
+        const proof = this.localScopeCertificates.get(scope);
+        if (proof?.policyRevision === this.semanticPolicyRevision
+          && scope.pages.get(changedPath)?.file === urlFile && proof.files.has(urlFile)
+          && (proof.demandRevision === this.semanticDemandRevision.get(center) || this.pendingBodyReadOwnerIsPresent(scope))) {
+          this.retainPendingBodyRead(scope, urlFile);
+        }
+      }
+    }
     // A journal can publish through selected-body recovery before its first full-graph patch.
     // Keep that exact displayed center through a later save even when preview work is paused.
     const recovered = this.onDemandHostScopes.get(changedPath);
@@ -2253,7 +2343,7 @@ export class GraphIndex {
       if (!this.deferredHostMetadataPaths.has(changedPath)) this.deferredHostMetadataPaths.set(changedPath, previousSourceRevision);
       return false;
     }
-    const urlBody = this.urlOwnerBodies.get(changedPath), urlFile = this.app.vault.getFileByPath(changedPath), owner = this.urlOwners.get(changedPath);
+    const urlBody = this.urlOwnerBodies.get(changedPath), owner = this.urlOwners.get(changedPath);
     const knownMetadataChange = this.plugin.getIndexSourceRevision() === previousSourceRevision + 1;
     if (urlFile && urlBody && owner?.file === urlFile && owner.mtime === urlFile.stat.mtime && owner.size === urlFile.stat.size
       && owner.event === (this.urlOwnerEvents.get(changedPath) ?? 0)
@@ -2295,7 +2385,7 @@ export class GraphIndex {
     }
     this.hostPresentationRevision += 1;
     void this.refreshChangedRelationshipPairs(changedPath);
-    if (this.usesLocalForeground() && !this.hasCompiledEagerSource(changedPath)) {
+    if (localRefresh) {
       for (const [center, scope] of this.onDemandCachedScopes) {
         if (scope.pages.has(changedPath) || affectedTargets.has(center)) this.onDemandCachedScopes.delete(center);
       }
@@ -3159,6 +3249,7 @@ export class GraphIndex {
       const count = Math.max(0, (this.semanticDemandCounts.get(path) ?? 1) - 1);
       if (count === 0) {
         this.semanticDemandCounts.delete(path);
+        this.pendingSavedCenters.delete(path);
         if (!this.semanticDemandCounts.size) this.pendingBodyReadOwners = new WeakMap();
         this.onDemandBuildWaiters.delete(path);
         this.onDemandHostScopes.delete(path); this.retainedLocalScopes.delete(path);
@@ -3608,6 +3699,7 @@ export class GraphIndex {
     }
     this.releasedSemanticScopePaths.delete(centerPath);
     this.semanticScopes.set(centerPath, scope);
+    this.pendingSavedCenters.delete(centerPath);
     if (this.retainedLocalScopes.delete(centerPath)) this.localHandoverCompletions++;
     this.onDemandHostScopes.delete(centerPath); this.onDemandCachedScopes.delete(centerPath);
     if (!this.usesLocalForeground() && !this.retainedLocalScopes.size) {
@@ -3907,6 +3999,12 @@ export class GraphIndex {
       const page = scope.pagesByPath.get(path);
       if (page) return page;
     }
+    // A changed center can have a complete finite cached read but no compiled local input yet.
+    // Keep that display while the center and its incoming owners publish independently.
+    const saved = this.pendingSavedCenters.get(path);
+    if (saved && this.semanticDemandCounts.has(path) && (this.usesLocalForeground() || this.snapshotHydrationTask && !this.fullSnapshotHydrated)
+      && this.pendingBodyReadOwnerIsPresent(saved) && saved.file?.path === path
+      && this.app.vault.getFileByPath(path) === saved.file) return saved;
     const retained = this.retainedLocalScopeFor(path);
     if (retained) return this.mergeOnDemandCachedPage(retained.pages.get(path)!);
     const recovery = this.visibleRecoveryScope(path);
@@ -4868,6 +4966,7 @@ export class GraphIndex {
 
   /** Invalidate in-flight semantic work and advance the demanded policy without scheduling a rebuild. */
   invalidateSemanticPolicy(): void {
+    this.pendingSavedCenters.clear();
     this.semanticPolicyRevision += 1;
     this.urlReferencePolicy = null;
     this.onDemandIndexed.clear();
@@ -5747,6 +5846,7 @@ export class GraphIndex {
    * Published snapshots remain untouched; late cancelled continuations cannot republish their data.
    */
   destroy(): void {
+    this.pendingSavedCenters.clear();
     this.buildDiagnostics.cancel("unload");
     this.retirePhysicalFolderInventory();
     this.snapshotRestoreRequest++;
@@ -6393,11 +6493,10 @@ export class GraphIndex {
       }
       if (!physicalCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
       if (pageForegroundProof.size && !(await retainForegroundReads())) return {restored:false,fresh:false,createdAt:meta.createdAt};
-      const currentSemantics = semanticCurrent();
-      if (!currentSemantics) this.retainCachedStartupPresentation(next);
-      const authoritativeFresh = currentSemantics && fresh && !structuralMismatch && missingFileBindings.size === 0;
-      const reuseEagerGraph = !isCheckpoint && authoritativeFresh && eagerGraphMaintenanceRevision !== undefined;
-      if (reuseEagerGraph && !this.isOnDemandMode()) {
+      const foregroundAtClosure = initialForeground?.commits;
+      const eligibleWarmGraph = !isCheckpoint && fresh && !structuralMismatch && missingFileBindings.size === 0
+        && eagerGraphMaintenanceRevision !== undefined && semanticCurrent();
+      if (eligibleWarmGraph && !this.isOnDemandMode()) {
         // A short, paged header proof enables urgent source repair without treating the slower
         // metadata audit as complete. Failure leaves normal source reconciliation in charge.
         await this.sourceAcquisition.admitWarmMaintenance(inventory.filesByPath, () => isCurrent() && semanticCurrent());
@@ -6414,6 +6513,39 @@ export class GraphIndex {
       // hydration releases its task, preserving the old facet marker until authenticated completion.
       this.setSnapshotHydrationPhase(run, "promote");
       if (!isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
+      let preparedSearch: Awaited<ReturnType<GraphIndex["preparePresentationPublication"]>> = null;
+      const adaptPresentation = relationsHydrated
+        && classifySettingsChange(captureSettingsPolicy(this.presentationSettings), captureSettingsPolicy(this.plugin.settings)).render;
+      if (!relationsHydrated) {
+        this.setSnapshotHydrationPhase(run, "authoritative-search");
+        preparedSearch = await this.preparePresentationPublication(next, isCurrent, () => this.touchSnapshotHydrationProgress(run), false, false, true, INDEX_WORK_PRIORITY.background, retainRestoreWork);
+      } else if (adaptPresentation) {
+        try {await this.refreshPresentationSettings();} catch (error) {
+          // A valid source snapshot must not become a cache-miss/full-build obligation merely
+          // because optional display adaptation exhausted its budget. Keep prepared old policy.
+          if (!(error instanceof PresentationSettingsPendingError)) throw error;
+        }
+      }
+      // A late same-stat metadata commit can already have acknowledged its source. Preserve its
+      // live incidence and carry its path into the repair even in the legacy search fallback.
+      const lateCommit = initialForeground?.commits !== foregroundAtClosure;
+      if (!isCurrent() || (lateCommit && !await retainForegroundReads())
+        || (!relationsHydrated && !preparedSearch) || preparedSearch && !preparedSearch.facets.isCurrent()
+        || (lateCommit || adaptPresentation || !relationsHydrated) && !physicalCurrent()) {
+        if (eligibleWarmGraph) this.sourceAcquisition.retireWarmMaintenance();
+        return { restored: false, fresh: false, createdAt: meta.createdAt };
+      }
+      if (preparedSearch) this.acceptPresentation(preparedSearch);
+      // Saves can arrive during the last header or presentation await. Decide authority
+      // only at publication and carry even same-mtime edits to the source-fenced repair.
+      const currentSemantics = semanticCurrent();
+      if (initialForeground?.edits) for (const path of initialForeground.edits.keys()) modifiedMarkdownPaths.add(path);
+      if (!currentSemantics) {
+        if (eligibleWarmGraph) this.sourceAcquisition.retireWarmMaintenance();
+        this.retainCachedStartupPresentation(next);
+      }
+      const authoritativeFresh = currentSemantics && fresh && !structuralMismatch && missingFileBindings.size === 0;
+      const reuseEagerGraph = eligibleWarmGraph && authoritativeFresh;
       if (reuseEagerGraph) {
         // Complete decoded evidence, current policy and unchanged native inputs cover the saved
         // graph. The source journal was enabled before inventory; changed owners remain pending
@@ -6421,27 +6553,9 @@ export class GraphIndex {
         this.sourceBackedSemantics = false;
         this.sourceBackedStartup = false;
       }
-      if (relationsHydrated) {
-        if (classifySettingsChange(captureSettingsPolicy(this.presentationSettings), captureSettingsPolicy(this.plugin.settings)).render) {
-          try {await this.refreshPresentationSettings();} catch (error) {
-            // A valid source snapshot must not become a cache-miss/full-build obligation merely
-            // because optional display adaptation exhausted its budget. Keep prepared old policy.
-            if (!(error instanceof PresentationSettingsPendingError)) throw error;
-          }
-          if (!isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
-        }
-        this.publishRestoredState(next, null, true, currentSemantics, true, physicalFoldersRevision,
-          reuseEagerGraph ? eagerGraphMaintenanceRevision : undefined);
-        expectedPublicationRevision = this.publicationRevision;
-      } else {
-        this.setSnapshotHydrationPhase(run, "authoritative-search");
-        const prepared = await this.preparePresentationPublication(next, isCurrent, () => this.touchSnapshotHydrationProgress(run), false, false, true, INDEX_WORK_PRIORITY.background, retainRestoreWork);
-        if (!prepared || !isCurrent() || !prepared.facets.isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
-        this.acceptPresentation(prepared);
-        this.publishRestoredState(next, prepared.search, false, currentSemantics, true, physicalFoldersRevision,
-          reuseEagerGraph ? eagerGraphMaintenanceRevision : undefined);
-        expectedPublicationRevision = this.publicationRevision;
-      }
+      this.publishRestoredState(next, preparedSearch?.search ?? null, relationsHydrated, currentSemantics, true, physicalFoldersRevision,
+        reuseEagerGraph ? eagerGraphMaintenanceRevision : undefined);
+      expectedPublicationRevision = this.publicationRevision;
       this.fullSnapshotHydrated = !isCheckpoint;
       if (!isCheckpoint && authoritativeFresh && !this.sourceBackedSemantics) this.sourceAcquisition.beginGraphPublication();
       if (!isCheckpoint && authoritativeFresh && !this.pendingUrlAliasUpgrade) {
@@ -6593,11 +6707,13 @@ export class GraphIndex {
         this.restoreInventorySourceRevision = this.plugin.getIndexSourceRevision();
         let snapshotSourceRevision = this.restoreInventorySourceRevision;
         let snapshotHostPresentationRevision = this.hostPresentationRevision;
-        let physicalTokens = new Map([...inventory.filesByPath].map(([path, file]) => [path, { file, revision: captureFileRevision(file), ctime:file.stat.ctime }]));
+        let physicalTokens = new Map([...inventory.filesByPath].map(([path, file]) => [path, captureSnapshotFile(file)]));
         let checkedSourceRevision = snapshotSourceRevision, physicalValid = true, markdownStatChange = false;
         /** Physical identity/stats/membership remain mandatory; host resolver waves alone do not delete a coherent cache. */
         const physicalCurrent = (operation: SnapshotReadOperation = "guard"): boolean => {
           if (!physicalValid) return false;
+          const edits = this.snapshotForegroundWindow?.run === run ? this.snapshotForegroundWindow.edits : null;
+          let accountedChange = false;
           const currentInventory = captureVaultInventory(this.app);
           if (currentInventory.signature !== inventory.signature && (currentInventory.filesByPath.size !== inventory.filesByPath.size
             || currentInventory.folderPaths.size !== inventory.folderPaths.size
@@ -6606,9 +6722,18 @@ export class GraphIndex {
             physicalValid = false;
             this.recordSnapshotHydrationFailure(run, "physical-membership-changed", operation);
           } else for (const [path, token] of physicalTokens) {
+            const sameRevision = fileRevisionMatches(token.file, token.revision);
             const reason = this.app.vault.getFileByPath(path) !== token.file ? "physical-identity-changed"
-              : !fileRevisionMatches(token.file, token.revision) ? "physical-stat-changed" : null;
+              : !sameRevision || edits?.size && token.ctime !== token.file.stat.ctime ? "physical-stat-changed" : null;
             if (reason) {
+              // Only a matching native save can explain the drift. Continue checking every
+              // other file and folder. Never infer freshness from the new physical signature.
+              const edit = edits?.get(path);
+              if (!sameRevision && reason === "physical-stat-changed" && edit?.file === token.file
+                && edit.ctime === token.file.stat.ctime && fileRevisionMatches(token.file, edit.revision)) {
+                accountedChange = true;
+                continue;
+              }
               markdownStatChange = reason === "physical-stat-changed" && token.file.extension === "md";
               if (reason === "physical-stat-changed" && (token.file.extension !== "md" || token.file.stat.ctime !== token.ctime)) {
                 // Keep the cause observable without retaining a note path. Platform-specific
@@ -6621,7 +6746,7 @@ export class GraphIndex {
               break;
             }
           }
-          if (physicalValid && currentInventory.signature !== inventory.signature) {
+          if (physicalValid && !accountedChange && currentInventory.signature !== inventory.signature) {
             physicalValid = false;
             this.recordSnapshotHydrationFailure(run, "physical-inventory-changed", operation);
           }
@@ -6749,7 +6874,7 @@ export class GraphIndex {
           const candidateCurrent = (operation: SnapshotReadOperation = "guard"): boolean => isCurrent() && candidateRecordCurrent(operation);
           // Physical freshness and a mutable acquisition strategy cannot certify a saved ontology.
           // Every candidate closes its captured policy and native/source observations independently.
-          const candidateSemanticsCurrent = (): boolean => !deferredCandidate && decision.compatible && semanticCurrent();
+          const candidateSemanticsCurrent = (): boolean => !deferredCandidate && !foregroundWindow?.editCount && decision.compatible && semanticCurrent();
           /** Offline file deltas need repair, not another compiler pass over every unchanged note.
            * This proof grants only a patch plan; cached publication remains explicitly read-only. */
           const patchPolicyCurrent = (): boolean => decision.compatible && !this.diagnosticsClosed
@@ -6762,7 +6887,9 @@ export class GraphIndex {
               this.enableGlobalSourceInventoryIfConfigured();
             } : undefined;
           const foregroundWindow = (trustedWarmSnapshot || deferredCandidate) && meta === active
-            ? { run, publication: this.publicationRevision, commits: 0, baselines: 0, paths: new Set<string>() } : null;
+            ? { run, publication: this.publicationRevision, commits: 0, baselines: 0, paths: new Set<string>(),
+              editCount: 0, edits: deferEagerVocabulary && decision.compatible && !this.isOnDemandMode()
+                ? new Map<string, SnapshotFileToken>() : null } : null;
           // A physically fresh cache can become semantically stale after selection, for example
           // when native short-link bindings finish loading. Keep the same bounded readonly repair
           // receipts across that transition; physical freshness never renews source authority.
@@ -6823,7 +6950,7 @@ export class GraphIndex {
                 });
               if (eligible && changed > 0 && isCurrent()) {
                 inventory = revised;physicalFoldersRevision = this.hostStructuralRevision;
-                physicalTokens = new Map([...inventory.filesByPath].map(([path, file]) => [path,{file,revision:captureFileRevision(file),ctime:file.stat.ctime}]));
+                physicalTokens = new Map([...inventory.filesByPath].map(([path, file]) => [path, captureSnapshotFile(file)]));
                 snapshotSourceRevision = checkedSourceRevision = this.restoreInventorySourceRevision = this.plugin.getIndexSourceRevision();
                 snapshotHostPresentationRevision = this.hostPresentationRevision;
                 physicalValid = true;markdownStatChange = false;deferredCandidate = true;fresh = false;retried = true;
@@ -6909,16 +7036,19 @@ export class GraphIndex {
     this.snapshotHydrationDiagnostics = {
       run, phase: "metadata", lastActivePhase: "metadata", startedAt: now, phaseStartedAt: now, lastProgressAt: now,
       pages: 0, relations: 0, evidence: 0, outcome: "running",
-      attempts: 0, route: "none", firstFailure: null,
+      attempts: 0, route: "none", firstFailure: null, retryFailure: null, observedSaves: 0, editedFiles: 0,
     };
   }
 
-  /** Store only the first scalar cause while this exact outer restore is still running. */
+  /** Preserve the first cause in the initial and most recent failed attempts. A later
+   * cancelled callback from the same attempt cannot obscure the initiating fault. */
   private recordSnapshotHydrationFailure(run: number, reason: SnapshotHydrationFailure["reason"],
     operation: SnapshotReadOperation, expectedPublication: number | null = null): void {
-    if (!this.isSnapshotHydrationRunning(run) || this.snapshotHydrationDiagnostics.firstFailure) return;
+    if (!this.isSnapshotHydrationRunning(run)) return;
     const { phase, attempts, pages, relations, evidence } = this.snapshotHydrationDiagnostics;
-    this.snapshotHydrationDiagnostics.firstFailure = {
+    const last = this.snapshotHydrationDiagnostics.retryFailure ?? this.snapshotHydrationDiagnostics.firstFailure;
+    if (last && last.attempt >= attempts) return;
+    this.snapshotHydrationDiagnostics[last ? "retryFailure" : "firstFailure"] = {
       reason, phase, operation, attempt: attempts, pages, relations, evidence, expectedPublication,
       actualPublication: this.publicationRevision, publicationCause: this.snapshotPublicationCause,
       sourceRevision: this.plugin.getIndexSourceRevision(), policyRevision: this.semanticPolicyRevision,
@@ -6984,11 +7114,14 @@ export class GraphIndex {
     this.snapshotHydrationActivityToken = 0;
   }
 
-  /** Export independent aggregate copies; callers cannot rewrite the first failure after capture. */
+  /** Export independent aggregate copies; callers cannot rewrite captured failures. */
   getSnapshotHydrationDiagnostics(): SnapshotHydrationDiagnostics {
-    const failure = this.snapshotHydrationDiagnostics.firstFailure, storage = failure?.storage;
-    return { ...this.snapshotHydrationDiagnostics, firstFailure: failure
-      ? { ...failure, ...(storage ? {storage: {...storage, lastFailure: storage.lastFailure ? {...storage.lastFailure} : null}} : {}) } : null };
+    const copy = (failure: SnapshotHydrationFailure | null): SnapshotHydrationFailure | null => {
+      const storage = failure?.storage;
+      return failure ? { ...failure, ...(storage ? {storage: {...storage, lastFailure: storage.lastFailure ? {...storage.lastFailure} : null}} : {}) } : null;
+    };
+    const diagnostics = this.snapshotHydrationDiagnostics;
+    return { ...diagnostics, firstFailure: copy(diagnostics.firstFailure), retryFailure: copy(diagnostics.retryFailure) };
   }
 
   /** Inspect recent local index decisions without exposing vault paths or note content. */
@@ -7306,18 +7439,25 @@ export class GraphIndex {
     try {
       const candidatePolicyCurrent = this.restoredPatchPolicyCurrent ?? (() => true);
       const closesStartupSources = this.restoredPatchNeedsSourceClosure;
+      if (!this.restoredPatchPlanAvailable || this.restoredStructuralMismatch || !candidatePolicyCurrent() || this.building) {
+        return { reconciled: false, patched: 0 };
+      }
+      // Join the live journal before choosing a repair revision. An autosave received during
+      // source authentication belongs to that same closing pass. Never adopt work across a
+      // replaced plan, changed structure or policy, or an incomplete source flush.
+      if (closesStartupSources && (!await this.sourceAcquisition.flush() || !this.restoredPatchPlanAvailable
+        || this.restoredPatchPolicyCurrent !== candidatePolicyCurrent || !candidatePolicyCurrent() || this.building)) {
+        return { reconciled: false, patched: 0 };
+      }
       const repairSourceRevision = this.plugin.getIndexSourceRevision();
       // Startup bookkeeping may advance the coordinator epoch after hydration. Actual source
       // changes before this admission are covered by the source journal and its closing flush;
       // native structure/policy still fence the candidate, and later events cancel this repair.
       const policyCurrent = (): boolean => candidatePolicyCurrent()
         && repairSourceRevision === this.plugin.getIndexSourceRevision();
-      if (!this.restoredPatchPlanAvailable || this.restoredStructuralMismatch || !policyCurrent()) return { reconciled: false, patched: 0 };
-      if (this.building) return { reconciled: false, patched: 0 };
       // Physical mtimes alone do not cover inbound alias/resolver or Date-environment changes.
       // Close the existing source owner, then include its proven affected-source journal before
       // renewing whole-graph authority. Unchanged restart certificates make this a local repair.
-      if (this.restoredPatchNeedsSourceClosure && !await this.sourceAcquisition.flush() || !policyCurrent()) return {reconciled: false, patched: 0};
       const maintenance = this.sourceAcquisition.getMaintenanceRevision();
       const pendingSources = this.sourceAcquisition.pendingGraphSources();
       const paths = [...new Set([...this.restoredModifiedMarkdownPaths, ...this.restoredAddedMarkdownPaths,
@@ -10050,6 +10190,35 @@ export class GraphIndex {
       || this.urlOwnerEvents.has(path) && !this.app.vault.getFileByPath(path);
   }
 
+  /** Read an already-present first-hop peer with the same role flags as its displayed center.
+   * During restore the host-only cover can infer the opposite role until body assessment.
+   * A clipped peer still owns only its known lower bound, never a new proof or body request. */
+  private startupPeerGateView(page: GraphPage): CachedRelationView | undefined {
+    const preview = !this.onDemandBaselineReady && this.onDemandCachedScopes.size > 0
+      && this.onDemandCachedSourceRevision === this.plugin.getIndexSourceRevision();
+    if ((!this.pendingSavedCenters.size && !preview) || !page.file || page.transient || this.semanticDemandCounts.has(page.path)
+      || this.app.vault.getFileByPath(page.path) !== page.file || this.hasCurrentCanonicalCenter(page.path)) return;
+    for (const path of this.semanticDemandCounts.keys()) {
+      const pending = this.pendingSavedCenters.get(path);
+      const center = pending ?? (preview && this.onDemandCachedScopes.get(path) === this.state
+        ? this.state.pages.get(path) : undefined);
+      const peer = center?.neighbours.get(page.path)?.target;
+      if (!center?.file || center.file.path !== path || this.app.vault.getFileByPath(path) !== center.file
+        || peer?.file !== page.file) continue;
+      if (pending) {
+        if (!this.pendingBodyReadOwnerIsPresent(pending)) continue;
+      } else {
+        const target = this.snapshotFileRevisions.get(peer);
+        if (!this.cachedSnapshotPages.has(center) || !target || !fileRevisionMatches(page.file, target)) continue;
+      }
+      return this.relationView(peer, {
+        page: this.composeRelationshipPairs(this.composeUrlRelations(peer)),
+        settings: this.preparedPageInfo.get(peer)?.settings ?? this.fullSemanticSettings,
+      });
+    }
+    return;
+  }
+
   /** Select coherent relation flags with their compiling policy, including uncertified partial incidence. */
   private semanticRelationSource(page: GraphPage): Readonly<{ page: GraphPage; settings: GraphCompilerSettings }> {
     const nativeFolder = this.hostPreviewScopes.get(page.path)?.pages.get(page.path);
@@ -10587,6 +10756,8 @@ export class GraphIndex {
 
   /** Return local numerical coverage separately from global semantic/write completeness. */
   gateStats(page: GraphPage): GateStats {
+    const startup = this.startupPeerGateView(page);
+    if (startup) return startup.gateStats;
     const unavailable = this.onDemandUnavailableCounts.get(page.path);
     if (this.usesLocalForeground() && unavailable?.sourceRevision === this.plugin.getIndexSourceRevision()
       && unavailable.hostRevision === this.hostPreview.observationRevision()
@@ -10652,7 +10823,7 @@ export class GraphIndex {
       /** Return every visible semantic side for supplied represented targets, without editing authority. */
       read: (page, targets) => {
         if (!isCurrent() || page.transient) return null;
-        const view = this.relationView(page);
+        const view = this.startupPeerGateView(page) ?? this.relationView(page);
         const result = new Map<string, GateSide[]>();
         const sides: Record<Exclude<Role, "sibling">, GateSide> = {
           parent: "top", child: "bottom", left: "left", previous: "left", right: "right", next: "right",

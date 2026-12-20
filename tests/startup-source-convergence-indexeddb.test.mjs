@@ -17,7 +17,7 @@ const bundle = await contributorBrowserBundle(['src/main.ts', 'src/index/GraphIn
   'src/adapters/obsidian/ontologySourceCollector.ts', 'src/adapters/obsidian/startupDiagnostics.ts'], {'src/main.ts': startupSourceCoordinatorSource()});
 
 /** The real startup coordinator must keep a concurrent edit on the cached-patch path. */
-for(const {early,storageFailure} of [{early:false},{early:true},{early:false,storageFailure:true}])test('an Excalidraw Markdown embed save '+(early?'before preparation admission':'during warm hydration')+(storageFailure?' with a transient shared connection failure':'')+' never admits a competing full compiler',async()=>{
+for(const {early=false,storageFailure=false,burst} of [{early:false},{early:true},{storageFailure:true},{burst:'warm'},{burst:'stale'},{burst:'closure'}])test('an Excalidraw Markdown embed save '+(early?'before preparation admission':'during warm hydration')+(storageFailure?' with a transient shared connection failure':'')+(burst?' with repeated observed saves ('+burst+')':'')+' never admits a competing full compiler',async()=>{
  const browser=await chromiumHarness(bundle);try{
   await browser.evaluate(contributorBrowserInitialize);
   assert(await browser.evaluate(`(async()=>{
@@ -27,7 +27,7 @@ for(const {early,storageFailure} of [{early:false},{early:true},{early:false,sto
     f.text=f.texts;f.app.vault.getName=()=> 'drawing-embed-warm-hydration';f.app.vault.getAbstractFileByPath=path=>f.files.get(path)??(path==='/'||path===''?f.app.vault.getRoot():null);
     f.add('A.md','Friends:: [[B]]');f.add('B.md','');f.add('Drawing.md','',{'excalidraw-plugin':'parsed'});
     await f.acquire();ok(await f.acquisition.reconcile(),'Genuine durable source baseline');
-    const semantic={hierarchy:{hidden:[],parents:[],children:[],leftFriends:['Friends'],rightFriends:[],previous:[],next:[]},inferAllLinksAsFriends:false,inverseInfer:false,showFullTagName:true,tagStyleList:[],maxLabelLength:30};
+    const semantic={hierarchy:{hidden:[],parents:[],children:[],leftFriends:['Friends'],rightFriends:${burst?"['Right']":"[]"},previous:[],next:[]},inferAllLinksAsFriends:false,inverseInfer:false,showFullTagName:true,tagStyleList:[],maxLabelLength:30};
     const view=centerGateSettings({showFolderNodes:false}),settings={indexingMode:'eager',...semantic,...view,lastActivePath:'A.md',pinnedNodes:[]};
     initial=await fullCenterIndex(M,f,await hostOracle(f,[...f.files.keys()],semantic,view,true),semantic,view);
     const fingerprints=new Map(),builder=new M.GraphBuilder(initial.plugin,f.app,new Map(),initial.metadataParser,f.cache,()=>true,fingerprints);
@@ -64,6 +64,39 @@ for(const {early,storageFailure} of [{early:false},{early:true},{early:false,sto
      injected=true;const file=f.files.get('Drawing.md');f.texts.set(file.path,'![Video](https://youtu.be/warm-drawing)');file.stat.mtime++;file.stat.size++;file.stat.ctime++;
      p.indexDirty=true;p.indexDirtyRevision++;p.dirtyMarkdownPaths.add(file.path);p.indexBacklogReasons.add('metadata:changed');f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
     }return prepare.apply(this,args);};
+    let saves=0;
+    if(${!!burst}){
+     const file=f.files.get('Drawing.md');
+     if(${burst==='stale'})file.stat.mtime++;
+     // Use the real production Vault listener. A raw, unobserved change must still
+     // invalidate a candidate even when its native identity has been seen before.
+     p.registerEvent=()=>{};p.installInitialUrlListeners();
+     if(${burst==='closure'}){
+      const source=index.sourceAcquisition,flush=source.flush;
+      source.flush=async function(...args){
+       if(index.restoredPatchNeedsSourceClosure&&saves===3){
+        const previous=p.indexDirtyRevision++;
+        f.texts.set(file.path,'Right:: [[B]]\\n![Video](https://youtu.be/warm-drawing)\\n'+(++saves));
+        file.stat.mtime++;file.stat.size++;
+        f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
+        index.refreshVisibleHostMetadataPreviews(file.path,previous);
+       }
+       return flush.apply(this,args);
+      };
+     }
+     const evidence=index.indexedDb.iterateSnapshotEvidence;
+     index.indexedDb.iterateSnapshotEvidence=async function(...args){
+      for(const field of ['Friends','Right','Friends']){
+       const previous=p.indexDirtyRevision++;
+       f.texts.set(file.path,field+':: [[B]]\\n![Video](https://youtu.be/warm-drawing)\\n'+(++saves));
+       file.stat.mtime++;file.stat.size++;
+       f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
+       index.refreshVisibleHostMetadataPreviews(file.path,previous);
+       ok(!index.publicApiCoverage().complete,'A visible snapshot cannot certify a pending edit');
+      }
+      return evidence.apply(this,args);
+     };
+    }
     const readStart=f.reads.length;
     release=index.acquireSemanticDemand('A.md');await p.startIndexPreparation();
     if(${!!storageFailure})ok(storageInterrupted,'Real connection failure occurred before the first snapshot chunk');
@@ -72,11 +105,22 @@ for(const {early,storageFailure} of [{early:false},{early:true},{early:false,sto
     ok(index.get('Drawing.md').neighbours.has('https://youtu.be/warm-drawing'),'Embed is present after coordinator completion');ok(index.get('A.md').neighbours.get('B.md')?.isLeftFriend,'Unchanged relationship remains');
     const work=p.startupDiagnostics.snapshot().sessionWork;equal(work.fullBuildStarts,0,'No full build admission');equal(work.sourceInventoryPasses,0,'No global source inventory');
     equal(index.getSemanticPreparationDiagnostics().fullBuilds,0,'No hidden source-based full compiler');
+    if(${!!burst}){
+     const diagnostic=index.getSnapshotHydrationDiagnostics();
+     equal(saves,${burst==='closure'?4:3},'Only one evidence pass');equal(diagnostic.attempts,1,'Retain already decoded pages and relations');
+     equal(diagnostic.route,'full-snapshot','Repair compatible acceleration');
+     equal(diagnostic.observedSaves,4,'Four genuine save observations');equal(diagnostic.editedFiles,1,'Coalesce one physical owner');
+     const relation=index.get('Drawing.md').neighbours.get('B.md');
+     ok(${burst==='closure'}?relation?.isRightFriend:relation?.isLeftFriend,'Latest body-defined role is published');
+     equal(index.snapshotForegroundWindow,null,'Release all temporary edit receipts');
+    }
     if(${!!storageFailure}){
      const connection=index.indexedDb.getStorageDiagnostics(),reads=f.reads.slice(readStart);
      equal(connection.snapshotRetries,1,'Only one existing connection recovery interval is joined');equal(connection.snapshotRecoveries,1,'Original cache stream resumes with a healthy handle');
      equal(connection.lastFailure.cause,'database-error','Native failing request remains attributable after recovery');equal(connection.lastFailure.errorName,'AbortError','Native error class survives');
      ok(reads.length<=2&&reads.every(path=>path==='A.md'||path==='Drawing.md'),'Unavailable point caches may fall back only for the demanded center and edited owner: '+JSON.stringify(reads));
+    }else if(${burst==='closure'}){
+     const reads=f.reads.slice(readStart);ok(reads.length>0&&reads.every(path=>path==='Drawing.md'),'Only the edited drawing is read during closure');
     }else equal(index.getSourceAcquisitionCounters().vaultReads,1,'Only the edited drawing is read');return true;
    }finally{release?.();initial?.destroy();index?.destroy();f.close();}
   })()`));

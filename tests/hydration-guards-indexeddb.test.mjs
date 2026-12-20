@@ -293,6 +293,52 @@ for(const secondPhase of ['pages','relations','evidence-only'])test('fresh saved
  }finally{await browser.cleanup();}
 });
 
+for (const stage of ['header','search']) test('a late native publication during '+stage+' preparation stays in the incremental repair',async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initializeHydrationWork);
+  assert(await browser.evaluate(`(async()=>{
+   const q=await hydrationWorkFixture('late-native-${stage}',32,1,'eager',true),i=q.index,f=q.f;
+   let revision=0,changed=false,injectionError;
+   q.plugin.getIndexSourceRevision=()=>revision;
+   try{
+    ok((await i.sourceAcquisition.acquire(q.file,sourceModules.parseBodyMetadata(f.texts.get(q.file.path)))).saved,'Durable owner');
+    /** A native metadata edit can commit after the evidence pass, without changing body bytes. */
+    const change=async()=>{
+     if(changed)return;
+     changed=true;q.releaseSources();revision++;
+     const owner=q.file,native=f.metadata.get(owner.path);
+     f.metadata.set(owner.path,{...native,frontmatter:{...native.frontmatter,'Dormant parent 0':'[[LateParent]]'}});
+     f.app.metadataCache.trigger('changed',owner);
+     try{
+      equal((await i.patchMarkdownPaths([owner.path],{useDurableCache:true,forceRecompile:true})).outcome,'patched','Actual native repair');
+      ok(i.state.pages.get(owner.path).neighbours.get('LateParent')?.isParent,'The live owner has published');
+     }catch(error){injectionError=error;throw error;}
+    };
+    if('${stage}'==='header'){
+     const admit=i.sourceAcquisition.admitWarmMaintenance;
+     i.sourceAcquisition.admitWarmMaintenance=async function(...args){await change();return admit.apply(this,args);};
+    }else{
+     const pages=i.indexedDb.iterateSnapshotPages,prepare=i.preparePresentationPublication;
+     i.indexedDb.iterateSnapshotPages=async function(...args){
+      return i.snapshotHydrationDiagnostics.phase==='relations'?false:pages.apply(this,args);
+     };
+     i.preparePresentationPublication=async function(...args){
+      if(i.snapshotHydrationDiagnostics.phase==='authoritative-search')await change();
+      return prepare.apply(this,args);
+     };
+    }
+    await i.restoreIndexedDbSnapshot([q.file.path],true);await i.waitForSnapshotHydration();
+    if(injectionError)throw injectionError;
+    ok(changed&&!i.fullSnapshotFresh&&i.hasIncrementalRestorePatch(),'A late change requires a real repair');
+    ok(i.get(q.file.path)?.neighbours.get('LateParent')?.isParent,'The latest published relationship remains visible');
+    ok((await i.reconcileRestoredSnapshot()).reconciled,'Finite source repair');
+    ok(i.state.pages.get(q.file.path)?.neighbours.get('LateParent')?.isParent,'Final state retains the latest owner');
+    equal(i.getSemanticPreparationDiagnostics().fullBuilds,0,'No global compilation');return true;
+   }finally{q.releaseSources();q.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
 for (const mode of ['eager', 'on-demand']) test(`${mode}: central sections reuse saved incidence before private evidence hydration`, async () => {
   const browser = await chromiumHarness(bundle);
   try {
@@ -586,6 +632,11 @@ test('hydration guards retain policy/lifetime/physical fences while removing per
         }finally{index.indexedDb.iterateSnapshotPages=iterate;hold.restore();f.close();}
       })()`);
       assert.equal(result.diagnostic.attempts,['one-save','save-ctime','second-save'].includes(mutation)?2:1,'No third attempt or native replacement shortcut');
+      if(mutation==='second-save'){
+        assert.equal(result.diagnostic.firstFailure.attempt,1);
+        assert.equal(result.diagnostic.retryFailure?.attempt,2);
+        assert.equal(result.diagnostic.retryFailure.reason,'physical-stat-changed','Separate guard result for the unobserved retry edit');
+      }else assert.equal(result.diagnostic.retryFailure,null);
       if(['one-save','save-ctime'].includes(mutation)){assert.equal(result.full,true);assert.equal(result.diagnostic.route,'full-snapshot');assert(result.reads.every(path=>path==='Hub.md'));assert.equal(result.reads.length,1,'Changed physical stamps require one fresh body read');}
       else assert.equal(result.full,false,'Repeated edits and native reincarnation retain conservative recovery');
     });

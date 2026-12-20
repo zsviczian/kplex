@@ -136,7 +136,12 @@ test('snapshot attempt attribution survives only through finite allowlisted scal
   Object.assign(h,{attempts:2,route:'full-snapshot',firstFailure:{reason:'publication-superseded',phase:'pages',operation:'checkpoint',
     publicationCause:'file-patch',attempt:1,pages:0,relations:0,evidence:0,expectedPublication:2,actualPublication:3,sourceRevision:0,policyRevision:1,
     path:'private-note.md',signature:'private-source-signature',error:new Error('private-note-body')}});
+  h.observedSaves=5;h.editedFiles=2;
+  h.retryFailure={...h.firstFailure,reason:'physical-stat-changed',attempt:2,phase:'evidence'};
   const first=payload(createSupportReport(input)).index.hydration;
+  assert.equal(first.observedSaves,5);assert.equal(first.editedFiles,2);
+  assert.equal(first.retryFailure.reason,'physical-stat-changed');assert.equal(first.retryFailure.attempt,2);
+  assert.equal(first.retryFailure.phase,'evidence');
   assert.equal(first.attempts,2);assert.equal(first.route,'full-snapshot');
   assert.equal(first.firstFailure.reason,'publication-superseded');assert.equal(first.firstFailure.operation,'checkpoint');
   assert.equal(first.firstFailure.publicationCause,'file-patch');assert.equal(first.firstFailure.expectedPublication,2);
@@ -145,6 +150,7 @@ test('snapshot attempt attribution survives only through finite allowlisted scal
   const hostile=JSON.stringify(payload(createSupportReport(input)).index.hydration);
   assert(!hostile.includes('private-'));
   let calls=0;
+  Object.defineProperty(h,'retryFailure',{get(){calls++;throw Error('private-retry');}});
   Object.defineProperty(h,'firstFailure',{get(){calls++;throw Error('private-body');}});
   assert.equal(payload(createSupportReport(input)).index.hydration.firstFailure,null);assert.equal(calls,0);
 });
