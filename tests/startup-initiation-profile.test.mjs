@@ -113,7 +113,7 @@ function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
  let resolveCss,rejectCss,enteredCss,cssAttached=false;
  const css=new Promise((resolve,reject)=>{resolveCss=resolve;rejectCss=reject;}),cssEntered=new Promise(resolve=>{enteredCss=resolve;});
  if(nativeCss)Object.defineProperty(NativePlugin.prototype,'loadCSS',{configurable:true,writable:true,value:function(...args){calls.push(['css',this,args]);enteredCss();return css.then(value=>{cssAttached=true;this.register(()=>{cssAttached=false;});return value;});}});
- class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}}
+ class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}observeSnapshotMarkdownEdit(file){calls.push(['snapshot-edit',file]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}}
  class Tab{disposeOntologySettings(){}disposeActionSettings(){}}
  const dependencies={NativePlugin,window:mainWindow,installNativeStartupGate:nativeStartupGateFor(mainWindow),NodeLinkClipboard:class{dispose(){}},LocalVideoThumbnails,PublicationSitePreview,createObsidianTranslator:()=>key=>key,TFile:File,TFolder:Folder,savedNodeHistory,
   migrateAndMergeSettings:raw=>structuredClone(raw),startupIndexPolicy:settings=>({device:'desktop',mode:settings.indexingMode,beforeView:false}),readObsidianPresentationEnvironment:()=>({device:'desktop',keyConvention:'windows'}),migrateActionPreferences:raw=>({preferences:raw.actionPreferences,migrated:false,issues:[],skippedDefaults:[]}),captureSettingsPolicy:()=>({}),classifySettingsChange:()=>({render:false,nodeVisuals:false,semanticInvalidation:false}),appearanceThemes:pinContracts,STYLE_SETTINGS_KEYS:pinContracts.STYLE_SETTINGS_KEYS,isPeriodicPin:pinContracts.isPeriodicPin,resolveSavedPins:pinContracts.resolveSavedPins,GraphIndex:Index,
@@ -290,6 +290,9 @@ test('pending native host events retain the existing exact pre-restore observati
   assert.equal(replay[0][1],created);assert.equal(replay[1][1],old);assert.equal(f.owner.initializationSourceChanges.size,0);
   assert(f.owner.preRestoreReasons.has('vault:delete'),'Creating the index must not discard the saved-center deletion observation');
   f.vault.emit('modify',created);assert(f.calls.some(call=>Array.isArray(call)&&call[0]==='observe'&&call[1]===created),'The same listener hands subsequent work to the real index capability');
+  const edits=f.calls.filter(call=>Array.isArray(call)&&call[0]==='snapshot-edit');
+  assert.equal(edits.length,1,'Only a live save reaches the hydration observer');
+  assert.equal(edits[0][1],created,'The observer receives the exact native file after rename');
  }finally{f.owner.unload();f.jobs.clear();}
 });
 
