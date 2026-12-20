@@ -891,6 +891,68 @@ for (const scenario of ['stationary', 'navigate', 'released', 'disposed']) {
   });
 }
 
+/** A Sidecar save also emits resolve. Its existing bounded owner must retain the edit until
+ * the saved pages are available, even when a live center has outgoing body-defined links. */
+async function heldWarmPageAutosaves() {
+  const M = sourceModules, {f, settings} = await startupSeed('warm-physical-autosaves', 'active', {
+    body: 'Parent:: [[B]]', frontmatter: {},
+  });
+  const host = f.app.metadataCache, file = f.files.get('A.md');
+  let index, releaseDemand, releasePages, modify, changed, resolved, revision = 0;
+  try {
+    const diagnostics = new M.StartupDiagnostics();
+    diagnostics.begin(false);
+    index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => revision, startupDiagnostics: diagnostics}, f.app, true);
+    index.scheduleOrphanCleanup = () => {};
+    modify = f.app.vault.on('modify', saved => index.observeSnapshotMarkdownEdit(saved));
+    changed = host.on('changed', saved => index.refreshVisibleHostMetadataPreviews(saved.path, revision++));
+    resolved = host.on('resolve', saved => index.refreshVisibleHostMetadataPreviews(saved.path));
+    index.admitPreparation();
+    let pagesEntered;
+    const decoding = new Promise(done => pagesEntered = done), pagesGate = new Promise(done => releasePages = done);
+    const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+    index.indexedDb.iterateSnapshotPages = async (...args) => {pagesEntered(); await pagesGate; return read(...args);};
+    await index.primePhysicalSearchCatalog();
+    const restore = index.restorePersistedSnapshot([file.path], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+    await deadline(decoding, 'Warm pages');
+    ok((await restore).restored, 'Saved preview is readable');
+    releaseDemand = index.acquireSemanticDemand(file.path);
+    for (let i = 1; i <= 3; i++) {
+      const body = f.texts.get(file.path) + '\nSidecar prose ' + i;
+      f.texts.set(file.path, body);
+      file.stat.size = body.length;
+      file.stat.mtime++;
+      f.app.vault.trigger('modify', file);
+      host.trigger('changed', file);
+      host.trigger('resolve', file);
+      host.trigger('resolved');
+      equal(index.getSnapshotHydrationDiagnostics().observedSaves, i, 'Physical save is attributed');
+      ok(!index.sourceAcquisition.isInventoryEnabled(), 'A save and its resolver notifications cannot admit an early inventory');
+    }
+    releasePages();
+    ok((await deadline(index.waitForSnapshotHydration(), 'Edited warm promotion')).restored, 'Saved graph is retained');
+    ok((await deadline(index.reconcileRestoredSnapshot(), 'Saved owner repair')).reconciled, 'Finite repair closes');
+    ok(index.get(file.path).neighbours.get('B.md')?.isParent, 'Outgoing relationship survives the saves');
+    equal(diagnostics.snapshot().sessionWork.sourceInventoryPasses, 0, 'No global inventory');
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full compiler');
+    return true;
+  } finally {
+    if (modify) f.app.vault.offref(modify);
+    if (changed) host.offref(changed);
+    if (resolved) host.offref(resolved);
+    releasePages?.(); releaseDemand?.(); index?.destroy(); f.close();
+  }
+}
+
+test('warm page autosaves preserve the outgoing center without starting inventory under the decoder', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert(await browser.evaluate(`(${heldWarmPageAutosaves.toString()})()`));
+  } finally { await browser.cleanup(); }
+});
+
 test('an unrelated urgent owner cannot hold current-view preparation behind its unfinished work',async()=>{
  const browser=await chromiumHarness(bundle);try{await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initialize);
   assert(await browser.evaluate(`(async()=>{

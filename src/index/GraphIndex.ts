@@ -1274,10 +1274,12 @@ export class GraphIndex {
 
   /** Once a native observation makes the trusted Eager preview read-only, let the existing
    * background audit run alongside decoding for the requested center. Its normal resolver,
-   * dependency and source fences still own readiness. Quiet restarts keep the cached fast path. */
+   * dependency and source fences still own readiness. A recorded physical save already has
+   * a bounded repair owner. Racing that owner's source writes can invalidate the header proof
+   * and force a full inventory, so leave those candidates on the normal navigation handoff. */
   private admitWarmPreviewAudit(): void {
     const candidate = this.snapshotForegroundWindow;
-    if (!candidate || candidate.previewHostRevision === null || candidate.previewHostRevision === this.hostPresentationRevision
+    if (!candidate || candidate.editCount || candidate.previewHostRevision === null || candidate.previewHostRevision === this.hostPresentationRevision
       || !this.semanticDemandCounts.size && !this.plugin.settings.lastActivePath) return;
     candidate.previewHostRevision = null;
     if (!this.sourceAcquisition.isInventoryEnabled()) this.enableGlobalSourceInventoryIfConfigured();
