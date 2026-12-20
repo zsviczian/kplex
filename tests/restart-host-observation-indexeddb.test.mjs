@@ -1,4 +1,5 @@
-/** Restart host equality reuses exact source activations; family integrity remains checked on use. */
+/** Restart host equality reuses exact source activations. Interrupted coordinate waves retain only
+ * committed progress and require a fresh native proof. Family integrity remains checked on use. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -90,6 +91,210 @@ for(const cancel of [false,true])test('native enumeration coordinate updates use
   })()`));
  }finally{await browser.cleanup();}
 });
+
+for(const interruption of ['metadata','twice','same-stat-body','missing-header','after-comparison']){
+ test('an offline alias edit survives restart interruption at '+interruption,
+  /** Retire an actual coordinate wave or changed-only comparison and inspect the next admission. */async()=>{
+   const browser=await chromiumHarness(bundle);try{
+    await browser.evaluate(contributorBrowserInitialize);
+    assert(await browser.evaluate(`(async()=>{
+     const mode='${interruption}',name='restart-interruption-'+mode,first=await fixture(name);
+     const paths=Array.from({length:48},/** Preserve numeric and storage order in the seed. */(_,i)=>'Owner'+String(i).padStart(2,'0')+'.md');
+     for(const path of paths)first.add(path,'',{aliases:['Original '+path]});
+     try{await first.acquire();ok(await first.acquisition.reconcile(),'Seed closed observations');}finally{first.close();}
+     const f=await fixture(name),source=f.acquisition,r=f.repository,target=paths[0],edited=paths[3];
+     for(const path of [...paths].reverse())f.add(path,'',{aliases:[path===target?'New alias':'Original '+path]});
+     let events=0,settled=0,headers=0,active=0,peak=0;const inspected=[],coordinateOwners=[];
+     const ensure=r.ensureLocalDependencies.bind(r),compare=source.reconcileRestartHostInventory.bind(source),
+       page=r.headPage.bind(r),inspect=r.inspectWithLocalDependencies.bind(r);
+     const interrupt=/** A native event invalidates the exact captured pass, never its unrelated files. */()=>{
+       const file=f.files.get(edited);events++;
+       if(mode==='same-stat-body'){f.texts.set(edited,'Parents:: [[Fresh]]');f.app.vault.trigger('modify',file);}
+       else f.app.metadataCache.trigger('changed',file);
+     };
+     r.headPage=/** Count new proofs independently of later retired-owner pages. */async(...args)=>{
+       if(args[2]?.hostObservations)headers++;
+       return page(...args);
+     };
+     r.inspectWithLocalDependencies=/** Identify any fallback to a global audit, including no-op inspections. */async(...args)=>{
+       inspected.push(args[0]);return inspect(...args);
+     };
+     r.ensureLocalDependencies=/** Retire only after a real sixteen-owner group has committed. */async(...args)=>{
+       if(source.getRecoveryDiagnostics().restartChecked)return ensure(...args);
+       coordinateOwners.push(args[0]);peak=Math.max(peak,++active);
+       try{
+         const result=await ensure(...args);
+         if(result==='ready'&&++settled%16===0&&events<(mode==='twice'?2:1)&&mode!=='after-comparison')interrupt();
+         return result;
+       }finally{active--;}
+     };
+     source.reconcileRestartHostInventory=/** Interrupt after changed-only comparison without ever claiming full restart coverage. */async(...args)=>{
+       const result=await compare(...args);
+       if(args[3]&&mode==='after-comparison'&&!events)interrupt();
+       return result;
+     };
+     try{
+       const attempts=mode==='twice'?2:1;
+       for(let i=1;i<=attempts;i++){
+         equal(await source.reconcile(),false,'Interrupted proof rejected');
+         const early=source.getRecoveryDiagnostics();
+         equal([events,active,early.restartChecked,early.localAuthorityReady,early.dependenciesReady],[i,0,false,false,false],'No partial restart handoff or leaked requests');
+         equal(early.restartOutcome,mode==='after-comparison'?'changes-failed':'coordinates-retired','Specific retirement observed');
+         equal(early.restartCoordinateRetirements,mode==='after-comparison'?0:i,'Count retired attempts once');
+         equal(f.work.writes,[],'No activation from the retired attempt');
+       }
+       if(mode==='missing-header')await edit(await f.cache.open(),['meta'],/** Remove one otherwise unchanged owner receipt. */tx=>tx.objectStore('meta').delete('source-host-observation:'+paths[11]));
+       ok(await source.reconcile()&&source.hasSemanticDependencies(),'Fresh source authority closes');
+       const final=source.getRecoveryDiagnostics();
+       ok(peak>1&&peak<=16&&headers>=attempts+1,'Bounded coordinate writes and fresh header proof');
+       if(mode==='missing-header'){
+         equal(final.restartOutcome,'missing-header','Missing proof cannot resume by assumption');
+         equal(final.inventories.recent.map(/** Only one conservative fallback is warranted. */row=>row.trigger),['startup-offline'],'Real missing certificate takes the audit');
+       }else{
+         equal(final.restartOutcome,mode==='after-comparison'?'accepted':'resumed','Fresh local handoff');
+         equal(final.inventories.recent,[],'No global inventory after local retirement');
+         equal(final.pass.phase,'local-maintenance','Existing local owner closes');
+         equal(new Set(coordinateOwners).size,coordinateOwners.length,'Already committed coordinates are not written again');
+         ok(inspected.every(/** A genuinely edited second file is also eligible. */path=>path===target||mode==='same-stat-body'&&path===edited),'No unrelated owner inspection');
+       }
+       const receipts=(await page(null,undefined,{hostObservations:true})).hostObservations;
+       const byPath=new Map(receipts.map(/** Validate actual persisted coordinates, independent of in-memory state. */row=>[row.sourceId,row.markdownOrder]));
+       let order=0;for(const path of f.files.keys())equal(byPath.get(path),order++,'Current native encounter order');
+       const facts=[];equal(await r.visit(target,'metadata',/** Inspect actual canonical alias facts. */rows=>{facts.push(...rows);return true;}),'ready','Alias family authenticates');
+       equal(facts.filter(/** Exclude other metadata. */row=>row.kind==='alias').map(/** Compare exact values. */row=>row.value),['New alias'],'Offline change reaches durable storage');
+       if(mode==='same-stat-body'){
+         const values=[];equal(await r.visit(edited,'values',/** Check the real same-stat replacement. */rows=>{values.push(...rows);return true;}),'ready','Body facts authenticate');
+         ok(values.some(/** Fresh native text must survive header reuse. */row=>row.kind==='reference-value'&&row.fieldName==='Parents'),'Same-stat body edit is acquired');
+       }
+       equal(f.reads,mode==='same-stat-body'?[edited]:[],'Only the observed body edit reads Markdown');
+       equal(f.parses.length,f.reads.length,'Only current native reads are parsed');
+       return true;
+     }finally{f.close();}
+    })()`));
+   }finally{await browser.cleanup();}
+  });
+}
+
+for(const sourceChange of [false,true])test('coordinate closure distinguishes an independent '+(sourceChange?'source activation':'coordinate write'),
+ /** Force a genuine second connection mutation after the wave's first successful coordinate. */async()=>{
+  const browser=await chromiumHarness(bundle);try{
+   await browser.evaluate(contributorBrowserInitialize);
+   assert(await browser.evaluate(`(async()=>{
+    const name='restart-coordinate-close-${sourceChange}',first=await fixture(name),paths=Array.from({length:20},/** Force movement of every native ordinal. */(_,i)=>'Item'+i+'.md');
+    for(const path of paths)first.add(path,'');
+    try{await first.acquire();ok(await first.acquisition.reconcile(),'Closed seed');}finally{first.close();}
+    const f=await fixture(name),a=f.acquisition,other=new sourceModules.KplexIndexedDbCache(name);
+    for(const path of [...paths].reverse())f.add(path,'');
+    const ensure=f.repository.ensureLocalDependencies.bind(f.repository);let fired=false,early=false;
+    f.repository.ensureLocalDependencies=/** Observe readiness during the real compare-and-swap, then race a competing writer. */async(...args)=>{
+      if(!fired)early ||= a.hasSemanticDependencies();
+      const result=await ensure(...args);
+      if(!fired&&result==='ready'){
+        fired=true;
+        if(${sourceChange})equal((await other.sources.tombstone(args[0])).outcome,'activated','Independent source sequence changed');
+        else equal(await other.sources.ensureLocalDependencies(args[0],777,888),'ready','Competing coordinate committed');
+      }
+      return result;
+    };
+    try{
+      let ready=await a.reconcile();if(!ready)ready=await a.reconcile();
+      ok(fired&&!early&&ready&&a.hasSemanticDependencies(),'No premature readiness and recovery closes');
+      const receipt=a.getRecoveryDiagnostics();
+      if(${sourceChange}){
+        equal(receipt.restartOutcome,'root-changed','Changed source sequence rejected');
+        equal(receipt.inventories.recent.length,1,'Real source change retains conservative fallback');
+      }else{
+        equal(receipt.inventories.recent,[],'Fresh coordinate-only proof avoids broad work');
+        equal(f.work.writes,[],'No source activation for changed ordinals');
+      }
+      const rows=(await f.repository.headPage(null,undefined,{hostObservations:true})).hostObservations;
+      const orders=new Map(rows.map(/** Inspect durable count-owner receipts. */row=>[row.sourceId,row.markdownOrder]));
+      let ordinal=0;for(const path of f.files.keys())equal(orders.get(path),ordinal++,'Competing ordinal repaired');
+      return true;
+    }finally{other.close();f.close();}
+   })()`));
+  }finally{await browser.cleanup();}
+ });
+
+test('interruption after an offline tombstone preserves its body-defined referrer repair',
+ /** An unchanged native digest cannot rediscover a target retired from the source catalog. */async()=>{
+  const browser=await chromiumHarness(bundle);try{
+   await browser.evaluate(contributorBrowserInitialize);
+   assert(await browser.evaluate(`(async()=>{
+    const name='restart-after-tombstone',seed=await fixture(name);
+    const add=/** Obsidian aggregate links do not include this body-defined relationship. */f=>{
+      f.add('A.md','Friends:: [[Gone]]');f.add('B.md','');
+    };
+    try{add(seed);seed.add('Gone.md','');await seed.acquire();ok(await seed.acquisition.reconcile(),'Seed selected target');}finally{seed.close();}
+    const f=await fixture(name),r=f.repository,a=f.acquisition;add(f);
+    const target=/** Read the genuine authenticated relationship target. */async()=>{
+      const out=[];
+      equal(await r.visit('A.md','resolution',/** Collect actual stored rows. */rows=>{out.push(...rows);return true;}),'ready','Resolution family authenticates');
+      return out.find(/** Match the body relationship. */row=>row.kind==='reference-resolution').target.entity.state;
+    };
+    const tombstone=r.tombstone.bind(r);let fired=false;
+    r.tombstone=/** A native event arrives after deletion activation but before the comparison resumes. */async(...args)=>{
+      const result=await tombstone(...args);
+      if(!fired&&result.outcome==='activated'){fired=true;f.app.metadataCache.trigger('changed',f.files.get('B.md'));}
+      return result;
+    };
+    try{
+      equal(await target(),'materialized','Old target is selected');
+      equal(await a.reconcile(),false,'Interrupted deletion cannot publish readiness');
+      ok(fired&&!a.hasSemanticDependencies(),'Tombstone committed without early authority');
+      ok(await a.reconcile()&&a.hasSemanticDependencies(),'Recovery closes with its pending referrer');
+      equal(await target(),'unresolved','Deleted materialized target cannot survive');
+      equal(f.work.writes,['tombstone:Gone.md','replace:A.md'],'Only the deleted owner and its actual referrer change');
+      equal(a.getRecoveryDiagnostics().restartOutcome,'changes-failed','Incomplete retirement records its fallback cause');
+      return true;
+    }finally{f.close();}
+   })()`));
+  }finally{await browser.cleanup();}
+ });
+
+test('header checks share only consecutive identical checksum inputs inside one pass',
+ /** All owners are observed, including changed tag lists, and a fresh pass rebuilds the digest. */async()=>{
+  const browser=await chromiumHarness(bundle);try{
+   await browser.evaluate(contributorBrowserInitialize);
+   assert(await browser.evaluate(`(async()=>{
+    const name='restart-consecutive-digests',first=await fixture(name);
+    const add=/** Three groups of identical native inputs, including a return to the original input. */f=>{
+      for(let i=0;i<12;i++){
+        const path='Owner'+String(i).padStart(2,'0')+'.md';f.add(path,'');
+        if(i>=4&&i<8)f.metadata.get(path).tags=[{tag:'#changed'}];
+      }
+    };
+    add(first);try{await first.acquire();ok(await first.acquisition.reconcile(),'Seed durable observations');}finally{first.close();}
+    for(let pass=0;pass<2;pass++){
+      const f=await fixture(name);add(f);
+      const source=f.acquisition,r=f.repository,digest=r.observationDigest.bind(r),observe=source.hostObservationDigest.bind(source);
+      let hashes=0,observations=0;
+      r.observationDigest=/** Count actual host checksum dispatch, excluding environment-only lookups. */async text=>{
+        if(text.startsWith('[1,'))hashes++;
+        return digest(text);
+      };
+      source.hostObservationDigest=/** Every owner must still recapture its individual host inputs. */async(...args)=>{
+        observations++;return observe(...args);
+      };
+      try{
+        ok(await source.reconcile()&&source.hasSemanticDependencies(),'Independent authority for each pass');
+        equal([observations,hashes],[12,3],'All owners compared with one hash per contiguous run');
+        equal([f.reads.length,f.parses.length,f.work.writes.length],[0,0,0],'No reactivation');
+        const file=f.files.get('Owner00.md'),cache=f.metadata.get(file.path),memo={text:'',digest:''};
+        const saved=await observe(file,cache,()=>true,undefined,memo);
+        ok(saved&&memo.digest===saved,'Compact canonical input retained');
+        equal(await observe(file,cache,()=>true,/** A changed Daily Notes interpretation retires even an exact checksum hit. */async()=>{
+          f.app.daily.format='YYYY/MM/DD';return true;
+        },memo),null,'No environment bypass on memo hit');
+        cache.frontmatter={['Long'.repeat(700)]:'field'};
+        ok(await observe(file,cache,()=>true,undefined,memo),'Long input still hashed');
+        equal(memo.digest,saved,'Large field name stays transient');
+      }finally{f.close();}
+    }
+    return true;
+   })()`));
+  }finally{await browser.cleanup();}
+ });
 
 test('restart header certificates use bounded concurrent reads in one coherent transaction',async()=>{
  const browser=await chromiumHarness(bundle);try{

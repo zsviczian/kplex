@@ -17,7 +17,7 @@
  * only storage port can release them after a failed/closed normal connection, without new authority.
  * Clean dependency checks select the owner/journal and durable head in one readonly transaction;
  * a read-only probe can defer overlays and exceptional heads to ordinary serial inspection.
- * Repair writes require a reread.
+ * Coordinate repair rereads the exact head, owner and state together inside its write transaction.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
  * Dense/legacy metadata retains normal persistent leases and original-connection retirement.
@@ -3007,7 +3007,8 @@ export class NeutralSourceRepository {
   /**
    * Backfill or verify a durable dependency owner without changing its source head. Clean checks
    * share a readonly owner/head selection; exceptional heads/overlays use ordinary inspection.
-   * Repair and legacy upgrade retain rereads and all revision/sequence/cancellation fences.
+   * Coordinate CAS overlaps independent rereads within its transaction. Repair and legacy upgrade
+   * retain all revision, sequence and cancellation fences.
    */
   async ensureLocalDependencies(sourceId: string, order: number, markdownOrder: number, current: () => boolean = () => true,
     projection?: SourceLocalInventoryProjection): Promise<SourceReason> {
@@ -3067,9 +3068,15 @@ export class NeutralSourceRepository {
           return "ready";
         }
         await this.transaction(db, [SOURCE_LOCAL_OWNER_STORE, META_STORE, SOURCE_HEAD_STORE], "readwrite", sourceId, async (transaction) => {
-          const rawHead = decodeSourceHead(await unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(sourceId)));
-          const rawOwner = await unknownValue(transaction.objectStore(SOURCE_LOCAL_OWNER_STORE).get(sourceId));
-          const rawState = await unknownValue(transaction.objectStore(META_STORE).get(SOURCE_LOCAL_DEPENDENCY_STATE_KEY));
+          // Queue all three exact reads before awaiting a result. Each owner retains its own
+          // atomic transaction, so cancellation and competing activations still fence this write.
+          const [raw, rawOwner, rawState] = await Promise.all([
+            unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(sourceId)),
+            unknownValue(transaction.objectStore(SOURCE_LOCAL_OWNER_STORE).get(sourceId)),
+            unknownValue(transaction.objectStore(META_STORE).get(SOURCE_LOCAL_DEPENDENCY_STATE_KEY)),
+          ]);
+          if (!current() || this.closed) throw new SourceFactError("cancelled");
+          const rawHead = decodeSourceHead(raw);
           if (!rawHead || rawHead.sourceRevision !== head.sourceRevision || rawHead.sequence !== inspection.sequence
             || !validSourceLocalDependencyOwner(rawOwner) || rawOwner.sourceRevision !== head.sourceRevision
             || rawOwner.sequence !== inspection.sequence || !validSourceLocalDependencyState(rawState)) throw new SourceFactError("superseded");
