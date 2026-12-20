@@ -8203,7 +8203,12 @@ export class GraphIndex {
     const writing = this.persistIndexedDbSnapshot(run);
     this.plugin.notifyStartupProgress?.(true);
     void writing.catch(() => { /* persistence is an optimization only */ }).finally(() => {
-      if (run === this.snapshotPersistGeneration && this.snapshotPersistTimer === null) this.snapshotPersistDueAt = null;
+      if (run === this.snapshotPersistGeneration && this.snapshotPersistTimer === null) {
+        this.snapshotPersistDueAt = null;
+        // A terminal failure must not grant Sidecar focus to an unrelated future edit.
+        // Superseding generations retain the existing deadline and admission together.
+        if (this.startupSnapshotHandedOff) this.startupSnapshotRequested = false;
+      }
       if (!this.diagnosticsClosed) this.plugin.notifyStartupProgress?.(true);
     });
   }

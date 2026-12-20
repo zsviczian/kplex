@@ -634,6 +634,11 @@ export default class KplexPlugin extends Plugin {
       () => !this.initialIndexComplete || this.isKplexIndexingForeground() || this.publishModal?.indexPreparationFocused() === true,
       /** Only an outstanding, coherent startup generation may also use its owner's Sidecar focus. */
       startup => this.isKplexIndexingForeground(startup));
+    // Observe completed ownership and visibility changes through their existing subscriptions.
+    // Fold routing and native leaf management must stay independent of the graph.
+    const wakeStartupSave = (): void => this.index.refreshStartupCacheFocus();
+    this.register(this.subscribeSidecar(wakeStartupSave));
+    this.register(this.subscribeKplexVisibility(wakeStartupSave));
     // Replay only genuine early body/destructive events through the existing deferred source owner.
     // Metadata-cache inventory waves and startup create notifications never become body-dirty work.
     for (const [file, oldPath] of this.initializationSourceChanges) this.index.observeDeferredHostChange(file, true, oldPath);
@@ -3898,7 +3903,6 @@ export default class KplexPlugin extends Plugin {
     this.restoreCollapsedPlex(host);
     this.advancePlexFoldRevision(host);
     this.sidecarLeaves.set(host, leaf);
-    this.index?.refreshStartupCacheFocus?.();
     const session = this.documentSession(host);
     if (session) {session.retire();session.targetId = nativeLeafId(this.app.workspace, leaf);}
   }
@@ -4236,7 +4240,6 @@ export default class KplexPlugin extends Plugin {
       [...nextVisible].some((leaf) => !this.visibleKplexLeaves.has(leaf));
     this.visibleKplexLeaves = nextVisible;
     if (visibilityChanged) {
-      this.index?.refreshStartupCacheFocus?.();
       for (const listener of this.kplexVisibilityListeners) listener();
     }
     if (nextVisible.size > 0) {

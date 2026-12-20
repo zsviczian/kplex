@@ -78,6 +78,17 @@ test('a late source handoff wakes the startup writer already awaiting native foc
   assert.equal(attempts,1);assert.equal(i.cacheFocusWaiters.size,0);assert.equal(f.timers.size,0);
 });
 
+test('a terminal write failure retires startup Sidecar admission before an unrelated later edit',async()=>{
+ const f=fixture(),i=f.index;
+ i.finishStartupSnapshot=load('src/index/GraphIndex.ts','finishStartupSnapshot',{window:f.window});
+ i.persistIndexedDbSnapshot=async()=>false;
+ i.scheduleSnapshotPersist(300000);i.finishStartupSnapshot();await new Promise(setImmediate);
+ assert.equal(i.snapshotPersistDueAt,null);
+ assert.equal(i.startupSnapshotRequested,false);
+ i.scheduleSnapshotPersist(300000);i.finishStartupSnapshot();
+ assert.equal([...f.timers.values()][0].at,300000,'The edit still has its ordinary deadline');
+});
+
 test('unchanged cached startup needs no new write and an incomplete graph cannot flush',()=>{
   const f=fixture();f.index.finishStartupSnapshot=load('src/index/GraphIndex.ts','finishStartupSnapshot',{window:f.window});
   f.index.finishStartupSnapshot();assert.equal(f.writes.length,0);assert.equal(f.timers.size,0);
