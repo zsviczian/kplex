@@ -9,7 +9,7 @@ import { projectSupportCustomizations } from "./supportCustomizationProjection";
 import {projectIndexRecoveryDiagnostics, SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
   SNAPSHOT_REPAIR_BLOCKS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
-import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS} from "./GraphBuildDiagnostics";
+import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS, GRAPH_BUILD_RETRY_REASONS} from "./GraphBuildDiagnostics";
 import { SETTING_DIAGNOSTIC_KEYS } from "../core/graph/settingsPolicy";
 import {CENTER_RECOVERY_OUTCOMES, sanitizeCenterRecoveryDiagnostic} from "../core/contracts/centerRecovery";
 import { supportCode, supportCount, supportDuration, supportField, SUPPORT_PHASES } from "./SessionEventRecorder";
@@ -138,6 +138,8 @@ function supportGraphBuild(row: unknown) {
   return {startMs, elapsedMs: supportDuration(supportField(row, "elapsedMs")),
     mode: supportCode(supportField(row, "mode"), ["atomic", "progressive"]),
     trigger: supportCode(supportField(row, "trigger"), GRAPH_BUILD_TRIGGERS, "unknown"), backlog: [...backlog],
+    retryReason: supportField(row, "retryReason") == null ? null : supportCode(supportField(row, "retryReason"), GRAPH_BUILD_RETRY_REASONS),
+    retryQuietMs: supportDuration(supportField(row, "retryQuietMs")),
     ...supportCounters(row, ["pendingMarkdown", "processedNotes", "totalNotes"]),
     ...Object.fromEntries(["hadCompleteGraph", "escalatedFromPatch", "sourcePreparationActiveAtStart", "sourceAuthorityReadyAtStart", "inventoryPauseRequested",
       "sourceChanged", "topologyChanged"].map(key => [key, supportBoolean(supportField(row, key))])),

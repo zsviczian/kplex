@@ -27,6 +27,14 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   }
   assert.equal(project({source:{restartOutcome:'Private/Note.md'}}).source.restartOutcome,'unavailable');
   assert.equal(project({source:{restartCoordinateRetirements:-2}}).source.restartCoordinateRetirements,null);
+  const progress=project({source:{restartInterruption:'known-file',restartOwnersExamined:42,restartOwnersRepeated:2,
+    restartOwnersRetained:38,restartHeaderInterruptions:1}}).source;
+  assert.equal(progress.restartInterruption,'known-file');
+  assert.deepEqual([progress.restartOwnersExamined,progress.restartOwnersRepeated,progress.restartOwnersRetained,progress.restartHeaderInterruptions],[42,2,38,1]);
+  const invalid=project({source:{restartInterruption:'Private/Note.md',restartOwnersExamined:Infinity,
+    restartOwnersRetained:-1,get restartHeaderInterruptions(){throw new Error('host getter');}}}).source;
+  assert.equal(invalid.restartInterruption,'unavailable');
+  assert.deepEqual([invalid.restartOwnersExamined,invalid.restartOwnersRepeated,invalid.restartOwnersRetained,invalid.restartHeaderInterruptions],[null,null,null,null]);
   assert.deepEqual(project({source:{metadataComparison:{outcome:'different',family:'resolution',path:'Private/Note.md'}}}).source.metadataComparison,
     {outcome:'different',family:'resolution'});
   let reads=0;const malformed={outcome:'private exception text'};

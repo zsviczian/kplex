@@ -11,6 +11,9 @@ export type UncoveredResolverCause = typeof UNCOVERED_RESOLVER_CAUSES[number];
 export const SOURCE_RESTART_OUTCOMES = ["none", "unavailable", "missing-header", "input-changed", "root-changed",
   "too-many-changes", "coordinates-retired", "coordinates-failed", "changes-failed", "accepted", "resumed"] as const;
 export type SourceRestartOutcome = typeof SOURCE_RESTART_OUTCOMES[number];
+export const SOURCE_RESTART_INTERRUPTIONS = ["none", "known-file", "scope-changed", "environment",
+  "root-changed", "input-changed", "capacity", "closed"] as const;
+export type SourceRestartInterruption = typeof SOURCE_RESTART_INTERRUPTIONS[number];
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
   "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;
 export type SnapshotRepairBlock = typeof SNAPSHOT_REPAIR_BLOCKS[number];
@@ -42,8 +45,10 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   return {version: 1,
     ...counters(input, ["demandedCenters", "incompleteCenters", "activeCenterTasks", "dependencyPendingCenters", "foregroundLeases"]),
     waitingForSources: boolean(input, "waitingForSources"),
-    source: {...counters(source, ["pendingKnown", "pendingResolution", "knownImpactTasks", "maintenanceRevision", "restartCoordinateRetirements"]),
+    source: {...counters(source, ["pendingKnown", "pendingResolution", "knownImpactTasks", "maintenanceRevision", "restartCoordinateRetirements",
+      "restartOwnersExamined", "restartOwnersRepeated", "restartOwnersRetained", "restartHeaderInterruptions"]),
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
+      restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
       invalidation: {kind: supportCode(supportField(invalidation, "kind"), ["none", "source", "topology", "resolution", "environment"]),
         reason: supportCode(supportField(invalidation, "reason"), ["none", ...ACTIVITY_REASONS]),
         global: boolean(invalidation, "global"), knownFile: boolean(invalidation, "knownFile"),

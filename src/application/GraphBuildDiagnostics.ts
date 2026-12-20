@@ -2,6 +2,7 @@
 import type { ActivityOutcome } from "./IndexingActivity";
 
 export const GRAPH_BUILD_LIMIT = 6;
+export const GRAPH_BUILD_RETRY_REASONS = ["source-change", "source-ready", "topology-change"] as const;
 export const GRAPH_BUILD_TRIGGERS = ["direct", "manual", "user-request", "settings", "interval", "coalesced-backlog",
   "view-open", "view-visible", "metadata:changed", "vault:create", "vault:create-markdown", "vault:delete",
   "vault:delete-folder-failed", "vault:rename-folder", "vault:rename-folder-failed", "kplex:create-during-rebuild",
@@ -17,7 +18,8 @@ type Trigger = typeof GRAPH_BUILD_TRIGGERS[number];
 export type GraphBuildPhase = typeof GRAPH_BUILD_PHASES[number];
 export type GraphBuildFailure = typeof GRAPH_BUILD_FAILURES[number];
 export type GraphBuildCancellation = typeof GRAPH_BUILD_CANCELLATIONS[number];
-export type GraphBuildRequest = Readonly<{trigger: string; backlog?: readonly string[]; pendingMarkdown?: number; escalatedFromPatch?: boolean}>;
+export type GraphBuildRequest = Readonly<{trigger: string; backlog?: readonly string[]; pendingMarkdown?: number; escalatedFromPatch?: boolean;
+  retryReason?: typeof GRAPH_BUILD_RETRY_REASONS[number]; retryQuietMs?: number}>;
 function trigger(value: unknown): Trigger {
   return GRAPH_BUILD_TRIGGERS.find(code => code === value) ?? "unknown";
 }
@@ -27,6 +29,8 @@ type Receipt = {
   trigger: Trigger;
   backlog: Trigger[];
   pendingMarkdown: number | null;
+  retryReason: typeof GRAPH_BUILD_RETRY_REASONS[number] | null;
+  retryQuietMs: number | null;
   escalatedFromPatch: boolean;
   hadCompleteGraph: boolean;
   sourcePreparationActiveAtStart: boolean;
@@ -59,6 +63,8 @@ export class GraphBuildDiagnostics {
     const at = this.now();
     this.active = {mode, trigger: trigger(request?.trigger ?? "direct"), backlog: [...new Set(request?.backlog?.map(trigger))],
       pendingMarkdown: request?.pendingMarkdown ?? null, escalatedFromPatch: request?.escalatedFromPatch === true, ...context,
+      retryReason: GRAPH_BUILD_RETRY_REASONS.find(reason => reason === request?.retryReason) ?? null,
+      retryQuietMs: request?.retryQuietMs ?? null,
       startMs: at, elapsedMs: 0, phase: "structure", phaseMs: {}, processedNotes: null, totalNotes: null,
       outcome: "running", failure: null, cancelledBy: null, sourceChanged: null, topologyChanged: null};
     this.phaseStarted = at;

@@ -65,7 +65,8 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   const builds=new GraphBuildDiagnostics(()=>now);
   const context={hadCompleteGraph:true,sourcePreparationActiveAtStart:true,sourceAuthorityReadyAtStart:false,inventoryPauseRequested:true};
   for(let attempt=0;attempt<7;attempt++){
-    builds.begin('atomic',{trigger:'startup:post-initial-backlog',backlog:['vault:delete',privateText],pendingMarkdown:3},context);
+    builds.begin('atomic',{trigger:'startup:post-initial-backlog',backlog:['vault:delete',privateText],pendingMarkdown:3,
+      retryReason:'source-change',retryQuietMs:2200},context);
     now+=4;builds.phase('notes');builds.progress(3,10);
     now+=9;builds.phase('presentation');now+=5;
     builds.cancel('folder-delete');builds.cancel('view-closed');builds.finish('cancelled',null,true,true);
@@ -78,12 +79,15 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   Object.defineProperty(receipt,'hostChanges',{get(){calls++;throw Error(privateText);}});
   Object.defineProperty(buildWindow.active.phaseMs,'notes',{get(){calls++;throw Error(privateText);}});
   buildWindow.active.cancelledBy=privateText;
+  buildWindow.active.retryReason=privateText;buildWindow.active.retryQuietMs=-3;
   input.indexReport.recovery={source:{inventories:{active:null,recent:[receipt]}}};
   const text=createSupportReport(input),work=payload(text).index.work;
   assert.equal(work.clock,'renderer-monotonic');assert.equal(work.graphBuilds.recent.length,6);assert.equal(work.graphBuilds.omitted,1);
   assert.deepEqual(work.graphBuilds.recent[0].phaseMs,{structure:4,notes:9,presentation:5});
   assert.deepEqual(work.graphBuilds.recent[0].backlog,['vault:delete','unknown']);assert.equal(work.graphBuilds.recent[0].cancelledBy,'folder-delete');
   assert.equal(work.graphBuilds.recent[0].processedNotes,3);assert.equal(work.graphBuilds.recent[0].sourceChanged,true);
+  assert.equal(work.graphBuilds.recent[0].retryReason,'source-change');assert.equal(work.graphBuilds.recent[0].retryQuietMs,2200);
+  assert.equal(work.graphBuilds.active.retryReason,'unavailable');assert.equal(work.graphBuilds.active.retryQuietMs,null);
   assert.equal(work.graphBuilds.active.elapsedMs,3);assert.equal(work.graphBuilds.active.cancelledBy,'unavailable');
   assert.equal(work.graphBuilds.active.phaseMs.notes,undefined);assert.equal(work.sourceInventories.recent[0].hostChanges,null);
   assert.equal(work.sourceInventories.recent[0].endCause,'build-paused');assert.equal(work.sourceInventories.recent[0].resolverCause,'retired-folder-proof');
