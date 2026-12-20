@@ -165,7 +165,7 @@ import type { CompiledGraphNode, GraphCompilerRuntime, GraphCompilerSettings } f
 import type { NodeId } from "../core/graph/model";
 import {PublicApiError,PUBLIC_API_LIMITS as publicLimits,type PublicCoverage,type PublicNode,type PublicPage,type PublicRelationship,type PublicEvidence,type PublicIndexStatus} from '../application/publicApiContracts';
 import { estimateReferenceRecordBytes, sourceRevision, type SourceEntityFact, type SourceEntityRef } from "../core/graph/source";
-import {SOURCE_MAX_BATCH_RECORDS} from "./SourceFacts";
+import {SOURCE_DECODE_BUDGET_BYTES, SOURCE_MAX_BATCH_RECORDS} from "./SourceFacts";
 import { RelationEvidenceStore, emptyRelation, applyOntologyPrecedence, applyEvidenceDecisionsToRelation } from "../core/graph/evidence";
 import { ReferencePolicySelector } from "../core/graph/sourcePolicy";
 import { Platform, TFile, TFolder, normalizePath, type App, type CachedMetadata } from "obsidian";
@@ -194,7 +194,7 @@ import { createGraphState, getGraphPage, type GraphState } from "./GraphState";
 import {centerRelationCounts, type CenterCoverage, type CenterRecoveryDiagnostic, type CenterRelationCounts} from "../core/contracts/centerRecovery";
 import { ACTIVITY_CURRENT_COLUMNS, type ActivityKind, type ActivityOutcome, type ActivityReason } from "../application/IndexingActivity";
 import { GraphBuildDiagnostics, type GraphBuildCancellation, type GraphBuildFailure, type GraphBuildRequest } from "../application/GraphBuildDiagnostics";
-import type { SnapshotRepairBlock } from "../application/indexRecoveryDiagnostics";
+import type { RestoreDeltaClass, SnapshotRepairBlock, SnapshotSaveReason } from "../application/indexRecoveryDiagnostics";
 import type { EvidenceRole, EvidenceSourceKind, RelationEvidence } from "./RelationEvidence";
 import { MetadataParser } from "./MetadataParser";
 import {
@@ -364,6 +364,16 @@ type PreparedPhysicalAliases = Readonly<{ reason: "ready"; byPath: ReadonlyMap<s
 
 const captureFileRevision = (file: TFile): FileRevision => ({ mtime: file.stat.mtime, size: file.stat.size });
 type SnapshotFileToken = { file: TFile; revision: FileRevision; ctime: number };
+/** Current identities, proven absences and old referrers from one compatible active snapshot. */
+type RestoredAttachments = {
+  additions: Map<string, SnapshotFileToken>;
+  removals: Set<string>;
+  referrers: Set<string>;
+};
+/** Host short links and saved qualified targets can refer to the same attachment. */
+function attachmentLeaf(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+}
 const captureSnapshotFile = (file: TFile): SnapshotFileToken => ({ file, revision: captureFileRevision(file), ctime: file.stat.ctime });
 const fileRevisionMatches = (file: TFile, revision: FileRevision): boolean =>
   file.stat.mtime === revision.mtime && file.stat.size === revision.size;
@@ -394,6 +404,12 @@ const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivit
 const fieldCollator = new Intl.Collator(undefined, { sensitivity: "base" });
 const naturalCompare = (a: string, b: string) => naturalCollator.compare(a, b);
 const SNAPSHOT_EDIT_IDLE_MS = 5 * 60 * 1000;
+
+/** Counts from a single admitted patch. Do not retain source paths, commits or file identities. */
+function snapshotPatchCounts(targets: number) {
+  return { targets, changed: 0, unchanged: 0, semantic: 0, discovery: 0, physicalOnly: 0, resolution: 0 };
+}
+type SnapshotPatchCounts = ReturnType<typeof snapshotPatchCounts>;
 const SNAPSHOT_MAINTENANCE_IDLE_MS = 5 * 60 * 1000;
 const SNAPSHOT_HYDRATION_STALL_MS = 90 * 1000;
 const SNAPSHOT_HYDRATION_WATCHDOG_POLL_MS = 5 * 1000;
@@ -783,6 +799,13 @@ export class GraphIndex {
   private readonly urlProjectionCache = new WeakMap<GraphPage, CachedUrlProjection>();
   private metadataParser = new MetadataParser();
   private snapshotPersistTimer: number | null = null;
+  private scheduledReason: SnapshotSaveReason = "none";
+  private writerReason: SnapshotSaveReason = "none";
+  private restoreDelta: Readonly<{ classification: RestoreDeltaClass; added: number; removed: number;
+    markdownAdded: number | null; markdownRemoved: number | null }> | null = null;
+  private lastRepair: Readonly<SnapshotPatchCounts & { journal: number; extraReferrers: number }> | null = null;
+  private scheduledPatch: Readonly<SnapshotPatchCounts> | null = null;
+  private writerPatch: Readonly<SnapshotPatchCounts> | null = null;
   /** Preserve an already-requested cache deadline across intervening note-patch batches. */
   private snapshotPersistDueAt: number | null = null;
   private orphanCleanupTimer: number | null = null;
@@ -813,7 +836,7 @@ export class GraphIndex {
   private restoredModifiedMarkdownPaths: string[] = [];
   private restoredAddedMarkdownPaths: string[] = [];
   /** Bounded physical endpoints awaiting an exact, source-fenced startup repair. */
-  private restoredAttachments: Map<string, SnapshotFileToken> | null = null;
+  private restoredAttachments: RestoredAttachments | null = null;
   private restoredRemovedMarkdownPaths: string[] = [];
   private restoredVaultSignature: string | null = null;
   private restoreInventorySourceRevision: number | null = null;
@@ -843,6 +866,7 @@ export class GraphIndex {
   private snapshotForegroundWindow: {
     run: number; publication: number; commits: number; baselines: number; paths: Set<string>;
     deferred: boolean;
+    previewHostRevision: number | null;
     edits: Map<string, SnapshotFileToken> | null;
     editCount: number;
   } | null = null;
@@ -1246,6 +1270,17 @@ export class GraphIndex {
   /** Only eager sessions request the optional vault-wide source authority job. */
   private enableGlobalSourceInventoryIfConfigured(): void {
     if (!this.isOnDemandMode() && !this.persistentCachePurged) this.sourceAcquisition.enableInventory();
+  }
+
+  /** Once a native observation makes the trusted Eager preview read-only, let the existing
+   * background audit run alongside decoding for the requested center. Its normal resolver,
+   * dependency and source fences still own readiness. Quiet restarts keep the cached fast path. */
+  private admitWarmPreviewAudit(): void {
+    const candidate = this.snapshotForegroundWindow;
+    if (!candidate || candidate.previewHostRevision === null || candidate.previewHostRevision === this.hostPresentationRevision
+      || !this.semanticDemandCounts.size && !this.plugin.settings.lastActivePath) return;
+    candidate.previewHostRevision = null;
+    if (!this.sourceAcquisition.isInventoryEnabled()) this.enableGlobalSourceInventoryIfConfigured();
   }
 
   /** Estimate only this plugin's persistent payload; invoked by the settings page, never startup. */
@@ -2422,6 +2457,7 @@ export class GraphIndex {
       // last physically-current read representation is wrong, so it cannot erase it first.
     }
     this.hostPresentationRevision += 1;
+    this.admitWarmPreviewAudit();
     void this.refreshChangedRelationshipPairs(changedPath);
     if (localRefresh) {
       for (const [center, scope] of this.onDemandCachedScopes) {
@@ -2956,7 +2992,7 @@ export class GraphIndex {
       this.titleCache.clear();
       this.installSearchIndex(prepared.search);
       this.emitPresentation();
-      this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS);
+      this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS, "url-upgrade");
     })();
     this.urlAliasUpgradeTask = task;
     this.emitPresentation();
@@ -3277,6 +3313,7 @@ export class GraphIndex {
     if (/^(?:https?|obsidian):\/\//i.test(path)) { path = canonicalWebUrl(path); this.ensureUrlTarget(path); }
     const previous = this.semanticDemandCounts.get(path) ?? 0;
     this.semanticDemandCounts.set(path, previous + 1);
+    this.admitWarmPreviewAudit();
     this.releasedSemanticScopePaths.delete(path);
     if (previous === 0) this.semanticDemandRevision.set(path, (this.semanticDemandRevision.get(path) ?? 0) + 1);
     if (canonicalRead) void this.ensureSemanticScope(path);
@@ -4581,7 +4618,8 @@ export class GraphIndex {
         };
         const selection = sourceCompiledFacets ? { ...ALL_PRESENTATION_FACETS, noteType: false, styleTags: false } : ALL_PRESENTATION_FACETS;
         const facets = await prepareGraphPresentation(state.pages.values(), settings, selection,
-          this.app, this.fieldCache, structuralPreview ? { getBodies: () => Promise.resolve(new Map()) } : this.indexedDb, current, onProgress, () => this.workScheduler.checkpoint(workPriority));
+          this.app, this.fieldCache, structuralPreview ? { getBodies: () => Promise.resolve(new Map()) } : this.indexedDb,
+          current, onProgress, () => this.workScheduler.checkpoint(workPriority), !!restoreRecordCurrent && !structuralPreview);
         if (!facets || !policyCurrent()) continue;
         if (sourceCompiledFacets) {
           // These statuses attest the validated compiler output, not a fabricated empty body cache.
@@ -4780,6 +4818,14 @@ export class GraphIndex {
   }
   /** The progressive builder pauses source ingestion while a checkpoint is made durable. */
   isCheckpointSaving(): boolean { return this.checkpointSaving; }
+  /** Count file kinds only for small deltas. A large mismatch must not start another inventory. */
+  private recordRestoreDelta(added: readonly string[], removed: readonly string[], files: ReadonlyMap<string, TFile>,
+    classification: RestoreDeltaClass): void {
+    this.restoreDelta = { classification, added: added.length, removed: removed.length,
+      markdownAdded: added.length > 256 ? null : added.filter(path => files.get(path)?.extension === "md").length,
+      markdownRemoved: removed.length > 256 ? null : removed.filter(path => /\.md$/i.test(path)).length };
+  }
+
   /** Passive durability state is distinct from usable graph readiness and never starts a write. */
   getSnapshotPersistenceDiagnostics() {
     const writer = this.indexedDb.getSnapshotWriteDiagnostics();
@@ -4787,6 +4833,8 @@ export class GraphIndex {
     const now = window.performance.now();
     const activeWait = this.cacheFocusWaitingSince === null ? 0 : Math.max(0, now - this.cacheFocusWaitingSince);
     return {pending: this.snapshotPersistTimer !== null || waitingForFocus, waitingForFocus,
+      scheduledReason: this.scheduledReason, writerReason: this.writerReason,
+      restoreDelta: this.restoreDelta, lastRepair: this.lastRepair, writerPatch: this.writerPatch,
       focusWaitMs: Math.min(Number.MAX_SAFE_INTEGER, Math.round(this.cacheFocusWaitMs + activeWait)),
       focusWaits: this.cacheFocusWaits, focusSupersessions: this.cacheFocusSupersessions,
       active: writer.outcome === "running" && !waitingForFocus, writer,
@@ -6342,17 +6390,17 @@ export class GraphIndex {
       // A retry remains in the same pages phase. Its admission alone is not decoded/source
       // progress and must not reset the existing inactivity watchdog before records arrive.
       if (!foregroundProof) this.setSnapshotHydrationPhase(run, "pages");
+      const currentFiles = fresh && meta.key === "active" ? inventory.filesByPath : undefined;
       const pagesOk = await this.indexedDb.iterateSnapshotPages(meta, /** Decode only into this run's private page/fingerprint state. */ (page) => {
         if (!recordProgress("pages")) return;
         retainedPages?.push(page);
-        addPersistedPageToState(next, page, this.app);
+        const reboundPage = addPersistedPageToState(next, page, this.app, currentFiles);
         if (page.semanticSignature) restoredFingerprints.set(page.path, page.semanticSignature);
         if (page.filePath) {
           persistedPhysicalPaths.add(page.filePath);
-          const reboundPage = next.pages.get(page.path);
-          const rebound = reboundPage?.file;
+          const rebound = reboundPage.file;
           if (rebound) {
-            if (reboundPage) this.snapshotFileRevisions.set(reboundPage, captureFileRevision(rebound));
+            this.snapshotFileRevisions.set(reboundPage, captureFileRevision(rebound));
             if (rebound.extension === "md" && typeof page.mtime === "number") {
               this.plugin.startupDiagnostics?.count("hydration", "physicalRevisionComparisons");
               if (rebound.stat.mtime !== page.mtime) modifiedMarkdownPaths.add(rebound.path);
@@ -6433,9 +6481,29 @@ export class GraphIndex {
           if (!inventory.filesByPath.has(path)) removedPaths.push(path);
         }
       }
+      // Do not infer identity across a possible move. Both coordinates must participate in
+      // dependency lookup and the former endpoint's saved incidence must be recoverable.
+      let attachments = structuralMismatch && retainForegroundPatches && meta.key === "active"
+        && !semanticCurrent() && patchPolicyCurrent() && missingFileBindings.size === removedPaths.length
+        && addedPaths.length + removedPaths.length <= SOURCE_MAX_BATCH_RECORDS
+        ? this.captureAttachmentDelta(addedPaths, removedPaths, missingFileBindings, inventory.filesByPath, next) : null;
+      const endpoints = new Set(attachments ? [...attachments.additions.keys(), ...attachments.removals] : []);
+      const folded = new Set([...endpoints].map(path => path.toLowerCase()));
+      const leaves = new Set([...endpoints].map(attachmentLeaf));
       const savedFolders = new Set<string>();
       for (const page of next.pages.values()) {
         if (page.isFolder) savedFolders.add(page.path === "folder:/" ? "" : page.path.slice("folder:".length));
+        if (!attachments || page.isFolder || page.isTag || page.url || page.file?.extension === "md") continue;
+        // Reuse the folder pass. A folded-path collision may be hidden by the last saved
+        // spelling, and a Canvas may have acquired a link outside the Markdown journal.
+        if (leaves.has(attachmentLeaf(page.path))) {
+          if (!endpoints.has(page.path) && folded.has(page.path.toLowerCase())) attachments = null;
+          endpoints.add(page.path);
+          if (endpoints.size > SOURCE_MAX_BATCH_RECORDS * 2) attachments = null;
+        }
+        if (page.file) for (const target in this.app.metadataCache.resolvedLinks[page.path]) {
+          if (leaves.has(attachmentLeaf(target))) { attachments = null; break; }
+        }
       }
       let foldersMatch = savedFolders.size === inventory.folderPaths.size;
       if (foldersMatch) {
@@ -6452,13 +6520,10 @@ export class GraphIndex {
         removedPaths.every((path) => path.toLowerCase().endsWith(".md")) &&
         [...missingFileBindings].every(/** Check exact removed-set membership without a scan per deletion. */
           (path) => persistedPhysicalPaths.has(path) && !inventory.filesByPath.has(path));
-      // Only a compatible active generation with a closing source pass can repair attachment
-      // arrivals. A removal could be a rename. A non-Markdown link owner needs the full compiler.
-      const attachments = !markdownDelta && retainForegroundPatches && meta.key === "active"
-        && !semanticCurrent() && patchPolicyCurrent() && foldersMatch && !removedPaths.length
-        && !missingFileBindings.size && addedPaths.length <= SOURCE_MAX_BATCH_RECORDS
-        ? this.captureAddedAttachments(addedPaths, inventory.filesByPath, next) : null;
       const recoverableStructuralDelta = structuralMismatch && (markdownDelta || attachments !== null);
+      if (structuralMismatch) this.recordRestoreDelta(addedPaths, removedPaths, inventory.filesByPath,
+        !foldersMatch ? "folders" : markdownDelta ? "markdown" : attachments !== null ? "attachments"
+          : !patchPolicyCurrent() ? "policy" : missingFileBindings.size > removedPaths.length ? "binding" : "unsupported");
 
       // A bounded startup preview may already be visible, but never promote/retain a known-invalid
       // full snapshot. Hydrating its relations + evidence only to immediately build a replacement
@@ -6506,7 +6571,10 @@ export class GraphIndex {
 
       if (!physicalCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
       if (pageForegroundProof.size && !(await retainForegroundReads())) return {restored:false,fresh:false,createdAt:meta.createdAt};
-      if (relationsHydrated) {
+      // A removed attachment might have owned outgoing declarations in the saved graph.
+      // Keep that candidate private until its evidence proves the deletion is recoverable.
+      const publishedPreview = relationsHydrated && !attachments?.removals.size;
+      if (publishedPreview) {
         // Publish a page-only state with complete resolved relations and empty provenance. This is a
         // deliberate progressive-hydration boundary: navigation/search can work immediately while
         // the private `next` state continues loading evidence. Do not expose partially-loaded
@@ -6554,6 +6622,13 @@ export class GraphIndex {
       }
       if (!evidenceOk || !isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
       this.plugin.startupDiagnostics?.mark("evidence-hydration-end");
+      if (attachments && !this.captureAttachmentReferrers(attachments, endpoints, next, inventory.filesByPath)) {
+        this.recordRestoreDelta(addedPaths, removedPaths, inventory.filesByPath, "unsupported");
+        this.recordIndexDiagnostic("restore", "unsupported-physical-change",
+          { added: addedPaths.length, removed: removedPaths.length, modified: modifiedMarkdownPaths.size });
+        this.retireRestoredPatchPlan();
+        return { restored: false, fresh: false, createdAt: meta.createdAt };
+      }
       next.discoveredFields = new Map(meta.discoveredFields);
 
       // Schema-1/early schema-2 snapshots without cached relations still need the authoritative
@@ -6601,9 +6676,9 @@ export class GraphIndex {
       this.setSnapshotHydrationPhase(run, "promote");
       if (!isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
       let preparedSearch: Awaited<ReturnType<GraphIndex["preparePresentationPublication"]>> = null;
-      const adaptPresentation = relationsHydrated
+      const adaptPresentation = publishedPreview
         && classifySettingsChange(captureSettingsPolicy(this.presentationSettings), captureSettingsPolicy(this.plugin.settings)).render;
-      if (!relationsHydrated) {
+      if (!publishedPreview) {
         this.setSnapshotHydrationPhase(run, "authoritative-search");
         preparedSearch = await this.preparePresentationPublication(next, isCurrent, () => this.touchSnapshotHydrationProgress(run), false, false, true, INDEX_WORK_PRIORITY.background, retainRestoreWork, isRecordCurrent);
       } else if (adaptPresentation) {
@@ -6617,8 +6692,8 @@ export class GraphIndex {
       // live incidence and carry its path into the repair even in the legacy search fallback.
       const lateCommit = initialForeground?.commits !== foregroundAtClosure;
       if (!isCurrent() || (lateCommit && !await retainForegroundReads())
-        || (!relationsHydrated && !preparedSearch) || preparedSearch && !preparedSearch.facets.isCurrent()
-        || (lateCommit || adaptPresentation || !relationsHydrated) && !physicalCurrent()) {
+        || (!publishedPreview && !preparedSearch) || preparedSearch && !preparedSearch.facets.isCurrent()
+        || (lateCommit || adaptPresentation || !publishedPreview) && !physicalCurrent()) {
         if (eligibleWarmGraph) this.sourceAcquisition.retireWarmMaintenance();
         return { restored: false, fresh: false, createdAt: meta.createdAt };
       }
@@ -6640,7 +6715,7 @@ export class GraphIndex {
         this.sourceBackedSemantics = false;
         this.sourceBackedStartup = false;
       }
-      this.publishRestoredState(next, preparedSearch?.search ?? null, relationsHydrated, currentSemantics, true, physicalFoldersRevision,
+      this.publishRestoredState(next, preparedSearch?.search ?? null, publishedPreview, currentSemantics, true, physicalFoldersRevision,
         reuseEagerGraph ? eagerGraphMaintenanceRevision : undefined);
       expectedPublicationRevision = this.publicationRevision;
       this.fullSnapshotHydrated = !isCheckpoint;
@@ -6671,8 +6746,8 @@ export class GraphIndex {
       this.semanticFingerprints = restoredFingerprints;
       this.previewSnapshotPublished = false;
       this.restoredModifiedMarkdownPaths = [...modifiedMarkdownPaths];
-      this.restoredAddedMarkdownPaths = attachments ? addedPaths.filter(path => !attachments.has(path)) : addedPaths;
-      this.restoredRemovedMarkdownPaths = recoverableStructuralDelta ? removedPaths : [];
+      this.restoredAddedMarkdownPaths = attachments ? addedPaths.filter(path => !attachments.additions.has(path)) : addedPaths;
+      this.restoredRemovedMarkdownPaths = recoverableStructuralDelta && !attachments ? removedPaths : [];
       this.restoredStructuralMismatch = false;
       this.restoredPatchPlanAvailable = (currentSemantics || patchPolicyCurrent()) && !isCheckpoint && !this.restoredStructuralMismatch;
       const patchStructuralRevision = this.hostStructuralRevision;
@@ -6686,14 +6761,14 @@ export class GraphIndex {
       this.recordIndexDiagnostic("restore", !currentSemantics ? "startup-host-wave-cached-presentation" : isCheckpoint ? "checkpoint-restored" :
         recoverableStructuralDelta ? "complete-markdown-delta" :
           modifiedMarkdownPaths.size ? "complete-modified-markdown" : "complete-restored",
-      { added: addedPaths.length, removed: this.restoredRemovedMarkdownPaths.length,
+      { added: addedPaths.length, removed: removedPaths.length,
         modified: modifiedMarkdownPaths.size });
 
-      if (!isCheckpoint && !relationsHydrated) this.scheduleSnapshotPersist(5000);
+      if (!isCheckpoint && !relationsHydrated) this.scheduleSnapshotPersist(5000, "cache-upgrade");
       else if (!this.indexedDb.snapshotUsesChunks(meta) && !Platform.isIosApp) {
         // One background migration turns the old 356k-record cursor restore into a few hundred
         // chunk reads on the next launch. Delay it so first paint and Obsidian startup stay quiet.
-        this.scheduleSnapshotPersist(8000);
+        this.scheduleSnapshotPersist(8000, "cache-upgrade");
       }
       // Previous builds could leave incomplete generations behind when a snapshot write was
       // cancelled by another edit. Discover/clean those only after the active graph is usable.
@@ -6976,6 +7051,7 @@ export class GraphIndex {
             } : undefined;
           const foregroundWindow = (trustedWarmSnapshot || deferredCandidate) && meta === active
             ? { run, publication: this.publicationRevision, commits: 0, baselines: 0, paths: new Set<string>(), deferred: deferredCandidate,
+              previewHostRevision: previewPublished && trustedWarmSnapshot && deferEagerVocabulary ? snapshotHostPresentationRevision : null,
               editCount: 0, edits: deferEagerVocabulary && decision.compatible && !this.isOnDemandMode()
                 ? new Map<string, SnapshotFileToken>() : null } : null;
           // A physically fresh cache can become semantically stale after selection, for example
@@ -6983,6 +7059,7 @@ export class GraphIndex {
           // receipts across that transition; physical freshness never renews source authority.
           const retainKnownForeground = decision.compatible && foregroundWindow !== null;
           this.snapshotForegroundWindow = foregroundWindow;
+          this.admitWarmPreviewAudit();
           let result, retried = false;
           try {
             result = await this.restoreFullIndexedDbSnapshot(meta, fresh, run, inventory, candidateCurrent, upgradePaths,
@@ -7350,23 +7427,56 @@ export class GraphIndex {
     this.restoredPatchNeedsSourceClosure = false;
   }
 
-  /** An ordinary unresolved page can already have rebound to the new native file during decode.
-   * Never overwrite a synthetic entity or a distinct physical binding at that coordinate. */
-  private captureAddedAttachments(paths: readonly string[], files: ReadonlyMap<string, TFile>, next: GraphState): Map<string, SnapshotFileToken> | null {
+  /** Prove every missing binding is an actual retired attachment. Do not overwrite a synthetic
+   * entity or an ambiguous folded spelling. An ordinary unresolved page can already have
+   * rebound to a new native file during decode. Removed Markdown owners have a separate path. */
+  private captureAttachmentDelta(paths: readonly string[], removed: readonly string[], missing: ReadonlySet<string>,
+    files: ReadonlyMap<string, TFile>, next: GraphState): RestoredAttachments | null {
     const additions = new Map<string, SnapshotFileToken>();
+    const folded = new Set<string>();
+    for (const path of removed) {
+      const page = next.pages.get(path), key = path.toLowerCase();
+      if (key.endsWith(".md") || !missing.has(path) || !page || page.file || page.isFolder || page.isTag
+        || page.url || page.transient || next.lowercasePathMap.get(key) !== path) return null;
+      folded.add(key);
+    }
     for (const path of paths) {
-      const file = files.get(path);
-      if (!file) return null;
-      if (file.extension === "md") continue;
+      const file = files.get(path), key = path.toLowerCase(), existing = next.lowercasePathMap.get(key);
+      if (!file || folded.has(key) || existing && existing !== path) return null;
+      folded.add(key);
       const page = next.pages.get(path);
       if (page && (page.file && file !== page.file || page.isFolder || page.isTag || page.url || page.transient)) return null;
-      additions.set(path, captureSnapshotFile(file));
+      if (file.extension !== "md") additions.set(path, captureSnapshotFile(file));
     }
-    return additions.size && this.attachmentsCurrent(additions) ? additions : null;
+    const delta = { additions, removals: new Set(removed), referrers: new Set<string>() };
+    return (additions.size || removed.length) && this.attachmentsCurrent(delta) ? delta : null;
+  }
+
+  /** Current durable heads may already describe a different target. Recover prior owners
+   * from saved incidence as well. Unbounded fan-out or a non-Markdown owner requires recovery. */
+  private captureAttachmentReferrers(delta: RestoredAttachments, endpoints: ReadonlySet<string>,
+    next: GraphState, files: ReadonlyMap<string, TFile>): boolean {
+    let declarations = 0;
+    for (const path of endpoints) {
+      const exact = delta.removals.has(path) || delta.additions.has(path);
+      for (const item of next.evidence.declarationsTouchingIterator(path)) {
+        if (++declarations > SOURCE_MAX_BATCH_RECORDS * 2 || item.declaredTargetPath !== path) return false;
+        if (item.sourceKind === "file-tree" && next.pages.get(item.declaredByPath)?.isFolder) continue;
+        if (files.get(item.declaredByPath)?.extension !== "md") return false;
+        // Other same-name Markdown links still use exact dependency selection.
+        if (exact) delta.referrers.add(item.declaredByPath);
+      }
+    }
+    return this.attachmentsCurrent(delta);
   }
 
   /** Recheck after host yields, including same-path replacements and changes to outgoing links. */
-  private attachmentsCurrent(additions: ReadonlyMap<string, SnapshotFileToken>): boolean {
+  private attachmentsCurrent({ additions, removals }: RestoredAttachments): boolean {
+    for (const path of removals) {
+      if (this.app.vault.getAbstractFileByPath(path)
+        || Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).length
+        || Object.keys(this.app.metadataCache.unresolvedLinks[path] ?? {}).length) return false;
+    }
     for (const [path, {file, revision, ctime}] of additions) {
       if (this.app.vault.getFileByPath(path) !== file || !fileRevisionMatches(file, revision) || file.stat.ctime !== ctime
         || Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).length
@@ -7375,23 +7485,18 @@ export class GraphIndex {
     return true;
   }
 
-  /** Bind the new endpoints as one batch before compiling any of their referrers. Preserve
-   * incidence on a rebound placeholder, but replace its display facets with the native ones. */
-  private bindRestoredAttachments(additions: ReadonlyMap<string, SnapshotFileToken>): void {
-    const touched = new Set<string>();
-    for (const [path, {file, revision}] of additions) {
+  /** Build native facets without editing either the old presentation or the current search. */
+  private attachmentRepairPages(delta: RestoredAttachments, owners: readonly TFile[]): GraphPage[] {
+    const pages: GraphPage[] = [];
+    for (const {file} of delta.additions.values()) {
       const page = this.hostFileSearchPage(file);
       page.name = file.name;
       page.maxLabelLength = this.presentationSettings.baseNodeStyle.maxLabelLength ?? 30;
-      const previous = this.state.pages.get(path);
-      if (previous) page.neighbours = previous.neighbours;
-      this.state.pages.set(path, page);
-      this.state.lowercasePathMap.set(path.toLowerCase(), path);
-      this.snapshotFileRevisions.set(page, revision);
-      for (const endpoint of this.reconcileFileTreeMembership(file)) touched.add(endpoint);
+      pages.push(page);
     }
-    this.invalidatePatchedPages(touched);
-    this.patchSearchIndex(touched);
+    const added = new Set(this.restoredAddedMarkdownPaths);
+    for (const file of owners) if (added.has(file.path)) pages.push(this.hostFileSearchPage(file));
+    return pages;
   }
 
   /** Source revision covered by the physical inventory captured during restore. */
@@ -7401,12 +7506,20 @@ export class GraphIndex {
 
   /** No-op native metadata receipts do not change the restart payload. Physical-only edits and
    * new field discovery still require persistence; these stamps grant no semantic read authority. */
-  private fileCommitChangesSnapshot(commit: PatchFileCommit): boolean {
+  private fileCommitChangesSnapshot(commit: PatchFileCommit, counts: SnapshotPatchCounts): boolean {
     const page = this.state.pages.get(commit.sourcePath);
     const physical = page && (this.patchedSnapshotFileRevisions.get(page) ?? this.snapshotFileRevisions.get(page));
-    return !commit.unchangedSource || commit.semanticChanged || Boolean(commit.discoveryChanged) || !page?.file || !physical
+    const changed = !commit.unchangedSource || commit.semanticChanged || Boolean(commit.discoveryChanged) || !page?.file || !physical
       || this.app.vault.getFileByPath(commit.sourcePath) !== page.file
       || page.mtime !== page.file.stat.mtime || !fileRevisionMatches(page.file, physical);
+    if (commit.sourcePublication?.resolutionChanged) counts.resolution++;
+    if (changed) {
+      counts.changed++;
+      if (commit.semanticChanged) counts.semantic++;
+      if (commit.discoveryChanged) counts.discovery++;
+      if (commit.unchangedSource && !commit.semanticChanged && !commit.discoveryChanged) counts.physicalOnly++;
+    } else counts.unchanged++;
+    return changed;
   }
 
   /**
@@ -7604,7 +7717,8 @@ export class GraphIndex {
       const candidatePolicyCurrent = this.restoredPatchPolicyCurrent;
       const closesStartupSources = this.restoredPatchNeedsSourceClosure;
       const attachments = this.restoredAttachments;
-      const added = this.restoredAddedMarkdownPaths.length + (attachments?.size ?? 0);
+      const added = this.restoredAddedMarkdownPaths.length + (attachments?.additions.size ?? 0);
+      const removed = this.restoredRemovedMarkdownPaths.length + (attachments?.removals.size ?? 0);
       /** Revalidate the exact candidate before considering any transient reason to defer it. */
       const admission = (): SnapshotRepairBlock | null => {
         if (this.restoredStructuralMismatch) return "structure-changed";
@@ -7638,12 +7752,14 @@ export class GraphIndex {
       const pendingSources = this.sourceAcquisition.pendingGraphSources();
       const paths = new Set([...this.restoredModifiedMarkdownPaths, ...this.restoredAddedMarkdownPaths,
         ...[...(pendingSources?.keys() ?? [])].filter(path => this.app.vault.getFileByPath(path)?.extension === "md")]);
+      const directOwners = paths.size;
       let attachmentReferrers: ReadonlySet<string> | undefined;
       if (closesStartupSources) {
         // The source journal may already have closed in a previous lifetime. Include incoming
         // short links and embeds even then, but never pass an attachment to the Markdown parser.
         const markdown = new Set([...paths, ...this.restoredRemovedMarkdownPaths]);
-        const targets = attachments ? [markdown, attachments] : [markdown];
+        const endpoints = attachments ? new Set([...attachments.additions.keys(), ...attachments.removals]) : null;
+        const targets = endpoints ? [markdown, endpoints] : [markdown];
         for (const group of targets) {
           if (!group.size && attachments) continue;
           const impacted = await this.sourceAcquisition.snapshotResolutionSources(
@@ -7653,15 +7769,23 @@ export class GraphIndex {
           if (repairSourceRevision !== this.plugin.getIndexSourceRevision()
             || maintenance !== this.sourceAcquisition.getMaintenanceRevision()) return blocked("source-pending");
           if (!impacted) return blocked("dependency-lookup");
-          if (group === attachments) attachmentReferrers = impacted;
-          for (const path of impacted) paths.add(path);
+          if (group === endpoints && attachments) {
+            attachmentReferrers = new Set([...impacted, ...attachments.referrers]);
+            for (const path of attachmentReferrers) paths.add(path);
+          } else for (const path of impacted) paths.add(path);
         }
       }
       const removedSources = new Map([...(pendingSources ?? [])].filter(([path]) => !this.app.vault.getFileByPath(path)));
+      // The private transaction retains parsed owner data until the last owner is ready.
+      // Keep that work bounded and never fold an unexplained journal deletion into this plan.
+      if (attachments && (!attachmentReferrers || paths.size > SOURCE_MAX_BATCH_RECORDS
+        || [...removedSources.keys()].some(path => !attachments.removals.has(path)))) return blocked("dependency-lookup");
       const files: TFile[] = [];
+      let ownerBytes = 0;
       for (const path of paths) {
         const file = this.app.vault.getAbstractFileByPath(path);
         if (!(file instanceof TFile) || file.extension !== "md") return blocked("file-changed");
+        if (attachments && (ownerBytes += file.stat.size) > SOURCE_DECODE_BUDGET_BYTES) return blocked("dependency-lookup");
         files.push(file);
       }
       if (this.restoredRemovedMarkdownPaths.some((path) => this.app.vault.getFileByPath(path))) {
@@ -7671,56 +7795,77 @@ export class GraphIndex {
       this.building = true;
       this.patchingMarkdown = true;
       const run = ++this.generation;
-      let snapshotChanged = Boolean(this.restoredRemovedMarkdownPaths.length || added || removedSources.size);
+      let snapshotChanged = Boolean(removed || added || removedSources.size);
+      const counts = snapshotPatchCounts(files.length);
+      /** Both single-file and atomic attachment repairs publish through the same receipt. */
+      const publishRepair: PatchFilePublisher = (commit, publish) => {
+        if (this.fileCommitChangesSnapshot(commit, counts) && !attachments) {
+          this.cancelPendingPersistence(true);
+          snapshotChanged = true;
+        }
+        // Attachment owners share one notification after search, caches and authority agree.
+        if (attachments) this.commitPreparedFile(commit, publish);
+        else this.publishIncrementalFile(commit, publish);
+      };
       if (snapshotChanged) this.cancelPendingPersistence(true);
       try {
         for (const path of this.restoredRemovedMarkdownPaths) this.dematerializeFile(path);
-        for (const [path, sequence] of removedSources) {
+        if (!attachments) for (const [path, sequence] of removedSources) {
           this.dematerializeFile(path);
           this.sourceAcquisition.acknowledgeGraphDeletion(path, sequence);
         }
-        if (attachments) this.bindRestoredAttachments(attachments);
-        for (const path of this.restoredAddedMarkdownPaths) {
+        if (!attachments) for (const path of this.restoredAddedMarkdownPaths) {
           const file = this.app.vault.getFileByPath(path);
           if (!file || file.extension !== "md") return blocked("file-changed");
           this.insertCreatedFile(file);
         }
         this.sourceAcquisition.start();
+        // A private batch must not overwrite an intervening graph or presentation publication.
+        const publication = this.publicationRevision, presentation = this.presentationRevision;
         const builder = new GraphBuilder(
           this.plugin,
           this.app,
           this.fieldCache,
           this.metadataParser,
           this.indexedDb,
-          () => run === this.generation && policyCurrent() && maintenance === this.sourceAcquisition.getMaintenanceRevision(),
+          () => run === this.generation && policyCurrent() && maintenance === this.sourceAcquisition.getMaintenanceRevision()
+            && (!attachments || publication === this.publicationRevision && presentation === this.presentationRevision),
           this.semanticFingerprints,
           this.sourceAcquisition,
           () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background),
         );
-        const result = await builder.patchMarkdownFiles(this.state, files, {
+        const prepared = attachments && attachmentReferrers ? await builder.prepareAttachmentRepair(this.state, files,
+          this.attachmentRepairPages(attachments, files), attachments.removals, attachmentReferrers) : null;
+        const patched = attachments ? prepared?.current() : (await builder.patchMarkdownFiles(this.state, files, {
           useDurableCache: true,
           awaitBodyWrite: false,
-          attachmentReferrers,
-          publishFileCommit: (commit, publish) => {
-            if (this.fileCommitChangesSnapshot(commit)) { this.cancelPendingPersistence(true); snapshotChanged = true; }
-            this.publishIncrementalFile(commit, publish);
-          },
-        });
-        if (!result.ok || run !== this.generation || !policyCurrent()
+          publishFileCommit: publishRepair,
+        })).ok;
+        if (!patched || run !== this.generation || !policyCurrent()
           || attachments && !this.attachmentsCurrent(attachments)
           || maintenance !== this.sourceAcquisition.getMaintenanceRevision()
           || this.restoredPatchNeedsSourceClosure && !this.sourceAcquisition.hasSemanticDependencies()) {
           this.recordIndexDiagnostic("reconcile", "source-changed-during-reconcile", {
             added,
-            removed: this.restoredRemovedMarkdownPaths.length,
+            removed,
             modified: this.restoredModifiedMarkdownPaths.length,
           });
           return blocked("patch-interrupted");
         }
+        if (attachments && prepared) {
+          prepared.publish(publishRepair);
+          for (const [path, token] of attachments.additions) {
+            const page = this.state.pages.get(path);
+            if (page) this.snapshotFileRevisions.set(page, token.revision);
+          }
+          for (const [path, sequence] of removedSources) this.sourceAcquisition.acknowledgeGraphDeletion(path, sequence);
+          this.invalidatePatchedPages(prepared.touched);
+          this.patchSearchIndex(prepared.touched);
+        }
         this.suggestionCatalogCache = null;
         this.recordIndexDiagnostic("reconcile", "per-file-reconcile-complete", {
           added,
-          removed: this.restoredRemovedMarkdownPaths.length,
+          removed,
           modified: this.restoredModifiedMarkdownPaths.length,
         });
         this.restoredModifiedMarkdownPaths = [];
@@ -7743,7 +7888,9 @@ export class GraphIndex {
         if (!this.isOnDemandMode()) this.onDemandPartialState = false;
         // Startup repair must replace the stale restart generation promptly. Ordinary editing
         // retains its longer coalescing interval in patchMarkdownPaths.
-        if (snapshotChanged || this.snapshotPersistTimer !== null) this.scheduleSnapshotPersist();
+        this.lastRepair = { ...counts, journal: pendingSources?.size ?? 0, extraReferrers: paths.size - directOwners };
+        if (snapshotChanged) this.scheduleSnapshotPersist(undefined, "restore-repair", counts);
+        else if (this.snapshotPersistTimer !== null) this.scheduleSnapshotPersist(undefined, this.scheduledReason, this.scheduledPatch);
         this.deferOrphanCleanup();
         if (attachments) this.emit();
         return { reconciled: true, patched: files.length,
@@ -7787,6 +7934,7 @@ export class GraphIndex {
     const run = ++this.generation;
     let committed = 0;
     let snapshotChanged = false;
+    const counts = snapshotPatchCounts(files.length);
     const committedPaths = new Set<string>();
     try {
       this.sourceAcquisition.start();
@@ -7801,7 +7949,7 @@ export class GraphIndex {
         sourceNodeBaseline: this.sourceBackedStartup,
         awaitBodyWrite: options.useDurableCache === true,
         publishFileCommit: (commit, publishPreparedState) => {
-          if (this.fileCommitChangesSnapshot(commit)) { this.cancelPendingPersistence(true); snapshotChanged = true; }
+          if (this.fileCommitChangesSnapshot(commit, counts)) { this.cancelPendingPersistence(true); snapshotChanged = true; }
           this.publishIncrementalFile(commit, /** Retire source backlog at the synchronous graph/cache commit,
            * before derived-cache refresh and subscribers can deliver a later native observation. */ () => {
             publishPreparedState();
@@ -7819,7 +7967,7 @@ export class GraphIndex {
           pendingPaths: files.map((file) => file.path).filter((path) => !committedPaths.has(path)),
         };
       }
-      if (snapshotChanged) this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS);
+      if (snapshotChanged) this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS, "markdown-edit", counts);
       this.deferOrphanCleanup();
       return { outcome: "patched", count: files.length };
     } finally {
@@ -8110,6 +8258,9 @@ export class GraphIndex {
       const completedPaths = completedMarkdownPaths ? [...completedMarkdownPaths] : null;
       const completedMarkdownFiles = completedPaths?.length;
       let failureReason: SnapshotWriteFailureReason | null = null;
+      // Separate a coalesced request from the writer that actually passed the focus/epoch gates.
+      this.writerReason = checkpoint ? "checkpoint" : this.scheduledReason;
+      this.writerPatch = checkpoint ? null : this.scheduledPatch;
       const writing = this.indexedDb.writeSnapshot({
         createdAt: snapshotCreatedAt,
         vaultSignature,
@@ -8213,10 +8364,13 @@ export class GraphIndex {
     });
   }
 
-  private scheduleSnapshotPersist(delayOverride?: number): void {
+  private scheduleSnapshotPersist(delayOverride?: number, reason: SnapshotSaveReason = "physical-edit",
+    counts: Readonly<SnapshotPatchCounts> | null = null): void {
     // A graph borrowed under another policy is not a complete generation of the current policy.
     // Neutral source heads own progress; do not serialize a mixed requested/baseline graph.
     if (this.sourceBackedSemantics || this.onDemandPartialState || this.persistentCachePurged) return;
+    this.scheduledReason = reason;
+    this.scheduledPatch = counts;
     if (this.snapshotPersistTimer !== null) {
       window.clearTimeout(this.snapshotPersistTimer);
     }
@@ -8541,7 +8695,7 @@ export class GraphIndex {
       // survive the final transition to complete incidence under the same page identity.
       this.relationViewCache = new WeakMap<GraphPage, CachedRelationView>();
       this.emit();
-      this.scheduleSnapshotPersist();
+      this.scheduleSnapshotPersist(undefined, "graph-build");
       activityOutcome = "complete";
       failure = null;
       return true;
@@ -8685,7 +8839,7 @@ export class GraphIndex {
         this.relationViewCache = new WeakMap<GraphPage, CachedRelationView>();
         this.installSearchIndex(preparedSearch);
         this.emit();
-        this.scheduleSnapshotPersist();
+        this.scheduleSnapshotPersist(undefined, "graph-build");
         activityOutcome = "complete";
         failure = null;
         return true;
@@ -8718,7 +8872,8 @@ export class GraphIndex {
     const title = page.url ? settings ? name : page.name
       : settings ? this.displayNameFromConfiguredFields(page, settings) ?? name : this.titleFor(page);
     if (!aliases.length && name === title) {
-      return { page, name: title.toLowerCase(), aliases: [], path: page.path.toLowerCase() };
+      const lower = title.toLowerCase();
+      return { page, name: lower, aliases: [], path: page.path === title ? lower : page.path.toLowerCase() };
     }
     const alternateNames = new Set([name, ...aliases]);
     alternateNames.delete(title);
@@ -8814,7 +8969,10 @@ export class GraphIndex {
       // Prepared commits can mutate incoming incidence without replacing the broad cache epoch.
       // Retire both the selected reader and canonical fallback, while unrelated URL readers reuse
       // their projections throughout background indexing.
-      if (canonical) this.urlProjectionCache.delete(canonical);
+      if (canonical && canonical !== page) {
+        this.urlProjectionCache.delete(canonical);
+        this.relationViewCache.delete(canonical);
+      }
       if (page) {
         this.relationshipPairViews.delete(page);
         this.urlProjectionCache.delete(page);
@@ -11123,7 +11281,7 @@ export class GraphIndex {
   /** Select configured MetadataCache/staged display fields; URL search aliases never replace the primary label. */
   private displayNameFromConfiguredFields(page: GraphPage, settings: Pick<KplexSettings, "renderAlias" | "nameFields"> = this.presentationSettings): string | null {
     // URL aliases are search vocabulary; the canonical primary label owns its display name.
-    if (!settings.renderAlias || page.url) return null;
+    if (!settings.renderAlias || page.url || (!page.file && !page.aliases.length)) return null;
     const fields = settings.nameFields
       .split(",")
       .map((field) => field.trim())

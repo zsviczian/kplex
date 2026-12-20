@@ -22,6 +22,8 @@
  * by this repository. A gap requires the caller to renew the complete projection proof.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
+ * Selected family comparisons treat native link count maps as maps within a bounded digest
+ * batch. Authenticated disk records and their replay order are never rearranged.
  * Dense/legacy metadata retains normal persistent leases and original-connection retirement.
  * Optional restart observations check small groups of heads inside one atomic write transaction.
  * Ordinary replacements may preserve selected dependency counts only after bounded old-row/ledger
@@ -1573,13 +1575,15 @@ export class NeutralSourceRepository {
   /**
    * Compare current host output with an exact selected family without writing a new source revision.
    * Stored chunks/postings and fresh frames are validated; deterministic byte/record-bounded digest
-   * batches ignore storage chunk boundaries and cooperative null steps. An optional projection applies
-   * only to authenticated stored records; the caller supplies explicitly projected fresh records.
+   * batches ignore storage chunk boundaries and cooperative null steps. Only the order of targets
+   * in the same native count map inside a batch is immaterial. An optional projection applies
+   * only to authenticated stored records and can omit rows by returning null. The caller supplies
+   * explicitly projected fresh records.
    * The selected head is fenced before and after production, so equality never authenticates a
    * superseded or cancelled source.
    */
   async matchesFamily(sourceId: string, family: SourceFamily, expected: SourceInspection,
-    producer: SourceFamilyProducer, current: () => boolean, project?: (fact: StoredSourceFact) => StoredSourceFact): Promise<SelectedSourceResult<boolean>> {
+    producer: SourceFamilyProducer, current: () => boolean, project?: (fact: StoredSourceFact) => StoredSourceFact | null): Promise<SelectedSourceResult<boolean>> {
     return this.readSelected(sourceId, stamp => expected.saved && stamp.saved
       && stamp.sequence === expected.sequence && stamp.head.sourceRevision === expected.head?.sourceRevision
       ? "ready" : "superseded", async reader => {
@@ -1601,9 +1605,19 @@ export class NeutralSourceRepository {
     const validator: SourceFrameValidator = new SourceFrameValidator(family);
     let encoded: string[] = [], bytes = 2, digest = "", lastYield = this.runtime.now();
     let releases: (() => void)[] = [];
+    let hostState: "resolved" | "unresolved" | undefined, hostStart = 0;
+    /** Match the map semantics of the host observation and graph fingerprint on both old and
+     * new inputs. Sort only private encoded rows, keeping exact counts, multiplicity, state,
+     * and all reference, literal and Date positions. Reordering across a budget boundary can
+     * still cause a conservative refresh. Never buffer a whole owner to avoid that refresh. */
+    const finishHostMap = (): void => {
+      if (hostState && encoded.length > hostStart + 1) encoded.push(...encoded.splice(hostStart).sort());
+      hostState = undefined;
+    };
     /** Hash one private batch; asynchronous hashing never expands the retained byte allowance. */
     const flush = async (): Promise<boolean> => {
       if (!current() || this.closed) return false;
+      finishHostMap();
       const completedRecords = encoded.length;
       digest = await this.runtime.digest(digest + `[${encoded.join(",")}]`);
       if (completedRecords) this.reportCompletedWork(current);
@@ -1620,6 +1634,12 @@ export class NeutralSourceRepository {
           if (size + 2 > SOURCE_MAX_RECORD_BYTES) throw new SourceFactError("decode-budget", family);
           if (encoded.length && (bytes + size > SOURCE_CHUNK_TARGET_BYTES || encoded.length >= SOURCE_MAX_BATCH_RECORDS)
             && !(await flush())) return false;
+          const state = fact.kind === "host-link" ? fact.state : undefined;
+          if (state !== hostState) {
+            finishHostMap();
+            hostState = state;
+            hostStart = encoded.length;
+          }
           releases.push(this.reserveDecode(text.length * 4 + size));
           encoded.push(text); bytes += size;
           if ((bytes >= SOURCE_CHUNK_TARGET_BYTES || encoded.length >= SOURCE_MAX_BATCH_RECORDS) && !(await flush())) return false;

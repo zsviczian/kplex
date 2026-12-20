@@ -1,7 +1,8 @@
 /** Restart host equality reuses exact source activations. Known-file changes during a header
  * comparison recheck the edited owners. Contiguous local coordinate-only changes repeat only
  * the affected comparisons and reclose the projection. Interrupted waves retain only committed
- * progress and require a fresh native proof. Family integrity remains checked on use. */
+ * progress and require a fresh native proof. Family integrity remains checked on use. Native
+ * count-map insertion order alone cannot invalidate otherwise identical source facts. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -556,6 +557,63 @@ for(const kind of ['changed','resolve','changed-input','resolve-input'])test('se
     if('${kind}'.endsWith('input'))ok(f.work.writes.length>0,'Actual changed source inputs still persist');
     else{equal(f.work.writes,[],'Equal canonical source families do not need another activation');equal(f.acquisition.getCounters().repaired,repaired,'No invented source repair');}
     equal(f.reads,[],'Metadata comparison does not read Markdown');equal(f.parses,[],'Metadata comparison does not parse Markdown');return true;
+   }finally{f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+test('host map reorder reuses authenticated source facts and genuine count, target and state changes still activate',
+ /** Reverse both maps against an unsorted durable revision, then alter one fact at a time. */async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(`(async()=>{
+   const f=await fixture('resolution-map-order'),a=f.add('A.md','Parent:: [[B]]'),host=f.app.metadataCache;
+   for(const name of ['B.md','C.md','D.md'])f.add(name);
+   f.metadata.get(a.path).links=[{link:'B',position:{start:{line:0,col:9,offset:9},end:{line:0,col:14,offset:14}}}];
+   host.resolvedLinks[a.path]={'C.md':2,'B.md':1};host.unresolvedLinks[a.path]={Zed:2,Alpha:1};
+   const stored=async()=>{
+    const records=[];equal(await f.repository.visit(a.path,'resolution',async batch=>{records.push(...batch);return true;},()=>true),'ready','Authenticated resolution family');
+    return records.filter(record=>record.kind==='host-link').map(({state,target,count})=>[state,target,count]);
+   };
+   const notify=async(event='changed')=>{
+    f.work.reset();host.trigger(event,a);host.trigger('resolved');
+    ok(await f.acquisition.flush(),'Current metadata wave closes');
+    ok(f.acquisition.hasSemanticDependencies(),'Local source maintenance remains ready');
+   };
+   try{
+    await f.acquire();ok(await f.acquisition.reconcile(),'Initial closed source inventory');
+    const revision=(await f.repository.inspect(a.path)).head.sourceRevision,original=await stored();
+    equal(original,[['resolved','C.md',2],['resolved','B.md',1],['unresolved','Zed',2],['unresolved','Alpha',1]],'Preserve enumeration order on disk');
+    f.reads.length=0;f.parses.length=0;
+    host.resolvedLinks[a.path]={'B.md':1,'C.md':2};host.unresolvedLinks[a.path]={Alpha:1,Zed:2};
+    for(const event of ['changed','resolve']){
+     await notify(event);
+     equal(f.work.writes,[],event+' with equal map entries does not rewrite the source');
+     equal((await f.repository.inspect(a.path)).head.sourceRevision,revision,'Same activation');
+     equal(await stored(),original,'Existing record order remains intact');
+    }
+    equal(f.acquisition.getRecoveryDiagnostics().metadataComparison,{outcome:'equal',family:null},'A real comparison established equality');
+    const previous=f.acquisition.captureGraphSource(a),resolve=host.getFirstLinkpathDest;
+    host.getFirstLinkpathDest=(literal,...args)=>literal==='B'?f.files.get('C.md'):resolve(literal,...args);
+    await notify();
+    equal(f.work.writes,['replace:A.md'],'A new reference destination activates the source despite identical host maps');
+    const current=f.acquisition.captureGraphSource(a);
+    ok(current.resolutionChanged,'Graph still owes the new reference binding after the source write');
+    f.acquisition.acknowledgeGraphSource(previous);
+    ok(f.acquisition.captureGraphSource(a).resolutionChanged,'Stale publication cannot consume a newer binding');
+    f.acquisition.acknowledgeGraphSource(current);
+    ok(!f.acquisition.captureGraphSource(a).resolutionChanged,'Only the matching graph publication closes the change');
+    ok(!previous.isCurrent(),'Superseded receipt remains retired');
+    host.unresolvedLinks[a.path].Zed=3;await notify();
+    equal(f.work.writes,['replace:A.md'],'Count change activates exactly the owner');
+    equal((await stored()).at(-1),['unresolved','Zed',3],'Current occurrence count');
+    host.resolvedLinks[a.path]={'B.md':1,'D.md':2};await notify('resolve');
+    equal(f.work.writes,['replace:A.md'],'Target change activates exactly the owner');
+    equal((await stored())[1],['resolved','D.md',2],'Current resolved target');
+    host.resolvedLinks[a.path]={'B.md':1};host.unresolvedLinks[a.path]={'D.md':2,Alpha:1,Zed:3};await notify();
+    equal(f.work.writes,['replace:A.md'],'Changing state alone still activates the owner');
+    equal((await stored())[1],['unresolved','D.md',2],'Current state');
+    equal(f.reads,[],'No body reads');equal(f.parses,[],'No body parsing');
+    return true;
    }finally{f.close();}
   })()`));
  }finally{await browser.cleanup();}

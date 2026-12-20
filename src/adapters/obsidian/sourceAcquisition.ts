@@ -10,6 +10,7 @@
  * Date-registry changes use the existing closed field-membership projection for affected owners;
  * Daily Notes interpretation drift and unprovable local scope retain ordinary broad recovery.
  * Complete eager graphs consume its coalesced affected-owner journal through exact publication receipts.
+ * A changed resolver comparison also fences graph fingerprint reuse until the new binding publishes.
  * A queued referrer check can outlive the coordinator's covered startup discovery for that note.
  * Fresh complete warm graphs authenticate persisted dependency headers once. Their local edits may
  * then close through the same per-source owner at foreground priority while the metadata audit runs.
@@ -107,7 +108,7 @@ import { entityFactForFile, entityFactForFolder, ObsidianStructuralPatchSourceCo
 import { hostLinkRecord } from "./hostLinkSourceCollector";
 import { resolveObsidianReferenceTarget } from "./ontologySourceCollector";
 
-type FileObservation = { identity: string | null; observation?: SourceObservation; validatedHostRevision?: number; revision: number; dirty: boolean; bodyDirty: boolean; resolutionDirty: boolean; dependentRevision?: number; initialResolutionRevision?: number; path: string; oldPath?: string; created: boolean; impact: Promise<void> | null; graphInputCurrent?: () => boolean };
+type FileObservation = { identity: string | null; observation?: SourceObservation; validatedHostRevision?: number; revision: number; dirty: boolean; bodyDirty: boolean; resolutionDirty: boolean; dependentRevision?: number; initialResolutionRevision?: number; path: string; oldPath?: string; created: boolean; impact: Promise<void> | null; graphInputCurrent?: () => boolean; graphResolution?: { pending: boolean } };
 type SourceCoordinates = Readonly<{ order: number; markdownOrder: number }>;
 /** One compact SHA input and its digest, scoped to a single observation pass. */
 type HostDigestMemo = {text: string; digest: string};
@@ -121,7 +122,7 @@ type BodyInputReceipt = { inputToken: string; parserVersion: number; physical: S
 /** Caller completion accepts one full parse; later optional persistence retains only native validity. */
 export type SourceBodyInput = BodyCacheStamp & { accept(): boolean };
 /** One graph commit may acknowledge only the exact native/source observation it compiled. */
-export type SourceGraphPublication = Readonly<{ sourcePath: string; sequence: number; isCurrent: () => boolean;
+export type SourceGraphPublication = Readonly<{ sourcePath: string; sequence: number; resolutionChanged: boolean; isCurrent: () => boolean;
   hasOnlyQueuedDependency: () => boolean; rememberNativeInput: () => void }>;
 /** Exact native folder observation, independently qualified by the complete physical graph owner. */
 type NativeFolderWitness = {
@@ -2385,13 +2386,16 @@ export class ObsidianSourceAcquisition {
     this.graphMaintenanceRevision = maintenanceRevision;
   }
 
-  /** Preserve the exact metadata object, native incarnation and source generation across staging. */
+  /** Preserve the exact metadata object, native incarnation and source generation across staging.
+   * An actual resolver difference can outlive its source write. Clear it only at graph publication. */
   captureGraphSource(file: TFile): SourceGraphPublication {
     const capture = this.capture(file), metadata = this.app.metadataCache.getFileCache(file);
+    const resolution = capture.state.graphResolution;
     const observation = this.contributorObservation, environment = metadata ? this.environment(metadata) : null;
     const input = this.bodyInputs.get(file), inputEpoch = this.bodyInputEpochs.get(file) ?? 0;
     /** A repair can select newer lexical input before a native notification or stat change. */
     const inputCurrent = (): boolean => this.bodyInputs.get(file) === input && !input?.retired
+      && capture.state.graphResolution === resolution
       && (this.bodyInputEpochs.get(file) ?? 0) === inputEpoch;
     /** Storage-only resolution refreshes may advance the source revision after compilation. Native
      * edits/topology, replacement, cache changes and environment drift still retire this input. */
@@ -2402,7 +2406,7 @@ export class ObsidianSourceAcquisition {
       && file.stat.size === capture.physical.size && file.stat.ctime === capture.physical.ctime
       && this.app.metadataCache.getFileCache(file) === metadata && (metadata ? this.environment(metadata) : null) === environment;
     const sequence = this.graphChangeSequence;
-    return { sourcePath: file.path, sequence,
+    return { sourcePath: file.path, sequence, resolutionChanged: resolution?.pending === true,
       isCurrent: () => inputCurrent() && this.current(capture, () => true) && this.app.metadataCache.getFileCache(file) === metadata,
       /** Only the eager coordinator can retire its direct discovery. The newer journal entry
        * still owns resolution. A second event, even with identical native stats, disqualifies it. */
@@ -2410,7 +2414,11 @@ export class ObsidianSourceAcquisition {
         && capture.state.dependentRevision === capture.state.revision && capture.state.resolutionDirty
         && (this.graphChanges?.get(capture.physical.path) ?? 0) > sequence,
       /** Install only after graph publication; failed private compilation establishes no coverage. */
-      rememberNativeInput: () => { if (nativeCurrent()) capture.state.graphInputCurrent = nativeCurrent; } };
+      rememberNativeInput: () => {
+        if (!nativeCurrent()) return;
+        if (resolution) resolution.pending = false;
+        capture.state.graphInputCurrent = nativeCurrent;
+      } };
   }
 
   /** Completing an older observation cannot remove a later edit to the same source. */
@@ -3022,6 +3030,10 @@ export class ObsidianSourceAcquisition {
         ["resolution", this.resolution(metadata, file, cache, inspection, false, false, observationCurrent)],
         ["body-urls", producer(function* () { for (const url of body.urls) yield { kind: "body-url" as const, ...url }; })],
       ] as const;
+      // An explicit resolver event can accompany a body or metadata edit that preempts the
+      // ordinary resolution comparison. No additional read for a plain prose edit.
+      let checkBindings = !optionalAliasesOnly && !!head && !capture.state.created && capture.state.resolutionDirty
+        && head.families.resolution?.records !== 0;
       if (optionalAliasesOnly) {
         if (!upgradeUrls || !intrinsic || !hostCurrent || !head || head.bodyParserVersion !== 2
           || !inspection.saved || inspection.reason !== "ready" || !SOURCE_FAMILIES.every(/** All retained primary families must have passed authenticated decoding. */
@@ -3057,6 +3069,7 @@ export class ObsidianSourceAcquisition {
           if (!observationCurrent()) return {current: false, saved: false, reason: "cancelled"};
           if (same.outcome !== "ready" || !same.value) {
             this.metadataComparison = {outcome: same.outcome === "ready" ? "different" : "unavailable", family};
+            if (family === "resolution") checkBindings = true;
             equal = false; break;
           }
         }
@@ -3073,10 +3086,10 @@ export class ObsidianSourceAcquisition {
         // An uncertain native resolver wave fences every owner, but usually changes very few
         // bindings. Prove equality with the canonical resolver/Date producer before retaining the
         // exact durable observation. A changed, corrupt or superseded family takes normal repair.
-        const same = await this.repository.matchesFamily(file.path, "resolution", inspection,
-          // Body and metadata are already authenticated. This selected comparison authenticates
-          // resolution while using canonical parser inputs/current cache for the fresh producer.
-          this.resolution(metadata, file, cache, inspection, false, false, observationCurrent), observationCurrent);
+        // Body and metadata are already authenticated. This selected comparison authenticates
+        // resolution while using canonical parser inputs/current cache for the fresh producer.
+        const fresh = this.resolution(metadata, file, cache, inspection, false, false, observationCurrent);
+        const same = await this.repository.matchesFamily(file.path, "resolution", inspection, fresh, observationCurrent);
         if (!observationCurrent()) return { current: false, saved: false, reason: "cancelled" };
         if (same.outcome === "ready" && same.value) {
           capture.state.observation = { ...head.observation };
@@ -3084,6 +3097,21 @@ export class ObsidianSourceAcquisition {
           capture.state.resolutionDirty = false;
           return { current: true, saved: true, reason: "ready" };
         }
+        checkBindings = true;
+      }
+      if (checkBindings) {
+        // The graph fingerprint covers count maps. Ordinary literal destinations only affect
+        // dependency discovery. Reference and Date targets can change independently of both.
+        const fresh = this.resolution(metadata, file, cache, inspection, false, false, observationCurrent);
+        /** Compare only the ordered facts consumed as individual graph bindings. */
+        const binding = (record: StoredSourceFact | null): StoredSourceFact | null =>
+          record?.kind === "reference-resolution" || record?.kind === "date-property" ? record : null;
+        const same = await this.repository.matchesFamily(file.path, "resolution", inspection,
+          /** Apply the same projection to the current canonical producer. */
+          emit => fresh(record => emit(binding(record))), observationCurrent, binding);
+        if (!observationCurrent()) return {current: false, saved: false, reason: "cancelled"};
+        // Never allow an older, interrupted graph publisher to consume a later resolver change.
+        if (same.outcome !== "ready" || !same.value) capture.state.graphResolution = {pending: true};
       }
       const retain = (family: SourceFamily, fresh: SourceFamilyProducer): SourceFamilyProducer | SourceFamilyManifest => {
         const manifest = head?.families[family];
@@ -3172,7 +3200,8 @@ export class ObsidianSourceAcquisition {
   observeInitialResolverProgress(): void {
     if (!this.closed && !this.started && !this.enabled && this.inventory === null && !this.restartInventoryChecked) this.initialResolverObservation = true;
   }
-  /** Enable after the existing authoritative publication; do not lengthen its metadata-stability gate. */
+  /** Admit the existing background comparison after startup preview handoff or normal graph
+   * publication. Readiness still requires current resolver and source proof. */
   enableInventory(): void {
     this.initialResolverObservation = false;
     this.start();

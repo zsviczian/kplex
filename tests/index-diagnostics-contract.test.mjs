@@ -158,7 +158,11 @@ test('recovery blockers and writer error classes survive both exports without pr
   inventories:{recent:[{startMs:4,elapsedMs:1000,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',phase:'sources',
    outcome:'cancelled',endCause:'build-paused',visited:42,total:11988,path:'PRIVATE-PATH'}]}};
  Object.defineProperty(source,'warmAuthority',{get(){getters++;throw Error('PRIVATE-ERROR')}});
- index.getSnapshotPersistenceDiagnostics=()=>({waitingForFocus:false,focusWaitMs:3456.7,focusWaits:2,focusSupersessions:1});
+ index.getSnapshotPersistenceDiagnostics=()=>({waitingForFocus:false,focusWaitMs:3456.7,focusWaits:2,focusSupersessions:1,
+  scheduledReason:'PRIVATE-PATH',writerReason:'restore-repair',
+  restoreDelta:{classification:'attachments',added:2,removed:1,markdownAdded:0,markdownRemoved:0,path:'PRIVATE-PATH'},
+  writerPatch:{targets:1,changed:1,unchanged:0,semantic:1,discovery:0,physicalOnly:0,resolution:1,path:'PRIVATE-PATH'},
+  lastRepair:{journal:3,extraReferrers:4,targets:7,changed:5,unchanged:2,semantic:3,discovery:1,physicalOnly:1,resolution:2,path:'PRIVATE-PATH'}});
  index.getSourceRepositoryDiagnostics=()=>({readFailures:11,readCancellations:7,readSupersessions:3});
  index.getIndexRecoveryDiagnostics=()=>({demandedCenters:1,incompleteCenters:1,activeCenterTasks:0,dependencyPendingCenters:1,foregroundLeases:0,
   waitingForSources:true,source,snapshot:{phase:'pages',outcome:'failed',errorName:'DataCloneError',elapsedMs:20,pageChunks:2,evidenceChunks:0,message:'PRIVATE-ERROR'}});
@@ -173,6 +177,10 @@ test('recovery blockers and writer error classes survive both exports without pr
   const s=out.recovery.source,p=out.cache.persistence;
   assert.deepEqual([s.restartRootUnavailable,s.restartRootSequenceChanges,s.restartRootProjectionChanges,s.restartRootProjectionReuses],[1,2,5,4]);
   assert.deepEqual([p.focusWaitMs,p.focusWaits,p.focusSupersessions],[3456,2,1]);
+  assert.equal(p.writerReason,'restore-repair');
+  assert.deepEqual(p.restoreDelta,{classification:'attachments',added:2,removed:1,markdownAdded:0,markdownRemoved:0});
+  assert.deepEqual(p.lastRepair,{journal:3,extraReferrers:4,targets:7,changed:5,unchanged:2,semantic:3,discovery:1,physicalOnly:1,resolution:2});
+  assert.deepEqual(p.writerPatch,{targets:1,changed:1,unchanged:0,semantic:1,discovery:0,physicalOnly:0,resolution:1});
   assert.deepEqual([out.sources.readFailures,out.sources.readCancellations,out.sources.readSupersessions],[11,7,3]);
  }
  assert.deepEqual(parsed.index.work,report.index.work);assert.equal(parsed.index.work.graphBuilds.active.phaseMs.presentation,390);

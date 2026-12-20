@@ -1,9 +1,10 @@
-/** Coherent neighborhood reads across real source events and delayed body preparation. Native paint is separate. */
+/** Coherent neighborhood reads across real source events and delayed body preparation. Check warm
+ * resolution changes against a cold build and active IndexedDB generation. Native paint is separate. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
 import {chromiumHarness} from './support/browserTypeScript.mjs';
-import {centerGateSettings} from './support/requestedCenterGateFixture.mjs';
+import {centerGateSettings,currentNeighborhoodView} from './support/requestedCenterGateFixture.mjs';
 const bundle=await contributorBrowserBundle(['src/index/GraphIndex.ts','src/index/GraphBuilder.ts','src/index/IndexSnapshot.ts']);
 
 test('late startup resolution repair activates its replacement snapshot without an edit-idle delay',async()=>{
@@ -38,11 +39,90 @@ test('late startup resolution repair activates its replacement snapshot without 
     release();ok(await acquisition.flush(),'Late native resolution repair closes');
     for(let n=0;n<300&&(writes===0||index.getSnapshotPersistenceDiagnostics().active||index.getSnapshotPersistenceDiagnostics().pending);n++)await new Promise(done=>setTimeout(done,10));
     equal(writes,1,'The source/graph completion callback starts the actual cache writer');
+    equal(index.getSnapshotPersistenceDiagnostics().writerReason,'markdown-edit','Published resolution repair identifies the actual save cause');
+    const counts=index.getSnapshotPersistenceDiagnostics().writerPatch;
+    ok(counts.semantic>0&&counts.changed+counts.unchanged===counts.targets,'Every owner in the saved patch is accounted for');
     ok(!index.getSnapshotPersistenceDiagnostics().pending&&!index.getSnapshotPersistenceDiagnostics().active,'No delayed startup cache debt');
     ok(index.getSavedSnapshotSummary().active.createdAt!==saved,'Replacement generation actually activated');
     ok(index.get('A.md').neighbours.get(target.path)?.isParent,'The saved repair contains the current ontology target');
     equal(index.sourceAcquisition.getCounters().vaultReads,0,'Cached repair does not read Markdown');equal(index.sourceAcquisition.getCounters().parses,0,'No body parse');return true;
    }finally{release?.();index?.destroy();f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
+test('warm resolution map order preserves the active source and graph while a new target still matches a cold build',
+ /** Recreate the index from genuine saved fingerprints and compare each notification with an independent cold compilation. */async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(String.raw`(async()=>{
+   const M=sourceModules,f=await fixture('warm-resolution-map'),view=${currentNeighborhoodView.toString()};let index;
+   try{
+    const owner=f.add('A.md','Parent:: [[B]]\n[[C]] [[D]]'),b=f.add('B.md'),c=f.add('C.md'),d=f.add('D.md'),host=f.app.metadataCache;
+    f.metadata.get(owner.path).links=[
+     {link:'B',position:{start:{line:0,col:9,offset:9},end:{line:0,col:14,offset:14}}},
+     {link:'C',position:{start:{line:1,col:0,offset:15},end:{line:1,col:5,offset:20}}},
+     {link:'D',position:{start:{line:1,col:6,offset:21},end:{line:1,col:11,offset:26}}}];
+    host.resolvedLinks[owner.path]={'C.md':1,'D.md':1,'B.md':1};
+    f.app.vault.getName=()=> 'warm-resolution-map';
+    const settings={...(${centerGateSettings.toString()})({showFolderNodes:false}),indexingMode:'eager',
+     hierarchy:{hidden:[],parents:['Parent'],children:[],leftFriends:[],rightFriends:[],previous:[],next:[],exclusions:[]},
+     tagStyleList:[],showFullTagName:true,inferAllLinksAsFriends:false,inverseInfer:false,lastActivePath:owner.path,pinnedNodes:[]};
+    const create=app=>{const graph=new M.GraphIndex({app,settings,getIndexSourceRevision:()=>0},app);graph.scheduleOrphanCleanup=()=>{};return graph;};
+    const compareCold=async label=>{
+     const cold=create({...f.app,vault:{...f.app.vault,getName:()=> 'cold-resolution-'+label}});
+     try{
+      ok(await cold.rebuild(),'Independent cold graph');await cold.sourceAcquisition.flush();
+      for(const path of f.files.keys())equal(view(index,path),view(cold,path),label+' graph and gates '+path);
+     }finally{cold.destroy();}
+    };
+    index=create(f.app);ok(await index.rebuild(),'Seed complete graph');await index.sourceAcquisition.flush();
+    index.cancelPendingPersistence();ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Seed active graph');index.destroy();
+    index=create(f.app);
+    ok((await index.restorePersistedSnapshot([owner.path],{deferEagerVocabulary:true})).restored,'Complete graph restored');
+    await index.waitForSnapshotHydration();const source=index.sourceAcquisition;ok(await source.flush(),'Initial source inventory ready');
+    const saved=index.getSavedSnapshotSummary().active.createdAt,generation=index.snapshotPersistGeneration;
+    const revision=async()=> (await source.repository.inspect(owner.path)).head.sourceRevision,original=await revision();
+    const notify=async(explicitResolver=false)=>{
+     host.trigger('changed',owner);if(explicitResolver)host.trigger('resolve',owner);host.trigger('resolved');
+     ok(await source.flush(),'Native changes closed');await index.eagerGraphMaintenanceTask;
+     ok(!source.pendingGraphSources()?.size,'Graph owner acknowledged');
+    };
+    host.resolvedLinks[owner.path]={'B.md':1,'C.md':1,'D.md':1};await notify();
+    equal(await revision(),original,'An order-only notification retains the selected source');
+    equal(index.snapshotPersistGeneration,generation,'No graph save admission or cancellation');
+    equal(index.getSavedSnapshotSummary().active.createdAt,saved,'Original generation remains active');
+    ok(!index.getSnapshotPersistenceDiagnostics().pending,'No graph write scheduled');
+    equal(index.getSnapshotPersistenceDiagnostics().scheduledReason,'none','No invented save reason');
+    await compareCold('reorder');
+    const resolve=host.getFirstLinkpathDest;
+    host.getFirstLinkpathDest=(literal,...args)=>literal==='C'?d:literal==='D'?c:resolve(literal,...args);
+    await notify();
+    const dependency=await revision();
+    ok(dependency!==original,'Two swapped prose literals still refresh their dependency records');
+    equal(index.snapshotPersistGeneration,generation,'Changing only literal dependencies keeps the graph');
+    ok(!index.getSnapshotPersistenceDiagnostics().pending,'No graph save for a dependency-only change');
+    await compareCold('literal');
+    host.getFirstLinkpathDest=(literal,...args)=>literal==='B'?c:literal==='C'?b:resolve(literal,...args);
+    f.metadata.get(owner.path).frontmatter.Unused='unrelated metadata';
+    await notify(true);
+    ok(await revision()!==dependency,'A changed reference binding still activates the source');
+    ok(index.get(owner.path).neighbours.get(c.path)?.isParent,'Current reference resolves to C');
+    ok(!index.get(owner.path).neighbours.get(b.path)?.isParent,'Old reference to B retired');
+    ok(index.getSnapshotPersistenceDiagnostics().pending,'Graph replacement requested for new target');
+    const changedGeneration=index.snapshotPersistGeneration,due=index.snapshotPersistDueAt,updated=await revision();
+    await notify();
+    equal(await revision(),updated,'Repeated notification keeps the new source');
+    equal(index.snapshotPersistGeneration,changedGeneration,'A committed binding does not force the next patch');
+    equal(index.snapshotPersistDueAt,due,'A repeated notification does not postpone the genuine save');
+    await compareCold('rebind');
+    equal(source.getCounters().vaultReads,0,'No warm body reads');equal(source.getCounters().parses,0,'No warm body parsing');
+    host.getFirstLinkpathDest=resolve;
+    f.texts.set(owner.path,f.texts.get(owner.path)+'\nMore prose');owner.stat.mtime++;owner.stat.size++;
+    f.app.vault.trigger('modify',owner);await notify(true);
+    ok(index.get(owner.path).neighbours.get(b.path)?.isParent,'An accompanying prose save cannot mask a new binding');
+    await compareCold('body');return true;
+   }finally{index?.destroy();f.close();}
   })()`));
  }finally{await browser.cleanup();}
 });
@@ -93,6 +173,7 @@ test('an unchanged metadata patch preserves the saved warm cache without schedul
         ok(discovered.properties.includes('New field'),'Newly discovered field reaches filters');
         ok(index.getSnapshotPersistenceDiagnostics().pending,'Discovery changes remain durable even without new relationships');
         index.cancelPendingPersistence();ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Persist discovery');
+        equal(index.getSnapshotPersistenceDiagnostics().writerPatch.discovery,1,'Discovery-only save is identifiable');
         f.texts.set(file.path,f.texts.get(file.path)+'\nPlain prose');file.stat.size=f.texts.get(file.path).length;
         f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
         equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','Equal-mtime physical size edit');
@@ -104,6 +185,7 @@ test('an unchanged metadata patch preserves the saved warm cache without schedul
         equal(index.snapshotPersistGeneration,pendingGeneration,'No-op cannot cancel a queued or active writer');
         equal(index.snapshotPersistDueAt,pendingDue,'No-op cannot postpone the earlier deadline');
         index.cancelPendingPersistence();ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Persist physical-only edit');
+        equal(index.getSnapshotPersistenceDiagnostics().writerPatch.physicalOnly,1,'Later no-op preserved the physical save cause');
         equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','Later metadata no-op');
         ok(!index.getSnapshotPersistenceDiagnostics().pending,'A prior real edit does not make every later no-op request another snapshot');
         file.stat.mtime++;

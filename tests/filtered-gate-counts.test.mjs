@@ -145,6 +145,22 @@ test("Keep layout/Reflow/cross-links retain scene scope; duplicate strokes canno
   } finally { f.close(); }
 });
 
+test("a repair behind a preview retires the canonical gate count", /** Read from the underlying graph after the preview goes away. */ () => {
+  const f = fixture();
+  const lookup = f.index.get;
+  try {
+    const page = f.state.pages.get("Note D.md");
+    const preview = { ...page, neighbours: new Map(page.neighbours) };
+    assert.equal(f.index.gateStats(page).right.visibleCount, 1);
+    f.index.get = /** Hold the selected preview through the in-place repair. */ path =>
+      path === page.path ? preview : lookup.call(f.index, path);
+    page.neighbours.delete("Note F.md");
+    f.index.invalidatePatchedPages([page.path]);
+    f.index.get = lookup;
+    assert.equal(f.index.gateStats(page).right.visibleCount, 0);
+  } finally { f.index.get = lookup; f.close(); }
+});
+
 test("all-role sets deduplicate exact identity without lowercasing or mutating input", /** Distinguish gate targets from strokes, roles and display labels. */ () => {
   const input = [{ nodePath: "A", targetPath: "B", gates: ["left", "left"] },
     { nodePath: "A", targetPath: "B", gates: ["left", "right"] },

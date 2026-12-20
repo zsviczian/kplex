@@ -274,8 +274,11 @@ export function resolvePersistedPageFile(app: App, page: PersistedPage): TFile |
   return candidate instanceof TFile ? candidate : null;
 }
 
-export function addPersistedPageToState(state: GraphState, saved: PersistedPage, app: App): void {
-  const file = resolvePersistedPageFile(app, saved);
+/** Only a restore guarded by the same physical inventory may skip probing known absent targets. */
+export function addPersistedPageToState(
+  state: GraphState, saved: PersistedPage, app: App, inventory?: ReadonlyMap<string, TFile>,
+): GraphPage {
+  const file = inventory && saved.filePath === null && !inventory.has(saved.path) ? null : resolvePersistedPageFile(app, saved);
   const page: GraphPage = {
     path: saved.path,
     file,
@@ -297,6 +300,7 @@ export function addPersistedPageToState(state: GraphState, saved: PersistedPage,
   };
   state.pages.set(page.path, page);
   state.lowercasePathMap.set(page.path.toLowerCase(), page.path);
+  return page;
 }
 
 /** Keep one path string per exact endpoint instead of retaining a fresh structured clone on every edge.

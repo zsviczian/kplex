@@ -21,6 +21,7 @@ import type { FieldCacheEntry } from "./GraphBuilder";
 import type { KplexIndexedDbCache } from "./IndexedDbCache";
 
 export type PresentationStatus = Readonly<{ noteType: "ready" | "pending"; styleTags: "ready" | "pending" }>;
+const READY_STATUS: PresentationStatus = Object.freeze({ noteType: "ready", styleTags: "ready" });
 export type FacetSelection = Readonly<{ names: boolean; limits: boolean; noteType: boolean; styleTags: boolean }>;
 export const ALL_PRESENTATION_FACETS: FacetSelection = { names: true, limits: true, noteType: true, styleTags: true };
 export type PreparedPageFacets = Partial<Pick<GraphPage, "name" | "noteType" | "primaryStyleTag" | "styleTags" | "maxLabelLength">> & {
@@ -28,6 +29,8 @@ export type PreparedPageFacets = Partial<Pick<GraphPage, "name" | "noteType" | "
 };
 export type PreparedGraphPresentation = Readonly<{
   facets: ReadonlyMap<GraphPage, PreparedPageFacets>;
+  /** Private restored pages with no display fields to replace still need published readiness. */
+  unchanged?: readonly GraphPage[];
   pending: number;
   /** Final synchronous source fence; called immediately before repository publication. */
   isCurrent: () => boolean;
@@ -158,8 +161,10 @@ export async function prepareGraphPresentation(
   app: App, hot: ReadonlyMap<string, FieldCacheEntry>, storage: Pick<KplexIndexedDbCache, "getBodies">,
   isCurrent: () => boolean, onProgress?: () => void,
   backgroundCheckpoint?: () => Promise<void>,
+  privateRestore = false,
 ): Promise<PreparedGraphPresentation | null> {
   const facets = new Map<GraphPage, PreparedPageFacets>();
+  const unchanged = privateRestore && selection === ALL_PRESENTATION_FACETS ? [] as GraphPage[] : undefined;
   const policySignature = selectedPolicySignature(settings, selection);
   const revisions: Array<{ page: GraphPage; file: TFile; path: string; mtime: number; size: number;
     cache: CachedMetadata | null; hotEntry?: FieldCacheEntry; signature: string }> = [];
@@ -223,17 +228,36 @@ export async function prepareGraphPresentation(
   };
   for (const page of pages) {
     if (!needsFacetPreparation(page, settings, selection)) continue;
+    // No host fields or inline body exist for these detached pages. Avoid allocating a batch
+    // entry, facet object, status and map slot per unresolved target. Keep the publication fence.
+    if (unchanged && !page.file && !page.isTag && !page.tags.length && page.noteType === null
+      && page.primaryStyleTag === null && !page.styleTags.length
+      && page.maxLabelLength === (settings.baseNodeStyle.maxLabelLength ?? 30)) {
+      unchanged.push(page);
+      if ((unchanged.length & 255) === 0) {
+        onProgress?.();
+        if (!isCurrent()) return null;
+        if (Date.now() - started >= 8) {
+          await yieldToHostTask();
+          await backgroundCheckpoint?.();
+          if (!isCurrent()) return null;
+          started = Date.now();
+        }
+      }
+      continue;
+    }
     batch.push(page);
     if (batch.length >= 64 && !(await flush())) return null;
   }
   if (batch.length && !(await flush())) return null;
-  return current() ? { facets, pending, isCurrent: current } : null;
+  return current() ? { facets, unchanged, pending, isCurrent: current } : null;
 }
 
 /** Synchronous publication helper. Status stays runtime-only and never enters persisted pages. */
 export function applyPreparedPresentation(
   prepared: PreparedGraphPresentation, statuses: WeakMap<GraphPage, PresentationStatus>,
 ): void {
+  if (prepared.unchanged) for (const page of prepared.unchanged) statuses.set(page, READY_STATUS);
   for (const [page, values] of prepared.facets) {
     const { status, ...fields } = values;
     Object.assign(page, fields);

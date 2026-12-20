@@ -17,6 +17,12 @@ export type SourceRestartInterruption = typeof SOURCE_RESTART_INTERRUPTIONS[numb
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
   "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;
 export type SnapshotRepairBlock = typeof SNAPSHOT_REPAIR_BLOCKS[number];
+/** Session-only classification of the latest save request and writer, without vault identity. */
+export const SNAPSHOT_SAVE_REASONS = ["none", "graph-build", "restore-repair", "cache-upgrade", "url-upgrade",
+  "markdown-edit", "physical-edit", "checkpoint"] as const;
+export type SnapshotSaveReason = typeof SNAPSHOT_SAVE_REASONS[number];
+export const RESTORE_DELTA_CLASSES = ["folders", "markdown", "attachments", "policy", "binding", "unsupported"] as const;
+export type RestoreDeltaClass = typeof RESTORE_DELTA_CLASSES[number];
 export const SOURCE_INVENTORY_LIMIT = 6;
 export const SOURCE_PASS_PHASES = ["queued", "native-resolution", "known-impacts", "local-maintenance", "coordinates", "sources", "dependencies", "resolution", "final-proof"] as const;
 export const SOURCE_PASS_OUTCOMES = ["running", "complete", "incomplete", "cancelled", "failed"] as const;

@@ -7,7 +7,7 @@
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
 import {projectIndexRecoveryDiagnostics, SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
-  SNAPSHOT_REPAIR_BLOCKS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
+  RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
 import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS, GRAPH_BUILD_RETRY_REASONS} from "./GraphBuildDiagnostics";
 import { SETTING_DIAGNOSTIC_KEYS } from "../core/graph/settingsPolicy";
@@ -175,6 +175,9 @@ export function projectSupportIndex(input: unknown) {
   const status = supportField(source, "status"), graph = supportField(source, "graph"), hydration = supportField(source, "hydration");
   const recovery = supportField(source, "recovery"), builds = supportField(source, "graphBuilds");
   const persistence = supportField(source, "persistence");
+  const delta = supportField(persistence, "restoreDelta"), repair = supportField(persistence, "lastRepair");
+  const writerPatch = supportField(persistence, "writerPatch");
+  const patchCounts = ["targets", "changed", "unchanged", "semantic", "discovery", "physicalOnly", "resolution"];
   const inventories = supportField(supportField(recovery, "source"), "inventories");
   const saved = supportField(source, "saved"), sources = supportField(source, "sources"), plugin = supportField(source, "plugin"), device = supportField(source, "device");
   const decisions = supportRows(supportField(source, "decisions"), 20).map(/** Each retained decision is rebuilt without extra fields, raw errors or dynamic setting values. */ row => {
@@ -193,6 +196,13 @@ export function projectSupportIndex(input: unknown) {
     persistence: {pending: supportBoolean(supportField(persistence, "pending")),
       active: supportBoolean(supportField(persistence, "active")),
       waitingForFocus: supportBoolean(supportField(persistence, "waitingForFocus")),
+      scheduledReason: supportCode(supportField(persistence, "scheduledReason"), SNAPSHOT_SAVE_REASONS),
+      writerReason: supportCode(supportField(persistence, "writerReason"), SNAPSHOT_SAVE_REASONS),
+      ...(delta == null ? {} : {restoreDelta: {
+        classification: supportCode(supportField(delta, "classification"), RESTORE_DELTA_CLASSES),
+        ...supportCounters(delta, ["added", "removed", "markdownAdded", "markdownRemoved"])}}),
+      ...(repair == null ? {} : {lastRepair: supportCounters(repair, ["journal", "extraReferrers", ...patchCounts])}),
+      ...(writerPatch == null ? {} : {writerPatch: supportCounters(writerPatch, patchCounts)}),
       ...supportCounters(persistence, ["focusWaits", "focusSupersessions"]),
       focusWaitMs: supportDuration(supportField(persistence, "focusWaitMs")),
       dueInMs: supportDuration(supportField(persistence, "dueInMs"))},

@@ -15,6 +15,50 @@ import {probeEvidenceAppends} from './support/evidenceAppendProbe.mjs';
 
 const bundle = await hydrationWorkBundle({}, ['src/index/SectionExpansion.ts', 'src/ui/plexViews/sections.ts', 'src/core/plex/views/sections.ts']);
 
+/** Private hydration must preserve alias lookup, clear stale fields and publish ready empty facets. */
+test('sparse restore avoids per-target vault probes and staging unchanged display fields', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    const result = await browser.evaluate(`(async () => {
+      const M = sourceModules, q = await hydrationWorkFixture('sparse-restore', 2048, 128);
+      const {state, index, f, settings} = q;
+      const lookup = f.app.vault.getAbstractFileByPath, prepare = index.prepareSearchIndex;
+      let probes = 0, staged = 0;
+      try {
+        settings.renderAlias = true;
+        settings.nameFields = 'Display title, Aliases';
+        state.pages.get('Ghost-0').aliases = ['Display alias'];
+        Object.assign(state.pages.get('Ghost-1'), {noteType:'Old', primaryStyleTag:'#old', styleTags:['#old'], maxLabelLength:9});
+        ok(await f.cache.writeSnapshot({createdAt:Date.now(),urlAliasVersion:M.URL_ALIAS_FACET_VERSION,
+          vaultSignature:M.computeVaultSignature(f.app),settingsSignature:M.computeIndexSettingsSignature(settings),discoveredFields:[]},
+          [...state.pages.values()].map(/** Serialize the old display values. */ page=>M.persistedPageFromGraphPage(page)),
+          [...state.evidence.declarations()].map(/** Keep every declaration. */ item=>M.persistedDeclarationFromEvidence(item)),
+          /** Only the fixture writes. */ ()=>true),'Seed');
+        f.app.vault.getAbstractFileByPath = /** Count only full page decode. */ function(path) {
+          if (path.startsWith('Ghost-') && index.getSnapshotHydrationDiagnostics().phase === 'pages') probes++;
+          return lookup.call(this, path);
+        };
+        index.prepareSearchIndex = /** Count the largest staged publication. */ function(...args) {
+          staged = Math.max(staged, args[4]?.facets.size ?? 0);
+          return prepare.apply(this,args);
+        };
+        ok((await index.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Preview');
+        ok((await index.waitForSnapshotHydration()).fresh,'Full graph');
+        const stale = index.state.pages.get('Ghost-1');
+        equal([stale.noteType,stale.primaryStyleTag,stale.styleTags,stale.maxLabelLength],[null,null,[],30],'Ready clears');
+        equal(index.getPresentationStatus(index.state.pages.get('Ghost-2')),{noteType:'ready',styleTags:'ready'},'Ready unchanged');
+        equal(index.searchEntryByPath.get('Ghost-0').name,'display alias','Virtual alias');
+        equal(index.searchEntries.length,state.pages.size,'All pages searchable');
+        equal(hydrationWorkValue(index),hydrationWorkValue({state}),'Exact ordered graph');
+        return { probes, staged };
+      } finally {f.app.vault.getAbstractFileByPath=lookup;index.prepareSearchIndex=prepare;q.close();}
+    })()`);
+    assert.deepEqual(result, {probes:0, staged:2});
+  } finally {await browser.cleanup();}
+});
+
 /** Exercise real stored rows, including a mixed old/new page and a pair spanning evidence chunks. */
 test('snapshot storage omits absent fields and restores repeated evidence without copying prefixes', async () => {
   const browser = await chromiumHarness(bundle);
