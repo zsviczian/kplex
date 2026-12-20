@@ -162,6 +162,52 @@ test('warm publication retires only an equivalent compiled pair with absent opti
   } finally { await browser.cleanup(); }
 });
 
+test('Sidecar startup save rechecks ownership, survives supersession and stops at durable activation',async()=>{
+ const browser=await chromiumHarness(bundle);
+ try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initializeHydrationWork);
+  assert(await browser.evaluate(`(async()=>{
+   const q=await hydrationWorkFixture('startup-sidecar-save',28,0,'eager',true),i=q.index;
+   try{
+    q.releaseSources();ok(await i.rebuild(),'Complete startup graph');
+    ok(await i.flushSourceRepository(),'Startup source closure');
+    await i.eagerGraphMaintenanceTask;
+    const before=await i.indexedDb.readSnapshotMeta();
+    i.cancelPendingPersistence();
+    let active=false,admissions=0,writing;
+    const write=i.indexedDb.writeSnapshot,persist=i.persistIndexedDbSnapshot;
+    i.indexedDb.writeSnapshot=function(...args){admissions++;return write.apply(this,args);};
+    i.persistIndexedDbSnapshot=function(...args){return writing=persist.apply(this,args);};
+    i.isCacheSaveForeground=startup=>active&&startup===true;
+    i.scheduleSnapshotPersist(300000);i.finishStartupSnapshot();
+    ok(writing&&i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Genuine absence keeps startup waiting');
+    i.cancelPendingPersistence(true);ok(!await writing,'Superseded writer cannot activate');
+    let resumed;const entered=new Promise(resolve=>resumed=resolve);
+    q.plugin.notifyStartupProgress=()=>{if(i.cacheFocusWaiters.size)resumed();};
+    i.scheduleSnapshotPersist(300000);
+    await Promise.race([entered,new Promise((_,reject)=>setTimeout(()=>reject(Error('Lost startup deadline')),3000))]);
+    ok(i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Replacement inherits the consumed deadline');
+    const revision=i.fullSemanticPolicyRevision;
+    i.fullSemanticPolicyRevision=-1;active=true;i.refreshHostActivity();await Promise.resolve();
+    equal(admissions,0,'Sidecar does not override lost policy authority');
+    ok(i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Keep waiting for a coherent generation');
+    i.fullSemanticPolicyRevision=revision;i.refreshStartupCacheFocus();
+    ok(await Promise.race([writing,new Promise((_,reject)=>setTimeout(()=>reject(Error('Sidecar startup writer did not resume')),3000))]),'First required generation activates');
+    const after=await i.indexedDb.readSnapshotMeta();
+    ok(after.generation!==before.generation,'Replacement active in IndexedDB');
+    equal(admissions,1,'One write after supersession');
+    const status=i.getSnapshotPersistenceDiagnostics();
+    equal([status.focusWaits,status.focusSupersessions,status.waitingForFocus],[2,1,false],'Wait history survives success');
+    const ordinary=i.persistIndexedDbSnapshot(++i.snapshotPersistGeneration);
+    ok(i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Regular saves again require direct focus');
+    i.cancelPendingPersistence();ok(!await ordinary,'Retire unadmitted request');
+    equal(admissions,1,'No additional sidecar writes');
+    return true;
+   }finally{q.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
 test('cache saves wait for focus then finish after switching away even with optional indexing paused',async()=>{
  const browser=await chromiumHarness(bundle);
  try{

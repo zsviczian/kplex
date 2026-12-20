@@ -14,25 +14,33 @@ function fixture(){let now=0,serial=0;const timers=new Map(),writes=[];
   const window={performance:{now:()=>now},setTimeout:(callback,delay)=>{timers.set(++serial,{callback,at:now+delay});return serial;},clearTimeout:id=>timers.delete(id)};
   const notifications=[];
   const index={snapshotPersistTimer:null,snapshotPersistDueAt:null,snapshotPersistGeneration:0,orphanCleanupTimer:null,
-    fullSnapshotHydrated:true,fullSnapshotFresh:true,
+    fullSnapshotHydrated:true,fullSnapshotFresh:true,cacheFocusWaiters:new Set(),cacheFocusWaitingSince:null,cacheFocusWaitMs:0,cacheFocusWaits:0,cacheFocusSupersessions:0,
+    indexedDb:{getSnapshotWriteDiagnostics:()=>({outcome:'idle'})},
     semanticPolicyRevision:1,fullSemanticPolicyRevision:1,fullSemanticSourceRevision:0,fullSemanticMaintenanceRevision:0,
     sourceAcquisition:{isInventoryEnabled:()=>false,hasSemanticDependencies:()=>true,pendingGraphSources:()=>new Map(),getMaintenanceRevision:()=>0},
     plugin:{getIndexSourceRevision:()=>0,notifyStartupProgress(){notifications.push(index.snapshotPersistTimer===null?'writer':'scheduled');}},
     async persistIndexedDbSnapshot(run){writes.push(run);return true;}};
-  for(const name of ['scheduleSnapshotPersist','cancelPendingPersistence','startSnapshotPersist','wakeCacheFocusWaiters'])index[name]=load('src/index/GraphIndex.ts',name,{window,Platform:{isMobile:false,isIosApp:false}});
+  for(const name of ['scheduleSnapshotPersist','cancelPendingPersistence','startSnapshotPersist','wakeCacheFocusWaiters','getSnapshotPersistenceDiagnostics',
+    'startupSnapshotCoherent','refreshStartupCacheFocus'])index[name]=load('src/index/GraphIndex.ts',name,{window,Platform:{isMobile:false,isIosApp:false}});
   return{index,timers,writes,notifications,setNow:value=>{now=value},fire:()=>{const entry=[...timers.values()][0];assert(entry);now=entry.at;timers.clear();entry.callback();},window};}
 
 test('supersession and unload release focus-deferred writers without another timer or lost deadline',async()=>{
  const f=fixture(),i=f.index;i.cacheFocusWaiters=new Set();i.isCacheSaveForeground=()=>false;
- i.waitForCacheFocus=load('src/index/GraphIndex.ts','waitForCacheFocus',{});
+ i.waitForCacheFocus=load('src/index/GraphIndex.ts','waitForCacheFocus',{window:f.window});
  let current=i.snapshotPersistGeneration,done=false;
  i.snapshotPersistDueAt=5000;
  const pending=i.waitForCacheFocus(()=>current===i.snapshotPersistGeneration).then(()=>{done=true;});
  await Promise.resolve();assert.equal(done,false);assert.equal(i.cacheFocusWaiters.size,1);assert.equal(f.timers.size,0);
+ f.setNow(175);assert.equal(i.getSnapshotPersistenceDiagnostics().focusWaitMs,175,'Live wait includes the active interval');
+ i.wakeCacheFocusWaiters();await Promise.resolve();f.setNow(225);
  i.cancelPendingPersistence(true);await pending;assert.equal(done,true);assert.equal(i.cacheFocusWaiters.size,0);
+ const first=i.getSnapshotPersistenceDiagnostics();
+ assert.deepEqual([first.focusWaits,first.focusWaitMs,first.focusSupersessions],[1,225,1],'An inactive wake is not another writer');
  assert.equal(i.snapshotPersistDueAt,5000,'Existing debt survives an edit superseding a deferred save');
  current=i.snapshotPersistGeneration;const retiring=i.waitForCacheFocus(()=>current===i.snapshotPersistGeneration);
- i.diagnosticsClosed=true;i.wakeCacheFocusWaiters();await retiring;
+ f.setNow(260);i.diagnosticsClosed=true;i.wakeCacheFocusWaiters();await retiring;
+ const final=i.getSnapshotPersistenceDiagnostics();
+ assert.deepEqual([final.focusWaits,final.focusWaitMs,final.focusSupersessions],[2,260,1],'Unload is not a superseding edit');
  assert.equal(i.cacheFocusWaiters.size,0);assert.equal(f.timers.size,0);
 });
 
@@ -50,6 +58,24 @@ test('startup completion consumes its pending save immediately; later edits keep
   assert.equal(f.timers.size,0,'No scheduled wait after completed startup');assert.equal(f.writes.length,1,'Writer starts in the completion call');
   await new Promise(setImmediate);f.setNow(2000);f.index.scheduleSnapshotPersist(300000);f.index.finishStartupSnapshot();
   assert.equal(f.writes.length,1,'The startup handoff happens once');assert.equal([...f.timers.values()][0].at,302000,'Ordinary later edits remain throttled');
+});
+
+test('a late source handoff wakes the startup writer already awaiting native focus without a duplicate save',async()=>{
+  const f=fixture(),i=f.index;
+  for(const name of ['finishStartupSnapshot','waitForCacheFocus'])i[name]=load('src/index/GraphIndex.ts',name,{window:f.window});
+  let attempts=0;
+  i.isCacheSaveForeground=startup=>startup===true;
+  i.persistIndexedDbSnapshot=async run=>{
+    attempts++;
+    await i.waitForCacheFocus(()=>i.snapshotPersistGeneration===run);
+    if(i.snapshotPersistGeneration===run)f.writes.push(run);
+    return true;
+  };
+  i.pendingStructuralTasks=1;i.scheduleSnapshotPersist(5000);i.finishStartupSnapshot();f.fire();
+  assert.equal(i.cacheFocusWaiters.size,1,'A Sidecar cannot bypass the pending owner');
+  i.pendingStructuralTasks=0;i.finishStartupSnapshot();await new Promise(setImmediate);
+  assert.deepEqual(f.writes,[i.snapshotPersistGeneration],'The existing waiter consumes the coherent handoff');
+  assert.equal(attempts,1);assert.equal(i.cacheFocusWaiters.size,0);assert.equal(f.timers.size,0);
 });
 
 test('unchanged cached startup needs no new write and an incomplete graph cannot flush',()=>{

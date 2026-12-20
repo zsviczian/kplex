@@ -221,6 +221,49 @@ test('native selection uses the selected Plex owning document, including sidepan
  assert.equal(calls,8,'One native selection read per hint, without enumerating leaves or reading geometry');
 });
 
+test('only an attached, focused Markdown Sidecar with a visible owner can admit a required startup snapshot',()=>{
+ const {Probe}=hostPacingProbe(),probe=new Probe();
+ const doc={visibilityState:'visible',hasFocus:()=>true};
+ const leaf=type=>{
+  const entry={attached:true,visible:true};
+  entry.view={leaf:entry,getViewType:()=>type,containerEl:{ownerDocument:doc}};
+  return entry;
+ };
+ const host=leaf('plex'),sidecar=leaf('markdown'),ordinary=leaf('markdown');
+ let active=sidecar;
+ Object.assign(probe,{
+  app:{workspace:{getActiveViewOfType:()=>active.view}},settings:{backgroundIndexingEffort:10},initialIndexComplete:true,
+  sidecarLeaves:new Map([[host,sidecar]]),leafIsAttached:item=>item.attached,leafIsVisible:item=>item.visible,
+  isKplexLeafVisible:item=>['plex','sidepanel'].includes(item.view.getViewType())&&item.visible,
+ });
+ assert(!probe.pacingHint(),'Editor activity leaves background effort unchanged');
+ assert(!probe.cacheHint(false),'Ordinary edit persistence still requires active Plex focus');
+ assert(probe.cacheHint(true),'An active managed editor admits the initial durable save');
+ active=ordinary;assert(!probe.cacheHint(true),'Unrelated Markdown view');
+ active=sidecar;
+ for(const item of [host,sidecar])for(const field of ['visible','attached']){
+  item[field]=false;assert(!probe.cacheHint(true),field);item[field]=true;
+ }
+ host.view.containerEl.ownerDocument={...doc};assert(!probe.cacheHint(true),'Different owner window');
+ host.view.containerEl.ownerDocument=doc;
+ doc.hasFocus=()=>false;assert(!probe.cacheHint(true),'Other application');doc.hasFocus=()=>true;
+ doc.visibilityState='hidden';assert(!probe.cacheHint(true),'Hidden popout');doc.visibilityState='visible';
+ host.view.getViewType=()=> 'markdown';assert(!probe.cacheHint(true),'Retired owner');
+ host.view.getViewType=()=> 'sidepanel';assert(probe.cacheHint(true),'Visible panel owner');
+ sidecar.view.getViewType=()=> 'canvas';assert(!probe.cacheHint(true),'Different document type');
+ sidecar.view.getViewType=()=> 'markdown';probe.settings.backgroundIndexingEffort=0;
+ assert(!probe.cacheHint(true),'Explicit background pause');
+ active=host;assert(probe.cacheHint(false)&&probe.pacingHint(),'Direct Plex focus is unaffected');
+});
+
+test('an unchanged inactive pacing hint can wake a Sidecar snapshot without admitting other work',()=>{
+ const Probe=hostActivityProbe({}),probe=new Probe();let wakes=0;
+ Object.assign(probe,{lastIndexForeground:false,isKplexIndexingForeground:()=>false,index:{
+  refreshStartupCacheFocus:()=>wakes++,refreshHostActivity:()=>assert.fail('Pacing and metadata should not restart'),
+ }});
+ probe.refreshIndexActivity();assert.equal(wakes,1);
+});
+
 test('inactive startup retains normal pacing until its initial index is complete, then slows the same maintenance job',async()=>{
  const {Probe,ItemView}=hostPacingProbe(),host=new Probe();let reads=0,now=0,next=0;
  host.initialIndexComplete=false;

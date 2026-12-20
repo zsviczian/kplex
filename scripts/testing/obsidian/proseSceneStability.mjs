@@ -103,6 +103,7 @@ async function scenario(app,c){
    for(const view of startup?['classic']:['classic','mindmap','wuxing']){
     f.check(await session.plexView.requestSelection(view),'Selected native view '+view);
     if(startup){
+     if(c.stale)f.workspace.setActiveLeaf(p.sidecarLeaves.get(leaf),{focus:true});
      await f.focus(doc);editor.querySelector('.cm-content').focus();
      await f.until(()=>editor.contains(doc.activeElement)&&p.sidecarLeaves.get(leaf)?.view.file===edited&&linked()&&startup.held(),
       'Pre-ready native Sidecar identity and selected relationship',10000);
@@ -139,7 +140,7 @@ async function scenario(app,c){
      gates.forEach((row,i)=>{row.expected=totals[i];});
     }
     f.check(gates.some(row=>row.text),'Visible gate counts in '+view);
-    const violations=[];let samples=0,frames=0,mutations=0,presentations=0,semanticEvents=0,concurrentStatus,returning=false,returned=false;
+    const violations=[],metadataToSettledMs=[];let samples=0,frames=0,mutations=0,presentations=0,semanticEvents=0,concurrentStatus,returning=false,returned=false;
     // Keep independent bounded samples. A persistent failure during the first autosave must
     // not consume the entire report budget before recovery starts.
     const failures={settled:0,held:0,recovery:0};let stage=startup?'held':'settled',input=0;
@@ -194,9 +195,18 @@ async function scenario(app,c){
       const observed=startup?.before(),marker='Plain prose '+view+' '+edit+'.';
       const revision=p.getIndexSourceRevision(),content=editor.querySelector('.cm-content'),native=await f.focus(doc);content.focus();
       for(const type of ['keyDown','keyUp'])native.webContents.sendInputEvent({type,keyCode:edit%2?'End':'Home',modifiers:[require('process').platform==='darwin'?'meta':'control']});
-      await native.webContents.insertText((edit%2?'\n':'')+marker+(edit%2?'':'\n'));
-      if(startup)await startup.saved(observed,marker);
-      else await f.until(()=>p.getIndexSourceRevision()>revision&&(c.paused||settled()),'Native prose autosave '+mode+' '+view);
+      // Exclude the editor's own debounce. Measure from the matching native save to the
+      // existing 40 ms settlement poll, retaining only three elapsed samples per active view.
+      let changedAt;
+      const event=startup||c.paused?null:app.metadataCache.on('changed',(file,text)=>{
+       if(file===edited&&text?.includes(marker))changedAt??=performance.now();
+      });
+      try{
+       await native.webContents.insertText((edit%2?'\n':'')+marker+(edit%2?'':'\n'));
+       if(startup)await startup.saved(observed,marker);
+       else await f.until(()=>p.getIndexSourceRevision()>revision&&(c.paused||changedAt!==undefined&&settled()),'Native prose autosave '+mode+' '+view);
+       if(event)metadataToSettledMs.push(performance.now()-changedAt);
+      }finally{if(event)app.metadataCache.offref(event);}
       await f.wait(c.paused?2200:startup?650:300);inspect();
      }
      let recovery;
@@ -228,6 +238,24 @@ async function scenario(app,c){
        f.check(asset.neighbours.has(other.path)&&p.index.state.pages.get(other.path)?.neighbours.has(assetPath),
         'Previously unresolved embed did not converge with the offline attachment');
        f.check(p.index.getIndexDiagnostics().some(row=>row.reason==='complete-snapshot-stale'),'Expected a stale cached graph');
+       // The first complete generation must reach disk without returning focus to the canvas.
+       // Keep both observers running, and verify actual activation independently of graph readiness.
+       const sidecar=p.sidecarLeaves.get(leaf),began=performance.now();
+       const editing=()=>doc.hasFocus()&&editor.contains(doc.activeElement)&&f.workspace.activeLeaf===sidecar
+        &&sidecar.view.file===edited&&!p.isKplexIndexingForeground();
+       f.check(editing(),'The native Markdown sidecar must own focus during the startup save');
+       recovery.saveBefore=p.index.getSnapshotPersistenceDiagnostics();
+       await f.until(()=>{
+        f.check(editing(),'Startup persistence took focus from the sidecar');
+        return p.index.activeSnapshotGeneration!==generation&&p.startupDiagnostics.snapshot().sessionWork.completeSnapshotSaves>0;
+       },'Startup save activation with the sidecar active',15000);
+       const durable=await p.index.indexedDb.readSnapshotMeta();
+       recovery.saveAfter=p.index.getSnapshotPersistenceDiagnostics();
+       recovery.saveWaitMs=performance.now()-began;
+       recovery.sidecarActive=editing();
+       f.check(recovery.sidecarActive&&durable?.key==='active'&&!!durable.generation&&durable.generation!==generation
+        &&durable.generation===p.index.activeSnapshotGeneration&&recovery.saveAfter.writer.outcome==='complete'
+        &&p.startupDiagnostics.snapshot().sessionWork.completeSnapshotSaves===1,'One current startup generation must activate in the editor');
       }
       f.check(h.attempts===1&&h.observedSaves>=3&&h.editedFiles===1&&h.outcome==='complete','Repeated or missed startup recovery');
       f.check(recovery.after.work.sourceInventoryPasses===0,'Startup prose triggered a global source inventory');
@@ -249,7 +277,7 @@ async function scenario(app,c){
      f.check(fullBuilds===0,'Plain Markdown autosaves admitted a full graph rebuild');
      f.check(observed.vaultReads-sourceBefore.vaultReads<=3&&observed.parses-sourceBefore.parses<=3,'Prose-only autosaves repeated body acquisition');
      results.push({mode,view,control:c.control||null,incomingContributor:!!c.incoming,stale:!!c.stale,paused:!!c.paused,backgroundEffort:p.settings.backgroundIndexingEffort,
-      saves:3,samples,nodeCount:baseline.length,edgeCount:edges.length,gates:gates.length,presentations,semanticEvents,sceneStable:true,globalInventories,fullBuilds,
+      saves:3,samples,metadataToSettledMs,nodeCount:baseline.length,edgeCount:edges.length,gates:gates.length,presentations,semanticEvents,sceneStable:true,globalInventories,fullBuilds,
       concurrentStatus,recovery,editWork:{reads:observed.vaultReads-sourceBefore.vaultReads,parses:observed.parses-sourceBefore.parses,
        parserCalls:editedParses-parsesBefore,urlReads:p.index.getUrlIndexProgress().reads-urlReadsBefore}});
      if(c.paused){

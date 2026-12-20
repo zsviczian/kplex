@@ -1,6 +1,7 @@
 /**
  * Inactive effort pauses or paces optional settled-session work without dropping private progress.
- * New snapshots await actual host focus before capture; admitted writes keep their normal pace.
+ * New snapshots await actual host focus before capture. The first coherent startup replacement
+ * can use a focused Sidecar until activation. Admitted writes keep their normal pace.
  * Short background rests use a main-window cancellable idle capability so hidden-renderer timer
  * clamping cannot multiply source-audit, snapshot-write and cache-reclamation pacing delays.
  * Snapshot hydration compares physical paths against the captured inventory and appends evidence
@@ -788,9 +789,14 @@ export class GraphIndex {
   private snapshotPersistGeneration = 0;
   /** Event-driven waits stay outside transactions and retain the existing generation fences. */
   private readonly cacheFocusWaiters = new Set<() => void>();
-  /** The coordinator requests once; independent source/graph closure may complete afterward. */
+  private cacheFocusWaitingSince: number | null = null;
+  private cacheFocusWaitMs = 0;
+  private cacheFocusWaits = 0;
+  private cacheFocusSupersessions = 0;
+  /** The initial request survives independent source closure and superseding edit generations.
+   * Hand off the deadline once. Retire the startup privilege on activation or abandonment. */
   private startupSnapshotRequested = false;
-  private startupSnapshotFinished = false;
+  private startupSnapshotHandedOff = false;
   private bodyWarmGeneration = 0;
   private readonly indexedDb: KplexIndexedDbCache;
   private readonly sourceAcquisition: ObsidianSourceAcquisition;
@@ -884,7 +890,7 @@ export class GraphIndex {
    * device strategy and live native focus hints for optional pacing and new snapshot admission.
    * Legacy direct consumers retain the explicit settings strategy and foreground pacing as defaults. */
   constructor(private plugin: KplexPlugin, private app: App = plugin.app, private preparationDeferred = false,
-    mode = plugin.settings.indexingMode, isForeground?: () => boolean, private readonly isCacheSaveForeground?: () => boolean) {
+    mode = plugin.settings.indexingMode, isForeground?: () => boolean, private readonly isCacheSaveForeground?: (startup: boolean) => boolean) {
     this.workScheduler = new ForegroundWorkScheduler({
       /** The plugin-global index and storage belong to the main application window. */
       now: () => window.performance.now(),
@@ -1954,8 +1960,9 @@ export class GraphIndex {
 
   /** Canonicalize one visible source ahead of unrelated dirty files; a progressive writer services
    * these edits at its next complete source boundary while retaining its existing cursor.
-   * Only a direct canonical file commit invokes onCommitted, before notifying subscribers. */
-  refreshVisibleMarkdownPath(path: string, onCommitted?: (path: string) => void): Promise<void> {
+   * Only a direct canonical file commit invokes onCommitted, before notifying subscribers.
+   * Return true only if its writer finished successfully after that publication. */
+  refreshVisibleMarkdownPath(path: string, onCommitted?: (path: string) => void): Promise<boolean> {
     const selected = this.app.vault.getFileByPath(path);
     if (this.progressiveVisibleRefresh && selected?.extension === "md" && [...this.semanticDemandCounts.keys()]
       .some(center => center === path || this.hasReadableNeighbour(center, path))) this.progressiveVisibleRefresh?.(selected);
@@ -1966,17 +1973,20 @@ export class GraphIndex {
       }
       return Promise.all([...this.semanticDemandCounts.keys()]
         .filter(center => center === path || this.hasReadableNeighbour(center, path))
-        .map(center => this.ensureOnDemandCenter(center))).then(() => undefined);
+        .map(center => this.ensureOnDemandCenter(center))).then(() => false);
     }
     return this.withForegroundPriority(async () => {
       // Defer a newly scheduled visible patch while an actual mutation owns the higher lane.
       await this.workScheduler.checkpoint(2);
       const file = this.app.vault.getFileByPath(path);
-      if (!file || file.extension !== "md" || this.diagnosticsClosed) return;
-      if (!this.building && this.state.pages.has(path)) await this.patchMarkdownPaths([path], {onCommitted});
-      else for (const [center, count] of this.semanticDemandCounts) {
+      if (!file || file.extension !== "md" || this.diagnosticsClosed) return false;
+      if (!this.building && this.state.pages.has(path)) {
+        return (await this.patchMarkdownPaths([path], {onCommitted})).outcome === "patched";
+      }
+      for (const [center, count] of this.semanticDemandCounts) {
         if (count > 0 && (center === path || this.hasReadableNeighbour(center, path))) await this.ensureSemanticScope(center);
       }
+      return false;
     }, 2);
   }
 
@@ -4774,9 +4784,13 @@ export class GraphIndex {
   getSnapshotPersistenceDiagnostics() {
     const writer = this.indexedDb.getSnapshotWriteDiagnostics();
     const waitingForFocus = this.cacheFocusWaiters.size > 0;
+    const now = window.performance.now();
+    const activeWait = this.cacheFocusWaitingSince === null ? 0 : Math.max(0, now - this.cacheFocusWaitingSince);
     return {pending: this.snapshotPersistTimer !== null || waitingForFocus, waitingForFocus,
+      focusWaitMs: Math.min(Number.MAX_SAFE_INTEGER, Math.round(this.cacheFocusWaitMs + activeWait)),
+      focusWaits: this.cacheFocusWaits, focusSupersessions: this.cacheFocusSupersessions,
       active: writer.outcome === "running" && !waitingForFocus, writer,
-      dueInMs: this.snapshotPersistDueAt === null ? null : Math.max(0, Math.ceil(this.snapshotPersistDueAt - window.performance.now()))};
+      dueInMs: this.snapshotPersistDueAt === null ? null : Math.max(0, Math.ceil(this.snapshotPersistDueAt - now))};
   }
   /**
    * Return the stable canonical URL object when the published graph owns it, including during
@@ -5839,7 +5853,10 @@ export class GraphIndex {
   /** Fence obsolete writers. A note patch may retain the earlier pending deadline so startup
    * no-op/catch-up batches cannot postpone a completed rebuild's save by another five minutes. */
   cancelPendingPersistence(preserveDeadline = false): void {
-    if (!preserveDeadline) this.snapshotPersistDueAt = null;
+    if (!preserveDeadline) {
+      this.snapshotPersistDueAt = null;
+      if (this.startupSnapshotHandedOff) this.startupSnapshotRequested = false;
+    }
     if (this.snapshotPersistTimer !== null) {
       window.clearTimeout(this.snapshotPersistTimer);
       this.snapshotPersistTimer = null;
@@ -5868,17 +5885,37 @@ export class GraphIndex {
     for (const wake of this.cacheFocusWaiters ?? []) wake();
   }
 
+  /** Owner attachment and native focus changes may wake startup even if regular pacing is unchanged. */
+  refreshStartupCacheFocus(): void {
+    if (this.startupSnapshotHandedOff && this.startupSnapshotRequested && this.cacheFocusWaiters.size) this.wakeCacheFocusWaiters();
+  }
+
   /** Await actual K-Plex focus before snapshot capture, without timers, transactions or invalidation.
-   * Admitted writers never wait here again; edits/unload wake superseded requests promptly. */
-  private async waitForCacheFocus(isCurrent: () => boolean): Promise<void> {
-    while (!this.diagnosticsClosed && isCurrent() && this.isCacheSaveForeground?.() === false) {
+   * Count each blocked request only once, even across spurious wakes, and never time admitted I/O. */
+  private async waitForCacheFocus(isCurrent: () => boolean, checkpoint = false): Promise<void> {
+    let waited = false;
+    while (!this.diagnosticsClosed && isCurrent() && this.isCacheSaveForeground?.(!checkpoint
+      && this.startupSnapshotRequested && this.startupSnapshotHandedOff && this.startupSnapshotCoherent()) === false) {
+      this.cacheFocusWaitingSince ??= window.performance.now();
       await new Promise<void>(/** Each wait owns exactly one removable event receipt. */ resolve => {
         /** Remove the receipt before the save resumes or retires through its generation fence. */
-        const wake = (): void => {this.cacheFocusWaiters.delete(wake);resolve();};
+        const wake = (): void => {
+          this.cacheFocusWaiters.delete(wake);
+          if (!this.cacheFocusWaiters.size && this.cacheFocusWaitingSince !== null) {
+            this.cacheFocusWaitMs = Math.min(Number.MAX_SAFE_INTEGER, this.cacheFocusWaitMs + Math.max(0, window.performance.now() - this.cacheFocusWaitingSince));
+            this.cacheFocusWaitingSince = null;
+          }
+          resolve();
+        };
         this.cacheFocusWaiters.add(wake);
-        this.plugin.notifyStartupProgress?.(true);
+        if (!waited) {
+          waited = true;
+          this.cacheFocusWaits = Math.min(Number.MAX_SAFE_INTEGER, this.cacheFocusWaits + 1);
+          this.plugin.notifyStartupProgress?.(true);
+        }
       });
     }
+    if (waited && !this.diagnosticsClosed && !isCurrent()) this.cacheFocusSupersessions = Math.min(Number.MAX_SAFE_INTEGER, this.cacheFocusSupersessions + 1);
   }
 
   /**
@@ -7387,6 +7424,9 @@ export class GraphIndex {
     const warmRevision = this.navigableSnapshotSourceRevision;
     const sourceRevision = this.plugin.getIndexSourceRevision();
     const oldSource = this.state.pages.get(commit.sourcePath);
+    const oldType = oldSource?.noteType;
+    const oldFingerprint = this.suggestionCatalogCache && commit.unchangedSource
+      ? this.semanticFingerprints.get(commit.sourcePath) : undefined;
     const preserveWarm = warmRevision !== null && sourceRevision === warmRevision
       && Boolean(oldSource?.file && this.app.vault.getFileByPath(commit.sourcePath) === oldSource.file
         && this.snapshotFileRevisions.has(oldSource));
@@ -7494,7 +7534,12 @@ export class GraphIndex {
     this.invalidatePatchedPages(commit.touchedPagePaths);
     this.retryDemandedSemanticScopes();
     this.patchSearchIndex(commit.touchedPagePaths);
-    this.suggestionCatalogCache = null;
+    // The filter/lens catalog reads tags, folders, note types and discovered property names.
+    // A one-owner exact fingerprint hit preserves paths and tags. Check discovery and the
+    // applied facet separately, since a topology no-op alone can still change either one.
+    if (!oldFingerprint || oldFingerprint !== this.semanticFingerprints.get(commit.sourcePath)
+      || commit.discoveryChanged || commit.touchedPagePaths.size !== 1 || !oldSource
+      || patchedSource !== oldSource || patchedSource.noteType !== oldType) this.suggestionCatalogCache = null;
     void this.refreshVisiblePresentation(commit.sourcePath);
     // Partial Eager and On-demand foreground owners share these local count proofs. Once a full
     // current Eager graph exists, commits avoid unnecessary per-URL local tokens. Progressive
@@ -7774,7 +7819,6 @@ export class GraphIndex {
           pendingPaths: files.map((file) => file.path).filter((path) => !committedPaths.has(path)),
         };
       }
-      this.suggestionCatalogCache = null;
       if (snapshotChanged) this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS);
       this.deferOrphanCleanup();
       return { outcome: "patched", count: files.length };
@@ -8043,7 +8087,7 @@ export class GraphIndex {
       const checkpoint = completedMarkdownPaths !== undefined;
       if (this.onDemandPartialState || this.persistentCachePurged) return false;
       if (run !== this.snapshotPersistGeneration || (!checkpoint && !this.fullSnapshotHydrated) || this.state.pages.size === 0) return false;
-      await this.waitForCacheFocus(/** Superseded or retired saves never keep awaiting host focus. */ () => run === this.snapshotPersistGeneration && isCurrent());
+      await this.waitForCacheFocus(/** Superseded or retired saves never keep awaiting host focus. */ () => run === this.snapshotPersistGeneration && isCurrent(), checkpoint);
       // Focus can return after edits or lifecycle retirement. Recheck before capturing any graph data.
       if (this.onDemandPartialState || this.persistentCachePurged || !isCurrent()) return false;
       if (run !== this.snapshotPersistGeneration || (!checkpoint && !this.fullSnapshotHydrated) || this.state.pages.size === 0) return false;
@@ -8092,6 +8136,7 @@ export class GraphIndex {
             `complete-${failureReason ?? "write-failed"}`, { completedMarkdownFiles, durationMs: Math.max(0, Date.now() - snapshotCreatedAt) });
         return false;
       }
+      if (!checkpoint && this.startupSnapshotHandedOff) this.startupSnapshotRequested = false;
       this.savedSnapshotSummary = {
         ...this.savedSnapshotSummary,
         storage: "available",
@@ -8120,23 +8165,33 @@ export class GraphIndex {
 } finally { releaseWork(); }
   }
 
+  /** Recheck the same publication fences at the initial handoff and every Sidecar wake. */
+  private startupSnapshotCoherent(): boolean {
+    return this.fullSnapshotHydrated && this.fullSnapshotFresh && !this.building
+      && !this.snapshotHydrationTask && !this.onDemandPartialState && !this.sourceBackedSemantics
+      && !this.persistentCachePurged && !this.diagnosticsClosed && !this.eagerGraphMaintenanceTask && !this.pendingStructuralTasks
+      && this.fullSemanticPolicyRevision === this.semanticPolicyRevision
+      && this.fullSemanticSourceRevision === this.plugin.getIndexSourceRevision()
+      && (!this.sourceAcquisition.isInventoryEnabled() || this.sourceAcquisition.hasSemanticDependencies()
+        && !this.sourceAcquisition.pendingGraphSources()?.size
+        && this.fullSemanticMaintenanceRevision === this.sourceAcquisition.getMaintenanceRevision());
+  }
+
   /** The coordinator calls this once its complete initial graph and repairs are coherent.
    * Consume existing cache debt now; unchanged restored snapshots need no write. Later edits
    * retain ordinary coalescing, and partial/source-backed views cannot flush a complete cache. */
   finishStartupSnapshot(): void {
-    if (this.startupSnapshotFinished) return;
+    if (this.startupSnapshotHandedOff) {this.refreshStartupCacheFocus();return;}
     this.startupSnapshotRequested = true;
-    if (!this.fullSnapshotHydrated || !this.fullSnapshotFresh || this.building
-      || this.snapshotHydrationTask || this.onDemandPartialState || this.sourceBackedSemantics
-      || this.persistentCachePurged || this.diagnosticsClosed || this.eagerGraphMaintenanceTask || this.pendingStructuralTasks
-      || this.fullSemanticPolicyRevision !== this.semanticPolicyRevision
-      || this.fullSemanticSourceRevision !== this.plugin.getIndexSourceRevision()
-      || this.sourceAcquisition.isInventoryEnabled() && (!this.sourceAcquisition.hasSemanticDependencies()
-        || this.sourceAcquisition.pendingGraphSources()?.size
-        || this.fullSemanticMaintenanceRevision !== this.sourceAcquisition.getMaintenanceRevision())) return;
-    this.startupSnapshotRequested = false;
-    this.startupSnapshotFinished = true;
-    if (this.snapshotPersistTimer === null) return;
+    if (!this.startupSnapshotCoherent()) return;
+    this.startupSnapshotHandedOff = true;
+    if (this.snapshotPersistTimer === null) {
+      // The timer may have fired during source closure. Give that same focus waiter the
+      // handoff without starting a second writer or granting a future edit the privilege.
+      this.startupSnapshotRequested = this.cacheFocusWaiters.size > 0;
+      this.refreshStartupCacheFocus();
+      return;
+    }
     window.clearTimeout(this.snapshotPersistTimer);
     this.snapshotPersistTimer = null;
     this.snapshotPersistDueAt = window.performance.now();

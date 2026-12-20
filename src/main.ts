@@ -4,6 +4,8 @@
  * Visible file commits share the ordinary reactive backlog so a completed priority edit
  * does not trigger a second file patch when the background debounce expires.
  * Native focus drives live inactive effort and new snapshot admission without cache invalidation.
+ * A visible Plex's focused Markdown Sidecar can admit its first required startup save. It does
+ * not raise background throughput, bypass an explicit pause or admit ordinary edit saves.
  * Initial preparation keeps its established pace; already-admitted saves finish across tab changes.
  * Passive index status exposes effective effort for animation without scheduling additional work.
  * Captured section opens retain exact native request identities. Explicit node copies use the
@@ -630,8 +632,8 @@ export default class KplexPlugin extends Plugin {
     this.index = new GraphIndex(this, this.app, true, this.startupIndexPolicy.mode,
       /** Keep startup/cache hydration at its original rate; focus only paces settled-session work. */
       () => !this.initialIndexComplete || this.isKplexIndexingForeground() || this.publishModal?.indexPreparationFocused() === true,
-      /** Snapshot serialization/writes require actual focus, including during initial preparation. */
-      () => this.isKplexIndexingForeground());
+      /** Only an outstanding, coherent startup generation may also use its owner's Sidecar focus. */
+      startup => this.isKplexIndexingForeground(startup));
     // Replay only genuine early body/destructive events through the existing deferred source owner.
     // Metadata-cache inventory waves and startup create notifications never become body-dirty work.
     for (const [file, oldPath] of this.initializationSourceChanges) this.index.observeDeferredHostChange(file, true, oldPath);
@@ -1572,14 +1574,29 @@ export default class KplexPlugin extends Plugin {
       void (async () => {
         for (const selected of paths) {
           if (this.unloading || !this.hasVisibleKplexSurface()) return;
-          const revision = this.indexDirtyRevision;
-          await this.index.refreshVisibleMarkdownPath(selected, /** A newer edit keeps its own assessment. */ path => {
-            if (this.initialIndexComplete && revision === this.indexDirtyRevision && this.dirtyMarkdownPaths.delete(path)) {
+          const index = this.index, revision = this.indexDirtyRevision;
+          let committed = false;
+          const finished = await index.refreshVisibleMarkdownPath(selected, /** A newer edit keeps its own assessment. */ path => {
+            if (this.initialIndexComplete && index === this.index && revision === this.indexDirtyRevision && this.dirtyMarkdownPaths.delete(path)) {
+              committed = true;
               // Keep the pending coordinator acknowledgement even if a later deletion drains
               // all remaining files through settlePatchOnlyBacklogIfIdle before the debounce.
               this.indexBacklogReasons.add("metadata:committed");
             }
           });
+          // A visible writer can finish all the work before the background debounce fires.
+          // Reuse the normal empty-batch acknowledgement only after the writer releases its
+          // lane. A newer event, cancelled writer or another owner keeps the original timer.
+          if (finished && committed && !this.unloading && this.initialIndexComplete && this.indexDirty
+            && index === this.index && revision === this.indexDirtyRevision && !this.dirtyMarkdownPaths.size
+            && this.rebuildTimer !== null && !this.rebuildTask && this.hasIndexMaintenanceDemand() && !this.isBackgroundIndexingPaused()
+            && !index.isOnDemandMode() && index.size > 0 && index.isFullSnapshotHydrated()
+            && !index.hasPendingStructuralMaintenance() && !index.hasPendingSnapshotHydration()
+            && [...this.indexBacklogReasons].every(reason => reason === "metadata:changed" || reason === "metadata:committed")) {
+            window.clearTimeout(this.rebuildTimer);
+            this.rebuildTimer = null;
+            await this.rebuildIndex(false, false, "metadata:committed");
+          }
         }
       })().catch(/** Preserve the existing local error while exporting only a finite failure category and duration. */ error => {
         this.supportEvents.record("semantic-preparation-failure", { category: "index", outcome: "failed", durationMs: perfNow() - preparationStarted });
@@ -2282,7 +2299,7 @@ export default class KplexPlugin extends Plugin {
         // Earlier per-file receipts can drain a burst after its coordinator revision advanced.
         // Close that epoch through the existing source/maintenance fences, without replaying it.
         this.index.acknowledgeHostPresentation();
-        this.notifyIndexStatus();
+        // The task owner below reports status through bookmark refresh and final settlement.
         await this.refreshBookmarkedEntryPoints();
         return;
       }
@@ -3881,6 +3898,7 @@ export default class KplexPlugin extends Plugin {
     this.restoreCollapsedPlex(host);
     this.advancePlexFoldRevision(host);
     this.sidecarLeaves.set(host, leaf);
+    this.index?.refreshStartupCacheFocus?.();
     const session = this.documentSession(host);
     if (session) {session.retire();session.targetId = nativeLeafId(this.app.workspace, leaf);}
   }
@@ -4137,21 +4155,36 @@ export default class KplexPlugin extends Plugin {
   /**
    * Grant normal background throughput only to an active Plex in its focused owning document.
    * Visible sidepanels beside another active editor and unfocused popouts keep finite slower work.
-   * This read is independent of visibility/demand cancellation and owns no listeners or timers.
+   * Only a startup snapshot may use a focused editor while the actual owner remains visible.
+   * Pacing callers never consult Sidecar ownership, workspace geometry or serialized state.
    */
-  private isKplexIndexingForeground(): boolean {
+  private isKplexIndexingForeground(startupSave = false): boolean {
     const view = this.app.workspace.getActiveViewOfType(ItemView);
     if (!view) return false;
     const type = view.getViewType();
-    if (type !== KPLEX_VIEW_TYPE && type !== KPLEX_SIDEPANEL_VIEW_TYPE) return false;
     const owner = view.containerEl.ownerDocument;
-    return owner.visibilityState !== "hidden" && owner.hasFocus();
+    if (type === KPLEX_VIEW_TYPE || type === KPLEX_SIDEPANEL_VIEW_TYPE) {
+      return owner.visibilityState !== "hidden" && owner.hasFocus();
+    }
+    if (!startupSave || type !== "markdown" || this.unloading || this.settings.backgroundIndexingEffort === 0
+      || owner.visibilityState === "hidden" || !owner.hasFocus() || view.leaf.view !== view) return false;
+    for (const [host, sidecar] of this.sidecarLeaves) {
+      if (sidecar !== view.leaf) continue;
+      return host.view.containerEl.ownerDocument === owner && this.leafIsAttached(host) && this.leafIsAttached(sidecar)
+        && this.isKplexLeafVisible(host) && this.leafIsVisible(sidecar);
+    }
+    return false;
   }
 
   /** Native focus and live scheduling preferences only wake retained work; they never invalidate data. */
   refreshIndexActivity(force = false): void {
     const foreground = this.isKplexIndexingForeground();
-    if (!force && foreground === this.lastIndexForeground) return;
+    if (!force && foreground === this.lastIndexForeground) {
+      // Other apps and editors all pace as inactive. Returning to a Sidecar can still admit
+      // a held startup save without restarting automatic graph work or inventing a change.
+      if (!foreground) this.index?.refreshStartupCacheFocus?.();
+      return;
+    }
     this.lastIndexForeground = foreground;
     for (const path of this.index?.refreshHostActivity() ?? []) this.visibleMetadataPaths.add(path);
     if (!this.isBackgroundIndexingPaused() && !this.unloading && this.initialIndexComplete) {
@@ -4203,6 +4236,7 @@ export default class KplexPlugin extends Plugin {
       [...nextVisible].some((leaf) => !this.visibleKplexLeaves.has(leaf));
     this.visibleKplexLeaves = nextVisible;
     if (visibilityChanged) {
+      this.index?.refreshStartupCacheFocus?.();
       for (const listener of this.kplexVisibilityListeners) listener();
     }
     if (nextVisible.size > 0) {

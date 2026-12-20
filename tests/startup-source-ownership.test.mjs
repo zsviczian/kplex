@@ -117,11 +117,13 @@ for(const newerReason of ['metadata:changed','vault:create'])test(`full publicat
 /** Source prerequisites can remain incomplete after an initial task retired. An explicitly active
  * initial task is tested separately; its real periodic handler must join it. */
 function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacked = true, complete = false, onDemand = false, published = false, activeInitialTask = false } = {}) {
-  let callback, period, pending, release, scheduled, now = 0;
+  let callback, period, pending, release, nextHandle = 2, now = 0;
+  const scheduled = new Map();
   const timers = {
     /** Capture registration without changing its requested production interval. */ setInterval(work, delay) { callback = work; period = delay; return 1; },
-    /** The production no-op retirement clears the test-owned scheduled marker only. */ clearTimeout(handle) { if (handle === 2) scheduled = undefined; },
-    setTimeout(work, delay) { scheduled = {work, due: now + delay}; return 2; },
+    /** A visible timer and the quiet-window catch-up must be independently cancellable. */
+    clearTimeout(handle) { scheduled.delete(handle); },
+    setTimeout(work, delay) { const handle = nextHandle++; scheduled.set(handle, {work, due: now + delay}); return handle; },
   };
   const Coordinator = load({ isIosApp: false }, HostFile, HostFolder, Notice, timers, () => now, {background:4}, 4000), p = new Coordinator();
   const counts = { full: 0, local: 0 }, initial = new Promise(/** Hold source adoption independently of automatic graph rebuild. */ done => { release = done; });
@@ -160,9 +162,11 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
     async interval() { callback(); await pending; },
     async advance(ms) {
       now += ms;
-      if (!scheduled || scheduled.due > now) return;
-      const {work} = scheduled; scheduled = undefined;
-      work(); await p.initialIndexTask; await p.rebuildTask;
+      for (const [handle, {work, due}] of [...scheduled].sort((a,b) => a[1].due - b[1].due)) {
+        if (due > now || !scheduled.delete(handle)) continue;
+        work(); await p.initialIndexTask; await p.rebuildTask;
+        await new Promise(resolve => setImmediate(resolve));
+      }
     },
     /** Release the independent startup prerequisite after assertions. */
     close() { release(); },
@@ -576,12 +580,89 @@ for (const prerequisite of ['busy', 'released-before-return', 'source-pending', 
   });
 }
 
+/** Register the actual edit, visible and catch-up timers with an independently controlled patch receipt. */
+function visibleEventFixture() {
+  const f = eventFixture({complete: true, sourceBacked: false, reasons: []}), {p} = f;
+  p.visibleMetadataPaths = new Set(); p.visibleMetadataTimer = null; p.supportEvents = {record() {}};
+  p.indexDirty = false; p.rebuildTimer = null;
+  const counts = {visible: 0, acknowledgements: 0, bookmarks: 0};
+  Object.assign(p.index, {
+    hasPendingSemanticPreparation: () => false, hasPendingSearchVocabulary: () => false,
+    isCheckpointSaving: () => false, indexedMarkdownFileCount: () => 1,
+    refreshVisibleHostMetadataPreviews: () => true,
+    refreshVisibleMarkdownPath: async (path, commit) => { counts.visible++; commit(path); return true; },
+    acknowledgeHostPresentation: () => counts.acknowledgements++,
+  });
+  p.refreshBookmarkedEntryPoints = async () => counts.bookmarks++;
+  return {...f, observed: counts, phase: () => p.computeIndexStatusFacts(1, false).phase};
+}
+
+for (const size of [1024, 1024 * 1024]) test(`visible saves at two-second intervals settle with their publication (${size} bytes)`, async () => {
+  const f = visibleEventFixture(), {p} = f;
+  try {
+    p.app.vault.getFileByPath('A.md').stat.size = size;
+    const samples = [], transitions = [];
+    p.notifyIndexStatus = () => {
+      const phase = f.phase();
+      if (transitions.at(-1) !== phase) transitions.push(phase);
+    };
+    for (let save = 0; save < 4; save++) {
+      f.changed(); assert.equal(f.phase(), 'updating');
+      await f.advance(120); samples.push(f.phase());
+      await f.advance(1880); samples.push(f.phase());
+    }
+    assert.deepEqual(samples, Array(8).fill('ready'), 'An already published edit must not wait for the background quiet window');
+    await f.advance(3000);
+    assert.deepEqual(transitions, Array(4).fill(['updating', 'ready']).flat(), 'One status settlement per publication');
+    assert.deepEqual(f.observed, {visible: 4, acknowledgements: 4, bookmarks: 4});
+    assert.equal(p.rebuildTimer, null); assert.equal(p.indexBacklogReasons.size, 0);
+    assert.equal(f.counts.full + f.counts.local, 0);
+  } finally { f.close(); }
+});
+
+for (const blocker of ['later save', 'structural change', 'other path', 'cancelled', 'unpublished', 'paused',
+  'partial snapshot', 'on-demand', 'replaced index']) {
+  test(`a visible patch cannot retire independent work after ${blocker}`, async () => {
+    const f = visibleEventFixture(), {p} = f;
+    try {
+      if (blocker === 'other path') p.dirtyMarkdownPaths.add('Elsewhere.md');
+      if (blocker === 'structural change') p.scheduleRebuild('vault:create');
+      p.index.refreshVisibleMarkdownPath = async (path, commit) => {
+        if (blocker !== 'unpublished') commit(path);
+        if (blocker === 'later save') f.changed();
+        if (blocker === 'paused') p.isBackgroundIndexingPaused = () => true;
+        if (blocker === 'partial snapshot') p.index.isFullSnapshotHydrated = () => false;
+        if (blocker === 'on-demand') p.index.isOnDemandMode = () => true;
+        if (blocker === 'replaced index') p.index = {...p.index};
+        return blocker !== 'cancelled';
+      };
+      f.changed(); await f.advance(120);
+      assert.equal(f.phase(), 'updating'); assert.equal(f.observed.acknowledgements, 0);
+      assert.equal(p.indexDirty, true); assert.notEqual(p.rebuildTimer, null);
+      if (blocker === 'later save' || blocker === 'unpublished') assert(p.dirtyMarkdownPaths.has('A.md'));
+      if (blocker === 'other path') assert(p.dirtyMarkdownPaths.has('Elsewhere.md'));
+      if (blocker === 'structural change') assert(p.indexBacklogReasons.has('vault:create'));
+    } finally { f.close(); }
+  });
+}
+
+test('a settled visible edit never certifies queued source validation', async () => {
+  const f = visibleEventFixture(), {p} = f;
+  try {
+    p.index.hasPendingSourceAuthority = () => true;
+    f.changed(); await f.advance(120);
+    assert.equal(f.phase(), 'updating'); assert.equal(f.observed.acknowledgements, 1);
+    p.index.hasPendingSourceAuthority = () => false;
+    assert.equal(f.phase(), 'ready');
+  } finally { f.close(); }
+});
+
 test('a late deleted-file notification cannot drop the coordinator acknowledgement of a visible commit',async()=>{
   const f=eventFixture({complete:true,sourceBacked:false,reasons:['metadata:changed'],dirty:['A.md']});
   const {p}=f;let acknowledgements=0,bookmarks=0;
   try{
     p.visibleMetadataPaths=new Set();p.visibleMetadataTimer=null;p.supportEvents={record(){}};
-    p.index.refreshVisibleMarkdownPath=async(path,commit)=>commit(path);
+    p.index.refreshVisibleMarkdownPath=async(path,commit)=>{commit(path);return false;};
     p.index.acknowledgeHostPresentation=()=>acknowledgements++;
     p.refreshBookmarkedEntryPoints=async()=>bookmarks++;
     p.scheduleVisibleMetadataRefresh('A.md');await f.advance(500);

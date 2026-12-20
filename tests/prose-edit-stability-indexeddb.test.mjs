@@ -55,6 +55,7 @@ test('an unchanged metadata patch preserves the saved warm cache without schedul
       const M=sourceModules,f=await fixture('noop-warm-snapshot');let index;
       try{
         const file=f.add('A.md','Parent:: [[B]]'),target=f.add('B.md','');
+        f.metadata.get(file.path).frontmatter.Type='Journal';
         f.app.vault.getName=()=> 'noop-warm-snapshot';
         f.app.vault.getAbstractFileByPath=path=>f.files.get(path)??(path===''||path==='/'?f.app.vault.getRoot():null);
         const settings={...(${centerGateSettings.toString()})({showFolderNodes:false}),indexingMode:'eager',
@@ -69,7 +70,18 @@ test('an unchanged metadata patch preserves the saved warm cache without schedul
         await index.waitForSnapshotHydration();await index.sourceAcquisition.flush();index.cancelPendingPersistence();
         const saved=index.getSavedSnapshotSummary().active.createdAt;
         const generation=index.snapshotPersistGeneration;
+        const suggestions=index.suggestionCatalog();
+        ok(suggestions.noteTypes.includes('Journal'),'Warm note type');
         equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','Real metadata assessment');
+        let visibleCommits=0,catalogRebuilds=0,previous=suggestions;
+        for(let event=0;event<4;event++){
+          ok(await index.refreshVisibleMarkdownPath(file.path,path=>{equal(path,file.path,'Committed owner');visibleCommits++;}),'Completed canonical writer');
+          const current=index.suggestionCatalog();
+          if(current!==previous)catalogRebuilds++;
+          previous=current;
+        }
+        equal(visibleCommits,4,'Every foreground event has a real source publication');
+        equal(catalogRebuilds,0,'No whole-vault filter/lens catalog rebuild for identical metadata');
         ok(!index.getSnapshotPersistenceDiagnostics().pending,'No-op notification must not schedule another complete graph write');
         equal(index.snapshotPersistGeneration,generation,'A pure no-op does not cancel an existing snapshot writer');
         equal(index.getSavedSnapshotSummary().active.createdAt,saved,'Existing saved generation retained');
@@ -77,11 +89,14 @@ test('an unchanged metadata patch preserves the saved warm cache without schedul
         f.metadata.get(file.path).frontmatter['New field']='value';f.app.metadataCache.trigger('changed',file);
         await index.sourceAcquisition.flush();
         equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','New field discovery');
+        const discovered=index.suggestionCatalog();
+        ok(discovered.properties.includes('New field'),'Newly discovered field reaches filters');
         ok(index.getSnapshotPersistenceDiagnostics().pending,'Discovery changes remain durable even without new relationships');
         index.cancelPendingPersistence();ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Persist discovery');
         f.texts.set(file.path,f.texts.get(file.path)+'\nPlain prose');file.stat.size=f.texts.get(file.path).length;
         f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
         equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','Equal-mtime physical size edit');
+        ok(index.suggestionCatalog()===discovered,'Prose-only save preserves the filter/lens catalog');
         ok(index.getSnapshotPersistenceDiagnostics().pending,'Physical size changes still require a replacement restart cache');
         const pendingGeneration=index.snapshotPersistGeneration,pendingDue=index.snapshotPersistDueAt;
         equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','No-op while a real edit awaits persistence');
@@ -94,6 +109,10 @@ test('an unchanged metadata patch preserves the saved warm cache without schedul
         file.stat.mtime++;
         equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','Physical-only edit');
         ok(index.getSnapshotPersistenceDiagnostics().pending,'A changed physical stamp still needs a new cache');
+        f.metadata.get(file.path).frontmatter.Type='Essay';f.app.metadataCache.trigger('changed',file);
+        await index.sourceAcquisition.flush();
+        ok(await index.refreshVisibleMarkdownPath(file.path),'Type-only foreground edit');
+        equal(index.suggestionCatalog().noteTypes,['Essay'],'Type change invalidates prior suggestions without adding a field');
         return true;
       }finally{index?.destroy();f.acquisition.close();f.cache.close();}
     })()`));
