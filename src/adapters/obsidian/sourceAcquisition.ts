@@ -24,6 +24,8 @@
  * Exceptional owners retain serial repair, native checks and the same final inventory fences.
  * Matching Date/Daily Notes environments and compact observation inputs may share their exact
  * digest within one inventory only. Every owner still checks its native inputs.
+ * A known-file event during restart headers reopens only that owner's comparison. The same
+ * closed root, native scope and final exact revision are required before coordinate writes.
  * Restart coordinate repairs precede changed-owner work. A retired attempt retains only durable
  * coordinate progress and a fresh header pass must prove every native input before local handoff.
  * Uncertain resolver comparisons authenticate resolution once under their selected reader; partial
@@ -90,7 +92,7 @@ import { selectedSourceFailure, type SelectedSourceResult, type SelectedSourceRe
 import type { ParsedBodyMetadata, ParsedFileMetadata } from "../../core/parser/metadata";
 import { mergeFileMetadata } from "../../index/fieldParser";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
-import {SOURCE_INVENTORY_LIMIT, type SourceInventoryEndCause, type SourceRestartOutcome, type UncoveredResolverCause} from "../../application/indexRecoveryDiagnostics";
+import {SOURCE_INVENTORY_LIMIT, type SourceInventoryEndCause, type SourceRestartInterruption, type SourceRestartOutcome, type UncoveredResolverCause} from "../../application/indexRecoveryDiagnostics";
 import {sourceFingerprintCooperative} from "../../index/SourceFingerprint";
 import {readHostLinkSignatureEntries} from "./hostLinkSourceCollector";
 import type { BodyCacheRequest, BodyCacheStamp, KplexIndexedDbCache } from "../../index/IndexedDbCache";
@@ -256,6 +258,14 @@ export class ObsidianSourceAcquisition {
   /** Passive restart receipts never authorize a source or select the recovery path. */
   private restartOutcome: SourceRestartOutcome = "none";
   private restartCoordinateRetirements = 0;
+  /** Count repeated native incarnations across retired attempts without retaining files or
+   * changing the long-lived per-file state layout. Drop the weak ledger on restart handoff. */
+  private restartExamined?: WeakSet<TFile>;
+  private restartOwnersExamined = 0;
+  private restartOwnersRepeated = 0;
+  private restartOwnersRetained = 0;
+  private restartHeaderInterruptions = 0;
+  private restartInterruption: SourceRestartInterruption = "none";
   /** Delay only uncaptured fallback work prompted by a populated native rename during startup. */
   private inventoryAdmission: SourceInventoryAdmission | null = null;
   /** Last selected-source comparison contains fixed codes only, never the owner's identity. */
@@ -400,6 +410,9 @@ export class ObsidianSourceAcquisition {
     return {dependenciesReady: this.hasSemanticDependencies(), localAuthorityReady: this.localDependencyAuthorityReady,
       restartChecked: this.restartInventoryChecked, warmAuthority: this.warmMaintenanceAuthority !== null,
       restartOutcome: this.restartOutcome, restartCoordinateRetirements: this.restartCoordinateRetirements,
+      restartOwnersExamined: this.restartOwnersExamined, restartOwnersRepeated: this.restartOwnersRepeated,
+      restartOwnersRetained: this.restartOwnersRetained, restartHeaderInterruptions: this.restartHeaderInterruptions,
+      restartInterruption: this.restartInterruption,
       environmentPending: this.environmentMaintenancePending, resolutionUncertain: this.uncertainResolution,
       resolutionBackpressure: this.resolutionBackpressure, pendingKnown: this.pendingKnownFiles.size,
       pendingResolution: this.pendingResolutionKeys.size, knownImpactTasks: this.knownImpactTasks,
@@ -978,6 +991,7 @@ export class ObsidianSourceAcquisition {
   /** Cancel every continuation and release event/timer ownership; unload does not await persistence. */
   close(): void {
     this.closed = true; this.inventoryRevision += 1; this.inventoryScopeRevision += 1;
+    this.restartExamined = undefined;
     this.initialResolverObservation = false;
     this.cancelInventoryAdmission();
     this.cancelNativeResolutionWait?.();
@@ -1136,7 +1150,8 @@ export class ObsidianSourceAcquisition {
   /** Restore a closed source observation from bounded headers. Coordinate repairs may survive
    * interruption on disk, but only a complete current pass may acknowledge native changes and
    * publish restart coverage. Actual family readers retain all their normal checks. */
-  private async restoreRestartHostObservations(current: () => boolean): Promise<boolean | "superseded"> {
+  private async restoreRestartHostObservations(current: () => boolean,
+    seal?: (observed: number) => boolean): Promise<boolean | "superseded"> {
     if (this.restartInventoryChecked) return false;
     /** Keep one path-free reason even when a later ordinary audit succeeds. */
     const reject = (reason: SourceRestartOutcome): false => { this.restartOutcome = reason; return false; };
@@ -1148,70 +1163,148 @@ export class ObsidianSourceAcquisition {
     const structural = structuralMarkdownSourceOrder(this.app.vault);
     const markdownOrders = new Map(markdown.map((file, ordinal) => [file.path, ordinal]));
     if (structural.size !== markdown.length) return reject("input-changed");
+    const openingRevision = this.inventoryCaptureRevision ?? this.inventoryRevision;
+    let observedRevision = openingRevision;
+    /** Report only path-free interruptions. A known event can invalidate more than one check,
+     * but each native revision contributes to the total at most once. */
+    const interrupted = (reason: SourceRestartInterruption, count = 1): void => {
+      this.restartInterruption = reason;
+      this.restartHeaderInterruptions = Math.min(Number.MAX_SAFE_INTEGER, this.restartHeaderInterruptions + count);
+    };
+    /** Scope loss always wins over a simultaneous file-local event. */
+    const invalid = (reason: SourceRestartInterruption = "input-changed"): false => {
+      interrupted(this.closed ? "closed" : this.environmentMaintenancePending ? "environment" : !current() ? "scope-changed" : reason);
+      return reject(reason === "root-changed" ? "root-changed" : "input-changed");
+    };
     const key = sourceLocalDependencyKey("node", markdown[0].path), before = await this.repository.lookupLocalDependencyCounts([key], current, true);
-    if (before.outcome !== "ready" || !current()) return reject(current() ? "unavailable" : "input-changed");
+    if (!current()) return invalid();
+    if (before.outcome !== "ready") return reject("unavailable");
     const daily = JSON.stringify(this.metadataHost.dailyNotesSettings());
     const memo: HostDigestMemo = {text: "", digest: ""};
     let after: string | null = null;
     const seen = new Set<string>(), changed = new Set<TFile>(), coordinateChanges = new Set<TFile>(), removed: SourceHead[] = [];
-    const unchanged: Array<{file: TFile; graphSequence: number | undefined}> = [];
+    // One temporary slot per existing Markdown ordinal. Keep only native references and scalars
+    // for unchanged owners. Only stale, already-visited owners need a point read.
+    const unchanged = new Array<{file: TFile; revision: number; observedAt: number; graphSequence: number | undefined;
+      cache: CachedMetadata; mtime: number; ctime: number; size: number} | undefined>(markdown.length);
+    const retry = new Set<TFile>();
+    const examined = this.restartExamined ??= new WeakSet<TFile>();
+    let rechecks = 0, repairRounds = 0;
+    /** Only an attributed native event can reopen an owner's slot. Keep continuous churn bounded. */
+    const revisit = (file: TFile): boolean => {
+      if (!seal || !current() || !this.pendingKnownFiles.has(file) || files.get(file.path) !== file) return invalid();
+      retry.add(file);
+      return rechecks + retry.size <= SOURCE_MAX_BATCH_RECORDS || invalid("capacity");
+    };
+    /** Compare a paged or exact header under precisely the same native and cached-input fences. */
+    const compare = async (file: TFile, head: SourceHead, observation: SourceHostObservation & SourceCoordinates): Promise<boolean> => {
+      const cache = this.app.metadataCache.getFileCache(file);
+      if (!current() || !cache || this.app.vault.getFileByPath(file.path) !== file) return invalid();
+      const ordinal = markdownOrders.get(file.path)!;
+      if (observation.order !== structural.get(file.path) || observation.markdownOrder !== ordinal) coordinateChanges.add(file);
+      const capture = this.capture(file), observedAt = this.inventoryRevision;
+      /** A different owner may change while this one hashes. Its own native fence never widens. */
+      const ownerCurrent = (): boolean => this.current(capture, current) && this.app.metadataCache.getFileCache(file) === cache;
+      this.restartOwnersExamined = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersExamined + 1);
+      if (examined.has(file)) this.restartOwnersRepeated = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersRepeated + 1);
+      else examined.add(file);
+      const digest = await this.hostObservationDigest(file, cache, ownerCurrent,
+        /** A checksum hit still observes background priority and native cancellation. */
+        async () => {await this.backgroundCheckpoint?.(); return ownerCurrent();}, memo);
+      if (capture.state.revision !== capture.revision) return revisit(file);
+      if (!digest || !ownerCurrent()) return invalid();
+      if (!this.observeEnvironment(cache)) return invalid("environment");
+      const samePhysical = physicalMatches(head.physical, {...capture.physical, identity: head.physical.identity});
+      if (digest !== observation.digest || !samePhysical || capture.state.bodyDirty || capture.state.created
+        || capture.state.oldPath || this.replayRepairRevisions.get(file) === capture.state.revision) {
+        // Canonical changed-owner reconciliation re-reads current facts and recomputes fan-out.
+        changed.add(file);
+      } else {
+        capture.state.identity ??= head.physical.identity;
+        capture.state.observation = {...head.observation};
+        unchanged[ordinal] = {file, revision: capture.revision, observedAt, graphSequence: this.graphChanges?.get(file.path),
+          cache, mtime: file.stat.mtime, ctime: file.stat.ctime, size: file.stat.size};
+      }
+      this.observeUrlAliasGrammar(file.path, head);
+      this.startupDiagnostics?.processed("source", file.path);
+      return true;
+    };
     do {
-      await this.backgroundCheckpoint?.(); if (!current()) return reject("input-changed");
+      await this.backgroundCheckpoint?.(); if (!current()) return invalid();
       const page = await this.repository.headPage(after, undefined, {hostObservations: true});
-      if (!page.available || page.invalid || !current()) return reject(current() ? "unavailable" : "input-changed");
+      if (!current()) return invalid();
+      if (!page.available || page.invalid) return reject("unavailable");
       const observations = new Map(page.hostObservations?.map(row => [row.sourceId, row]));
       for (const head of page.heads) if (head.state === "complete") {
-        const file = files.get(head.physical.path), cache = file && this.app.metadataCache.getFileCache(file);
+        const file = files.get(head.physical.path);
         if (seen.has(head.physical.path)) return reject("unavailable");
         seen.add(head.physical.path);
         if (!file) { removed.push(head); continue; }
-        if (!observations.has(head.sourceId)) return reject("missing-header");
-        if (!cache || this.app.vault.getFileByPath(file.path) !== file) return reject("input-changed");
-        const observation = observations.get(head.sourceId)!;
-        if (observation.order !== structural.get(file.path) || observation.markdownOrder !== markdownOrders.get(file.path)) coordinateChanges.add(file);
-        const capture = this.capture(file), ownerCurrent = (): boolean => this.current(capture, current)
-          && this.app.metadataCache.getFileCache(file) === cache;
-        const digest = await this.hostObservationDigest(file, cache, ownerCurrent,
-          /** A checksum hit still observes background priority and native cancellation. */
-          async () => {await this.backgroundCheckpoint?.(); return ownerCurrent();}, memo);
-        if (!digest || !ownerCurrent() || !this.observeEnvironment(cache)) return reject("input-changed");
-        const samePhysical = physicalMatches(head.physical,
-          {identity: head.physical.identity, path: file.path, mtime: file.stat.mtime, size: file.stat.size, ctime: file.stat.ctime});
-        if (digest !== observation.digest || !samePhysical || capture.state.bodyDirty || capture.state.created
-          || capture.state.oldPath || this.replayRepairRevisions.get(file) === capture.state.revision) {
-          changed.add(file);
-          // Native body events retain their independent bodyDirty fence. Cached resolver or
-          // frontmatter drift alone must not invalidate an otherwise reusable lexical body.
-        }
-        // Adopt the exact durable observation just as the authenticated restart lane does.
-        // A new native TFile has no process-local identity until this comparison succeeds.
-        if (!changed.has(file)) {
-          capture.state.identity ??= head.physical.identity;
-          capture.state.observation = {...head.observation};
-          unchanged.push({file, graphSequence: this.graphChanges?.get(file.path)});
-        }
-        this.observeUrlAliasGrammar(file.path, head);
-        this.startupDiagnostics?.processed("source", file.path);
+        const observation = observations.get(head.sourceId);
+        if (!observation) return reject("missing-header");
+        if (!await compare(file, head, observation)) return false;
       }
       this.inventoryProgress?.();
       after = page.next;
     } while (after !== null);
-    const final = await this.repository.lookupLocalDependencyCounts([key], current, true);
+    for (const file of markdown) if (!seen.has(file.path)) changed.add(file);
     /** Recheck the native identities, encounter order and interpretation across storage awaits. */
     const nativeCurrent = (): boolean => {
       if (!current() || daily !== JSON.stringify(this.metadataHost.dailyNotesSettings()) || this.environmentObservationChanged()) return false;
       const observed = this.app.vault.getMarkdownFiles();
-      return observed.length === markdown.length && observed.every((file, index) => file === markdown[index] && files.get(file.path) === file);
+      // Quiet passes already checked cache identity at the last owner await. Only a proof
+      // continuing across new native events needs to repeat those host queries synchronously.
+      const resumed = openingRevision !== observedRevision;
+      return observed.length === markdown.length && observed.every(/** Reject unnoticed native replacements and stat drift. */(file, index) => {
+        if (file !== markdown[index] || files.get(file.path) !== file) return false;
+        const row = unchanged[index];
+        return !row || this.states.get(file)?.revision === row.revision && file.stat.mtime === row.mtime
+          && file.stat.ctime === row.ctime && file.stat.size === row.size && (!resumed || this.app.metadataCache.getFileCache(file) === row.cache);
+      });
     };
-    for (const file of markdown) if (!seen.has(file.path)) changed.add(file);
-    // Keep exceptional recovery bounded. Large/legacy changes retain the established full audit.
-    if (!nativeCurrent()) return reject("input-changed");
+    let final;
+    for (;;) {
+      final = await this.repository.lookupLocalDependencyCounts([key], current, true);
+      if (!current()) return invalid();
+      if (final.outcome !== "ready" || final.value.fence.sequence !== before.value.fence.sequence) return invalid("root-changed");
+      // A coordinate-only supersession still requires a new complete proof under its new revision.
+      if (final.value.fence.revision !== before.value.fence.revision) { interrupted("root-changed"); return "superseded"; }
+      if (!seal || (observedRevision === this.inventoryRevision && !retry.size && !this.knownImpactTasks)) break;
+      if (this.inventoryRevision !== observedRevision) {
+        interrupted("known-file", this.inventoryRevision - observedRevision);
+        observedRevision = this.inventoryRevision;
+      }
+      if (++repairRounds > SOURCE_MAX_BATCH_RECORDS || this.knownImpactTasks > SOURCE_MAX_BATCH_RECORDS
+        || this.knownImpactTasks !== this.knownFanoutTasks.size) return invalid("capacity");
+      if (this.knownImpactTasks) await Promise.all(this.knownFanoutTasks.values());
+      if (!current()) return invalid();
+      for (const file of this.pendingKnownFiles) {
+        const ordinal = markdownOrders.get(file.path);
+        if (ordinal === undefined) continue;
+        const row = unchanged[ordinal];
+        if (!row || row.revision === this.state(file).revision) continue;
+        if (!revisit(file)) return false;
+        unchanged[ordinal] = undefined;
+      }
+      const pending = [...retry];
+      // Reserve the entire batch before any of its owners can be interrupted again.
+      rechecks += pending.length;
+      retry.clear();
+      for (const file of pending) {
+        if (!current()) return invalid();
+        const page = await this.repository.headPage(null, 1, {hostObservations: true, sourceId: file.path});
+        if (!current()) return invalid();
+        const head = page.heads[0], receipt = page.hostObservations?.[0];
+        if (!page.available || page.invalid || head?.state !== "complete" || head.sourceId !== file.path || head.physical.path !== file.path
+          || !receipt || receipt.sourceId !== file.path) return reject("missing-header");
+        if (!await compare(file, head, receipt)) return false;
+      }
+    }
+    // No yield between the closed root, complete physical checks and the exact revision handoff.
+    if (!nativeCurrent()) return invalid(daily !== JSON.stringify(this.metadataHost.dailyNotesSettings())
+      || this.environmentObservationChanged() ? "environment" : "input-changed");
     if (changed.size + removed.length > SOURCE_MAX_BATCH_RECORDS) return reject("too-many-changes");
-    if (final.outcome !== "ready" || final.value.fence.sequence !== before.value.fence.sequence) return reject("root-changed");
-    // A foreground coordinate/count repair can replace the closed projection without changing
-    // any source activation. Re-observe that valid root; this is not evidence of changed facts.
-    // Source-sequence changes, invalid roots and changed native inputs retain ordinary recovery.
-    if (final.value.fence.revision !== before.value.fence.revision) return "superseded";
+    if (seal && !seal(observedRevision)) return invalid();
     // Keep cancellation ahead of all pending-owner acknowledgement, fan-out and tombstones.
     // An interrupted wave can leave committed coordinates. A new header pass compares every
     // owner again and schedules only the still-different coordinates under its new closed root.
@@ -1251,11 +1344,16 @@ export class ObsidianSourceAcquisition {
     // lifetime. Repeated initial resolve notifications are not changed source inputs. Keep real
     // body/incarnation/replay repairs above; actual changed owners recreate their canonical fan-out.
     this.pendingResolutionKeys.clear();
-    for (const {file, graphSequence} of unchanged) {
+    let retained = 0;
+    for (const row of unchanged) {
+      if (!row) continue;
+      const {file, graphSequence} = row;
+      if (row.observedAt < observedRevision) retained++;
       const state = this.state(file);state.dirty = false;state.resolutionDirty = false;
       state.validatedHostRevision = this.hostRevision;this.pendingKnownFiles.delete(file);
       if (graphSequence !== undefined && this.graphChanges?.get(file.path) === graphSequence) this.graphChanges.delete(file.path);
     }
+    this.restartOwnersRetained = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersRetained + retained);
     this.sourceCoordinates.clear();this.nextSourceOrder = 0;this.nextMarkdownOrder = markdown.length;
     for (const [markdownOrder, file] of markdown.entries()) {
       const order = structural.get(file.path);if (order === undefined) return reject("input-changed");
@@ -3127,7 +3225,7 @@ export class ObsidianSourceAcquisition {
     this.requested = false;
     // Local maintenance keeps its exact event lifetime. Broad work separately owns captured
     // topology/global resolution; a known source event still retires that owner's native capture.
-    const revision = this.inventoryRevision;
+    let revision = this.inventoryRevision;
     const scopeRevision = this.inventoryScopeRevision;
     const recovery = this.recoveryPass = {phase: "queued", outcome: "running", startedAt: Date.now(), elapsedMs: 0,
       visited: 0, total: 0, sourceRevision: revision, scopeRevision, hostRevision: this.hostRevision, sourceChanges: 0, scopeChanges: 0, hostChanges: 0};
@@ -3147,11 +3245,18 @@ export class ObsidianSourceAcquisition {
       if (this.recentInventoryReceipts.length === SOURCE_INVENTORY_LIMIT) {this.recentInventoryReceipts.shift(); this.inventoryReceiptsOmitted++;}
       this.recentInventoryReceipts.push(receipt);
     };
-    let broad = false;
+    let broad = false, comparingHeaders = false;
     let activityToken = 0, activityFailed = false, readyNotification = false;
     this.inventoryCaptureRevision = revision;
-    const current = (): boolean => !this.closed && (broad
+    const current = (): boolean => !this.closed && (broad || comparingHeaders
       ? scopeRevision === this.inventoryScopeRevision : revision === this.inventoryRevision);
+    /** End scoped comparisons synchronously before publishing any result or writing coordinates. */
+    const seal = (observed: number): boolean => {
+      if (!comparingHeaders || !current() || observed !== this.inventoryRevision) return false;
+      this.inventoryCaptureRevision = revision = observed;
+      comparingHeaders = false;
+      return true;
+    };
     /** Retain one broad task's priority without changing its existing inventory/CAS lifetime. */
     const work = async (): Promise<boolean> => {
       let complete = true;
@@ -3169,7 +3274,10 @@ export class ObsidianSourceAcquisition {
         }
         if (!current()) return false;
         while (!this.restartInventoryChecked && current()) {
-          const restored = await this.restoreRestartHostObservations(current);
+          comparingHeaders = true;
+          let restored;
+          try { restored = await this.restoreRestartHostObservations(current, seal); }
+          finally { comparingHeaders = false; }
           if (restored !== "superseded") break;
           // Keep the existing owner and its priority/lifetime. Every retry requires a newly
           // observed valid projection revision; unchanged unavailable proof never polls itself.
@@ -3467,6 +3575,7 @@ export class ObsidianSourceAcquisition {
     }
     finally {
       this.inventory = null; this.inventoryCaptureRevision = null;
+      if (this.restartInventoryChecked || this.closed) this.restartExamined = undefined;
       if (this.requested) this.requestInventory();
       if (readyNotification && current() && this.hasSemanticDependencies()) this.inventoryReady?.();
     }

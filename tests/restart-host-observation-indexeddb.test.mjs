@@ -1,10 +1,145 @@
-/** Restart host equality reuses exact source activations. Interrupted coordinate waves retain only
- * committed progress and require a fresh native proof. Family integrity remains checked on use. */
+/** Restart host equality reuses exact source activations. Known-file changes during a header
+ * comparison recheck the edited owners. Interrupted coordinate waves retain only committed
+ * progress and require a fresh native proof. Family integrity remains checked on use. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
 import {chromiumHarness} from './support/browserTypeScript.mjs';
 const bundle=await contributorBrowserBundle();
+
+test('known file bursts during restart headers revisit only edited owners and close under current coordinates',
+ /** Inject several native events before, during and after their owners' checks and during the final root read. */async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(`(async()=>{
+   const name='restart-header-burst',first=await fixture(name),paths=Array.from({length:48},(_,i)=>'Owner'+String(i).padStart(2,'0')+'.md');
+   for(const path of paths)first.add(path,'',{aliases:['Original '+path]});
+   try{await first.acquire();ok(await first.acquisition.reconcile(),'Seed closed observations');}finally{first.close();}
+   const f=await fixture(name),a=f.acquisition,r=f.repository;
+   for(const path of [...paths].reverse())f.add(path,'',{aliases:['Original '+path]});
+   const observed=[],digest=a.hostObservationDigest.bind(a),lookup=r.lookupLocalDependencyCounts.bind(r);
+   const notify=i=>f.app.metadataCache.trigger('changed',f.files.get(paths[i]));
+   let roots=0;
+   a.hostObservationDigest=async(file,...args)=>{
+    const result=await digest(file,...args);
+    if(a.restartInventoryChecked||observed.includes(file.path)){if(!a.restartInventoryChecked)observed.push(file.path);return result;}
+    observed.push(file.path);
+    if(file.path===paths[12]){notify(2);notify(2);notify(45);}
+    if(file.path===paths[20]){f.metadata.get(paths[4]).frontmatter.aliases=['New alias'];notify(4);}
+    if(file.path===paths[30]){f.texts.set(paths[6],'Parents:: [[Fresh]]');f.app.vault.trigger('modify',f.files.get(paths[6]));}
+    if(file.path===paths[40])notify(40);
+    return result;
+   };
+   r.lookupLocalDependencyCounts=async(...args)=>{
+    const result=await lookup(...args);
+    if(args[2]&&++roots===2)notify(8);
+    return result;
+   };
+   try{
+    ok(await a.reconcile()&&a.hasSemanticDependencies(),'One inventory owner closes through all header events');
+    const diagnostics=a.getRecoveryDiagnostics();
+    equal(diagnostics.inventories.recent,[],'No broad fallback');
+    equal(diagnostics.restartInterruption,'known-file','Only file-local signals');
+    equal([diagnostics.restartHeaderInterruptions,diagnostics.restartOwnersRetained],[7,43],'Every event and retained comparison reported once');
+    for(const [i,path] of paths.entries())equal(observed.filter(other=>other===path).length,[2,4,6,8,40].includes(i)?2:1,'Exact check count for '+path);
+    equal([diagnostics.restartOwnersExamined,diagnostics.restartOwnersRepeated],[53,5],'Only repeated owner comparisons counted');
+    equal(f.reads,[paths[6]],'Only a real body edit reads Markdown');
+    equal(f.parses.length,1,'Only a real body edit parses Markdown');
+    equal(f.work.writes.sort(),['replace:'+paths[4],'replace:'+paths[6]],'Only changed facts activate');
+    const receipts=(await r.headPage(null,undefined,{hostObservations:true})).hostObservations;
+    for(const receipt of receipts)equal(receipt.markdownOrder,paths.length-1-paths.indexOf(receipt.sourceId),'Reordered native coordinates');
+    equal(receipts.length,paths.length,'All current owners have receipts');
+    const facts=[];
+    for(const [i,family] of [[4,'metadata'],[6,'values']])equal(await r.visit(paths[i],family,rows=>{facts.push(...rows);return true;}),'ready','Current fact family authenticates');
+    equal(facts.filter(row=>row.kind==='alias').map(row=>row.value),['New alias'],'Newest alias persisted');
+    ok(facts.some(row=>row.kind==='reference-value'&&row.fieldName==='Parents'),'Same-stat body edit is acquired');
+    return true;
+   }finally{f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
+test('a continuing header proof retires on a wider change even after accepting file-local events',
+ /** Alter a different prerequisite while the one revisited owner's real point read is in flight. */async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(`(async()=>{
+   const cases={structure:'scope-changed',policy:'scope-changed',closed:'closed',date:'environment',daily:'environment',
+     root:'root-changed',coordinates:'root-changed',cache:'input-changed',stat:'input-changed',replacement:'input-changed'};
+   for(const [mode,reason] of Object.entries(cases)){
+    const name='restart-header-guard-'+mode,first=await fixture(name);
+    first.add('A.md','');first.add('B.md','',{Due:'2026-11-08'});first.add('C.md','');
+    try{await first.acquire();ok(await first.acquisition.reconcile(),'Seed durable guards');}finally{first.close();}
+    const f=await fixture(name),a=f.acquisition,r=f.repository;
+    f.add('C.md','');const b=f.add('B.md','',{Due:'2026-11-08'}),edited=f.add('A.md','');
+    let injected=false,interrupted=false;
+    const digest=a.hostObservationDigest.bind(a),read=r.headPage.bind(r);
+    a.hostObservationDigest=async(file,...args)=>{
+      const result=await digest(file,...args);
+      if(!injected&&file===b){injected=true;f.app.metadataCache.trigger('changed',edited);}
+      return result;
+    };
+    r.headPage=async(...args)=>{
+      const result=await read(...args);
+      if(args[2]?.sourceId!=='A.md'||interrupted)return result;
+      interrupted=true;
+      if(mode==='structure')f.app.vault.trigger('create',f.add('Another.md',''));
+      if(mode==='policy')a.pauseInventory();
+      if(mode==='closed')a.close();
+      if(mode==='date')f.app.dateFields.add('Due');
+      if(mode==='daily')f.app.daily.format='YYYY/MM/DD';
+      if(mode==='root')equal((await r.tombstone('C.md')).outcome,'activated','Independent source activation');
+      if(mode==='coordinates')equal(await r.ensureLocalDependencies('C.md',100,200),'ready','Independent coordinate activation');
+      if(mode==='cache')f.metadata.set('B.md',{frontmatter:{Due:'2026-12-01'}});
+      if(mode==='stat')b.stat.mtime++;
+      if(mode==='replacement')f.add('B.md','',{Due:'2026-11-08'});
+      return result;
+    };
+    try{
+      equal(await a.reconcile(),false,mode+' revokes the captured restart task');
+      ok(interrupted,mode+' entered the exact retry');
+      const d=a.getRecoveryDiagnostics();
+      equal([d.restartChecked,d.localAuthorityReady,d.dependenciesReady,d.restartInterruption],[false,false,false,reason],mode+' did not authorize stale inputs');
+      equal(f.work.localEnsures,mode==='coordinates'?1:0,mode+' prevented any unguarded coordinate writes');
+      if(mode!=='closed')ok(a.pendingKnownFiles.has(edited),mode+' did not consume the native change');
+    }finally{f.close();}
+   }
+   return true;
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
+test('continuous interruption of the same retry stops at a bounded work limit and stays pending',
+ /** New events invalidate even a repeated exact check. A later quiet owner must close afresh. */async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(`(async()=>{
+   const name='restart-header-capacity',first=await fixture(name);
+   first.add('A.md','');first.add('B.md','');
+   try{await first.acquire();ok(await first.acquisition.reconcile(),'Seed durable guards');}finally{first.close();}
+   const f=await fixture(name),a=f.acquisition,edited=f.add('A.md','');f.add('B.md','');
+   const digest=a.hostObservationDigest.bind(a);
+   let events=0;
+   a.hostObservationDigest=async(file,...args)=>{
+    const result=await digest(file,...args);
+    if(file===edited&&events<260){events++;f.app.metadataCache.trigger('changed',edited);}
+    return result;
+   };
+   try{
+    equal(await a.reconcile(),false,'Continuous events cannot grant authority');
+    const d=a.getRecoveryDiagnostics();
+    equal([events,d.restartOwnersExamined,d.restartOwnersRepeated,d.restartInterruption],[257,258,256,'capacity'],'Only one bounded batch of retries');
+    ok(a.pendingKnownFiles.has(edited)&&!d.restartChecked&&!d.localAuthorityReady&&!d.dependenciesReady,'Retain live owner for a later pass');
+    a.hostObservationDigest=digest;
+    ok(await a.reconcile()&&a.hasSemanticDependencies(),'Fresh quiet pass closes');
+    equal(a.getRecoveryDiagnostics().restartOwnersRepeated,258,'Both re-observed native owners count across attempts');
+    ok(!a.restartExamined,'No per-owner diagnostics ledger retained after startup');
+    equal(f.work.writes,[],'No new source activations');equal(f.reads,[],'No body reads');equal(f.parses,[],'No body parsing');
+    return true;
+   }finally{f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
 
 test('exact header receipts preserve case-sensitive identity and never return a range successor',async()=>{
  const browser=await chromiumHarness(bundle);try{await browser.evaluate(contributorBrowserInitialize);
