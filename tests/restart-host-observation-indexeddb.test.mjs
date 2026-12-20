@@ -75,19 +75,25 @@ for(const cancel of [false,true])test('native enumeration coordinate updates use
    const name='restart-coordinate-waves-${cancel}',first=await fixture(name),paths=Array.from({length:48},(_,n)=>'Owner'+n+'.md');
    for(const path of paths)first.add(path,'');await first.acquire();ok(await first.acquisition.reconcile(),'Closed accepted observations');first.close();
    const f=await fixture(name);for(const path of [...paths].reverse())f.add(path,'');
-   let active=0,peak=0;const ensure=f.repository.ensureLocalDependencies.bind(f.repository);
+   let active=0,peak=0,completed=0,extraRests=0;const ensure=f.repository.ensureLocalDependencies.bind(f.repository);
+   const checkpoint=f.acquisition.backgroundCheckpoint;
+   f.acquisition.backgroundCheckpoint=async()=>{
+    if(completed>0&&completed<paths.length)extraRests++;
+    await checkpoint?.();
+   };
    f.repository.ensureLocalDependencies=async(...args)=>{active++;peak=Math.max(peak,active);try{
     if(${cancel}&&active===2)f.acquisition.close();await new Promise(resolve=>setTimeout(resolve,0));return await ensure(...args);
-   }finally{active--}};
+   }finally{active--;completed++}};
    try{
     const ready=await f.acquisition.reconcile();equal(active,0,'All accepted coordinate requests settle before returning');
     ok(peak>1&&peak<=16,'Coordinate-only IO overlaps within a sixteen-owner bound');
+    equal(extraRests,0,'Each wave already yields through IndexedDB. Do not charge a separate CPU pacing rest for every 16 owners');
     equal(ready,!${cancel},'Retired native scope cannot publish readiness');equal(f.acquisition.hasSemanticDependencies(),!${cancel},'Authority follows current complete scope');
     equal(f.reads,[],'No vault reads');equal(f.parses,[],'No parsing');equal(f.work.visits,[],'No source-family authentication');equal(f.work.writes,[],'No source activations');
     if(!${cancel}){const db=await f.cache.open();let ordinal=0,last=-1;
      for(const path of f.files.keys()){const row=await value(db.transaction('sourceLocalDependencyOwners').objectStore('sourceLocalDependencyOwners').get(path));equal(row.markdownOrder,ordinal++,'Current native Markdown order');ok(row.order>last,'Current structural order preserved');last=row.order;}
     }return true;
-   }finally{f.repository.ensureLocalDependencies=ensure;f.close();}
+   }finally{f.acquisition.backgroundCheckpoint=checkpoint;f.repository.ensureLocalDependencies=ensure;f.close();}
   })()`));
  }finally{await browser.cleanup();}
 });

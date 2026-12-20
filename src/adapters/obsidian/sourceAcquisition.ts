@@ -1225,8 +1225,9 @@ export class ObsidianSourceAcquisition {
         this.restartCoordinateRetirements = Math.min(Number.MAX_SAFE_INTEGER, this.restartCoordinateRetirements + 1);
         return reject("coordinates-retired");
       };
+      // Each wave already suspends on the actual IndexedDB reads and writes. Charging its
+      // wall time to the CPU scheduler adds a full pacing rest to almost every wave.
       for (let offset = 0; offset < coordinateFiles.length; offset += 16) {
-        await this.backgroundCheckpoint?.();
         if (!current()) return retired();
         const wave = coordinateFiles.slice(offset, offset + 16);
         const results = await Promise.allSettled(wave.map(/** Preserve each exact owner CAS and cancellation fence. */
