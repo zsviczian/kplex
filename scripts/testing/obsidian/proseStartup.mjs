@@ -1,3 +1,20 @@
+/** A partial count can gain evidence. Never allow a known count to fall, become unknown,
+ * move to the wrong gate or exceed this fixture's eventual total, even for one frame.
+ * The complete graph omits a visible zero even on a gate with hidden connections.
+ * The connection indicator itself must stay unchanged when that label disappears. */
+export function advanceStartupGate(row,text,empty){
+ const partial=text==='…'||/^≥[1-9]\d*$/.test(text);
+ if(!partial&&text!==''&&!/^\d+$/.test(text))return false;
+ const count=text==='…'?0:Number(text.replace('≥',''));
+ if(row.expected!==undefined&&(partial?count>row.expected:count!==row.expected))return false;
+ if(text===row.text)return empty===row.empty;
+ if(row.text.startsWith('≥')){
+  if(count<Number(row.text.slice(1)))return false;
+ }else if(row.text!=='…'&&!(row.text==='0'&&text===''&&empty===row.empty))return false;
+ row.text=text;row.empty=empty;
+ return true;
+}
+
 /**
  * Serialized Small-vault startup probe. Hold only the selected real eager snapshot read on the
  * reloaded plugin. The canvas, pre-ready Sidecar, metadata events and repair stay production-owned.

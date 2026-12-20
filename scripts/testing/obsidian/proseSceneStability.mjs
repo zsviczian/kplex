@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {runControlledProbe} from './controlledProbe.mjs';
 import {nativeBatch270} from './nativeBatch270.mjs';
-import {holdProseStartup} from './proseStartup.mjs';
+import {advanceStartupGate,holdProseStartup} from './proseStartup.mjs';
 import {nativeDocumentSessions} from './nativeDocumentSessions.mjs';
 import {validateTarget} from './runner.mjs';
 import {acquireHostLock} from './hostLock.mjs';
@@ -111,6 +111,12 @@ async function scenario(app,c){
     const edges=[...root.querySelectorAll('[data-kplex-edge-id]')].map(element=>({element,id:element.dataset.kplexEdgeId,d:element.getAttribute('d')}));
     if(startup)f.check(edges.length&&startup.held()&&baseline.some(row=>row.path===source.path),'Mounted pre-ready center and connector');
     const gates=[...root.querySelectorAll('.kplex-gate-wrap')].map(element=>({element,text:element.textContent,empty:element.classList.contains('is-empty')}));
+    if(startup&&!c.dense){
+     // Center and peer each have four gates. The peer also links to Outside.
+     const totals=c.incoming?[0,1,0,0,2,0,0,0]:[1,0,0,0,1,1,0,0];
+     f.check(gates.length===totals.length,'Expected both native gate sets');
+     gates.forEach((row,i)=>{row.expected=totals[i];});
+    }
     f.check(gates.some(row=>row.text),'Visible gate counts in '+view);
     const violations=[];let samples=0,frames=0,mutations=0,presentations=0,semanticEvents=0,concurrentStatus,returning=false,returned=false;
     // Keep independent bounded samples. A persistent failure during the first autosave must
@@ -140,8 +146,11 @@ async function scenario(app,c){
       else if(style.visibility==='hidden'||style.display==='none'||Number(style.opacity)<.99)reason??='node-visibility';
       for(let owner=element.parentElement;owner&&owner!==root;owner=owner.parentElement)if(Number(doc.defaultView.getComputedStyle(owner).opacity)<.99)reason??='ancestor-visibility';
      }
-     for(const row of gates)if(!row.element.isConnected||row.text!==row.element.textContent||row.empty!==row.element.classList.contains('is-empty')){
-      reason??='gate-changed '+row.text+' to '+row.element.textContent;break;
+     for(const row of gates){
+      const text=row.element.textContent,empty=row.element.classList.contains('is-empty');
+      if(!row.element.isConnected||!(startup?c.advanceStartupGate(row,text,empty):row.text===text&&row.empty===empty)){
+       reason??='gate-changed '+row.text+' to '+text+' empty '+row.empty+' to '+empty;break;
+      }
      }
      const currentEdges=[...root.querySelectorAll('[data-kplex-edge-id]')];
      if(currentEdges.length!==edges.length||edges.some(row=>!row.element.isConnected||!currentEdges.includes(row.element)||row.element.getAttribute('d')!==row.d))reason??='edge-identity-or-geometry';
@@ -189,7 +198,10 @@ async function scenario(app,c){
       c.progress={phase:'startup-assertions',recovery,violations};
       f.check(startup.ready()&&settled()&&linked()&&recovery.frames>0,'The recovered graph did not stay ready');
       f.check(recovery.after.semantic.fullBuilds===0&&recovery.after.work.fullBuildStarts===0,'Startup prose admitted a full build');
-      f.check(recovery.after.work.sourceInventoryPasses<=1,'Repeated startup source inventory');
+      const h=recovery.after.hydration;
+      f.check(h.attempts===1&&h.observedSaves>=3&&h.editedFiles===1&&h.outcome==='complete','Repeated or missed startup recovery');
+      f.check(recovery.after.work.sourceInventoryPasses===0,'Startup prose triggered a global source inventory');
+      f.check(gates.every(row=>!/[≥…]/.test(row.text)),'Unresolved gate after global convergence');
      }
      if(c.paused){
       await f.until(()=>root.classList.contains('kplex-index-background'),'Inactive paused native surface');
@@ -256,6 +268,6 @@ const userData=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'
 const lock=acquireHostLock({userDataPath:userData});
 try{
  const definitions='c.incoming='+JSON.stringify(process.env.KPLEX_PROSE_INCOMING==='true')+';c.paused='+JSON.stringify(process.env.KPLEX_PROSE_PAUSED==='true')+';c.dense='+JSON.stringify(process.env.KPLEX_PROSE_DENSE==='true')+';c.fixturePrefix="__kplex_prose_scene_";c.sessions='+nativeDocumentSessions.toString()+';c.fixture='+nativeBatch270.toString()+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
- const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.holdStartup='+holdProseStartup.toString()+';':'';
+ const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.holdStartup='+holdProseStartup.toString()+';c.advanceStartupGate='+advanceStartupGate.toString()+';':'';
  await runControlledProbe('prose-scene-stability',scenario,definitions+startupDefinition,['src/main.ts','src/ui/PlexGraph.tsx','src/ui/ThoughtNode.tsx'],{maximumMs:420000});
 }finally{lock.release();}

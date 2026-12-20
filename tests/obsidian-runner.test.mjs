@@ -20,11 +20,30 @@ import { startupCacheIdentity } from "../scripts/testing/obsidian/startupCacheId
 import { startupRetainedMemory } from "../scripts/testing/obsidian/startupRetainedMemory.mjs";
 import {nativeDocumentSessions,withNativeDocumentSessions} from "../scripts/testing/obsidian/nativeDocumentSessions.mjs";
 import {emptyWikilinkCases} from "../scripts/testing/obsidian/emptyWikilinkCases.mjs";
-import {holdProseStartup} from "../scripts/testing/obsidian/proseStartup.mjs";
+import {advanceStartupGate,holdProseStartup} from "../scripts/testing/obsidian/proseStartup.mjs";
 import ts from "typescript";
 import {createLightweightIndexingProbe} from "../scripts/testing/obsidian/indexingCpuProbe.mjs";
 import "./indexing-checkpoint.test.mjs";
 import "./indexing-consumer-probe.test.mjs";
+
+test('native startup counts can resolve, never retreat or swap gates',()=>{
+ const advance=runInNewContext('('+advanceStartupGate.toString()+')');
+ const peer={text:'…',empty:true,expected:1};
+ assert.equal(advance(peer,'≥2',false),false);
+ assert.equal(advance(peer,'≥1',false),true);
+ assert.equal(advance(peer,'…',true),false);
+ assert.equal(advance(peer,'0',true),false);
+ assert.equal(advance(peer,'1',false),true);
+ for(const label of ['0','2','≥1','…',''])assert.equal(advance(peer,label,true),false);
+ assert.equal(advance(peer,'1',true),false);
+ const zero={text:'0',empty:true,expected:0};
+ assert.equal(advance(zero,'',true),true);
+ assert.equal(advance(zero,'0',true),false);
+ const hidden={text:'0',empty:false,expected:0};
+ assert.equal(advance(hidden,'',true),false);
+ assert.equal(advance(hidden,'',false),true);
+ assert.equal(advance({text:'≥2',empty:false},'≥1',false),false);
+});
 
 /** Exercise the same serialization boundary as the native CLI without a desktop or live notes. */
 function proseStartupFixture(phase){
