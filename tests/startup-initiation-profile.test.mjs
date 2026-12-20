@@ -97,7 +97,8 @@ for(const route of ['openActionSettings','openSettings'])test('explicit Settings
 /** Compile the actual initialization/fence/unload owners against finite native ports and a controllable data promise. */
 function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
  const source=ts.createSourceFile('main.ts',readFileSync(new URL('../src/main.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true),plugin=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='KplexPlugin');
- const methods=new Set(['onload','initializePlugin','whenInitialized','finishInitialization','installPreRestoreChangeFence','onunload','scheduleSettingsTabRegistration','registerSettingsTab','onExternalSettingsChange','register','activateView','installExternalSettings','refreshPeriodicPins','stopPeriodicPinTimer','readSavedPins']);
+ const methods=new Set(['onload','initializePlugin','whenInitialized','finishInitialization','installPreRestoreChangeFence','onunload','scheduleSettingsTabRegistration','registerSettingsTab','onExternalSettingsChange','register','activateView','installExternalSettings','refreshPeriodicPins','stopPeriodicPinTimer','readSavedPins',
+  'subscribeSidecar','subscribeKplexVisibility','notifySidecar']);
  const fields=plugin.members.filter(node=>ts.isPropertyDeclaration(node)&&node.initializer&&(node.initializer.kind===ts.SyntaxKind.NullKeyword||node.initializer.kind===ts.SyntaxKind.TrueKeyword||node.initializer.kind===ts.SyntaxKind.FalseKeyword||ts.isNumericLiteral(node.initializer)||ts.isNewExpression(node.initializer)&&['Map','Set','WeakMap','WeakSet','Promise','PublicationSitePreview'].includes(node.initializer.expression.getText(source))));
  const text='class InitializingPlugin extends NativePlugin {'+fields.map(node=>node.getText(source)).join('\n')+'\n'+plugin.members.filter(node=>ts.isMethodDeclaration(node)&&methods.has(node.name.getText(source))).map(node=>node.getText(source)).join('\n')+'\n}';
  let resolveData,rejectData;const data=new Promise((resolve,reject)=>{resolveData=resolve;rejectData=reject;}),calls=[],notices=[],errors=[],views=new Map(),jobs=new Map();let timer=0;
@@ -222,6 +223,20 @@ for(const retire of [false,true])test('cold startup admits saved-settings initia
   assert(f.calls.some(call=>Array.isArray(call)&&call[0]==='observe'&&call[1]===deleted&&call[2]===true));
   f.ready();assert.equal(f.calls.filter(call=>call==='load').length,1,'Native readiness has one initialization owner');
  }finally{f.owner.unload();f.jobs.clear();}
+});
+
+test('startup cache wake subscriptions follow plugin initialization and retire with their owner',async()=>{
+ const f=asyncInitializationFixture();let wakes=0;
+ try{
+  await f.owner.onload();f.runStartup();
+  assert.equal(f.owner.sidecarListeners.size,0);assert.equal(f.owner.kplexVisibilityListeners.size,0);
+  f.resolve();assert.equal(await f.owner.whenInitialized(),true);
+  f.owner.index.refreshStartupCacheFocus=()=>wakes++;
+  f.owner.notifySidecar();assert.equal(wakes,1);
+  for(const listener of f.owner.kplexVisibilityListeners)listener();
+  assert.equal(wakes,2);
+ }finally{f.owner.unload();f.jobs.clear();}
+ assert.equal(f.owner.sidecarListeners.size,0);assert.equal(f.owner.kplexVisibilityListeners.size,0);
 });
 
 test('async settings leave onload promptly while API, editor, actions and saved configuration await the native data owner',async()=>{
