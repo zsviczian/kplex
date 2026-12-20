@@ -259,6 +259,10 @@ for(const folders of [false,true])for(const contributor of [false,true])for(cons
       try{
         const center=f.add('Center.md',${contributor}?'':'Parent:: [[Parent]]\n\nOriginal prose.'),parent=f.add('Parent.md',${contributor}?'Parent:: [[Center]]\n\nOriginal prose.':'');
         const edited=${contributor}?parent:center,target=${contributor}?center:parent,link=target.basename,original='Parent:: [['+link+']]\n\nOriginal prose.';
+        // A second-hop owner is absent from the center's sparse host preview. Its count on
+        // the neighbor must survive both source retirement and private body acquisition.
+        const outside=f.add('Outside.md','Parent:: [[Parent]]');
+        f.app.metadataCache.resolvedLinks[outside.path]={[parent.path]:1};
         const cachedLink={link,position:{start:{line:0,col:9,offset:9},end:{line:0,col:19,offset:19}}};
         f.metadata.get(edited.path).links=[cachedLink];f.app.metadataCache.resolvedLinks[edited.path]={[target.path]:1};
         f.app.vault.getName=()=>name;f.app.vault.getAbstractFileByPath=path=>f.files.get(path)??(path===''||path==='/'?f.app.vault.getRoot():null);
@@ -283,7 +287,9 @@ for(const folders of [false,true])for(const contributor of [false,true])for(cons
           index.refreshVisibleHostMetadataPreviews(edited.path,previous);await index.refreshVisibleMarkdownPath(edited.path);
           for(let n=0;n<100&&index.hasActiveSemanticPreparation();n++)await new Promise(resolve=>setTimeout(resolve,10));
         }
-        const read=()=>{const value=index.getNeighborhood(center.path);return value?{parents:value.parents.map(row=>row.page.path),children:value.children.map(row=>row.page.path),left:value.leftFriends.map(row=>row.page.path),right:value.rightFriends.map(row=>row.page.path)}:null;};
+        const counts=()=>[center,parent].map(file=>Object.values(index.gateStats(index.get(file.path))).map(gate=>[gate.hasAny,gate.visibleCount]));
+        counts();await index.onDemandGateLane;
+        const read=()=>{const value=index.getNeighborhood(center.path);return value?{parents:value.parents.map(row=>row.page.path),children:value.children.map(row=>row.page.path),left:value.leftFriends.map(row=>row.page.path),right:value.rightFriends.map(row=>row.page.path),counts:counts()}:null;};
         const role=${contributor}?'children':'parents',before=read();equal(before[role].filter(path=>!${folders}||!path.startsWith('folder:')),['Parent.md'],'Body ontology initially present');
         let semanticEvents=0;const commits=[],publish=index.commitPreparedFile;
         index.commitPreparedFile=function(commit,...args){commits.push(commit.semanticChanged);return publish.call(this,commit,...args);};
@@ -297,8 +303,20 @@ for(const folders of [false,true])for(const contributor of [false,true])for(cons
           const work=index.refreshVisibleMarkdownPath(edited.path);await Promise.race([started,new Promise(resolve=>setTimeout(resolve,80))]);
           await new Promise(resolve=>setTimeout(resolve,80));observe();
           f.app.metadataCache.trigger('resolve',edited);index.refreshVisibleHostMetadataPreviews(edited.path);void index.refreshVisiblePresentation(edited.path);observe();await new Promise(resolve=>setTimeout(resolve,80));observe();
+          if('${mode}'==='on-demand'&&${contributor}){
+            // Independent URL discovery can finish first, even for an owner with no URLs.
+            // Exercise the real publication invalidation while body-only roles are private.
+            const old=index.onDemandGateRevisions.get(edited.path)??0;
+            index.publishUrlSearch(new Set([edited.path]));observe();
+            equal(index.onDemandGateRevisions.get(edited.path),old+1,'URL discovery closes the old proof immediately');
+            ok(!index.onDemandGateTasks.has(edited.path),'No host-only recount while the incoming body is private');
+            const gate=index.gateStats(index.get(edited.path)).top;
+            ok(!gate.complete&&gate.coverage==='cached','The retained numerical label has no current authority');
+          }
           release();await work;for(let n=0;n<100&&(index.hasActiveSemanticPreparation()||index.onDemandTasks.size);n++)await new Promise(resolve=>setTimeout(resolve,10));observe();
-          equal(samples.filter(value=>JSON.stringify(value)!==JSON.stringify(before)),[],'No intermediate body-ontology removal or reclassification on prose-only save');
+          await index.onDemandGateLane;observe();
+          const mismatches=samples.filter(value=>JSON.stringify(value)!==JSON.stringify(before));
+          equal(mismatches,[],'No intermediate body-ontology removal or reclassification on prose-only save '+JSON.stringify({before,last:samples.at(-1),samples:samples.length,semanticEvents,commits}));
           // Scope readiness may notify readers independently; the file assessment itself must
           // retain its existing evidence/adjacency and must never publish a topology change.
           ok(commits.length>0&&commits.every(changed=>!changed),'Prose-only file commits are semantic no-ops');

@@ -2,8 +2,9 @@
  * Hydration lifetime/value/publication regressions through the production index and real Chromium
  * IndexedDB. Only explicit reentry/await holds are injected; snapshot decoding, graph semantics and
  * cancellation ownership remain production behavior. Complete warm-cache work counts preserve exact
- * ordered records without granting new source authority. Exercise sparse structured clones and
- * the lifetime of private evidence ingestion. Fixtures/wrappers retire on failure.
+ * ordered records without granting new source authority. Exercise sparse structured clones,
+ * chunk-local sharing, independent live relations, pair retirement and private evidence ingestion.
+ * Fixtures/wrappers retire on failure.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -38,7 +39,7 @@ test('snapshot storage omits absent fields and restores repeated evidence withou
           discoveredFields: []}, pages, declarations), 'Replacement activated');
         const meta = await f.cache.readSnapshotMeta();
         let absentKeys = 0;
-        /** Count serialized properties after IndexedDB structured cloning, where JSON would hide them. */
+        /** Count absent fields allocated on stored and live objects, where JSON would hide them. */
         const inspect = row => { absentKeys += Object.values(row).filter(value => value === undefined).length; };
         ok(await f.cache.iterateSnapshotPages(meta, page => {
           if (page.path === hub.path) inspect(page.relations[0]);
@@ -54,8 +55,11 @@ test('snapshot storage omits absent fields and restores repeated evidence withou
         const source = index.state.pages.get(hub.path), target = index.state.pages.get(ghost.path);
         ok(source.neighbours.get(ghost.path).target === target && target.neighbours.get(hub.path).target === source,
           'Sparse and legacy relations both bind canonical targets');
+        inspect(source.neighbours.get(ghost.path));
+        inspect(target.neighbours.get(hub.path));
         let n = 0;
         for (const row of store.declarations()) {
+          inspect(row);
           ok(row.line === n++ && row.start === 0 && row.end === 0 && row.definition === '', 'Exact ordered provenance');
         }
         equal([n, f.reads.length, f.parses.length], [count, 0, 0], 'No restart body work');
@@ -63,6 +67,98 @@ test('snapshot storage omits absent fields and restores repeated evidence withou
       } finally { probe?.restore(); q.close(); }
     })()`);
     assert.deepEqual(result, {absentKeys: 0, copies: 0, appends: 2049});
+  } finally { await browser.cleanup(); }
+});
+
+/** A common hub should cost one structured clone per chunk, but every live owner can edit independently. */
+test('equal stored relations share a chunk without merging different metadata or live objects', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    await browser.evaluate(`(async () => {
+      const M = sourceModules, q = await hydrationWorkFixture('shared-snapshot', 600, 4);
+      const {state, f, file} = q;
+      try {
+        const pages = [...state.pages.values()].map(/** Serialize independent rows before storage. */
+          page => M.persistedPageFromGraphPage(page));
+        /** Every spoke targets the same hub. */
+        const isSpoke = page => page.path.startsWith('Ghost-');
+        /** Compare real object identities independently of the array and page wrapper. */
+        const hubRelation = page => page.relations[0];
+        const owners = pages.filter(isSpoke);
+        const edits = [{parentTypeDefinition: ''}, {parentTypeDefinition: 'Parent'}, {direction: null},
+          {isHidden: true}, {childTypeDefinition: undefined}, {isNextFriend: true, nextFriendType: M.RelationType.DEFINED}];
+        edits.forEach(/** Keep deliberately differing rows at the end of the last chunk. */
+          (edit, n) => Object.assign(owners.at(-1 - n).relations[0], edit));
+        const declarations = [...state.evidence.declarations()].map(M.persistedDeclarationFromEvidence);
+        ok(await f.cache.writeSnapshot({createdAt: Date.now(), vaultSignature: M.computeVaultSignature(f.app),
+          settingsSignature: M.computeIndexSettingsSignature(q.settings), discoveredFields: []}, pages, declarations),
+          'Replacement activated');
+        const meta = await f.cache.readSnapshotMeta(), stored = [];
+        ok(await f.cache.iterateSnapshotPages(meta, /** Preserve clone identity across all chunks. */
+          page => stored.push(page)), 'Read stored chunks');
+        equal(stored, pages, 'All ordered values preserved');
+        const rows = stored.filter(isSpoke).map(hubRelation);
+        ok(Object.hasOwn(rows.at(-5), 'childTypeDefinition'), 'Retain explicitly undefined legacy metadata');
+        equal(new Set(rows).size, meta.pageChunkCount + edits.length, 'One common clone per chunk and all exceptions');
+        equal(new Set(owners.map(hubRelation)).size, owners.length, 'No caller-owned rows changed');
+        const points = await f.cache.getPages(meta.generation, [owners[0].path, owners[1].path]);
+        ok(points.get(owners[0].path).relations[0] !== points.get(owners[1].path).relations[0],
+          'Targeted preview rows remain independently readable');
+        const next = M.createGraphState();
+        for (const page of stored) M.addPersistedPageToState(next, page, f.app);
+        ok(M.hydratePersistedRelations(next, stored), 'Same current direction policy');
+        for (const owner of owners) {
+          const live = next.pages.get(owner.path);
+          ok(live.neighbours.get(file.path).target === next.pages.get(file.path), 'Canonical hub target');
+          equal(M.persistedPageFromGraphPage(live).relations, owner.relations, 'Exact roles and independent definitions');
+        }
+        const first = next.pages.get(owners[0].path).neighbours.get(file.path);
+        first.isHidden = true;
+        ok(!rows[0].isHidden && !next.pages.get(owners[1].path).neighbours.get(file.path).isHidden,
+          'Changing a live relation affects neither another owner nor the shared snapshot row');
+        const detached = {...declarations[0], sourcePath: 'Absent.md', targetPath: 'ghost-0', rawValue: ''};
+        M.addPersistedEvidenceToState(next, detached);
+        const only = next.evidence.declarations().next().value;
+        equal([only.sourcePath, only.targetPath, only.rawValue], ['Absent.md', 'ghost-0', ''],
+          'Detached evidence keeps exact paths even when an existing endpoint differs only in case');
+      } finally { q.close(); }
+    })()`);
+  } finally { await browser.cleanup(); }
+});
+
+/** The live resolver can assign an undefined definition that the persisted sparse row omits. */
+test('warm publication retires only an equivalent compiled pair with absent optional metadata', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    await browser.evaluate(`(async () => {
+      const q = await hydrationWorkFixture('warm-pair-equivalence', 1, 4);
+      const {state, index, file, targets} = q, source = file.path, target = targets[0];
+      try {
+        await index.restoreIndexedDbSnapshot([source]);
+        ok((await index.waitForSnapshotHydration()).fresh, 'Current saved graph restored');
+        const forward = {...state.pages.get(source).neighbours.get(target), childTypeDefinition: undefined};
+        const reverse = state.pages.get(target).neighbours.get(source);
+        const relations = new Map([[source, forward], [target, reverse]]);
+        const pair = {paths: [source, target], settings: index.fullSemanticSettings,
+          policyRevision: index.fullSemanticPolicyRevision, relations, evidence: state.evidence, bytes: 42};
+        index.relationshipPairs.set('test', pair);
+        index.relationshipPairBytes = pair.bytes;
+        relations.set(target, {...reverse, parentTypeDefinition: ''});
+        index.retirePublishedRelationshipPairs();
+        equal(index.relationshipPairs.size, 1, 'An explicit empty definition differs from absent metadata');
+        relations.set(target, {...reverse, direction: null});
+        index.retirePublishedRelationshipPairs();
+        equal(index.relationshipPairs.size, 1, 'A direction change retains the pair');
+        relations.set(target, reverse);
+        index.retirePublishedRelationshipPairs();
+        equal([index.relationshipPairs.size, index.relationshipPairBytes], [0, 0],
+          'Equivalent compiler and snapshot values release the pair and its memory budget');
+      } finally { q.close(); }
+    })()`);
   } finally { await browser.cleanup(); }
 });
 

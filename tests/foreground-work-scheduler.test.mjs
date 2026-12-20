@@ -98,6 +98,21 @@ test('paused native catch-up retains one dirty backlog and visible path set with
  assert.equal(patches,1);assert.equal(visible,1);assert.equal(wakes,1);assert.equal(p.indexDirtyRevision,10,'Focus cannot manufacture source changes');
 });
 
+test('a priority edit retires only the exact committed autosave before background catch-up',async()=>{
+ let fire,commit;
+ const Probe=hostActivityProbe({setTimeout:callback=>{fire=callback;return 1;},clearTimeout:()=>{}});
+ const p=new Probe();Object.assign(p,{initialIndexComplete:true,settings:{backgroundIndexingEffort:100},
+  visibleMetadataPaths:new Set(),visibleMetadataTimer:null,indexDirtyRevision:4,indexBacklogReasons:new Set(['metadata:changed']),dirtyMarkdownPaths:new Set(['A.md','B.md']),
+  hasVisibleKplexSurface:()=>true,isKplexIndexingForeground:()=>true,supportEvents:{record:()=>{}},
+  index:{refreshVisibleMarkdownPath:async(path,published)=>{commit=()=>published(path);}}});
+ p.scheduleVisibleMetadataRefresh('A.md');fire();await turn();
+ assert(p.dirtyMarkdownPaths.has('A.md'),'Scheduling alone cannot acknowledge an edit');
+ p.indexDirtyRevision++;commit();
+ assert(p.dirtyMarkdownPaths.has('A.md'),'Later same-file observation survives a delayed publication');
+ p.scheduleVisibleMetadataRefresh('A.md');fire();await turn();commit();
+ assert.deepEqual([...p.dirtyMarkdownPaths],['B.md'],'Background work keeps only uncommitted owners');
+});
+
 test('an admitted save keeps normal pacing and mutation preemption after switching to a paused background',async()=>{
  const f=pacedScheduler('responsive',false),s=f.scheduler;s.pacing.backgroundEffort=()=>0;
  await s.checkpoint(P.background,true);f.advance(6);

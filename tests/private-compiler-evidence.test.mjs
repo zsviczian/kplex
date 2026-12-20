@@ -1,7 +1,8 @@
 /**
  * Explicit compiler append ownership must never escape into published/forked/retained generations.
  * Compare actual evidence APIs against ordinary copy-on-write stores, then verify canonical compiler
- * success, rejection and cancellation retire the capability. No native host behavior is simulated.
+ * success, rejection and cancellation retire the capability. Stable resolution must preserve public
+ * perspective order, directional Hidden and suspended public reads. No native host behavior is simulated.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -42,6 +43,32 @@ test('copied public views and entry iteration retain ordinary semantics before e
   const {actual,oracle}=pair(),copies=[actual.between('A','B'),actual.declarationsForPair('A','B'),actual.from('A')],before=structuredClone(copies),a=actual.entries(),b=oracle.entries();
   assert.deepEqual(a.next(),b.next());assert.equal(actual.privateCompilerAppend,true,'Resolver views own their arrays and need not disable private ingestion');
   add(actual,2);add(oracle,2);assert.deepEqual(copies,before);assert.deepEqual([...a],[...b]);assert.deepEqual(value(actual),value(oracle));
+});
+
+/** A compiler can reuse open buckets while public iterations retain initial keys and reopen changed pairs. */
+test('stable resolution preserves both perspectives, tombstones and public iterator behavior', () => {
+  const store = M.RelationEvidenceStore.createPrivateCompilation();
+  store.addPair('z', 'A', 'previous', M.RelationType.DEFINED, M.LinkDirection.FROM, {sourceKind:'frontmatter-ontology'});
+  store.addHidden('y', 'B', {sourceKind:'inline-ontology'});
+  store.sealPrivateCompilation();
+  const stable = [...store.entries(true)];
+  assert.deepEqual(stable, [...store.entries()]);
+  assert.deepEqual(stable.map(/** Hidden is directional even when only the larger endpoint declares it. */
+    ([source, target, items]) => [source, target, items[0].role]),
+    [['A', 'z', 'next'], ['z', 'A', 'previous'], ['y', 'B', 'hidden']]);
+  const pending = store.entries();
+  assert.deepEqual(pending.next().value, stable[0]);
+  store.addHidden('z', 'A', {sourceKind:'frontmatter-ontology'});
+  store.addHidden('new', 'pair', {sourceKind:'frontmatter-ontology'});
+  assert.deepEqual([...pending], [['z', 'A', store.between('z', 'A')], stable[2]]);
+  assert.equal(stable[1][2].length, 1);
+  const fork = store.fork();
+  assert.equal(fork.removeDeclarationsTouching('A', /** Tombstone both declarations in one inherited pair. */ () => true), 2);
+  assert.deepEqual([...fork.entries(true)], [...store.entries()].slice(2));
+  fork.addHidden('A', 'z', {sourceKind:'inline-ontology'});
+  assert.deepEqual(fork.declarationsTouching('z'), fork.between('A', 'z'));
+  assert.equal(fork.declarationsTouching('z').length, 1);
+  assert.equal(store.declarationsTouching('z').length, 2);
 });
 
 for(const method of ['fork','constructor','forkForPatch'])test(`${method} seals the parent and retains exact-child COW/adoption`,async()=>{

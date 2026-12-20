@@ -1,4 +1,5 @@
-/** On-demand lifecycle and semantics through production owners and real Chromium IndexedDB. */
+/** On-demand lifecycle and semantics through production owners and real Chromium IndexedDB.
+ * Stationary neighbor counts cover every notification during prose and relationship edits. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -738,6 +739,65 @@ for(const mode of ['on-demand','eager']) test('displayed neighbor counts use its
     const gates=index.gateStats(index.get('B.md'));equal(gates.bottom.visibleCount,100,'Neighbor receives canonical incoming frontmatter count');equal(gates.top.visibleCount,1,'Only A is host-inferred parent');
     equal([...new Set(f.reads)].sort(),['A.md','B.md'],'Host-only neighbor count work never expands Markdown body demand');return true;
   }finally{release?.();o.close();}
+})()`));
+
+for (const mode of ['on-demand', 'eager']) test('stationary neighbor gates keep their numbers across prose autosave (' + mode + ')', async () => scenario(`(async()=>{
+  const mode=${JSON.stringify(mode)};
+  const o=await onDemandFixture('neighbor-prose-'+mode,{indexingMode:mode}), {f,index}=o;
+  let release, stopPresentation, stopSemantic;
+  try {
+    const file=f.add('A.md','[[B]]');
+    f.add('B.md','');
+    const resolved={'A.md':{'B.md':1}};
+    // The local host count sees the inverse Parent declarations. The body-free baseline
+    // sees only aggregate links in the opposite direction and must never replace that count.
+    for(let n=0;n<100;n++){
+      const path='Outer'+n+'.md';
+      f.add(path,'',{Parent:'[[B]]'});
+      resolved[path]={'B.md':1};
+    }
+    f.app.metadataCache.resolvedLinks=resolved;
+    ok(await index.initializeOnDemandBaseline(),'Physical baseline');
+    release=index.acquireSemanticDemand('A.md');
+    await settleDemand(index);
+    /** Read actual top/bottom badges, treating an ellipsis as a visible interruption. */
+    const numbers=()=>{
+      const {top,bottom}=index.gateStats(index.get('B.md'));
+      return [top.countUnavailable?null:top.visibleCount,bottom.countUnavailable?null:bottom.visibleCount];
+    };
+    /** Settle count-only work independently of the global index. */
+    const drain=async()=>{
+      while(index.onDemandGateTasks.size) await Promise.all([...index.onDemandGateTasks.values()]);
+    };
+    numbers();await drain();
+    equal(numbers(),[1,100],'All incoming ontology contributes before the first edit');
+    const observations=[];
+    /** Sample the public read on each notification, including intermediate revalidation. */
+    const observe=()=>observations.push(numbers());
+    stopPresentation=index.subscribePresentation(observe);
+    stopSemantic=index.subscribe(observe);
+    /** Exercise both metadata notifications and the real foreground owner of a compiled Eager note. */
+    const edit=async(text,frontmatter)=>{
+      const prior=index.plugin.getIndexSourceRevision();
+      f.texts.set(file.path,text);file.stat.mtime++;f.app.vault.trigger('modify',file);
+      f.metadata.set(file.path,{...f.metadata.get(file.path),frontmatter});
+      f.app.metadataCache.trigger('changed',file);o.bump();index.refreshVisibleHostMetadataPreviews(file.path,prior);
+      observe();
+      const patch=mode==='eager'?index.refreshVisibleMarkdownPath(file.path):undefined;
+      f.app.metadataCache.trigger('resolve',file);index.refreshVisibleHostMetadataPreviews(file.path);
+      observe();
+      await patch;await settleDemand(index);observe();await drain();observe();
+    };
+    await edit('[[B]] with prose',{});
+    for (const observed of observations) equal(observed,[1,100],'Prose must not reverse the visible gate counts');
+    ok(!index.isSemanticWriteReady('A.md','B.md'),'Count continuity grants no write authority');
+    await edit('Parent declaration',{Parent:'[[B]]'});
+    equal(numbers(),[0,101],'A genuine ontology change must replace the old counts');
+    ok(index.getNeighborhood('A.md').parents.some(row=>row.page.path==='B.md'),'Real relationship changes also update the center');
+    equal([...new Set(f.reads)].sort(),['A.md','B.md'],'No outer note bodies acquired to restore counts');
+    equal(o.inventoryStarts,0,'No global inventory');
+    return true;
+  } finally { stopSemantic?.();stopPresentation?.();release?.();o.close(); }
 })()`));
 
 test('center plain/body declarations discover direct owners absent from resolvedLinks and persist reuse across restart', async()=>scenario(`(async()=>{

@@ -13,6 +13,8 @@
  * storage faults still close the handle and enter the existing bounded recovery backoff. A caller
  * may observe completed neutral-source work without receiving identities/content or acquiring
  * source readiness; the repository owns observer isolation and closed-lifetime fencing.
+ * Identical neighbour rows within one page chunk share a structured clone. The schema and separate
+ * point reads stay unchanged; the snapshot decoder owns independent mutable graph relations.
  * Snapshot decoding and mobile write batches release CPU slices through host event tasks; connection
  * opening, delayed body writes and failure recovery retain their actual timed waits.
  * Chunk readers accept a cheap private-record lifetime guard independently of full caller value
@@ -46,7 +48,7 @@ import { SOURCE_LOCAL_DEPENDENCY_STATE_KEY, SOURCE_LOCAL_DEPENDENCY_STORE, SOURC
 import { SOURCE_BODY_PARSER_VERSION, SOURCE_DEPENDENCY_STORE, SourceFactError, sourceDependencyState, validSourceFact, type SourceReason } from "./SourceFacts";
 import type { ParsedBodyMetadata } from "../core/parser/metadata";
 import { estimateReferenceRecordBytes } from "../core/graph/source";
-import type { PersistedEvidenceDeclaration, PersistedPage } from "./IndexSnapshot";
+import type { PersistedEvidenceDeclaration, PersistedPage, PersistedRelation } from "./IndexSnapshot";
 
 import { SOURCE_IMPACT_STORE, SOURCE_IMPACT_SLOT_INDEX, SOURCE_IMPACT_LEASE_INDEX } from "./SourceContributorJournal";
 
@@ -62,6 +64,7 @@ const URL_STORE = "urlOwners";
 const URL_CACHE_VERSION = 3;
 const SNAPSHOT_CHUNK_STORE = "snapshotChunks";
 const GENERATION_INDEX = "generation";
+const MAX_SHARED_RELATION_TARGETS = 4096;
 
 /** Disposable URL alias facets produced by the current compiler; neutral sources and DB schema stay unchanged. */
 export const URL_ALIAS_FACET_VERSION = 2;
@@ -250,6 +253,41 @@ function legacySourceLocalDependencyState(value: unknown): value is Readonly<{
 
 function stringStorageBytes(value: string | null | undefined): number {
   return value ? value.length * 2 : 0;
+}
+
+/** Require identical ordered own fields, including legacy undefined values and independent role metadata. */
+function sameStoredRelation(left: Readonly<Record<string, unknown>>, right: Readonly<Record<string, unknown>>): boolean {
+  const keys = Object.keys(left);
+  const other = Object.keys(right);
+  if (keys.length !== other.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key !== other[i] || !Object.is(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+/**
+ * Structured cloning preserves object identity within a single put. Share equal rows for recurring
+ * targets such as tags and folders without mutating caller-owned pages. Point reads still use
+ * separate puts, so they cannot return references shared with another page.
+ * Bound both the lookup table and any copy of a high-degree page's relation array.
+ */
+function pageForSnapshotChunk(page: PersistedPage, shared: Map<string, PersistedRelation>): PersistedPage {
+  const rows = page.relations;
+  if (!rows?.length || rows.length > MAX_SHARED_RELATION_TARGETS) return page;
+  let relations: PersistedRelation[] | undefined;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const previous = shared.get(row.targetPath);
+    if (previous && sameStoredRelation(previous, row)) {
+      relations ??= rows.slice();
+      relations[i] = previous;
+    } else if (previous || shared.size < MAX_SHARED_RELATION_TARGETS) {
+      shared.set(row.targetPath, row);
+    }
+  }
+  return relations ? {...page, relations} : page;
 }
 
 function estimatedPageBytes(page: PersistedPage): number {
@@ -897,7 +935,8 @@ export class KplexIndexedDbCache {
     return meta.schema >= 3 && Number.isInteger(meta.pageChunkCount) && Number.isInteger(meta.evidenceChunkCount);
   }
 
-  /** Stream pages with full boundary checks; a separate record guard is for private synchronous decoding only. */
+  /** Stream pages with full boundary checks; a separate record guard is for private synchronous decoding only.
+   * Treat stored rows as read-only: two pages in a chunk may refer to the same neighbour record. */
   async iterateSnapshotPages(
     meta: IndexedDbSnapshotMeta,
     onPage: (page: PersistedPage) => void,
@@ -1047,6 +1086,7 @@ export class KplexIndexedDbCache {
   }
 
   /** Serialize one graph generation in bounded transactions, then atomically activate its key.
+   * Budget the full unshared payload even when repeated neighbours take less space in a chunk.
    * Cancellation leaves unreachable chunks for later orphan cleanup and preserves prior metadata.
    * The optional failure callback reports a fixed, path-free code for support diagnostics.
    * A caller may supply normal-paced write checkpoints so admitted saves finish across focus loss. */
@@ -1103,10 +1143,13 @@ export class KplexIndexedDbCache {
       let pageChunkValues: PersistedPage[] = [];
       let pageChunkBytes = 0;
       const pageChunks: SnapshotChunkRecord[] = [];
+      const sharedRelations = new Map<string, PersistedRelation>();
+      /** Release the table with its chunk; another structured clone cannot reuse these references. */
       const finishPageChunk = (): void => {
         if (!pageChunkValues.length) return;
         pageChunks.push({ generation, kind: "pages", index: pageChunkCount++, values: pageChunkValues });
         receipt.pageChunks = pageChunkCount;
+        sharedRelations.clear();
         pageChunkValues = [];
         pageChunkBytes = 0;
       };
@@ -1125,8 +1168,10 @@ export class KplexIndexedDbCache {
         await yieldBetweenBatches();
         return isCurrent();
       };
-      for (const page of pages) {
-        const estimatedBytes = estimatedPageBytes(page);
+      for (const input of pages) {
+        const estimatedBytes = estimatedPageBytes(input);
+        // Stage a single page for both stores, releasing any redundant input arrays immediately.
+        const page = pageForSnapshotChunk(input, sharedRelations);
         pageBatch.push({ generation, path: page.path, value: page });
         pageBatchBytes += estimatedBytes;
         pageChunkValues.push(page);

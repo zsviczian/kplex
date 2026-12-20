@@ -641,7 +641,8 @@ test('authoring cache and application-restart receipts retain owned persisted de
  const relations=parse('src/core/graph/relations.ts'),exports={};
  new Function('exports',ts.transpileModule(declaration(relations,'LinkDirection')+'\n'+declaration(relations,'RelationType'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(exports);
  const snapshot=parse('src/index/IndexSnapshot.ts'),snapshotExports={};
- new Function('exports','LinkDirection',ts.transpileModule(declaration(snapshot,'persistedDeclarationFromEvidence'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(snapshotExports,exports.LinkDirection);
+ const serializer=declaration(snapshot,'copyProvenanceFields')+'\n'+declaration(snapshot,'persistedDeclarationFromEvidence');
+ new Function('exports','LinkDirection',ts.transpileModule(serializer,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(snapshotExports,exports.LinkDirection);
  const a='__owned/A.md',b='__owned/B.md',outside='Outside.md';
  const persist=(by,target,extra={})=>snapshotExports.persistedDeclarationFromEvidence({sourcePath:target,targetPath:by,
   declaredByPath:by,declaredTargetPath:target,declaredRole:'right',relationType:exports.RelationType.DEFINED,

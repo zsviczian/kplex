@@ -15,6 +15,9 @@
  * A fresh store exclusively owned by compilation or snapshot decoding may append to its arrays. Finalization/rejection,
  * forks, retained original iterators, ordering, compaction and derived-index activation revoke that
  * permission irreversibly; normal stores and all published generations retain copy-on-write.
+ * Start with a singleton bucket for the first original and index both endpoints
+ * once per local pair. A finalized private compiler can resolve those buckets in insertion order
+ * without snapshotting every key or reconstructing lookup keys for the two perspectives.
  */
 import { LinkDirection, RelationType, type Role, type SemanticRelation } from "./relations";
 
@@ -315,7 +318,8 @@ export class RelationEvidenceStore {
    * partial compaction. Activated summaries accumulate during the existing cooperative record copy.
    * Pair insertion order follows the oldest layer while newer layers replace values in place,
    * matching the observable order of `allPairKeys()`.
-   * Seals private compiler appends even when this store is already standalone.
+   * Preserve compact singleton allocations and bound initial allocation on dense pairs by the
+   * checkpoint size. Seals private compiler appends even when this store is already standalone.
    */
   async compactCooperative(checkpoint: () => Promise<boolean>): Promise<RelationEvidenceStore | null> {
     this.sealPrivateCompilation();
@@ -342,10 +346,11 @@ export class RelationEvidenceStore {
     if (this.targetIndex) compacted.targetIndex = createTargetIndex(null, this.targetIndex.members.keys());
     for (const [key, declarations] of latest) {
       if (declarations.length) {
-        const copied: RelationEvidence[] = [];
+        const copied = new Array<RelationEvidence>(Math.min(declarations.length, 256));
         const summary: Array<[string, EvidenceSourceKind, number]> = [];
-        for (const declaration of declarations) {
-          copied.push(declaration);
+        for (let index = 0; index < declarations.length; index++) {
+          const declaration = declarations[index];
+          copied[index] = declaration;
           if (compacted.targetIndex) accumulateKind(summary, declaration);
           if ((++processed & 255) === 0 && !(await checkpoint())) return null;
         }
@@ -464,9 +469,9 @@ export class RelationEvidenceStore {
     provenance: EvidenceProvenance,
   ): string | null {
     if (sourcePath === targetPath) return null;
-    const declarationId = `ev-${this.nextId++}`;
+    const declarationId = `ev-${this.nextId++}:forward`;
     this.addDeclarationRecord({
-      id: `${declarationId}:forward`,
+      id: declarationId,
       sourcePath,
       targetPath,
       role,
@@ -477,15 +482,15 @@ export class RelationEvidenceStore {
       declaredRole: role,
       ...provenance,
     });
-    return `${declarationId}:forward`;
+    return declarationId;
   }
 
   /** Store directional hidden evidence with the same original-declaration/index contract as visible pairs. */
   addHidden(sourcePath: string, targetPath: string, provenance: EvidenceProvenance): string | null {
     if (sourcePath === targetPath) return null;
-    const declarationId = `ev-${this.nextId++}`;
+    const declarationId = `ev-${this.nextId++}:forward`;
     this.addDeclarationRecord({
-      id: `${declarationId}:forward`,
+      id: declarationId,
       sourcePath,
       targetPath,
       role: "hidden",
@@ -496,7 +501,7 @@ export class RelationEvidenceStore {
       declaredRole: "hidden",
       ...provenance,
     });
-    return `${declarationId}:forward`;
+    return declarationId;
   }
 
   /**
@@ -518,9 +523,14 @@ export class RelationEvidenceStore {
     this.addPair(sourcePath, targetPath, role, relationType, direction, provenance);
   }
 
+  /** Return an independent perspective array for one requested pair. */
   between(sourcePath: string, targetPath: string): RelationEvidence[] {
     if (sourcePath === targetPath) return [];
-    const declarations = this.readPair(pairKey(sourcePath, targetPath));
+    return this.perspective(this.readPair(pairKey(sourcePath, targetPath)), sourcePath, targetPath);
+  }
+
+  /** Derive inverse evidence only for visible roles; never expose or mutate a stored bucket. */
+  private perspective(declarations: readonly RelationEvidence[] | undefined, sourcePath: string, targetPath: string): RelationEvidence[] {
     if (!declarations?.length) return [];
     const output: RelationEvidence[] = [];
     for (const item of declarations) {
@@ -718,17 +728,21 @@ export class RelationEvidenceStore {
   }
 
   /**
-   * Iterate the two possible source perspectives for every unordered pair. The arrays yielded here
-   * are short-lived resolver views; only original declarations are retained by the store.
+   * Iterate both perspectives in canonical pair order. Public callers capture the initial keys but
+   * can change a pair between yields. Only an exclusively owned, stable compilation can walk the
+   * standalone map directly and reuse each open bucket for both views. Forks still merge their keys.
    */
-  *entries(): IterableIterator<[string, string, RelationEvidence[]]> {
-    for (const key of this.allPairKeys()) {
-      const declarations = this.readPair(key);
+  *entries(stableEvidence = false): IterableIterator<[string, string, RelationEvidence[]]> {
+    const pairs = stableEvidence && !this.base ? this.byPair.values() : this.allPairKeys();
+    for (const pair of pairs) {
+      const declarations = typeof pair === "string" ? this.readPair(pair) : pair;
       if (!declarations?.length) continue;
-      const [left, right] = splitPairKey(key);
-      const leftEvidence = this.between(left, right);
+      const { declaredByPath: a, declaredTargetPath: b } = declarations[0];
+      const left = a < b ? a : b, right = left === a ? b : a;
+      const leftEvidence = this.perspective(declarations, left, right);
       if (leftEvidence.length) yield [left, right, leftEvidence];
-      const rightEvidence = this.between(right, left);
+      const current = typeof pair === "string" ? this.readPair(pair) : declarations;
+      const rightEvidence = this.perspective(current, right, left);
       if (rightEvidence.length) yield [right, left, rightEvidence];
     }
   }
@@ -885,9 +899,9 @@ export class RelationEvidenceStore {
     else if (indexedOrdinal(index, key) === undefined) index.ordinals.set(key, index.nextOrdinal++);
   }
 
+  /** An empty bucket is a real local tombstone and must shadow any inherited declarations. */
   private readPair(key: string): RelationEvidence[] | undefined {
-    if (this.byPair.has(key)) return this.byPair.get(key);
-    return this.base?.readPair(key);
+    return this.byPair.get(key) ?? this.base?.readPair(key);
   }
 
   private allPairKeys(): Set<string> {
@@ -903,14 +917,16 @@ export class RelationEvidenceStore {
   }
 
   /** Append one original. Only explicit private ingestion ownership permits mutating its bucket.
-   * Capture the old length before push so counts/first-pair admission remain exact. All published,
-   * forked, enumerated or indexed stores retain the ordinary prefix-copy path. */
+   * Avoid spare growth capacity on singleton buckets. Capture the old length before a subsequent
+   * push so counts/first-pair admission remain exact. All published, forked, enumerated or
+   * indexed stores retain the ordinary prefix-copy path. */
   private addDeclarationRecord(evidence: RelationEvidence): void {
     const key = pairKey(evidence.declaredByPath, evidence.declaredTargetPath);
-    const current = this.readPair(key) ?? [];
-    const previousLength = current.length;
+    const current = this.readPair(key);
+    const previousLength = current?.length ?? 0;
     let next: RelationEvidence[];
-    if (this.privateCompilerAppend) { next = current; next.push(evidence); }
+    if (!current?.length) next = [evidence];
+    else if (this.privateCompilerAppend) { next = current; next.push(evidence); }
     else next = [...current, evidence];
     const summary: Array<[string, EvidenceSourceKind, number]> = [];
     if (this.targetIndex) {
@@ -930,24 +946,35 @@ export class RelationEvidenceStore {
     this.sparseCompactionHead = false;
     this.mutationRevision++;
     if (this.targetIndex) this.replaceIndexedSummary(key, summary, !this.base && !next.length && !preserveTombstone);
-    const [left, right] = splitPairKey(key);
     if (!this.base && !next.length && !preserveTombstone) {
       this.byPair.delete(key);
       this.unindexLocalPairKey(key);
     } else {
+      // Replacements retain both local memberships. Even an inherited pair needs its own
+      // index entries on the first local write, including a deletion with no remaining paths.
+      if (!this.byPair.has(key)) {
+        const first = next[0];
+        if (first) {
+          this.indexPairKey(first.declaredByPath, key);
+          this.indexPairKey(first.declaredTargetPath, key);
+        } else {
+          const [left, right] = splitPairKey(key);
+          this.indexPairKey(left, key);
+          this.indexPairKey(right, key);
+        }
+      }
       this.byPair.set(key, next);
-      this.indexPairKey(left, key);
-      this.indexPairKey(right, key);
     }
     this.declarationTotal += next.length - previousLength;
     if (previousLength === 0 && next.length > 0) this.pairTotal += 1;
     else if (previousLength > 0 && next.length === 0) this.pairTotal = Math.max(0, this.pairTotal - 1);
   }
 
+  /** Insert a new local pair into one endpoint's ordered membership set. */
   private indexPairKey(path: string, key: string): void {
-    const keys = this.pairsByPath.get(path) ?? new Set<string>();
-    keys.add(key);
-    this.pairsByPath.set(path, keys);
+    const keys = this.pairsByPath.get(path);
+    if (keys) keys.add(key);
+    else this.pairsByPath.set(path, new Set([key]));
   }
 
   private unindexLocalPairKey(key: string): void {

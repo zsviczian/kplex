@@ -15,7 +15,7 @@ const module = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, tr
 const plugin = module.statements.find(/** Select the real plugin lifecycle owner. */ node => ts.isClassDeclaration(node) && node.name?.text === 'KplexPlugin');
 const names = new Set(['performRebuild', 'rebuildIndex', 'pruneMissingDirtyMarkdownPaths',
   'registerReactiveIndexListeners', 'pruneManagedMetadataWrites', 'scheduleRebuild', 'rememberManagedCreatedFile',
-  'settlePatchOnlyBacklogIfIdle', 'retireReactiveMarkdownFile', 'countDeletedMarkdownFile', 'computeIndexStatusFacts']);
+  'settlePatchOnlyBacklogIfIdle', 'scheduleVisibleMetadataRefresh', 'retireReactiveMarkdownFile', 'countDeletedMarkdownFile', 'computeIndexStatusFacts']);
 const methods = plugin.members.filter(/** Copy complete production implementations, not alternate fixture algorithms. */ member => names.has(member.name?.getText(module)));
 assert.equal(methods.length, names.size);
 const onload = plugin.members.find(/** Locate the original timer registration. */ member => member.name?.getText(module) === 'initializePlugin');
@@ -344,6 +344,8 @@ function eventFixture(options = {}) {
     },
     /** Keep a genuine dirty Markdown owner for the dirty-path negative control. */
     changed() { metadataListeners.get('changed')(file); },
+    /** A late notification for a different file which no longer exists in the vault. */
+    staleChanged() { metadataListeners.get('changed')(new HostFile('Removed.md')); },
     /** A created source is owed until its native deletion retires that exact dirty path. */
     created() { vaultListeners.get('create')(file); },
     /** Delete through Vault's real callback after a preceding metadata notification. */
@@ -352,6 +354,23 @@ function eventFixture(options = {}) {
     folderCreated() { vaultListeners.get('create')(new HostFolder('New folder')); },
   };
 }
+
+test('a late deleted-file notification cannot drop the coordinator acknowledgement of a visible commit',async()=>{
+  const f=eventFixture({complete:true,sourceBacked:false,reasons:['metadata:changed'],dirty:['A.md']});
+  const {p}=f;let acknowledgements=0,bookmarks=0;
+  try{
+    p.visibleMetadataPaths=new Set();p.visibleMetadataTimer=null;p.supportEvents={record(){}};
+    p.index.refreshVisibleMarkdownPath=async(path,commit)=>commit(path);
+    p.index.acknowledgeHostPresentation=()=>acknowledgements++;
+    p.refreshBookmarkedEntryPoints=async()=>bookmarks++;
+    p.scheduleVisibleMetadataRefresh('A.md');await f.advance(500);
+    assert.equal(p.dirtyMarkdownPaths.size,0);
+    f.staleChanged();assert.equal(p.indexDirty,true,'The final acknowledgement is still owed');
+    await p.performRebuild(false,false,'coalesced-backlog',false);
+    assert.equal(acknowledgements,1);assert.equal(bookmarks,1);assert.equal(p.indexDirty,false);
+    assert.equal(f.counts.full,0);assert.equal(f.counts.local,0);
+  }finally{f.close();}
+});
 
 for (const structuralChange of [false, true]) test(`two managed Markdown creates during a patch preserve the right catch-up scope (structural change: ${structuralChange})`, async () => {
   const f = eventFixture({complete: true, sourceBacked: false, reasons: ['metadata:changed'], dirty: ['A.md']});

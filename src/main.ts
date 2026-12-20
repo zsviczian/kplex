@@ -1,4 +1,6 @@
 /**
+ * Visible file commits share the ordinary reactive backlog so a completed priority edit
+ * does not trigger a second file patch when the background debounce expires.
  * Native focus drives live inactive effort and new snapshot admission without cache invalidation.
  * Initial preparation keeps its established pace; already-admitted saves finish across tab changes.
  * Passive index status exposes effective effort for animation without scheduling additional work.
@@ -1535,7 +1537,8 @@ export default class KplexPlugin extends Plugin {
     return delayMs;
   }
 
-  /** Collapse a host event burst, then run only visible sources in the actual priority lane. */
+  /** Collapse a host event burst, then run visible sources in the priority lane. Only a
+   * synchronous canonical file commit can retire its matching reactive backlog entry. */
   private scheduleVisibleMetadataRefresh(path: string): void {
     if (!this.hasVisibleKplexSurface() || this.unloading) return;
     this.visibleMetadataPaths.add(path);
@@ -1550,7 +1553,14 @@ export default class KplexPlugin extends Plugin {
       void (async () => {
         for (const selected of paths) {
           if (this.unloading || !this.hasVisibleKplexSurface()) return;
-          await this.index.refreshVisibleMarkdownPath(selected);
+          const revision = this.indexDirtyRevision;
+          await this.index.refreshVisibleMarkdownPath(selected, /** A newer edit keeps its own assessment. */ path => {
+            if (this.initialIndexComplete && revision === this.indexDirtyRevision && this.dirtyMarkdownPaths.delete(path)) {
+              // Keep the pending coordinator acknowledgement even if a later deletion drains
+              // all remaining files through settlePatchOnlyBacklogIfIdle before the debounce.
+              this.indexBacklogReasons.add("metadata:committed");
+            }
+          });
         }
       })().catch(/** Preserve the existing local error while exporting only a finite failure category and duration. */ error => {
         this.supportEvents.record("semantic-preparation-failure", { category: "index", outcome: "failed", durationMs: perfNow() - preparationStarted });
@@ -2130,7 +2140,7 @@ export default class KplexPlugin extends Plugin {
         }
       }
       const structuralDirty = [...this.indexBacklogReasons].some((item) =>
-        item !== "metadata:changed" && item !== "coalesced-backlog" && item !== "interval" &&
+        item !== "metadata:changed" && item !== "metadata:committed" && item !== "coalesced-backlog" && item !== "interval" &&
         item !== "vault:create-markdown" && item !== "startup:post-initial-backlog" && item !== "view-open" && item !== "view-visible",
       );
       if (this.index.isOnDemandMode()) {
@@ -2151,6 +2161,7 @@ export default class KplexPlugin extends Plugin {
         // Close that epoch through the existing source/maintenance fences, without replaying it.
         this.index.acknowledgeHostPresentation();
         this.notifyIndexStatus();
+        await this.refreshBookmarkedEntryPoints();
         return;
       }
       const canIncrementalPatch = !force && !showNotice && this.index.size > 0 && !structuralDirty &&

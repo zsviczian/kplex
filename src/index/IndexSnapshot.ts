@@ -2,7 +2,8 @@
  * Serializes K-Plex semantic snapshots and captures physical vault inventory for startup
  * reconciliation. Cached direction rows carry the canonical resolver policy marker; legacy rows
  * reuse their retained evidence through cooperative resolution. Optional row fields are sparse
- * because IndexedDB clones even undefined own properties. Readers accept both representations.
+ * because IndexedDB clones even undefined own properties. Readers accept both representations,
+ * reuse exact page paths and create independent sparse runtime objects even for shared stored rows.
  * Callers own storage, hydration and publication lifetimes.
  */
 import { TFile, TFolder, type App } from "obsidian";
@@ -167,13 +168,18 @@ export function persistedDeclarationFromEvidence(item: RelationEvidence): Persis
     ),
     sourceKind: item.sourceKind,
   };
+  copyProvenanceFields(row, item);
+  return row;
+}
+
+/** Leave absent optional fields unallocated in both directions. Zero offsets and empty values are meaningful. */
+function copyProvenanceFields(row: EvidenceProvenance, item: EvidenceProvenance): void {
   if (item.definition !== undefined) row.definition = item.definition;
   if (item.fieldName !== undefined) row.fieldName = item.fieldName;
   if (item.rawValue !== undefined) row.rawValue = item.rawValue;
   if (item.line !== undefined) row.line = item.line;
   if (item.start !== undefined) row.start = item.start;
   if (item.end !== undefined) row.end = item.end;
-  return row;
 }
 
 /** Keep all role flags and independently defined metadata. Both preview and chunk stores clone this row. */
@@ -189,6 +195,12 @@ function persistedRelationFromRelation(targetPath: string, relation: Relation): 
     isNextFriend: relation.isNextFriend,
     isPreviousFriend: relation.isPreviousFriend,
   };
+  copyRelationFields(row, relation);
+  return row;
+}
+
+/** Preserve every supplied type and definition independently of flags, without allocating twelve empty slots per edge. */
+function copyRelationFields(row: PersistedRelation | Relation, relation: PersistedRelation | Relation): void {
   if (relation.parentType !== undefined) row.parentType = relation.parentType;
   if (relation.parentTypeDefinition !== undefined) row.parentTypeDefinition = relation.parentTypeDefinition;
   if (relation.childType !== undefined) row.childType = relation.childType;
@@ -201,7 +213,6 @@ function persistedRelationFromRelation(targetPath: string, relation: Relation): 
   if (relation.nextFriendTypeDefinition !== undefined) row.nextFriendTypeDefinition = relation.nextFriendTypeDefinition;
   if (relation.previousFriendType !== undefined) row.previousFriendType = relation.previousFriendType;
   if (relation.previousFriendTypeDefinition !== undefined) row.previousFriendTypeDefinition = relation.previousFriendTypeDefinition;
-  return row;
 }
 
 /** Preserve neighbour order without retaining a second array of entries for high-degree pages. */
@@ -288,7 +299,13 @@ export function addPersistedPageToState(state: GraphState, saved: PersistedPage,
   state.lowercasePathMap.set(page.path.toLowerCase(), page.path);
 }
 
-/** Restore current-policy neighbours; legacy/unsupported rows stay empty until retained evidence is resolved. */
+/** Keep one path string per exact endpoint instead of retaining a fresh structured clone on every edge.
+ * Detached evidence and noncanonical keys retain the original value without any case or alias resolution. */
+function restoredPath(path: string, page: GraphPage | undefined): string {
+  return page?.path === path ? page.path : path;
+}
+
+/** Restore independent current-policy neighbours; legacy/unsupported rows stay empty until retained evidence is resolved. */
 export function hydratePersistedPageRelations(state: GraphState, saved: PersistedPage): boolean {
   const source = state.pages.get(saved.path);
   source?.neighbours.clear();
@@ -297,29 +314,19 @@ export function hydratePersistedPageRelations(state: GraphState, saved: Persiste
   for (const persisted of saved.relations) {
     const target = state.pages.get(persisted.targetPath);
     if (!target) continue;
-    source.neighbours.set(persisted.targetPath, {
+    const relation: Relation = {
       target,
       direction: persisted.direction,
       isHidden: persisted.isHidden,
       isParent: persisted.isParent,
-      parentType: persisted.parentType,
-      parentTypeDefinition: persisted.parentTypeDefinition,
       isChild: persisted.isChild,
-      childType: persisted.childType,
-      childTypeDefinition: persisted.childTypeDefinition,
       isLeftFriend: persisted.isLeftFriend,
-      leftFriendType: persisted.leftFriendType,
-      leftFriendTypeDefinition: persisted.leftFriendTypeDefinition,
       isRightFriend: persisted.isRightFriend,
-      rightFriendType: persisted.rightFriendType,
-      rightFriendTypeDefinition: persisted.rightFriendTypeDefinition,
       isNextFriend: persisted.isNextFriend,
-      nextFriendType: persisted.nextFriendType,
-      nextFriendTypeDefinition: persisted.nextFriendTypeDefinition,
       isPreviousFriend: persisted.isPreviousFriend,
-      previousFriendType: persisted.previousFriendType,
-      previousFriendTypeDefinition: persisted.previousFriendTypeDefinition,
-    });
+    };
+    copyRelationFields(relation, persisted);
+    source.neighbours.set(restoredPath(persisted.targetPath, target), relation);
   }
   return true;
 }
@@ -330,18 +337,13 @@ export function hydratePersistedRelations(state: GraphState, pages: Iterable<Per
   return complete;
 }
 
+/** Keep declaration multiplicity and original evidence even when a cached endpoint is absent. */
 export function addPersistedEvidenceToState(state: GraphState, declaration: PersistedEvidenceDeclaration): void {
-  const provenance: EvidenceProvenance = {
-    sourceKind: declaration.sourceKind,
-    definition: declaration.definition,
-    fieldName: declaration.fieldName,
-    rawValue: declaration.rawValue,
-    line: declaration.line,
-    start: declaration.start,
-    end: declaration.end,
-  };
+  const provenance: EvidenceProvenance = {sourceKind: declaration.sourceKind};
+  copyProvenanceFields(provenance, declaration);
   state.evidence.addDeclaration(
-    declaration.sourcePath, declaration.targetPath, declaration.role,
+    restoredPath(declaration.sourcePath, state.pages.get(declaration.sourcePath)),
+    restoredPath(declaration.targetPath, state.pages.get(declaration.targetPath)), declaration.role,
     declaration.relationType, declaration.direction, provenance,
   );
 }

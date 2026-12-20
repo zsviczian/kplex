@@ -2,7 +2,8 @@
  * Portable relationship reconciliation and explanations derived from source evidence. Date-only
  * definitions retain their Date reason instead of implying configured wiki-link ontology. Semantic
  * roles and reason codes remain independent of layout, host APIs and language. Every resolution
- * path delegates direction aggregation to the canonical active defined-evidence tier.
+ * path delegates direction aggregation to the canonical active defined-evidence tier. The
+ * finalized compiler may supply stable evidence for streaming cooperative resolution.
  */
 import { RelationType, type ResolverTarget, type Role, type SemanticRelation } from "./relations";
 import {
@@ -51,6 +52,8 @@ export type ResolverCooperativeRuntime = Readonly<{
   now: () => number;
   yield: () => Promise<void>;
   isCurrent: () => boolean;
+  /** Only the finalized private compiler can promise a stable store across all runtime yields. */
+  stableEvidence?: boolean;
 }>;
 
 export const RESOLVER_SLICE_BUDGET_MS = 7;
@@ -172,7 +175,7 @@ export function resolveEvidenceStore<TPage extends ResolverTarget<TPage>>(
   resolveEvidenceStoreByKey(pages, store);
 }
 
-/** Cooperative full-store resolution using an injected clock, yield and lifetime policy. */
+/** Cooperative full-store resolution using the injected clock, yield, lifetime and evidence ownership. */
 export async function resolveEvidenceStoreCooperativeByKey<TPage extends ResolverKeyTarget<TPage>>(
   pages: Map<string, TPage>,
   store: RelationEvidenceStore,
@@ -200,7 +203,7 @@ export async function resolveEvidenceStoreCooperativeByKey<TPage extends Resolve
   }
 
   processed = 0;
-  for (const [sourceKey, targetKey, evidence] of store.entries()) {
+  for (const [sourceKey, targetKey, evidence] of store.entries(runtime.stableEvidence)) {
     if (!runtime.isCurrent()) return false;
     const source = pages.get(sourceKey);
     const target = pages.get(targetKey);
