@@ -16,10 +16,12 @@
  * Retired impact leases retain bounded retry ownership until an exact deletion commits; a cleanup-
  * only storage port can release them after a failed/closed normal connection, without new authority.
  * Clean dependency checks select the owner/journal and durable head in one readonly transaction;
- * overlays and exceptional heads retain ordinary inspection, and repair writes require a reread.
+ * a read-only probe can defer overlays and exceptional heads to ordinary serial inspection.
+ * Repair writes require a reread.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
  * Dense/legacy metadata retains normal persistent leases and original-connection retirement.
+ * Optional restart observations check small groups of heads inside one atomic write transaction.
  * Ordinary replacements may preserve selected dependency counts only after bounded old-row/ledger
  * authentication, recomputed projection equality and a final activation fence. Their inactive
  * rows use the existing durable private reclaim owner; source facts and primary journals still advance.
@@ -176,6 +178,9 @@ export type SourceLocalDependencyInspection = Readonly<{
   inspection: SourceInspection;
   dependencyReason: SourceReason;
 }>;
+
+/** A clean-only probe never takes a legacy lease. Null defers normal work, failure retires the pass. */
+type RestartDependencyProbe = SourceLocalDependencyInspection | null | Readonly<{failure: SourceReason}>;
 
 /** Private readonly owner/journal/head selection; it grants no immutable-family protection. */
 type LocalDependencySelection = Readonly<{
@@ -2824,19 +2829,30 @@ export class NeutralSourceRepository {
       });
     } catch { return { available: false, heads: [], invalid: 0, next: null }; }
   }
-  /** Seed old unchanged activations after their ordinary authenticated inventory. Bounded batches
-   * alter only optional metadata; a changed head is skipped, never restamped or rewritten. */
+  /** Seed old unchanged activations after their ordinary authenticated inventory. Issue the same
+   * bounded groups of independent requests as headPage. A changed head is skipped, and cancellation
+   * after any read aborts earlier optional writes in this transaction as well. */
   async saveHostObservations(rows: readonly SourceHostObservation[], current: () => boolean): Promise<boolean> {
     if (rows.length > SOURCE_MAX_BATCH_RECORDS || rows.some(row => !/^[a-f0-9]{64}$/.test(row.digest))
       || rows.reduce((bytes, row) => bytes + 2 * (row.sourceId.length + row.sourceRevision.length) + 192, 0) > SOURCE_DECODE_BUDGET_BYTES) return false;
     const db = await this.open(); if (!db || !current() || this.closed) return false;
     try { return await this.transaction(db, [SOURCE_HEAD_STORE, META_STORE], "readwrite", "", async transaction => {
-      for (const row of rows) {
+      const heads = transaction.objectStore(SOURCE_HEAD_STORE), metadata = transaction.objectStore(META_STORE);
+      for (let offset = 0; offset < rows.length; offset += 16) {
         if (!current() || this.closed) throw new SourceFactError("cancelled");
-        const head = decodeSourceHead(await unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(row.sourceId)));
-        if (head?.state !== "complete" || head.sourceRevision !== row.sourceRevision || head.sequence !== row.sequence) continue;
-        transaction.objectStore(META_STORE).put({key: HOST_OBSERVATION_PREFIX + row.sourceId, version: 1,
-          sourceRevision: row.sourceRevision, sequence: row.sequence, digest: row.digest});
+        const page = rows.slice(offset, offset + 16);
+        const selected = await Promise.all(page.map(/** Keep only the bounded read group alive. */
+          row => unknownValue(heads.get(row.sourceId))));
+        if (!current() || this.closed) throw new SourceFactError("cancelled");
+        const writes: Promise<IDBValidKey>[] = [];
+        for (const [index, row] of page.entries()) {
+          const head = decodeSourceHead(selected[index]);
+          if (head?.state !== "complete" || head.sourceId !== row.sourceId || head.sourceRevision !== row.sourceRevision || head.sequence !== row.sequence) continue;
+          writes.push(requestValue(metadata.put({key: HOST_OBSERVATION_PREFIX + row.sourceId, version: 1,
+            sourceRevision: row.sourceRevision, sequence: row.sequence, digest: row.digest})));
+        }
+        await Promise.all(writes);
+        if (!current() || this.closed) throw new SourceFactError("cancelled");
       }
       return current() && !this.closed;
     }); } catch { return false; }
@@ -2946,10 +2962,16 @@ export class NeutralSourceRepository {
    * caller must retain native/host fences and correlate its later protected metadata pin exactly.
    * Legacy authentication precedes normal dependency repair/backfill on the conservative fallback.
    * A captured broad pass may consume this same clean selection in its adjacent ensure call;
-   * ordinary restart callers retain no selection and gain no additional authority.
+   * ordinary restart callers retain no selection and gain no additional authority. An overlapping
+   * restart probe can request only the clean path. Null requires a fresh ordinary selection before
+   * any family replay, dependency upgrade or repair. A failed probe keeps its original failure.
    */
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
-    current: () => boolean = () => true, projection?: SourceLocalInventoryProjection): Promise<SourceLocalDependencyInspection> {
+    current?: () => boolean, projection?: SourceLocalInventoryProjection): Promise<SourceLocalDependencyInspection>;
+  async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
+    current: () => boolean, projection: undefined, cleanOnly: boolean): Promise<RestartDependencyProbe>;
+  async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
+    current: () => boolean = () => true, projection?: SourceLocalInventoryProjection, cleanOnly = false): Promise<RestartDependencyProbe> {
     const pass = projection ? this.localInventoryProjections.get(projection) : undefined;
     if (pass) pass.selection = undefined;
     let probeFailure: SourceReason | undefined;
@@ -2974,6 +2996,7 @@ export class NeutralSourceRepository {
         probeFailure = !current() || this.closed ? "cancelled" : errorReason(error, "dependency-invalid");
       }
     }
+    if (cleanOnly) return probeFailure ? {failure: probeFailure} : null;
     const inspection = await this.inspect(sourceId, [], current);
     const dependencyReason = inspection.saved && inspection.head?.state === "complete"
       ? probeFailure ?? await this.ensureLocalDependencies(sourceId, order, markdownOrder, current)

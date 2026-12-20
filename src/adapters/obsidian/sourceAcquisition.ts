@@ -20,7 +20,9 @@
  * Restart resolver closes validate canonical output before rewriting sources. Exact-head body-read
  * certificates avoid duplicate decoding and weak ownership does not retain parsed bodies at rest.
  * Restart host comparison shares a clean dependency/head observation, then independently pins
- * authenticated metadata under that exact head/sequence; native and final inventory fences remain.
+ * authenticated metadata under that exact head/sequence. Only small read-only comparisons overlap.
+ * Exceptional owners retain serial repair, native checks and the same final inventory fences.
+ * Adjacent equal Date and Daily Notes environments share a digest within one inventory only.
  * Uncertain resolver comparisons authenticate resolution once under their selected reader; partial
  * inspection never permits a host-current shortcut without complete family validation.
  * Source-backed search retains only bounded changed-owner endpoint incidence until publication;
@@ -89,7 +91,7 @@ import {SOURCE_INVENTORY_LIMIT, type SourceInventoryEndCause, type UncoveredReso
 import {sourceFingerprintCooperative} from "../../index/SourceFingerprint";
 import {readHostLinkSignatureEntries} from "./hostLinkSourceCollector";
 import type { BodyCacheRequest, BodyCacheStamp, KplexIndexedDbCache } from "../../index/IndexedDbCache";
-import { SOURCE_BODY_PARSER_VERSION, SOURCE_DECODE_BUDGET_BYTES, SOURCE_FAMILIES, SOURCE_MAX_BATCH_RECORDS, SourceFactError, sourceFieldNames, sourceValueSteps, type SourceFamily, type SourceFamilyManifest,
+import { SOURCE_BODY_PARSER_VERSION, SOURCE_CHUNK_TARGET_BYTES, SOURCE_DECODE_BUDGET_BYTES, SOURCE_FAMILIES, SOURCE_MAX_BATCH_RECORDS, SourceFactError, sourceFieldNames, sourceValueSteps, type SourceFamily, type SourceFamilyManifest,
   type SourceHead, type SourceObservation, type SourcePhysical, type SourceReason, type StoredMetadataFact, type StoredSourceFact } from "../../index/SourceFacts";
 import type { SourceFamilyProducer, SourceInspection, SourceRepositoryDiagnostics, SourceLocalInventoryProjection, SourceHeadExpectation, SourceHostObservation } from "../../index/SourceRepository";
 import { sourceLocalDependencyKey, sourceLocalResolverDependencyKey, sourceLocalResolverPathDependencyKey } from "../../index/SourceLocalDependencies";
@@ -152,6 +154,8 @@ const TOPOLOGY_INVENTORY_MAX_WAIT_MS = 4 * TOPOLOGY_INVENTORY_QUIET_MS;
 /** Retry transient local dependency fences quickly, then back off instead of polling in a tight loop. */
 const DEFERRED_RESOLUTION_RETRY_MIN_MS = 350;
 const DEFERRED_RESOLUTION_RETRY_MAX_MS = 30000;
+/** Each concurrent metadata manifest may use only its share of one ordinary chunk and record page. */
+const RESTART_COMPARISON_WIDTH = 8;
 
 /** One pending source admission, without any native object, path or captured source revision. */
 type SourceInventoryAdmission = {
@@ -1227,9 +1231,9 @@ export class ObsidianSourceAcquisition {
     return true;
   }
 
-  /** Read one protected host-significant metadata family, optionally bound to an earlier head observation. */
+  /** Read one protected metadata family. A copy-only miss defers all lease work to serial inspection. */
   private async durableHostInventory(sourceId: string, current: () => boolean,
-    expected?: SourceHeadExpectation, copyMetadata = false): Promise<Readonly<{ reason: SourceReason; facts: StoredMetadataFact[] }>> {
+    expected?: SourceHeadExpectation, copyMetadata: boolean | "only" = false): Promise<Readonly<{ reason: SourceReason | null; facts: StoredMetadataFact[] }>> {
     const facts: StoredMetadataFact[] = [];
     /** Both readers authenticate through the same canonical family owner before facts become usable. */
     const consume = (records: readonly StoredSourceFact[]): boolean => {
@@ -1237,7 +1241,7 @@ export class ObsidianSourceAcquisition {
       return current();
     };
     const copied = copyMetadata && expected ? await this.repository.visitCopiedMetadata(sourceId, expected, consume, current) : null;
-    const reason = copied ?? await this.repository.visit(sourceId, "metadata", consume, current, expected);
+    const reason = copied ?? (copyMetadata === "only" ? null : await this.repository.visit(sourceId, "metadata", consume, current, expected));
     return { reason, facts };
   }
 
@@ -1430,53 +1434,65 @@ export class ObsidianSourceAcquisition {
     this.startupDiagnostics?.phase("source", "host-metadata-comparison", markdown.length);
     const keys = new Set<string>(), changedPaths = new Set<string>();
     const checkpoint = inventoryCheckpoint();
-    for (let markdownOrder = 0; markdownOrder < markdown.length; markdownOrder++) {
+    /** Keep each owner's exact capture through its last await. Only the serial path admits writes,
+     * legacy reads, larger metadata or a retry of an owner changed during its comparison. */
+    const compare = async (markdownOrder: number, cleanOnly: boolean): Promise<"compared" | "skipped" | "retry" | "cancelled"> => {
       const file = markdown[markdownOrder];
       await this.backgroundCheckpoint?.();
-      if (!current()) return false;
+      if (!current()) return "cancelled";
       const order = structuralOrder.get(file.path);
-      if (order === undefined) return false;
+      if (order === undefined) return "cancelled";
       const capture = this.capture(file);
       /** Retry an observed owner revision, but retain rejection of equal-stat raw-body edits. */
       const retryKnownOwner = (): boolean => current() && this.app.vault.getFileByPath(file.path) === file
         && this.state(file).revision !== capture.revision && this.pendingKnownFiles.has(file)
         && (!this.state(file).bodyDirty || file.stat.mtime !== capture.physical.mtime
           || file.stat.size !== capture.physical.size || file.stat.ctime !== capture.physical.ctime);
+      /** An equal-stat edit retires this comparison. Let only that edit's already-running alias
+       * reader finish before reporting retirement, so its protected metadata cannot outlive this
+       * failed attempt. Scope cancellation and unrelated edits never wait on other owners. */
+      const retireOwner = async (): Promise<"retry" | "cancelled"> => {
+        if (retryKnownOwner()) return "retry";
+        if (current() && capture.state.bodyDirty && capture.state.revision !== capture.revision) {
+          await this.knownFanoutTasks.get(file);
+        }
+        return "cancelled";
+      };
       /** A local event retires this owner's result even when unrelated inventory work remains valid. */
       const ownerCurrent = (): boolean => this.current(capture, current);
       // A clean dependency check already selects this head. Exceptional/legacy owners retain normal
       // inspection and repair; metadata still acquires its own authenticated exact-head family read.
       // Dependency upgrades also precede missing MetadataCache and deferred referrer fan-out.
-      const selected = await this.repository.inspectWithLocalDependencies(file.path, order, selectedMarkdownOrders?.get(file.path) ?? markdownOrder, ownerCurrent);
-      if (!ownerCurrent()) {
-        if (retryKnownOwner()) { markdownOrder--; continue; }
-        return false;
-      }
+      const selected = await this.repository.inspectWithLocalDependencies(file.path, order,
+        selectedMarkdownOrders?.get(file.path) ?? markdownOrder, ownerCurrent, undefined, cleanOnly);
+      if (!ownerCurrent()) return retireOwner();
+      if (!selected) return "retry";
+      if ("failure" in selected) return "cancelled";
       const inspection = selected.inspection;
       const head = inspection.head;
       if (inspection.saved && head?.state === "complete") {
-        if (selected.dependencyReason !== "ready") return false;
-        await checkpoint();
-        if (!ownerCurrent()) {
-          if (retryKnownOwner()) { markdownOrder--; continue; }
-          return false;
-        }
+        if (selected.dependencyReason !== "ready") return "cancelled";
+        const metadata = head.families.metadata;
+        if (cleanOnly && (!metadata || metadata.chunks !== 1 || metadata.bytes > SOURCE_CHUNK_TARGET_BYTES / RESTART_COMPARISON_WIDTH
+          || metadata.records > SOURCE_MAX_BATCH_RECORDS / RESTART_COMPARISON_WIDTH)) return "retry";
+        if (!cleanOnly) await checkpoint();
+        if (!ownerCurrent()) return retireOwner();
       }
       const cache = this.app.metadataCache.getFileCache(file);
       if (!cache) {
         this.startupDiagnostics?.processed("source", file.path);
         this.inventoryProgress?.();
-        continue;
+        return "skipped";
       }
       // durableHostInventory validates the metadata family's chunks/postings while collecting facts;
       // the shared top-level inspection above does not decode that family a second time.
       this.inventoryProgress?.();
-      const now = this.currentHostInventory(file, cache);
       if (!head || head.state !== "complete") {
         // Storage-unavailable operation has no durable restart evidence. Preserve the established
         // current-process/legacy body path instead of inventing a recreation from absence that
         // cannot be authenticated.
-        if (!head && inspection.expected.kind === "unavailable") { this.startupDiagnostics?.processed("source", file.path); continue; }
+        if (!head && inspection.expected.kind === "unavailable") { this.startupDiagnostics?.processed("source", file.path); return "skipped"; }
+        const now = this.currentHostInventory(file, cache);
         changedPaths.add(file.path);
         const state = this.state(file);
         // A current file over a missing/tombstoned selected binding is a restart recreation. Its
@@ -1496,16 +1512,19 @@ export class ObsidianSourceAcquisition {
         state.bodyDirty = true; state.created = true;
         for (const key of this.resolutionImpactKeys(file.path, now)) keys.add(key);
         this.startupDiagnostics?.processed("source", file.path);
-        continue;
+        return "skipped";
       }
-      const durable = await this.durableHostInventory(file.path, ownerCurrent, inspection.saved ? inspection.expected : undefined, true);
+      const durable = await this.durableHostInventory(file.path, ownerCurrent, inspection.saved ? inspection.expected : undefined, cleanOnly ? "only" : true);
       await this.backgroundCheckpoint?.();
-      if (!ownerCurrent() || this.app.metadataCache.getFileCache(file) !== cache) {
-        if (retryKnownOwner()) { markdownOrder--; continue; }
-        return false;
-      }
-      if (durable.reason === "superseded") return false;
+      if (!ownerCurrent() || this.app.metadataCache.getFileCache(file) !== cache) return retireOwner();
+      // Shared decode pressure may be transient while siblings or foreground owners are active.
+      // Re-evaluate serially before interpreting that failure as a changed or damaged family.
+      if (durable.reason === null || cleanOnly && durable.reason === "decode-budget") return "retry";
+      if (durable.reason === "superseded") return "cancelled";
       this.inventoryProgress?.();
+      // The current host can be much larger than the selected family. Expand it only during this
+      // synchronous comparison so a paused background wave never retains several native arrays.
+      const now = this.currentHostInventory(file, cache);
       const sameFacts = durable.reason === "ready" && JSON.stringify(durable.facts) === JSON.stringify(now);
       this.startupDiagnostics?.count("source", "physicalRevisionComparisons");
       const samePhysical = physicalMatches(head.physical,
@@ -1521,6 +1540,35 @@ export class ObsidianSourceAcquisition {
       }
       this.startupDiagnostics?.processed("source", file.path);
       this.inventoryProgress?.();
+      return "compared";
+    };
+    // First run an ordinary selection. Missing cold-start owners stay serial and pay no extra
+    // storage probes. Overlap only a bounded set of independent exact-head comparisons, then
+    // drain all reads before any dependency repair, dense fallback or inventory cancellation.
+    let overlap = false;
+    for (let offset = 0; offset < markdown.length;) {
+      const width = overlap ? Math.min(RESTART_COMPARISON_WIDTH, markdown.length - offset) : 1;
+      const serial: number[] = [];
+      if (width === 1) serial.push(offset);
+      else {
+        await checkpoint();
+        const results = await Promise.allSettled(Array.from({length: width},
+          /** Each slot independently re-enters background priority before and after metadata I/O. */
+          (_, slot) => compare(offset + slot, true)));
+        if (!current()) return false;
+        for (const [slot, result] of results.entries()) {
+          if (result.status === "rejected") throw result.reason;
+          if (result.value === "cancelled") return false;
+          if (result.value === "retry") serial.push(offset + slot);
+        }
+      }
+      for (const index of serial) {
+        let outcome = await compare(index, false);
+        while (outcome === "retry") outcome = await compare(index, false);
+        if (outcome === "cancelled") return false;
+        overlap = outcome === "compared";
+      }
+      offset += width;
     }
     this.startupDiagnostics?.phase("source", "host-retired-owner-check");
     let after: string | null = null;
@@ -3126,6 +3174,7 @@ export class ObsidianSourceAcquisition {
         const checkpoint = inventoryCheckpoint();
         let projection: SourceLocalInventoryProjection | undefined;
         let hostObservations: SourceHostObservation[] = [];
+        let lastEnvironment: {text: string; digest: string} | undefined;
         const checkpointHostObservation = async (inspection: SourceInspection, file: TFile, cache: CachedMetadata,
           ownerCurrent: () => boolean): Promise<void> => {
           const head = inspection.head;
@@ -3165,7 +3214,13 @@ export class ObsidianSourceAcquisition {
             return false;
           }
           stepStarted = performance.now();
-          const environment = await this.repository.observationDigest(environmentText);
+          // Daily Notes and the set of Date properties are often identical for adjacent owners.
+          // Share only the hash of the exact string. Every cache and live interpretation fence
+          // above is checked afresh even on a hit, and a new sweep starts without a cached value.
+          if (lastEnvironment?.text !== environmentText) {
+            lastEnvironment = {text: environmentText, digest: await this.repository.observationDigest(environmentText)};
+          }
+          const environment = lastEnvironment.digest;
           // Share the clean head/dependency observation with the adjacent ensure below. The
           // projection consumes it once and still requires its final cross-connection sequence CAS.
           const selected = capture.state.dirty || capture.state.resolutionDirty || capture.state.created
