@@ -3,6 +3,7 @@
  * Native host facts and a deliberate optional snapshot-evidence fault are controlled; source
  * acquisition, persistence, semantic preparation and automatic notification are production code.
  * Hold publication on either side of referrer lookup to distinguish discovery from later edits.
+ * Cold builds receive native edits at actual collector boundaries before publication and catch-up.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -432,6 +433,74 @@ test('eager warm graph admission completes before held optional URL replay',asyn
     })()`),true);
   }finally{await browser.cleanup();}
 });
+
+/** Interleave actual native source observations at the read boundary of the private startup compiler. */
+for (const event of ['progressive','progressive-late','before-owner','after-host','after-notes','stat-drift','tags',
+  'host-drift','topology','policy','unowned','same-source']) {
+ test('cold startup isolates unrelated Markdown events and fences unsafe drift: '+event, async () => {
+  const browser=await chromiumHarness(bundle);try {
+   await browser.evaluate(contributorBrowserInitialize);
+   assert.equal(await browser.evaluate(`(async()=>{
+    const M=sourceModules,kind='${event}',f=await fixture('cold-recovery-'+kind);let index,p;
+    try {
+     f.app.vault.getName=()=> 'cold-recovery-'+kind;
+     const owner=f.add('A.md','Friends:: [[B]]');f.add('B.md','');f.add('C.md','');
+     const settings={indexingMode:'eager',hierarchy:{hidden:[],parents:[],children:[],leftFriends:['Friends'],rightFriends:[],previous:[],next:[]},inferAllLinksAsFriends:false,inverseInfer:false,showFullTagName:true,tagStyleList:[],maxLabelLength:30,...(${centerGateSettings.toString()})({showFolderNodes:false}),lastActivePath:'A.md',pinnedNodes:[]};
+     p=new M.StartupSourceCoordinator();Object.assign(p,{app:f.app,settings,layoutReady:true,indexPreparationAdmitted:true,indexDirty:true,rebuildTimer:null,notifyIndexStatus(){},hasVisibleKplexSurface:()=>false,refreshBookmarkedEntryPoints:async()=>{},startupGraphSeedPaths:()=>['A.md']});
+     index=new M.GraphIndex(p,f.app);p.index=index;index.scheduleOrphanCleanup=()=>{};
+     if(!kind.startsWith('progressive')){
+      index.sourceAcquisition.start();ok(await index.sourceAcquisition.reconcile(),'Source authority ready');
+      ok(index.hasReusableSourceInventory(),'Exercise the actual atomic startup lane');
+     }
+     p.indexBacklogReasons.add('startup:partial-restore-incomplete');
+     let events=0;
+     const observe=()=>{
+      events++;
+      if(kind==='topology'){f.add('Added.md');p.scheduleRebuild('vault:create-markdown');return;}
+      if(kind==='policy'){settings.inferAllLinksAsFriends=true;return;}
+      if(kind==='unowned'){p.scheduleRebuild('metadata:changed');return;}
+      if(['stat-drift','progressive','before-owner'].includes(kind)){owner.stat.mtime++;owner.stat.size++;}
+      f.texts.set(owner.path,'Friends:: [[C]]');
+      if(kind==='after-host'||kind==='host-drift')f.app.metadataCache.resolvedLinks[owner.path]={'C.md':1};
+      f.metadata.set(owner.path,{...f.metadata.get(owner.path),hostTags:kind==='tags'?['#new']:[]});
+      f.app.vault.trigger('modify',owner);f.app.metadataCache.trigger('changed',owner);
+      p.dirtyMarkdownPaths.add(owner.path);p.scheduleRebuild('metadata:changed',owner);
+     };
+     const before=['progressive','before-owner'].includes(kind);
+     const [prototype,method]=before?[M.ObsidianStructuralSourceCollector.prototype,'collectBatches']:
+       kind==='progressive-late'?[M.ObsidianStructuralPatchSourceCollector.prototype,'collectBatches']:
+       kind==='host-drift'?[M.ObsidianHostLinkSourceCollector.prototype,'collectBatches']:
+       kind==='same-source'?[M.GraphBuilder.prototype,'collectMetadataSources']:
+       kind==='after-notes'?[M.GraphBuilder.prototype,'collectMarkdownSources']:[M.GraphBuilder.prototype,'collectHostLinkSources'];
+     const collect=prototype[method];
+     prototype[method]=async function(...args){
+      if(before&&!events)observe();
+      const result=await collect.apply(this,args);
+      if(!before&&!events&&(kind!=='progressive-late'||this.file.path==='B.md'))observe();
+      return result;
+     };
+     await p.performRebuild(false,false,'startup:initial-index',true);
+     equal(events,1,'The intended collector boundary was reached');
+     const accepted=['progressive','progressive-late','before-owner','after-host','after-notes'].includes(kind);
+     equal(index.isFullSnapshotHydrated(),accepted,'Only safely accounted native edits may finish the private graph');
+     equal(!!p.initialIndexComplete,accepted,'Completion follows publication');
+     equal(index.getSemanticPreparationDiagnostics().fullBuilds,1,'Only one compiler attempt');
+     if(!accepted){ok(p.indexDirty&&!index.publicApiCoverage().complete,'A rejected source retains no authority');return true;}
+     if(kind!=='progressive'){
+      ok(p.indexDirty&&p.dirtyMarkdownPaths.has(owner.path),'Changed input retains its source-local catch-up');
+      ok(!index.publicApiCoverage().complete,'Older observation cannot grant global source coverage');
+      await p.performRebuild(false,false,'coalesced-backlog',false);
+      ok(!p.indexDirty&&!p.dirtyMarkdownPaths.size,'The exact owner patch releases its backlog');
+      equal(index.getSemanticPreparationDiagnostics().fullBuilds,1,'Catch-up stays incremental');
+     }
+     ok(index.get('A.md').neighbours.get('C.md')?.isLeftFriend,'The latest native edit is reflected');
+     ok(!index.get('A.md').neighbours.get('B.md')?.isLeftFriend,'The pre-edit relationship retired');
+     return true;
+    } finally {if(p){p.unloading=true;clearTimeout(p.rebuildTimer);}index?.destroy();f.close();}
+   })()`),true);
+  } finally {await browser.cleanup();}
+ });
+}
 
 for(const late of [false,true])test('cold progressive completion retires only published dirty observations (late='+late+')',async()=>{
  const browser=await chromiumHarness(bundle);try{

@@ -24,7 +24,8 @@ async function scenario(app,c){
   const extra=field+':: [['+outside.basename+']]\n';
   const body=field+':: [['+target.basename+']]\n\nOrdinary prose.';
   // A second-hop owner reverses the default inferred direction. Its body need not be hot.
-  if(c.stale)await f.note('Other child',body);
+  const assetPath=f.folder+'/Offline asset.svg';
+  const other=c.stale?await f.note('Other child',body+'\n![['+assetPath+']]'):null;
   const source=await f.note('Center',c.incoming?'':body),edited=c.incoming?target:source;
   if(!c.incoming)await app.vault.modify(target,extra);
   let editedBody=c.incoming?extra+field+':: [['+source.basename+']]\n\nOrdinary prose.':body;
@@ -75,6 +76,23 @@ async function scenario(app,c){
    /** Keep a requested node's actual directed role in addition to observing its native DOM. */
    const linked=()=>p.index.getNeighborhood(source.path)?.[role].some(row=>row.page.path===target.path);
    await f.until(()=>linked()&&(startup?startup.held():settled()),'Body ontology ready',startup?15000:60000);
+   // Keep the controls separate from the observed typing interval. Navigation is expected to
+   // replace the scene. The native window may stop producing animation frames while minimized.
+   if(c.control==='navigate'){
+    const mounted=file=>[...root.querySelectorAll('.kplex-thought[data-kplex-path]')].some(node=>node.dataset.kplexPath===file.path);
+    p.notifyNavigation(target.path,leaf);
+    await f.until(()=>mounted(outside)&&mounted(source)&&mounted(other),'Parent and both children during startup',15000);
+    p.notifyNavigation(source.path,leaf);
+    await f.until(()=>mounted(source)&&mounted(target)&&!mounted(outside)&&!mounted(other)&&linked(),'Return to original center during startup',15000);
+   }else if(c.control==='background'){
+    const win=await f.focus(doc);
+    try{
+     win.minimize();
+     await f.until(()=>win.isMinimized()&&!win.isFocused(),'Disposable vault left foreground',5000);
+     await f.wait(2100);
+    }finally{win.restore();await f.focus(doc);}
+   }
+   if(c.control)f.check(startup.held()&&linked(),'Control lost the original hydration run or local relationship');
    await p.openSidecar(leaf,p.index.get(edited.path));const editor=p.sidecarLeaves.get(leaf)?.view.containerEl;
    await f.until(()=>editor?.querySelector('.cm-content')&&(startup?startup.held():settled()),'Sidecar source editor ready',startup?10000:60000);await f.wait(750);
    const session=p.documentSession(leaf);
@@ -204,6 +222,11 @@ async function scenario(app,c){
       const h=recovery.after.hydration;
       if(c.stale){
        f.check(h.repairAttempts>0&&p.index.state.pages.has(target.parent.path+'/Offline.md'),'Offline note did not join the finite repair');
+       const asset=p.index.state.pages.get(assetPath),file=app.vault.getFileByPath(assetPath);
+       f.check(file&&asset?.file===file&&asset.name===file.name&&asset.neighbours.has('folder:'+f.folder),
+        'Offline attachment lost its native binding or folder membership');
+       f.check(asset.neighbours.has(other.path)&&p.index.state.pages.get(other.path)?.neighbours.has(assetPath),
+        'Previously unresolved embed did not converge with the offline attachment');
        f.check(p.index.getIndexDiagnostics().some(row=>row.reason==='complete-snapshot-stale'),'Expected a stale cached graph');
       }
       f.check(h.attempts===1&&h.observedSaves>=3&&h.editedFiles===1&&h.outcome==='complete','Repeated or missed startup recovery');
@@ -225,7 +248,7 @@ async function scenario(app,c){
      const fullBuilds=p.index.getSemanticPreparationDiagnostics().fullBuilds-buildsBefore;
      f.check(fullBuilds===0,'Plain Markdown autosaves admitted a full graph rebuild');
      f.check(observed.vaultReads-sourceBefore.vaultReads<=3&&observed.parses-sourceBefore.parses<=3,'Prose-only autosaves repeated body acquisition');
-     results.push({mode,view,incomingContributor:!!c.incoming,stale:!!c.stale,paused:!!c.paused,backgroundEffort:p.settings.backgroundIndexingEffort,
+     results.push({mode,view,control:c.control||null,incomingContributor:!!c.incoming,stale:!!c.stale,paused:!!c.paused,backgroundEffort:p.settings.backgroundIndexingEffort,
       saves:3,samples,nodeCount:baseline.length,edgeCount:edges.length,gates:gates.length,presentations,semanticEvents,sceneStable:true,globalInventories,fullBuilds,
       concurrentStatus,recovery,editWork:{reads:observed.vaultReads-sourceBefore.vaultReads,parses:observed.parses-sourceBefore.parses,
        parserCalls:editedParses-parsesBefore,urlReads:p.index.getUrlIndexProgress().reads-urlReadsBefore}});
@@ -271,12 +294,14 @@ if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit 
 const requested=process.env.KPLEX_PROSE_STARTUP;
 const startup=requested==='true'?'evidence':requested==='false'?'':requested??'';
 const stale=process.env.KPLEX_PROSE_STALE==='true';
+const control=process.env.KPLEX_PROSE_CONTROL??'';
+if(control&&(!stale||!['navigate','background'].includes(control)))throw Error('Use navigate or background with stale startup');
 if(stale&&(!startup||process.env.KPLEX_PROSE_DENSE==='true'))throw Error('Stale parent counts require the two-node startup scene');
 if(startup&&(!['pages','evidence'].includes(startup)||process.env.KPLEX_PROSE_PAUSED==='true'))throw Error('Use pages or evidence with active background indexing for startup');
 const userData=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(homedir(),'.config','obsidian'));
 const lock=acquireHostLock({userDataPath:userData});
 try{
  const definitions='c.incoming='+JSON.stringify(process.env.KPLEX_PROSE_INCOMING==='true')+';c.paused='+JSON.stringify(process.env.KPLEX_PROSE_PAUSED==='true')+';c.dense='+JSON.stringify(process.env.KPLEX_PROSE_DENSE==='true')+';c.fixturePrefix="__kplex_prose_scene_";c.sessions='+nativeDocumentSessions.toString()+';c.fixture='+nativeBatch270.toString()+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
- const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.stale='+JSON.stringify(stale)+';c.holdStartup='+holdProseStartup.toString()+';c.advanceStartupGate='+advanceStartupGate.toString()+';':'';
+ const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.stale='+JSON.stringify(stale)+';c.control='+JSON.stringify(control)+';c.holdStartup='+holdProseStartup.toString()+';c.advanceStartupGate='+advanceStartupGate.toString()+';':'';
  await runControlledProbe('prose-scene-stability',scenario,definitions+startupDefinition,['src/main.ts','src/ui/PlexGraph.tsx','src/ui/ThoughtNode.tsx'],{maximumMs:420000});
 }finally{lock.release();}

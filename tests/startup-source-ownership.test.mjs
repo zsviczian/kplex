@@ -1,6 +1,7 @@
 /**
  * Automatic rebuild ownership while source-backed startup is still adopting. Production interval,
  * rebuild and backlog methods are extracted intact; host effects/builders are counted capabilities.
+ * A controlled clock verifies retry coalescing, progress resets and native event ownership.
  * This event-order regression is not a storage, native-interaction or CPU measurement.
  */
 import assert from 'node:assert/strict';
@@ -216,6 +217,107 @@ for (const sourceRecovery of [true, false]) test(`interrupted preview retries on
   } finally {f.close();}
 });
 
+for (const start of ['source-backed','interrupted','cold']) test('continued startup interruptions coalesce with bounded backoff until topology changes ('+start+')', async () => {
+  const sourceBacked = start==='source-backed';
+  const f = fixture({reasons: [start==='cold'?'startup:no-snapshot':'startup:partial-restore-incomplete'], sourceBacked});
+  const {p} = f;
+  try {
+    let hydrated = false, topology = 1;
+    const receipts = [];
+    p.metadataStabilized = true; p.rebuildTimer = null;
+    Object.assign(p.index, {
+      size: start==='cold'?0:1,
+      isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+      hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+      hasReusableSourceInventory: () => true, hasSourceBackedStartup: () => sourceBacked && !hydrated,
+      adoptStartupSources: async () => true, getHostStructuralRevision: () => topology,
+      rebuild: async options => {
+        receipts.push(options.diagnostics);
+        if (receipts.length < 7) {p.scheduleRebuild('metadata:changed');return false;}
+        hydrated = true; return true;
+      },
+    });
+    await p.ensureInitialIndex();
+    for (const [i,delay] of [1100,2200,4400,8800,8800].entries()) {
+      await f.advance(delay-1); await p.ensureInitialIndex(); await f.interval();
+      assert.equal(receipts.length,i+1,'Visibility and the interval cannot bypass the quiet period');
+      p.scheduleRebuild('metadata:changed');
+      await f.advance(delay-1);
+      assert.equal(receipts.length,i+1,'A second event moves the one existing deadline');
+      await f.advance(1);
+      assert.equal(receipts.length,i+2,'One new attempt after the quiet period');
+    }
+    topology++; p.scheduleRebuild('vault:create-markdown');
+    await f.advance(1100);
+    assert.equal(receipts.length,7,'An actual topology change resets the long delay');
+    assert.equal(receipts[2].retryQuietMs,2200);assert.equal(receipts[2].retryReason,'source-change');
+    assert.equal(receipts[6].retryReason,'topology-change');
+    assert.equal(receipts[6].retryQuietMs,1100,'The receipt records the reduced quiet period');
+    assert(p.initialIndexComplete);await f.advance(30000);assert.equal(receipts.length,7);
+  } finally {f.close();}
+});
+
+test('native observations are scoped to one startup writer and genuine note progress resets the quiet window', async () => {
+  const f = eventFixture({reasons: ['startup:partial-restore-incomplete'], sourceBacked: false});
+  const {p} = f;
+  try {
+    const attempts = [];
+    let hydrated = false;
+    p.metadataStabilized = true; p.rebuildTimer = null;
+    Object.assign(p.index, {
+      isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+      hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+      hasReusableSourceInventory: () => true,
+      rebuild: async ({startupChanges, diagnostics, onCommitted}) => {
+        attempts.push(diagnostics.retryQuietMs);
+        assert.equal(startupChanges.count,0,'No prior observation is inherited');
+        if (attempts.length===4) {hydrated=true;onCommitted('A.md');return true;}
+        f.changed(); f.staleChanged(); f.changed();
+        assert.equal(startupChanges.count,2,'Only the two live observations were accounted');
+        assert.deepEqual([...startupChanges.owners],[['A.md',2]],'Repeated events retain a single latest source token');
+        assert(p.dirtyMarkdownPaths.has('A.md'));
+        if(attempts.length===3)startupChanges.processed=50;
+        return false;
+      },
+    });
+    await p.ensureInitialIndex();
+    for (const delay of [1100,2200,1100]) {
+      assert.equal(p.initialIndexMarkdownChanges,null,'The writer releases its temporary journal');
+      await f.advance(delay);
+    }
+    assert.deepEqual(attempts,[undefined,1100,2200,1100]);
+    assert(p.initialIndexComplete&&!p.indexDirty);
+  } finally {f.close();}
+});
+
+test('new reusable source authority shortens an extended startup wait and admits only one atomic recovery', async () => {
+  const f = fixture({reasons: ['startup:no-snapshot'], sourceBacked: false});
+  const {p} = f;
+  try {
+    let hydrated = false, ready = false, progressive = 0;
+    p.metadataStabilized = true; p.rebuildTimer = null;
+    Object.assign(p.index, {
+      size: 0, isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+      hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+      hasReusableSourceInventory: () => ready,
+      rebuildProgressively: async () => {progressive++;p.scheduleRebuild('metadata:changed');return false;},
+      rebuild: async ({diagnostics}) => {
+        assert.equal(diagnostics.retryReason,'source-ready');
+        assert.equal(diagnostics.retryQuietMs,1100);
+        f.counts.full++;hydrated=true;return true;
+      },
+    });
+    await p.ensureInitialIndex();await f.advance(1100);await f.advance(2200);
+    assert.equal(progressive,3);
+    ready=true;
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    await f.advance(1100);
+    assert.equal(f.counts.full,1);assert(p.initialIndexComplete);
+    await f.advance(8800);assert.equal(f.counts.full,1);
+  } finally {f.close();}
+});
+
 test('an exact topology change can wake interrupted startup without a synthetic graph revision', async () => {
   const f = fixture({reasons: ['startup:partial-restore-incomplete'], sourceBacked: false});
   const {p} = f;
@@ -275,6 +377,22 @@ for (const newerInput of [false, true]) test(`an incomplete warm full build wait
     await p.performRebuild(true, true, 'direct', false);
     assert.equal(f.counts.full, 3, 'Explicit recovery remains available');
   } finally { f.close(); }
+});
+
+test('a complete warm graph retains strict full-build guards even before initial readiness', async () => {
+  const f = fixture({sourceBacked: false, reasons: ['vault:delete']});
+  const {p} = f;
+  try {
+    p.index.hasReusableSourceInventory = () => true;
+    p.index.rebuild = async options => {
+      assert.equal(options.retainSourceInventory,true);
+      assert.equal(options.startupChanges,undefined,'An existing full graph keeps its original source checks');
+      f.counts.full++;return false;
+    };
+    await p.performRebuild(false,false,'startup:initial-index',true);
+    await p.performRebuild(false,false,'startup:initial-index',true);
+    assert.equal(f.counts.full,1,'Incomplete warm publication cannot repeat on unchanged inputs');
+  } finally {f.close();}
 });
 
 test('a published warm graph stays updating while required source validation is queued', () => {

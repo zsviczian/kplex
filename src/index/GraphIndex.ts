@@ -7,6 +7,10 @@
  * in a private store that is sealed before resolution or publication. Sparse hydrated rows and
  * fresh pairs compare by supplied values. A pending body edit can retain read-only incidence
  * and cached gate labels without extending any source or write proof.
+ * A compatible stale graph may bind a bounded set of new attachments in existing folders.
+ * Their referrers join source repair before the replacement can authorize writes or persist.
+ * Cold builders can inspect the startup coordinator's Markdown journal without advancing the
+ * captured publication revision. Affected readers still require an exact current commit.
  * Warm eager views can compile finite visible owners through the same local compiler at P1,
  * Trusted public reads inspect finite work budgets before canonical composition, reuse existing
  * role/evidence/search owners and expose passive coverage without source acquisition or demand.
@@ -179,7 +183,7 @@ import {
   type Role,
 } from "../types";
 import { planRetiredExclusionReconciliation } from "./LegacySnapshotPolicy";
-import { GraphBuilder, type FieldCacheEntry, type PatchFileCommit, type PatchFilePublisher, type UrlAdjacencyPrivacy } from "./GraphBuilder";
+import { GraphBuilder, type FieldCacheEntry, type PatchFileCommit, type PatchFilePublisher, type StartupMarkdownChanges, type UrlAdjacencyPrivacy } from "./GraphBuilder";
 import { iterateLinkReferencesFromValue, normalizeFieldName, type ParsedBodyMetadata } from "../core/parser/metadata";
 import { extractLinksFromValue, iterateFrontmatterAliasSteps } from "./fieldParser";
 import { MAX_CACHED_SCOPE_RETAINED_BYTES } from "./CachedSourceSemantics";
@@ -802,6 +806,8 @@ export class GraphIndex {
   private searchEntryPointPaths: string[] = [];
   private restoredModifiedMarkdownPaths: string[] = [];
   private restoredAddedMarkdownPaths: string[] = [];
+  /** Bounded physical endpoints awaiting an exact, source-fenced startup repair. */
+  private restoredAttachments: Map<string, SnapshotFileToken> | null = null;
   private restoredRemovedMarkdownPaths: string[] = [];
   private restoredVaultSignature: string | null = null;
   private restoreInventorySourceRevision: number | null = null;
@@ -6404,12 +6410,18 @@ export class GraphIndex {
       // can change even when a declaring note's physical timestamp did not change.
       const mixedMarkdownDelta = addedPaths.length > 0 && removedPaths.length > 0;
       const markdownDelta = foldersMatch && (!mixedMarkdownDelta
-        || !semanticCurrent() && patchPolicyCurrent() && addedPaths.length + removedPaths.length <= 256) &&
+        || !semanticCurrent() && patchPolicyCurrent() && addedPaths.length + removedPaths.length <= SOURCE_MAX_BATCH_RECORDS) &&
         addedPaths.every((path) => inventory.filesByPath.get(path)?.extension === "md") &&
         removedPaths.every((path) => path.toLowerCase().endsWith(".md")) &&
         [...missingFileBindings].every(/** Check exact removed-set membership without a scan per deletion. */
           (path) => persistedPhysicalPaths.has(path) && !inventory.filesByPath.has(path));
-      const recoverableStructuralDelta = structuralMismatch && markdownDelta;
+      // Only a compatible active generation with a closing source pass can repair attachment
+      // arrivals. A removal could be a rename. A non-Markdown link owner needs the full compiler.
+      const attachments = !markdownDelta && retainForegroundPatches && meta.key === "active"
+        && !semanticCurrent() && patchPolicyCurrent() && foldersMatch && !removedPaths.length
+        && !missingFileBindings.size && addedPaths.length <= SOURCE_MAX_BATCH_RECORDS
+        ? this.captureAddedAttachments(addedPaths, inventory.filesByPath, next) : null;
+      const recoverableStructuralDelta = structuralMismatch && (markdownDelta || attachments !== null);
 
       // A bounded startup preview may already be visible, but never promote/retain a known-invalid
       // full snapshot. Hydrating its relations + evidence only to immediately build a replacement
@@ -6622,7 +6634,7 @@ export class GraphIndex {
       this.semanticFingerprints = restoredFingerprints;
       this.previewSnapshotPublished = false;
       this.restoredModifiedMarkdownPaths = [...modifiedMarkdownPaths];
-      this.restoredAddedMarkdownPaths = recoverableStructuralDelta ? addedPaths : [];
+      this.restoredAddedMarkdownPaths = attachments ? addedPaths.filter(path => !attachments.has(path)) : addedPaths;
       this.restoredRemovedMarkdownPaths = recoverableStructuralDelta ? removedPaths : [];
       this.restoredStructuralMismatch = false;
       this.restoredPatchPlanAvailable = (currentSemantics || patchPolicyCurrent()) && !isCheckpoint && !this.restoredStructuralMismatch;
@@ -6630,13 +6642,14 @@ export class GraphIndex {
       this.restoredPatchPolicyCurrent = this.restoredPatchPlanAvailable ? () => patchPolicyCurrent()
         && patchStructuralRevision === this.hostStructuralRevision : null;
       this.restoredPatchNeedsSourceClosure = this.restoredPatchPlanAvailable && !currentSemantics;
+      this.restoredAttachments = this.restoredPatchNeedsSourceClosure ? attachments : null;
       this.restoredVaultSignature = inventory.signature;
       this.resumableCheckpointPaths = isCheckpoint ? new Set(meta.completedMarkdownPaths?.filter((path) =>
         inventory.filesByPath.has(path) && !modifiedMarkdownPaths.has(path))) : null;
       this.recordIndexDiagnostic("restore", !currentSemantics ? "startup-host-wave-cached-presentation" : isCheckpoint ? "checkpoint-restored" :
         recoverableStructuralDelta ? "complete-markdown-delta" :
           modifiedMarkdownPaths.size ? "complete-modified-markdown" : "complete-restored",
-      { added: this.restoredAddedMarkdownPaths.length, removed: this.restoredRemovedMarkdownPaths.length,
+      { added: addedPaths.length, removed: this.restoredRemovedMarkdownPaths.length,
         modified: modifiedMarkdownPaths.size });
 
       if (!isCheckpoint && !relationsHydrated) this.scheduleSnapshotPersist(5000);
@@ -7295,8 +7308,53 @@ export class GraphIndex {
   /** Retire the plan and its captured inventory proof together; unavailable plans retain no closure. */
   private retireRestoredPatchPlan(): void {
     this.restoredPatchPlanAvailable = false;
+    this.restoredAttachments = null;
     this.restoredPatchPolicyCurrent = null;
     this.restoredPatchNeedsSourceClosure = false;
+  }
+
+  /** An ordinary unresolved page can already have rebound to the new native file during decode.
+   * Never overwrite a synthetic entity or a distinct physical binding at that coordinate. */
+  private captureAddedAttachments(paths: readonly string[], files: ReadonlyMap<string, TFile>, next: GraphState): Map<string, SnapshotFileToken> | null {
+    const additions = new Map<string, SnapshotFileToken>();
+    for (const path of paths) {
+      const file = files.get(path);
+      if (!file) return null;
+      if (file.extension === "md") continue;
+      const page = next.pages.get(path);
+      if (page && (page.file && file !== page.file || page.isFolder || page.isTag || page.url || page.transient)) return null;
+      additions.set(path, captureSnapshotFile(file));
+    }
+    return additions.size && this.attachmentsCurrent(additions) ? additions : null;
+  }
+
+  /** Recheck after host yields, including same-path replacements and changes to outgoing links. */
+  private attachmentsCurrent(additions: ReadonlyMap<string, SnapshotFileToken>): boolean {
+    for (const [path, {file, revision, ctime}] of additions) {
+      if (this.app.vault.getFileByPath(path) !== file || !fileRevisionMatches(file, revision) || file.stat.ctime !== ctime
+        || Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).length
+        || Object.keys(this.app.metadataCache.unresolvedLinks[path] ?? {}).length) return false;
+    }
+    return true;
+  }
+
+  /** Bind the new endpoints as one batch before compiling any of their referrers. Preserve
+   * incidence on a rebound placeholder, but replace its display facets with the native ones. */
+  private bindRestoredAttachments(additions: ReadonlyMap<string, SnapshotFileToken>): void {
+    const touched = new Set<string>();
+    for (const [path, {file, revision}] of additions) {
+      const page = this.hostFileSearchPage(file);
+      page.name = file.name;
+      page.maxLabelLength = this.presentationSettings.baseNodeStyle.maxLabelLength ?? 30;
+      const previous = this.state.pages.get(path);
+      if (previous) page.neighbours = previous.neighbours;
+      this.state.pages.set(path, page);
+      this.state.lowercasePathMap.set(path.toLowerCase(), path);
+      this.snapshotFileRevisions.set(page, revision);
+      for (const endpoint of this.reconcileFileTreeMembership(file)) touched.add(endpoint);
+    }
+    this.invalidatePatchedPages(touched);
+    this.patchSearchIndex(touched);
   }
 
   /** Source revision covered by the physical inventory captured during restore. */
@@ -7500,12 +7558,15 @@ export class GraphIndex {
     try {
       const candidatePolicyCurrent = this.restoredPatchPolicyCurrent;
       const closesStartupSources = this.restoredPatchNeedsSourceClosure;
+      const attachments = this.restoredAttachments;
+      const added = this.restoredAddedMarkdownPaths.length + (attachments?.size ?? 0);
       /** Revalidate the exact candidate before considering any transient reason to defer it. */
       const admission = (): SnapshotRepairBlock | null => {
         if (this.restoredStructuralMismatch) return "structure-changed";
         if (!this.restoredPatchPlanAvailable) return "no-plan";
         if (this.restoredPatchPolicyCurrent !== candidatePolicyCurrent) return "plan-replaced";
         if (candidatePolicyCurrent && !candidatePolicyCurrent()) return "policy-changed";
+        if (attachments && !this.attachmentsCurrent(attachments)) return "file-changed";
         return this.building ? "busy" : null;
       };
       const initialBlock = admission();
@@ -7530,17 +7591,26 @@ export class GraphIndex {
       // renewing whole-graph authority. Unchanged restart certificates make this a local repair.
       const maintenance = this.sourceAcquisition.getMaintenanceRevision();
       const pendingSources = this.sourceAcquisition.pendingGraphSources();
-      const paths = [...new Set([...this.restoredModifiedMarkdownPaths, ...this.restoredAddedMarkdownPaths,
-        ...[...(pendingSources?.keys() ?? [])].filter(path => this.app.vault.getFileByPath(path)?.extension === "md")])];
+      const paths = new Set([...this.restoredModifiedMarkdownPaths, ...this.restoredAddedMarkdownPaths,
+        ...[...(pendingSources?.keys() ?? [])].filter(path => this.app.vault.getFileByPath(path)?.extension === "md")]);
+      let attachmentReferrers: ReadonlySet<string> | undefined;
       if (closesStartupSources) {
-        const impacted = await this.sourceAcquisition.snapshotResolutionSources(
-          [...new Set([...paths,...this.restoredRemovedMarkdownPaths])].map(path => ({path,aliases:this.state.pages.get(path)?.aliases??[]})),policyCurrent);
-        const afterLookup = admission();
-        if (afterLookup) return blocked(afterLookup);
-        if (repairSourceRevision !== this.plugin.getIndexSourceRevision()
-          || maintenance !== this.sourceAcquisition.getMaintenanceRevision()) return blocked("source-pending");
-        if (!impacted) return blocked("dependency-lookup");
-        for (const path of impacted) if (!paths.includes(path)) paths.push(path);
+        // The source journal may already have closed in a previous lifetime. Include incoming
+        // short links and embeds even then, but never pass an attachment to the Markdown parser.
+        const markdown = new Set([...paths, ...this.restoredRemovedMarkdownPaths]);
+        const targets = attachments ? [markdown, attachments] : [markdown];
+        for (const group of targets) {
+          if (!group.size && attachments) continue;
+          const impacted = await this.sourceAcquisition.snapshotResolutionSources(
+            [...group.keys()].map(path => ({path, aliases: this.state.pages.get(path)?.aliases ?? []})), policyCurrent);
+          const afterLookup = admission();
+          if (afterLookup) return blocked(afterLookup);
+          if (repairSourceRevision !== this.plugin.getIndexSourceRevision()
+            || maintenance !== this.sourceAcquisition.getMaintenanceRevision()) return blocked("source-pending");
+          if (!impacted) return blocked("dependency-lookup");
+          if (group === attachments) attachmentReferrers = impacted;
+          for (const path of impacted) paths.add(path);
+        }
       }
       const removedSources = new Map([...(pendingSources ?? [])].filter(([path]) => !this.app.vault.getFileByPath(path)));
       const files: TFile[] = [];
@@ -7556,7 +7626,7 @@ export class GraphIndex {
       this.building = true;
       this.patchingMarkdown = true;
       const run = ++this.generation;
-      let snapshotChanged = Boolean(this.restoredRemovedMarkdownPaths.length || this.restoredAddedMarkdownPaths.length || removedSources.size);
+      let snapshotChanged = Boolean(this.restoredRemovedMarkdownPaths.length || added || removedSources.size);
       if (snapshotChanged) this.cancelPendingPersistence(true);
       try {
         for (const path of this.restoredRemovedMarkdownPaths) this.dematerializeFile(path);
@@ -7564,6 +7634,7 @@ export class GraphIndex {
           this.dematerializeFile(path);
           this.sourceAcquisition.acknowledgeGraphDeletion(path, sequence);
         }
+        if (attachments) this.bindRestoredAttachments(attachments);
         for (const path of this.restoredAddedMarkdownPaths) {
           const file = this.app.vault.getFileByPath(path);
           if (!file || file.extension !== "md") return blocked("file-changed");
@@ -7584,16 +7655,18 @@ export class GraphIndex {
         const result = await builder.patchMarkdownFiles(this.state, files, {
           useDurableCache: true,
           awaitBodyWrite: false,
+          attachmentReferrers,
           publishFileCommit: (commit, publish) => {
             if (this.fileCommitChangesSnapshot(commit)) { this.cancelPendingPersistence(true); snapshotChanged = true; }
             this.publishIncrementalFile(commit, publish);
           },
         });
         if (!result.ok || run !== this.generation || !policyCurrent()
+          || attachments && !this.attachmentsCurrent(attachments)
           || maintenance !== this.sourceAcquisition.getMaintenanceRevision()
           || this.restoredPatchNeedsSourceClosure && !this.sourceAcquisition.hasSemanticDependencies()) {
           this.recordIndexDiagnostic("reconcile", "source-changed-during-reconcile", {
-            added: this.restoredAddedMarkdownPaths.length,
+            added,
             removed: this.restoredRemovedMarkdownPaths.length,
             modified: this.restoredModifiedMarkdownPaths.length,
           });
@@ -7601,7 +7674,7 @@ export class GraphIndex {
         }
         this.suggestionCatalogCache = null;
         this.recordIndexDiagnostic("reconcile", "per-file-reconcile-complete", {
-          added: this.restoredAddedMarkdownPaths.length,
+          added,
           removed: this.restoredRemovedMarkdownPaths.length,
           modified: this.restoredModifiedMarkdownPaths.length,
         });
@@ -7627,6 +7700,7 @@ export class GraphIndex {
         // retains its longer coalescing interval in patchMarkdownPaths.
         if (snapshotChanged || this.snapshotPersistTimer !== null) this.scheduleSnapshotPersist();
         this.deferOrphanCleanup();
+        if (attachments) this.emit();
         return { reconciled: true, patched: files.length,
           ...(closesStartupSources ? {coveredSourceRevision:repairSourceRevision} : {}) };
       } finally {
@@ -8125,7 +8199,8 @@ export class GraphIndex {
    */
   async rebuildProgressively(
     seedPaths: readonly string[] = [],
-    options: Readonly<{ prewarmBodyCache?: boolean; onCommitted?: (path: string) => void; diagnostics?: GraphBuildRequest }> = {},
+    options: Readonly<{ prewarmBodyCache?: boolean; onCommitted?: (path: string) => void; diagnostics?: GraphBuildRequest;
+      startupChanges?: StartupMarkdownChanges }> = {},
   ): Promise<boolean> {
     if (this.building) {
       this.rebuildQueued = true;
@@ -8139,11 +8214,13 @@ export class GraphIndex {
     const run = ++this.generation;
     const sourceRevision = this.plugin.getIndexSourceRevision();
     const physicalFoldersRevision = this.hostStructuralRevision;
+    const policy = this.semanticPolicyRevision;
     // The coordinator retains Markdown changes that arrive during cold ingestion as a per-file
     // backlog. Cancelling the entire pass for each sync/metadata event restarted large vaults at
     // file zero. GraphBuilder still fences each source by its exact TFile/stat revision; a source
     // changed during its own read cancels safely, while unrelated events leave committed work intact.
-    const isCurrent = (): boolean => run === this.generation && !this.diagnosticsClosed;
+    const isCurrent = (): boolean => run === this.generation && !this.diagnosticsClosed
+      && (!options.startupChanges || physicalFoldersRevision === this.hostStructuralRevision && policy === this.semanticPolicyRevision);
     const graphPublication = this.sourceAcquisition.beginGraphPublication();
     const graphMaintenance = this.sourceAcquisition.getMaintenanceRevision();
     const activity = this.beginIndexActivity("full-build", "unknown");
@@ -8179,6 +8256,7 @@ export class GraphIndex {
         nextFingerprints,
         this.sourceAcquisition,
         () => this.workScheduler.checkpoint(workPriority),
+        options.startupChanges,
       );
       const next = resuming ? this.state : await builder.buildStructuralBaseline();
       if (!next || !isCurrent()) return false;
@@ -8424,7 +8502,8 @@ export class GraphIndex {
 
   /** Build a complete graph privately, then atomically publish it with its captured source epoch.
    * Later host events retain provisional read cover until the coordinator drains their patch backlog. */
-  async rebuild(options: Readonly<{retainSourceInventory?: boolean; onCommitted?: (path: string) => void; diagnostics?: GraphBuildRequest}> = {}): Promise<boolean> {
+  async rebuild(options: Readonly<{retainSourceInventory?: boolean; onCommitted?: (path: string) => void; diagnostics?: GraphBuildRequest;
+    startupChanges?: StartupMarkdownChanges}> = {}): Promise<boolean> {
     const releaseWork = this.workScheduler.begin(INDEX_WORK_PRIORITY.background);
     try {
       if (this.building) {
@@ -8444,7 +8523,8 @@ export class GraphIndex {
       const graphMaintenance = this.sourceAcquisition.getMaintenanceRevision();
       const sourceRevision = this.plugin.getIndexSourceRevision();
       const physicalFoldersRevision = this.hostStructuralRevision;
-      const current = (): boolean => run === this.generation && !this.diagnosticsClosed;
+      const current = (): boolean => run === this.generation && !this.diagnosticsClosed
+        && (!options.startupChanges || physicalFoldersRevision === this.hostStructuralRevision);
       // Source-backed recovery already closed its inventory. Keep that authority and its event
       // backlog live instead of invalidating it and forcing another vault-wide validation pass.
       // Other rebuild callers retain the existing storage-bandwidth pause and resume behavior.
@@ -8470,12 +8550,14 @@ export class GraphIndex {
           nextFingerprints,
           this.sourceAcquisition,
           () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background),
+          options.startupChanges,
         );
         const next = await builder.build({ acquireSources: false,
           onPhase: phase => this.buildDiagnostics.phase(phase),
           /** Count actual completed source compilation, with the existing throttled status owner. */
           onProgress: (processed, total) => {
             if (!current()) return;
+            if (options.startupChanges) options.startupChanges.processed = processed;
             const stage = processed < total ? "notes" : "relationships";
             const stageChanged = this.fullBuildProgress?.stage !== stage;
             this.fullBuildProgress = {processed, total, stage};

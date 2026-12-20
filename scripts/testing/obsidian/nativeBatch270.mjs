@@ -101,7 +101,10 @@ export function nativeBatch270(app,c){
  const reload=async(awaitIndex=true,addOfflineNote=false)=>{
   await plugin.settingsWriteQueue;await app.plugins.disablePlugin('k-plex');disabled=true;
   // Only the fixture owns this delta. The disabled index cannot observe or persist it before restart.
-  if(addOfflineNote)files.push(await app.vault.create(folder+'/Offline.md','Offline addition.'));
+  if(addOfflineNote){
+   files.push(await app.vault.create(folder+'/Offline.md','Offline addition.'));
+   files.push(await app.vault.create(folder+'/Offline asset.svg','<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'));
+  }
   await app.plugins.enablePlugin('k-plex');disabled=false;plugin=app.plugins.plugins['k-plex'];
   if(plugin?.whenInitialized)check(await plugin.whenInitialized(),'Plugin initialization');
   check(plugin?.index,'Plugin reload');

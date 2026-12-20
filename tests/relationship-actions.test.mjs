@@ -424,7 +424,7 @@ for (const outcome of ["fresh", "stale", "failed", "sources", "sources-pending"]
       pruneMissingDirtyMarkdownPaths: () => {}, startupGraphSeedPaths: () => [],
     };
     context.settings = {};
-    for (const name of ["hasIndexMaintenanceDemand", "ensureInitialIndex", "performRebuild", "isAutomaticBuildRetryBlocked", "isInterruptedGraphStartup", "isStartupGraphRetryDeferred", "noteInterruptedHydration", "scheduleStartupGraphRetry", "adoptInitialSourceIndex", "retireCoveredCreateReason", "retireCoveredMarkdownBacklog", "isBackgroundIndexingPaused"]) {
+    for (const name of ["hasIndexMaintenanceDemand", "ensureInitialIndex", "initialIndexBuild", "performRebuild", "isAutomaticBuildRetryBlocked", "isInterruptedGraphStartup", "isStartupGraphRetryDeferred", "noteInterruptedHydration", "scheduleStartupGraphRetry", "adoptInitialSourceIndex", "retireCoveredCreateReason", "retireCoveredMarkdownBacklog", "isBackgroundIndexingPaused"]) {
       context[name] = productionFunction("src/main.ts", name, { Platform: { isIosApp: false } });
     }
     const task = context.ensureInitialIndex();

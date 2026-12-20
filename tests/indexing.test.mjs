@@ -2648,7 +2648,7 @@ try {
   try {
     await unsupportedWarmDelta.restoreIndexedDbSnapshot(["Note A.md"]);
     assert.equal((await unsupportedWarmDelta.waitForSnapshotHydration()).restored, false,
-      "Attachment additions still need a structural rebuild");
+      "Attachment additions without a source-fenced repair plan still need a structural rebuild");
     assert(unsupportedWarmDelta.getIndexDiagnostics().some((entry) =>
       entry.reason === "non-markdown-file-added" && entry.added === 1));
   } finally {

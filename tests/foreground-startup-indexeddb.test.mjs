@@ -4,7 +4,7 @@ import test from "node:test";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
 import { chromiumHarness } from "./support/browserTypeScript.mjs";
 import { hostOracle, collect } from "./support/cachedSourceFixture.mjs";
-import { fullCenterIndex, centerGateSettings } from "./support/requestedCenterGateFixture.mjs";
+import { fullCenterIndex, centerGateSettings, currentNeighborhoodView } from "./support/requestedCenterGateFixture.mjs";
 
 const bundle = await contributorBrowserBundle(["src/index/GraphIndex.ts", "src/index/GraphBuilder.ts", "src/index/IndexSnapshot.ts", "src/index/ForegroundWorkScheduler.ts",
   "src/core/graph/compiler.ts", "src/adapters/obsidian/metadataSourceCollector.ts", "src/adapters/obsidian/ontologySourceCollector.ts", "src/adapters/obsidian/startupDiagnostics.ts", "src/ui/components/centerWatchdog.ts"]);
@@ -42,6 +42,246 @@ const initialize = `(() => {
   };
   return true;
 })()`;
+
+/** Exercise the real complete-snapshot writer, restore inventory, and repair against a separate cold graph. */
+async function attachmentRestore(mode, settings, view) {
+  const M = window.sourceModules, center = 'Assets/A.md', image = 'Assets/chart.png', pdf = 'Assets/report.pdf';
+  const mixed = mode === 'mixed', referenced = mode === 'unresolved' || mixed;
+  const paperLink = mixed ? 'report.pdf' : pdf;
+  const setup = async name => {
+    const f = await fixture(name), { vault, metadataCache: host } = f.app;
+    vault.getName = () => name;
+    const root = vault.getRoot(), folders = new Map([['', root], ['/', root]]);
+    vault.getRoot = () => root;
+    vault.getFolderByPath = path => folders.get(path) ?? null;
+    vault.getAbstractFileByPath = path => f.files.get(path) ?? vault.getFolderByPath(path);
+    const add = (path, body = '') => {
+      const file = f.add(path, body);
+      file.stat.size = body.length || 100;
+      const folder = path.includes('/') ? path.split('/')[0] : '';
+      if (!folders.has(folder)) {
+        const parent = Object.assign(new window.ContributorFolder(), { path: folder, name: folder, parent: root });
+        folders.set(folder, parent);
+        root.children.push(parent);
+      }
+      file.parent = folders.get(folder);
+      file.parent.children.push(file);
+      return file;
+    };
+    host.getFirstLinkpathDest = literal => f.files.get(literal) ?? f.files.get(literal + '.md')
+      ?? f.files.get('Assets/' + literal) ?? f.files.get('Archive/' + literal) ?? null;
+    const embed = (owner, link, displayText) => {
+      const original = '![[' + link + (displayText ? '|' + displayText : '') + ']]';
+      add(owner, original);
+      f.metadata.get(owner).embeds = [{ link, original, displayText, position: {
+        start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: original.length, offset: original.length },
+      } }];
+      const target = host.getFirstLinkpathDest(link, owner);
+      host.resolvedLinks[owner] = target ? { [target.path]: 1 } : {};
+      host.unresolvedLinks[owner] = target ? {} : { [link]: 1 };
+    };
+    if (mixed) {
+      add('Archive/chart.png');
+      embed('Fixed.md', 'Archive/chart.png');
+    }
+    if (referenced) {
+      embed(center, 'chart.png');
+      embed('Paper.md', paperLink, 'Preview');
+    } else add(center);
+    if (mixed) {
+      embed('Unrelated.md', 'missing.pdf');
+      embed('Changed.md', 'missing.pdf');
+      add('Typing.md', 'Original text');
+      add('Journal.md', 'Original text');
+    } else add('Unrelated.md');
+    f.offline = () => {
+      if (mode === 'outgoing') {
+        const owner = add('Assets/map.canvas');
+        host.resolvedLinks[owner.path] = { 'Unrelated.md': 1 };
+        return;
+      }
+      add(image);
+      add(pdf);
+      if (referenced) {
+        host.resolvedLinks[center] = { [image]: 1 };
+        host.resolvedLinks['Paper.md'] = { [pdf]: 1 };
+        host.unresolvedLinks[center] = host.unresolvedLinks['Paper.md'] = {};
+      }
+      if (mixed) {
+        embed('New.md', pdf);
+        // Match the reported 16 additions and three modified owners. Two notes changed only
+        // in prose and must keep their semantic no-op path even while attachments are arriving.
+        for (let i = 0; i < 13; i++) add('Assets/extra-' + i + '.png');
+        for (const path of ['Typing.md', 'Journal.md']) {
+          const note = f.files.get(path), text = 'Revised text';
+          note.stat.mtime++;
+          note.stat.size = text.length;
+          f.texts.set(path, text);
+        }
+        const file = f.files.get('Changed.md'), text = 'Child:: [[New]]';
+        file.stat.mtime++;
+        file.stat.size = text.length;
+        f.texts.set(file.path, text);
+        f.metadata.get(file.path).embeds = [];
+        host.resolvedLinks[file.path] = { 'New.md': 1 };
+        host.unresolvedLinks[file.path] = {};
+      }
+    };
+    f.open = () => {
+      const index = new M.GraphIndex({ app: f.app, settings, getIndexSourceRevision: () => 0 }, f.app);
+      index.scheduleOrphanCleanup = () => {};
+      return index;
+    };
+    return f;
+  };
+  const f = await setup('attachments-' + mode);
+  let index, oracle, cold;
+  try {
+    index = f.open();
+    ok(await index.rebuild(), 'Seed full graph');
+    ok(await index.flushSourceRepository(), 'Seed source closure');
+    if (referenced) {
+      ok(index.get(center).neighbours.has(mixed ? 'Archive/chart.png' : 'chart.png'), 'Original basename target');
+      ok(index.get('Paper.md').neighbours.has(paperLink) && !index.get(paperLink).file, 'Originally virtual PDF');
+    }
+    index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration), 'Seed generation active');
+    const before = (await f.cache.readSnapshotMeta()).generation;
+    index.destroy();
+    f.offline();
+    if (mixed) {
+      // Another plugin lifetime may have closed its neutral source journal before it could
+      // replace the graph. The next lifetime must rediscover the unchanged inbound owners.
+      f.acquisition.enableInventory();
+      ok(await f.acquisition.flush(), 'Offline source changes are already durable');
+      f.acquisition.close();
+      equal((await f.cache.readSnapshotMeta()).generation, before, 'Graph still predates source closure');
+    }
+    const reads = f.reads.length;
+    index = f.open();
+    const restore = async () => {
+      await index.restorePersistedSnapshot([center], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
+      return deadline(index.waitForSnapshotHydration(), 'Attachment hydration');
+    };
+    const stale = await restore();
+    if (mode === 'outgoing') {
+      ok(!index.hasIncrementalRestorePatch(), 'A non-Markdown link owner requires complete recovery');
+      ok(index.getIndexDiagnostics().some(row => row.reason === 'source-backed-physical-baseline'),
+        'Use source recovery for an attachment with outgoing declarations');
+      equal((await f.cache.readSnapshotMeta()).generation, before, 'Unsafe candidate cannot replace the old generation');
+      return true;
+    }
+    ok(stale.restored && !stale.fresh && index.hasIncrementalRestorePatch(),
+      'Stale graph offers a local patch ' + JSON.stringify(index.getIndexDiagnostics()));
+    const receipt = index.getIndexDiagnostics().find(row => row.reason === 'startup-host-wave-cached-presentation');
+    equal([receipt?.added, receipt?.modified], mixed ? [16, 3] : [2, 0], 'All added files appear in restore diagnostics');
+    ok(!index.isSemanticWriteReady(center, image), 'Stale snapshot cannot authorize writes');
+    if (mode === 'replaced') {
+      const source = index.sourceAcquisition, lookup = source.snapshotResolutionSources.bind(source);
+      const original = f.files.get(image);
+      source.snapshotResolutionSources = async (...args) => {
+        const impacted = await lookup(...args);
+        const replacement = Object.assign(new window.ContributorFile(image), { parent: original.parent, stat: { ...original.stat } });
+        original.parent.children[original.parent.children.indexOf(original)] = replacement;
+        f.files.set(image, replacement);
+        return impacted;
+      };
+      const result = await deadline(index.reconcileRestoredSnapshot(), 'Interrupted attachment repair');
+      ok(f.files.get(image) !== original && !result.reconciled, 'Same-stat replacement cancels after lookup');
+      ok(!index.isSemanticWriteReady(center, image), 'Interrupted repair cannot grant authority');
+      equal((await f.cache.readSnapshotMeta()).generation, before, 'Interrupted repair cannot activate a generation');
+      return true;
+    }
+    const commits = new Map(), publish = index.publishIncrementalFile.bind(index);
+    index.publishIncrementalFile = (commit, apply) => {
+      commits.set(commit.sourcePath, commit.semanticChanged);
+      return publish(commit, apply);
+    };
+    const result = await deadline(index.reconcileRestoredSnapshot(), 'Attachment repair');
+    if (mixed) equal([commits.get('Typing.md'), commits.get('Journal.md')], [false, false], 'Prose-only owners skip graph rewrites');
+    ok(result.reconciled && result.coveredSourceRevision === 0, 'Source-fenced patch ' + JSON.stringify(result));
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full rebuild for additions');
+    ok(index.isSemanticWriteReady(center, image), 'Repaired graph regains authority');
+    ok(f.reads.slice(reads).every(path => path.endsWith('.md')), 'Attachments never require body reads');
+    if (!mixed) equal(result.patched, referenced ? 2 : 0, 'Only referrers require Markdown patches');
+    if (referenced) {
+      ok(index.get(center).neighbours.has(image) && index.get(image).neighbours.has(center), 'Basename now resolves both ways');
+      ok(index.get('Paper.md').neighbours.has(pdf) && index.get(pdf).neighbours.has('Paper.md'), 'Resolved PDF embed');
+    }
+    if (mixed) {
+      ok(!index.get(center).neighbours.has('Archive/chart.png'), 'Nearby file supersedes the basename collision');
+      ok(index.get('Fixed.md').neighbours.has('Archive/chart.png'), 'Explicit archive path is unaffected');
+      ok(index.get('missing.pdf')?.neighbours.has('Unrelated.md'), 'A shared virtual survives losing one owner');
+    }
+    let writing;
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = (...args) => writing = persist(...args);
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Replacement write'), 'Startup consumes pending replacement');
+    const replacement = (await f.cache.readSnapshotMeta()).generation;
+    ok(replacement && replacement !== before, 'Repaired graph activated');
+    cold = await setup('cold-attachments-' + mode);
+    cold.offline();
+    oracle = cold.open();
+    ok(await oracle.rebuild(), 'Independent cold graph');
+    ok(await oracle.flushSourceRepository(), 'Cold source closure');
+    const declarations = graph => [...graph.state.evidence.declarations()]
+      .map(item => JSON.stringify(M.persistedDeclarationFromEvidence(item))).sort();
+    const search = (graph, query) => graph.search(query, 20, 'vault').map(page => page.path).sort();
+    const relations = page => M.persistedPageFromGraphPage(page).relations.sort((a, b) => a.targetPath.localeCompare(b.targetPath));
+    const parity = () => {
+      const { pages } = index.state;
+      equal([...pages.keys()].sort(), [...oracle.state.pages.keys()].sort(), 'Cold page inventory');
+      for (const query of ['chart', 'report']) equal(search(index, query), search(oracle, query), 'Cold search for ' + query);
+      for (const [path, expected] of oracle.state.pages) {
+        equal(relations(pages.get(path)), relations(expected), 'Cold relation roles and directions for ' + path);
+      }
+      equal(declarations(index), declarations(oracle), 'Cold provenance including removed virtual declarations');
+      for (const path of [center, image, pdf]) {
+        ok(index.get(path).file === f.files.get(path), 'Live file identity for ' + path);
+        const page = M.persistedPageFromGraphPage(index.get(path)), expected = M.persistedPageFromGraphPage(oracle.get(path));
+        equal({ ...page, relations: undefined }, { ...expected, relations: undefined }, 'Cold presentation for ' + path);
+        equal(view(index, path), view(oracle, path), 'Cold visible neighborhood and gates for ' + path);
+      }
+    };
+    parity();
+    index.destroy();
+    index = f.open();
+    const warm = await restore();
+    ok(warm.restored && warm.fresh && index.isFullSnapshotHydrated(),
+      'Replacement restarts fresh ' + JSON.stringify(index.getIndexDiagnostics()));
+    ok(await index.flushSourceRepository(), 'Warm source closure');
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'Warm restart does not rebuild');
+    const counters = index.getSourceAcquisitionCounters();
+    for (const key of ['vaultReads', 'parses', 'repaired']) equal(counters[key], 0, 'Warm reuse avoids ' + key);
+    parity();
+    index.finishStartupSnapshot();
+    equal((await f.cache.readSnapshotMeta()).generation, replacement, 'Warm graph keeps its generation');
+    const persistence = index.getSnapshotPersistenceDiagnostics();
+    ok(!persistence.pending && !persistence.active, 'No outstanding warm rewrite');
+    return true;
+  } finally {
+    index?.destroy();
+    oracle?.destroy();
+    cold?.close();
+    f.close();
+  }
+}
+
+for (const mode of ['unresolved', 'mixed', 'unreferenced', 'outgoing', 'replaced']) test('Eager attachment additions on restart (' + mode + ')', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    const settings = centerGateSettings({
+      indexingMode: 'eager', urlIndexingMode: 'background', lastActivePath: 'Assets/A.md', pinnedNodes: [],
+      hierarchy: { hidden: ['Hidden'], parents: ['Parent'], children: ['Child'], leftFriends: ['Friend'],
+        rightFriends: ['Right'], previous: ['Previous'], next: ['Next'], exclusions: [] },
+      inferAllLinksAsFriends: false, inverseInfer: false, showFullTagName: true, tagStyleList: [], renderSiblings: false,
+    });
+    assert(await browser.evaluate(`(${attachmentRestore})(${JSON.stringify(mode)}, ${JSON.stringify(settings)}, ${currentNeighborhoodView})`));
+  } finally { await browser.cleanup(); }
+});
 
 test('body-free startup keeps pending pin styles on the same note only, without reading extra bodies',async()=>{
  const browser=await chromiumHarness(bundle);try{

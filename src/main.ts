@@ -1,4 +1,6 @@
 /**
+ * Cold Eager builds track native Markdown changes until their own source receipts publish.
+ * Repeated interruptions share one adaptive retry deadline until the writer makes progress.
  * Visible file commits share the ordinary reactive backlog so a completed priority edit
  * does not trigger a second file patch when the background debounce expires.
  * Native focus drives live inactive effort and new snapshot admission without cache invalidation.
@@ -123,6 +125,8 @@ import {editViewConfigurationAt, migrateViewConfiguration, readViewConfiguration
 import {configurationJson} from "./core/plex/views/configurationValues";
 import { removeMarkdownZoomModes, renameMarkdownZoomModes } from "./core/plex/markdownZoomPreferences";
 import { GraphIndex } from "./index/GraphIndex";
+import type { StartupMarkdownChanges } from "./index/GraphBuilder";
+import type { GraphBuildRequest } from "./application/GraphBuildDiagnostics";
 import { INDEX_WORK_PRIORITY } from "./index/ForegroundWorkScheduler";
 import {SavedSettingsRefresh} from "./adapters/obsidian/savedSettingsRefresh";
 import { DEFAULT_SETTINGS, KplexSettingTab, migrateAndMergeSettings, importExcaliBrainGraphSettings, type DocumentSyncMode, type KplexSettings, type KplexLayoutProfile, type KplexViewSurface, type SidecarPosition, type StyleSettingsDraft, type StyleCommitResult, type EditableHierarchyKey } from "./settings";
@@ -415,7 +419,10 @@ export default class KplexPlugin extends Plugin {
   private pendingCreateRevision = 0;
   private indexDirtyRevision = 0;
   private rebuildTask: Promise<void> | null = null;
-  private incompleteAutomaticBuild: Readonly<{ index: GraphIndex; revision: number; sourceReady: boolean; startupTopology: number | null }> | null = null;
+  private incompleteAutomaticBuild: Readonly<{ index: GraphIndex; revision: number; sourceReady: boolean; startupTopology: number | null;
+    quietMs?: number; processed?: number }> | null = null;
+  private initialIndexMarkdownChanges: StartupMarkdownChanges | null = null;
+  private initialIndexQuietMs = 0;
   private startupGraphQuietUntil = 0;
   private visibleMetadataTimer: number | null = null;
   private readonly visibleMetadataPaths = new Set<string>();
@@ -1466,7 +1473,7 @@ export default class KplexPlugin extends Plugin {
       // A file created by K-Plex is already present optimistically, but normal metadata changes are
       // still allowed through the incremental patch path. This reconciles aliases/body fields and
       // plugin-generated content without waiting for, or triggering, a whole-vault rebuild.
-      this.scheduleRebuild("metadata:changed");
+      this.scheduleRebuild("metadata:changed", file);
       refreshVisible();
     }));
     // metadataCache.resolved fires in large waves during startup and after a single link edit.
@@ -1581,13 +1588,24 @@ export default class KplexPlugin extends Plugin {
     }, 120);
   }
 
-  private scheduleRebuild(reason = "unknown"): void {
+  /** Advance the public observation on every request. Only a live, queued Markdown owner
+   * can be accounted separately inside an active startup build. Never infer one from a reason. */
+  private scheduleRebuild(reason = "unknown", file?: TFile): void {
     this.indexDirty = true;
     this.indexDirtyRevision += 1;
+    const changes = this.initialIndexMarkdownChanges;
+    if (changes && reason === "metadata:changed" && file?.extension === "md" && this.dirtyMarkdownPaths.has(file.path)
+      && this.app.vault.getFileByPath(file.path) === file) {
+      changes.owners.set(file.path, ++changes.count);
+    }
     if (reason === "vault:create") this.pendingCreateRevision = this.indexDirtyRevision;
     this.indexBacklogReasons.add(reason);
     const startupRecovery = this.isInterruptedGraphStartup();
-    if (startupRecovery) this.startupGraphQuietUntil = perfNow() + 1100;
+    if (startupRecovery) {
+      const previous = this.incompleteAutomaticBuild;
+      this.initialIndexQuietMs = previous?.index === this.index ? previous.quietMs ?? 1100 : 1100;
+      this.startupGraphQuietUntil = perfNow() + this.initialIndexQuietMs;
+    }
     this.notifyIndexStatus();
     if (startupRecovery) {
       this.scheduleStartupGraphRetry(this.index);
@@ -1664,17 +1682,9 @@ export default class KplexPlugin extends Plugin {
         if (startupRecovery && this.isStartupGraphRetryDeferred(index)) adopted = false;
         else {
           coveredCreateRevision = this.pendingCreateRevision;
-          const retryInputs = startupRecovery ? {index, revision: this.indexDirtyRevision,
-            sourceReady: index.hasReusableSourceInventory(), startupTopology: index.getHostStructuralRevision()} : null;
-          adopted = await index.rebuild({retainSourceInventory: true,
-            diagnostics: {trigger: "startup:source-adoption", backlog: [...this.indexBacklogReasons], pendingMarkdown: this.dirtyMarkdownPaths.size},
-            // This fallback replaces the entire graph. Consume only exact source observations
-            // published into it; newer same-file events remain in the ordinary patch backlog.
-            onCommitted: path => this.dirtyMarkdownPaths.delete(path),
+          adopted = await this.initialIndexBuild(index, "reuse", {
+            trigger: "startup:source-adoption", backlog: [...this.indexBacklogReasons], pendingMarkdown: this.dirtyMarkdownPaths.size,
           });
-          if (retryInputs && !this.unloading && this.index === index) {
-            this.incompleteAutomaticBuild = adopted || !this.hasIndexMaintenanceDemand() ? null : retryInputs;
-          }
         }
       }
     }
@@ -2027,8 +2037,58 @@ export default class KplexPlugin extends Plugin {
     }
   }
 
+  /** Retain startup ownership after either a failed preview or a cold build without a preview. */
   private isInterruptedGraphStartup(): boolean {
-    return !this.initialIndexComplete && this.indexBacklogReasons.has("startup:partial-restore-incomplete");
+    const previous = this.incompleteAutomaticBuild;
+    return !this.initialIndexComplete && (this.indexBacklogReasons.has("startup:partial-restore-incomplete")
+      || previous?.startupTopology != null && previous.index === this.index);
+  }
+
+  /** One startup writer borrows the native event journal. Keep the public source revision
+   * unchanged by this bookkeeping. Only the private compiler may discount an accounted edit.
+   * Genuine repeated interruptions with no additional note progress back off to eight quiet
+   * windows. Fresh topology, newly reusable sources and progress each restart at one window. */
+  private async initialIndexBuild(index: GraphIndex, mode: "progressive" | "reuse" | "atomic", request: GraphBuildRequest): Promise<boolean> {
+    if (this.initialIndexMarkdownChanges) return false;
+    const revision = this.indexDirtyRevision;
+    const startupTopology = this.isInterruptedGraphStartup() || !index.isFullSnapshotHydrated() ? index.getHostStructuralRevision() : null;
+    const sourceReady = startupTopology !== null && index.hasReusableSourceInventory();
+    const previous = this.incompleteAutomaticBuild;
+    const retry = previous?.index === index && previous.startupTopology != null && startupTopology !== null ? previous : null;
+    const retryReason: GraphBuildRequest["retryReason"] = !retry ? undefined : retry.startupTopology !== startupTopology
+      ? "topology-change" : !retry.sourceReady && sourceReady ? "source-ready" : "source-change";
+    const diagnostics = retry ? {...request, retryReason, retryQuietMs: this.initialIndexQuietMs} : request;
+    const startupChanges: StartupMarkdownChanges = {count: 0, owners: new Map(), processed: 0};
+    const options = {diagnostics, startupChanges,
+      /** Only the exact receipt of a published source can retire a queued observation. */
+      onCommitted: (path: string): void => {
+        this.dirtyMarkdownPaths.delete(path);
+        if (mode === "progressive") startupChanges.processed++;
+      }};
+    this.initialIndexMarkdownChanges = startupChanges;
+    let published: boolean;
+    try {
+      published = mode === "progressive"
+        ? await index.rebuildProgressively(this.startupGraphSeedPaths(), {
+          ...options,
+          // Keep the large-iOS checkpoint strategy after first neighborhood publication.
+          prewarmBodyCache: Platform.isIosApp && this.app.vault.getMarkdownFiles().length > 5000,
+        })
+        : await index.rebuild({...options, ...(mode === "reuse" ? {retainSourceInventory: true} : {})});
+    } finally {
+      if (this.initialIndexMarkdownChanges === startupChanges) this.initialIndexMarkdownChanges = null;
+    }
+    if (startupTopology !== null && !this.unloading && this.index === index) {
+      const {processed} = startupChanges;
+      const repeated = retry && retryReason === "source-change" && retry.sourceReady === sourceReady
+        && processed <= (retry.processed ?? 0) && startupTopology === index.getHostStructuralRevision();
+      const quietMs = repeated ? Math.min((retry.quietMs ?? 1100) * 2, 8800) : 1100;
+      this.incompleteAutomaticBuild = published || !this.hasIndexMaintenanceDemand() ? null
+        : {index, revision, sourceReady, startupTopology, quietMs, processed};
+      this.initialIndexQuietMs = !published && revision !== this.indexDirtyRevision ? quietMs : 0;
+      this.startupGraphQuietUntil = this.initialIndexQuietMs ? perfNow() + this.initialIndexQuietMs : 0;
+    }
+    return published;
   }
 
   /** Re-entering recovery for the same preview is bookkeeping, not another input revision. */
@@ -2058,6 +2118,9 @@ export default class KplexPlugin extends Plugin {
   /** A finite repair waits for writer release or one source retry. Only an interrupted
    * graph without that repair uses the existing full-builder quiet window. */
   private scheduleStartupGraphRetry(index: GraphIndex): void {
+    // A native callback can re-enter before the outer promise fields have been assigned.
+    // The active writer owns the final progress measurement and the next retry deadline.
+    if (this.initialIndexMarkdownChanges) return;
     const deferred = this.initialIndexDeferred;
     if (deferred?.index === index && !this.initialIndexComplete) {
       if (this.index !== index || this.unloading || this.initialIndexTask || this.rebuildTimer !== null
@@ -2072,7 +2135,17 @@ export default class KplexPlugin extends Plugin {
     const previous = this.incompleteAutomaticBuild;
     if (previous?.startupTopology == null || previous.index !== index || this.index !== index
       || this.unloading || !this.isInterruptedGraphStartup() || !this.indexDirty || this.initialIndexTask || this.rebuildTask
-      || this.rebuildTimer !== null || !this.hasIndexMaintenanceDemand() || this.isAutomaticBuildRetryBlocked(index)) return;
+      || !this.hasIndexMaintenanceDemand() || this.isAutomaticBuildRetryBlocked(index)) return;
+    // A changed topology or newly available inventory permits recovery after the ordinary
+    // quiet period. Keep its original start time, even across repeated source notifications.
+    if (this.initialIndexQuietMs > 1100 && (previous.startupTopology !== index.getHostStructuralRevision()
+      || !previous.sourceReady && index.hasReusableSourceInventory())) {
+      this.startupGraphQuietUntil -= this.initialIndexQuietMs - 1100;
+      this.initialIndexQuietMs = 1100;
+      if (this.rebuildTimer !== null) window.clearTimeout(this.rebuildTimer);
+      this.rebuildTimer = null;
+    }
+    if (this.rebuildTimer !== null) return;
     this.rebuildTimer = window.setTimeout(() => {
       this.rebuildTimer = null;
       if (this.unloading || this.index !== index || !this.isInterruptedGraphStartup() || !this.hasIndexMaintenanceDemand()) return;
@@ -2286,26 +2359,20 @@ export default class KplexPlugin extends Plugin {
       this.index.noteBuildDecision(progressiveStartup ? "cold-progressive" : "full-rebuild",
         backlog.join("|") || reason);
       const coveredCreateRevision = this.pendingCreateRevision;
-      const published = progressiveStartup
-        ? await rebuiltIndex.rebuildProgressively(this.startupGraphSeedPaths(), {
-          diagnostics,
-          // Keep the large-iOS low-memory checkpoint strategy, but only after the useful center
-          // neighborhood has been published so first paint is no longer blocked by vault prewarm.
-          prewarmBodyCache: Platform.isIosApp && this.app.vault.getMarkdownFiles().length > 5000,
-          onCommitted: path => this.dirtyMarkdownPaths.delete(path),
-        })
+      const initialWriter = !automaticWarmFullBuild && (progressiveStartup || reuseStartupSources || startupRecovery);
+      const published = initialWriter
+        ? await this.initialIndexBuild(rebuiltIndex, progressiveStartup ? "progressive" : reuseStartupSources ? "reuse" : "atomic", diagnostics)
         : await rebuiltIndex.rebuild({...(reuseStartupSources ? {retainSourceInventory: true} : {}),
-          diagnostics,
-          onCommitted: path => this.dirtyMarkdownPaths.delete(path)});
+          diagnostics, onCommitted: /** Retire the exact native receipt at publication. */ path => this.dirtyMarkdownPaths.delete(path)});
       if (this.unloading || this.index !== rebuiltIndex) return;
       if (!published) {
-        if (automaticWarmFullBuild || startupRecovery) {
+        if (automaticWarmFullBuild) {
           this.incompleteAutomaticBuild = startupRecovery && !this.hasIndexMaintenanceDemand() ? null
             : {index: rebuiltIndex, revision: buildRevision, sourceReady, startupTopology};
         }
         this.indexDirty = true;
         if (reason !== "view-open" && reason !== "view-visible") this.indexBacklogReasons.add(reason);
-        if (!startupRecovery && allowClosed && this.indexDirtyRevision !== startRevision && this.hasIndexMaintenanceDemand() && this.rebuildTimer === null
+        if (!this.isInterruptedGraphStartup() && allowClosed && this.indexDirtyRevision !== startRevision && this.hasIndexMaintenanceDemand() && this.rebuildTimer === null
           && (!automaticWarmFullBuild || !this.isAutomaticBuildRetryBlocked(rebuiltIndex))) {
           // A note saved while cold ingestion was awaiting work invalidates that source revision.
           // Retry after the current startup task releases its guard instead of leaving a partial
