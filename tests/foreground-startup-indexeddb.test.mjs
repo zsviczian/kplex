@@ -931,7 +931,17 @@ async function heldWarmPageAutosaves() {
     }
     releasePages();
     ok((await deadline(index.waitForSnapshotHydration(), 'Edited warm promotion')).restored, 'Saved graph is retained');
-    ok((await deadline(index.reconcileRestoredSnapshot(), 'Saved owner repair')).reconciled, 'Finite repair closes');
+    /** A foreground writer may still own the graph at promotion. Follow the coordinator's
+     * busy handoff inside the original deadline. Never retry a failed or partial repair. */
+    const repairAfterWriter = async () => {
+      const first = await index.reconcileRestoredSnapshot();
+      if (first.deferred !== 'busy') return first;
+      ok(index.hasIncrementalRestorePatch(), 'Busy handoff keeps the exact repair plan');
+      while (index.building && !index.diagnosticsClosed) await new Promise(done => setTimeout(done, 0));
+      return index.reconcileRestoredSnapshot();
+    };
+    const repair = await deadline(repairAfterWriter(), 'Saved owner repair');
+    ok(repair.reconciled, 'Finite repair closes: ' + JSON.stringify(repair));
     ok(index.get(file.path).neighbours.get('B.md')?.isParent, 'Outgoing relationship survives the saves');
     equal(diagnostics.snapshot().sessionWork.sourceInventoryPasses, 0, 'No global inventory');
     equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full compiler');
