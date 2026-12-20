@@ -1,16 +1,19 @@
-/** Native sidecar autosaves must retain identities, geometry, gate totals and visibility until a real edit. */
+/** Native Sidecar autosaves must retain identities, geometry, gate totals and visibility until a real
+ * edit. Optional Eager startup holds the first active page or evidence read through repeated writes,
+ * then observes the same scene through ordinary source recovery and global settlement. */
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {runControlledProbe} from './controlledProbe.mjs';
 import {nativeBatch270} from './nativeBatch270.mjs';
+import {holdProseStartup} from './proseStartup.mjs';
 import {nativeDocumentSessions} from './nativeDocumentSessions.mjs';
 import {validateTarget} from './runner.mjs';
 import {acquireHostLock} from './hostLock.mjs';
 
 /** Only fixture notes/settings in the explicitly selected disposable vault may be changed. */
 async function scenario(app,c){
- const f=c.fixture(app,c),results=[];let observer,frame,frameWindow;
+ const f=c.fixture(app,c),results=[];let observer,frame,frameWindow,startup;
  try{
   c.foregroundStartup=true;
   await f.initialize();let p=f.p;
@@ -29,8 +32,8 @@ async function scenario(app,c){
   }
   const role=c.incoming?'children':'parents';
   if(c.incoming||c.dense)await app.vault.modify(edited,editedBody);
-  // Measure edits to a settled warm graph, independently of first-open recovery for a new
-  // multi-contributor topology. The real startup coordinator prepares this fixture baseline.
+  // The real coordinator first prepares a persisted topology. A separate reload owns the
+  // measured edits, either during its first active snapshot read or after convergence.
   if(c.dense)p=await f.reload();
   const setupLeaf=await f.canvas(source);await f.ready();
   /** Eager drains the global inventory. On-demand retains a dormant inventory backlog and
@@ -46,27 +49,45 @@ async function scenario(app,c){
    const current=p.index.isOnDemandMode()?token?.file===edited&&(!token.dirty||detached)&&token.mtime===edited.stat.mtime&&token.size===edited.stat.size:!s.pendingKnown;
    return current&&!p.indexDirty&&!p.rebuildTask&&p.rebuildTimer===null&&!p.index.hasActiveSemanticPreparation()&&!p.index.hasPendingSemanticPreparation()&&!s.sourceActive&&!s.knownImpactTasks&&!s.repoWrites&&!p.index.onDemandTasks.size;
   };
-  for(const mode of ['eager','on-demand']){
+  for(const mode of c.startup?['eager']:['eager','on-demand']){
    Object.assign(p.settings,{...(c.dense?{maxItemCount:60,parentMaxHeight:220,childMaxHeight:220,parentColumns:2,childColumns:2}:{}),indexingModeDesktop:mode,backgroundIndexingEffort:100,showNeighborCount:true,showFolderNodes:!!c.paused,showTagNodes:false,renderSiblings:false,sidecarMarkdownMode:'source',animationSpeed:200});await p.saveSettings(false,false);
    // Prepare a genuine persisted warm graph outside the measured edit, then retire its owner.
+   let generation;
    if(mode==='eager'){
     await f.until(settled,'Warm fixture source convergence');await p.index.sourceAcquisition.flush();p.index.cancelPendingPersistence();
     f.check(await p.index.persistIndexedDbSnapshot(p.index.snapshotPersistGeneration),'Warm fixture snapshot activation');
+    if(c.startup){
+     const active=await p.index.indexedDb.readSnapshotMeta();
+     f.check(active?.key==='active'&&active.schema===3&&!!active.generation,'Active warm fixture generation');
+     generation=active.generation;
+    }
    }
    if(mode==='eager')setupLeaf.detach();
-   p=await f.reload(false);await c.sessions(p).off();
+   p=await f.reload(false);
+   if(c.startup)startup=c.holdStartup(app,c,f,edited,generation);
+   await c.sessions(p).off();
    f.check(p.index.isOnDemandMode()===(mode==='on-demand'),'Actual desktop indexing mode '+mode);
-   const leaf=await f.canvas(source),root=leaf.view.contentEl,doc=root.ownerDocument;await f.ready();
-   await f.until(()=>p.index.getNeighborhood(source.path)?.[role].some(row=>row.page.path===target.path)&&settled(),'Body ontology ready');
+   const leaf=await f.canvas(source),root=leaf.view.contentEl,doc=root.ownerDocument;
+   if(startup)await f.until(startup.held,'Intercept actual warm '+c.startup+' reader before global readiness',15000);
+   else await f.ready();
+   /** Keep a requested node's actual directed role in addition to observing its native DOM. */
+   const linked=()=>p.index.getNeighborhood(source.path)?.[role].some(row=>row.page.path===target.path);
+   await f.until(()=>linked()&&(startup?startup.held():settled()),'Body ontology ready',startup?15000:60000);
    await p.openSidecar(leaf,p.index.get(edited.path));const editor=p.sidecarLeaves.get(leaf)?.view.containerEl;
-   await f.until(()=>editor?.querySelector('.cm-content')&&settled(),'Sidecar source editor ready');await f.wait(750);
+   await f.until(()=>editor?.querySelector('.cm-content')&&(startup?startup.held():settled()),'Sidecar source editor ready',startup?10000:60000);await f.wait(750);
    const session=p.documentSession(leaf);
    const parse=p.index.metadataParser.parse,parser=p.index.metadataParser;
    let editedParses=0;
    parser.parse=async function(text,...args){if(text.includes('Plain prose')){editedParses++;await f.wait(250);}return parse.call(this,text,...args);};
    f.restores.push(()=>{parser.parse=parse;});
-   for(const view of ['classic','mindmap','wuxing']){
-    f.check(await session.plexView.requestSelection(view),'Selected native view '+view);await f.ready();await f.wait(750);
+   for(const view of startup?['classic']:['classic','mindmap','wuxing']){
+    f.check(await session.plexView.requestSelection(view),'Selected native view '+view);
+    if(startup){
+     await f.focus(doc);editor.querySelector('.cm-content').focus();
+     await f.until(()=>editor.contains(doc.activeElement)&&p.sidecarLeaves.get(leaf)?.view.file===edited&&linked()&&startup.held(),
+      'Pre-ready native Sidecar identity and selected relationship',10000);
+    }else await f.ready();
+    await f.wait(750);
     const nodes=()=>[...root.querySelectorAll('.kplex-thought[data-kplex-path]')];
     const foreground=new Map();
     if(c.paused){
@@ -88,9 +109,13 @@ async function scenario(app,c){
     const baseline=nodes().map(element=>({element,path:element.dataset.kplexPath,rect:element.getBoundingClientRect().toJSON()}));
     f.check(baseline.some(row=>row.path===target.path),'Parent node visible in '+view);
     const edges=[...root.querySelectorAll('[data-kplex-edge-id]')].map(element=>({element,id:element.dataset.kplexEdgeId,d:element.getAttribute('d')}));
+    if(startup)f.check(edges.length&&startup.held()&&baseline.some(row=>row.path===source.path),'Mounted pre-ready center and connector');
     const gates=[...root.querySelectorAll('.kplex-gate-wrap')].map(element=>({element,text:element.textContent,empty:element.classList.contains('is-empty')}));
     f.check(gates.some(row=>row.text),'Visible gate counts in '+view);
-    const violations=[];let samples=0,presentations=0,semanticEvents=0,concurrentStatus,returning=false,returned=false;
+    const violations=[];let samples=0,frames=0,mutations=0,presentations=0,semanticEvents=0,concurrentStatus,returning=false,returned=false;
+    // Keep independent bounded samples. A persistent failure during the first autosave must
+    // not consume the entire report budget before recovery starts.
+    const failures={settled:0,held:0,recovery:0};let stage=startup?'held':'settled',input=0;
     /** Compare every node to one pre-edit frame, never a mix of old and new positions. */
     const matchesGeometry=active=>baseline.every(row=>{
      const expected=active?foreground.get(row.element):row.rect,actual=row.element.getBoundingClientRect();
@@ -121,22 +146,50 @@ async function scenario(app,c){
      const currentEdges=[...root.querySelectorAll('[data-kplex-edge-id]')];
      if(currentEdges.length!==edges.length||edges.some(row=>!row.element.isConnected||!currentEdges.includes(row.element)||row.element.getAttribute('d')!==row.d))reason??='edge-identity-or-geometry';
      for(const row of edges){const paint=row.element.closest('.kplex-edge-paint');if(paint?.isConnected&&doc.defaultView.getComputedStyle(paint).opacity!==''&&Number(doc.defaultView.getComputedStyle(paint).opacity)<.99)reason??='edge-arrival-replayed';}
-     if(reason&&violations.length<32){
+     if(reason&&++failures[stage]<=32){
       const paint=edges.map(row=>row.element.closest('.kplex-edge-paint')).find(element=>element&&Number(doc.defaultView.getComputedStyle(element).opacity)<.99);
       const style=paint&&doc.defaultView.getComputedStyle(paint);
-      violations.push({reason,at:performance.now(),classes:root.querySelector('.kplex-plex')?.className,
+      violations.push({reason,stage,input,at:performance.now(),classes:root.querySelector('.kplex-plex')?.className,
+       ...(startup&&failures[stage]===1?{geometry:baseline.slice(0,3).map(row=>({path:row.path,before:row.rect,after:row.element.getBoundingClientRect().toJSON()}))}:{}),
        opacity:style?.opacity,animation:style?.animationName,duration:style?.animationDuration,nodeCounts:[baseline.length,current.length],edgeCounts:[edges.length,currentEdges.length],missingEdges:edges.filter(row=>!row.element.isConnected).slice(0,3).map(row=>row.id),newEdges:currentEdges.filter(element=>!edges.some(row=>row.element===element)).slice(0,3).map(element=>element.dataset.kplexEdgeId),
        layoutRoot:session.plexView.layoutRoot(source.path),lifetime:session.plexView.getLifetime(),activePath:p.settings.lastActivePath});
      }
     };
-    frameWindow=doc.defaultView;const tick=()=>{inspect();frame=frameWindow.requestAnimationFrame(tick);};frame=frameWindow.requestAnimationFrame(tick);
-    observer=new frameWindow.MutationObserver(inspect);observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['style','class','d']});
+    frameWindow=doc.defaultView;const tick=()=>{frames++;inspect();frame=frameWindow.requestAnimationFrame(tick);};frame=frameWindow.requestAnimationFrame(tick);
+    observer=new frameWindow.MutationObserver(/** Observe real canvas mutations between frames. */ ()=>{mutations++;inspect();});observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['style','class','d']});
     try{
+     const beforeStartup=startup?.capture('before-sidecar');
      for(let edit=0;edit<3;edit++){
+      input=edit+1;
+      const observed=startup?.before(),marker='Plain prose '+view+' '+edit+'.';
       const revision=p.getIndexSourceRevision(),content=editor.querySelector('.cm-content'),native=await f.focus(doc);content.focus();
       for(const type of ['keyDown','keyUp'])native.webContents.sendInputEvent({type,keyCode:edit%2?'End':'Home',modifiers:[require('process').platform==='darwin'?'meta':'control']});
-      await native.webContents.insertText((edit%2?'\n':'')+'Plain prose '+view+' '+edit+'.'+(edit%2?'':'\n'));
-      await f.until(()=>p.getIndexSourceRevision()>revision&&(c.paused||settled()),'Native prose autosave '+mode+' '+view);await f.wait(c.paused?2200:300);inspect();
+      await native.webContents.insertText((edit%2?'\n':'')+marker+(edit%2?'':'\n'));
+      if(startup)await startup.saved(observed,marker);
+      else await f.until(()=>p.getIndexSourceRevision()>revision&&(c.paused||settled()),'Native prose autosave '+mode+' '+view);
+      await f.wait(c.paused?2200:startup?650:300);inspect();
+     }
+     let recovery;
+     if(startup){
+      f.check(startup.held()&&frames>0,'Three native autosaves and frames must precede readiness');
+      recovery={before:beforeStartup,held:startup.capture('three-pre-ready-saves'),heldFrames:frames,heldMutations:mutations,
+       heldViolations:failures.held,heldPresentations:presentations,heldSemanticEvents:semanticEvents};
+      const released=performance.now();
+      stage='recovery';
+      startup.release();
+      // Do not stop either observer at handover. Retain the same native nodes through global
+      // publication, including any delayed source inventory or coalesced post-startup patches.
+      await f.until(()=>startup.ready()&&settled()&&linked(),'Eager recovery to a current complete graph',120000);
+      await f.wait(750);inspect();
+      recovery.after=startup.capture('global-convergence');
+      recovery.elapsedMs=performance.now()-released;
+      recovery.frames=frames-recovery.heldFrames;recovery.mutations=mutations-recovery.heldMutations;
+      recovery.violations=failures.recovery;recovery.presentations=presentations-recovery.heldPresentations;
+      recovery.semanticEvents=semanticEvents-recovery.heldSemanticEvents;
+      c.progress={phase:'startup-assertions',recovery,violations};
+      f.check(startup.ready()&&settled()&&linked()&&recovery.frames>0,'The recovered graph did not stay ready');
+      f.check(recovery.after.semantic.fullBuilds===0&&recovery.after.work.fullBuildStarts===0,'Startup prose admitted a full build');
+      f.check(recovery.after.work.sourceInventoryPasses<=1,'Repeated startup source inventory');
      }
      if(c.paused){
       await f.until(()=>root.classList.contains('kplex-index-background'),'Inactive paused native surface');
@@ -148,14 +201,14 @@ async function scenario(app,c){
      f.check(editor.contains(doc.activeElement),'Sidecar editor focus preserved');
      f.check(!violations.length,'Prose-only scene changed '+mode+' '+view+': '+JSON.stringify(violations));
      const globalInventories=p.startupDiagnostics.snapshot().sessionWork.sourceInventoryPasses-inventoryBefore;
-     f.check(globalInventories===0,'Plain Markdown autosaves admitted a global source inventory');
+     if(!startup)f.check(globalInventories===0,'Plain Markdown autosaves admitted a global source inventory');
      const observed=p.index.getSourceAcquisitionCounters();
      const fullBuilds=p.index.getSemanticPreparationDiagnostics().fullBuilds-buildsBefore;
      f.check(fullBuilds===0,'Plain Markdown autosaves admitted a full graph rebuild');
      f.check(observed.vaultReads-sourceBefore.vaultReads<=3&&observed.parses-sourceBefore.parses<=3,'Prose-only autosaves repeated body acquisition');
      results.push({mode,view,incomingContributor:!!c.incoming,paused:!!c.paused,backgroundEffort:p.settings.backgroundIndexingEffort,
       saves:3,samples,nodeCount:baseline.length,edgeCount:edges.length,gates:gates.length,presentations,semanticEvents,sceneStable:true,globalInventories,fullBuilds,
-      concurrentStatus,editWork:{reads:observed.vaultReads-sourceBefore.vaultReads,parses:observed.parses-sourceBefore.parses,
+      concurrentStatus,recovery,editWork:{reads:observed.vaultReads-sourceBefore.vaultReads,parses:observed.parses-sourceBefore.parses,
        parserCalls:editedParses-parsesBefore,urlReads:p.index.getUrlIndexProgress().reads-urlReadsBefore}});
      if(c.paused){
       returning=true;
@@ -170,19 +223,39 @@ async function scenario(app,c){
     }finally{offPaint();offSemantic();observer.disconnect();observer=null;frameWindow.cancelAnimationFrame(frame);frame=null;}
    }
    // Genuine link edits must still converge naturally; no direct index patch or forced refresh.
-   await app.vault.modify(edited,'The relationship was removed.');await f.until(()=>settled(true)&&p.index.getNeighborhood(source.path)?.[role].every(row=>row.page.path!==target.path),'Real parent removal');
-   await app.vault.modify(edited,editedBody);await f.until(()=>settled()&&p.index.getNeighborhood(source.path)?.[role].some(row=>row.page.path===target.path),'Real parent restoration');
+   /** A genuine relationship change after recovery must reach both the index and native renderer. */
+   const change=async(text,add)=>{
+    if(startup){
+     const sidecar=p.sidecarLeaves.get(leaf)?.view,prior=startup.before();
+     f.check(sidecar?.file===edited&&sidecar.editor,'Sidecar still owns the exact fixture');
+     sidecar.editor.setValue(text);
+     await f.until(()=>startup.before().writes>prior.writes&&startup.before().changes>prior.changes,'Genuine native relationship write');
+     f.check(await app.vault.read(edited)===text,'Genuine Sidecar write reached disk');
+    }else await app.vault.modify(edited,text);
+    await f.until(()=>settled(!add)&&(add?linked():p.index.getNeighborhood(source.path)?.[role].every(row=>row.page.path!==target.path))
+     &&(!startup||startup.ready()&&[...root.querySelectorAll('.kplex-thought[data-kplex-path]')].some(element=>element.dataset.kplexPath===target.path)===add),
+     add?'Real parent restoration':'Real parent removal');
+   };
+   await change('The relationship was removed.',false);await change(editedBody,true);
+   if(startup)f.check(p.index.getSemanticPreparationDiagnostics().fullBuilds===0,'Post-recovery link edit admitted a full build');
    await p.closeSidecar(leaf,false);leaf.detach();
   }
   return{results,realRelationshipEdits:true,limitations:'Native Windows Electron frames and DOM; macOS and physical mobile remain separate acceptance.'};
- }finally{observer?.disconnect();if(frame!==null&&frame!==undefined)frameWindow?.cancelAnimationFrame(frame);await f.cleanup();}
+ }catch(error){
+  if(startup)c.progress={...c.progress,startup:startup.capture('failure')};
+  throw error;
+ }finally{startup?.release();observer?.disconnect();if(frame!==null&&frame!==undefined)frameWindow?.cancelAnimationFrame(frame);await f.cleanup();}
 }
 
 const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
 if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit disposable Small required');
+const requested=process.env.KPLEX_PROSE_STARTUP;
+const startup=requested==='true'?'evidence':requested==='false'?'':requested??'';
+if(startup&&(!['pages','evidence'].includes(startup)||process.env.KPLEX_PROSE_PAUSED==='true'))throw Error('Use pages or evidence with active background indexing for startup');
 const userData=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(homedir(),'.config','obsidian'));
 const lock=acquireHostLock({userDataPath:userData});
 try{
  const definitions='c.incoming='+JSON.stringify(process.env.KPLEX_PROSE_INCOMING==='true')+';c.paused='+JSON.stringify(process.env.KPLEX_PROSE_PAUSED==='true')+';c.dense='+JSON.stringify(process.env.KPLEX_PROSE_DENSE==='true')+';c.fixturePrefix="__kplex_prose_scene_";c.sessions='+nativeDocumentSessions.toString()+';c.fixture='+nativeBatch270.toString()+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
- await runControlledProbe('prose-scene-stability',scenario,definitions,['src/main.ts','src/ui/PlexGraph.tsx','src/ui/ThoughtNode.tsx'],{maximumMs:420000});
+ const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.holdStartup='+holdProseStartup.toString()+';':'';
+ await runControlledProbe('prose-scene-stability',scenario,definitions+startupDefinition,['src/main.ts','src/ui/PlexGraph.tsx','src/ui/ThoughtNode.tsx'],{maximumMs:420000});
 }finally{lock.release();}
