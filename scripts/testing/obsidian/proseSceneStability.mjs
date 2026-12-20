@@ -23,6 +23,8 @@ async function scenario(app,c){
   const outside=await f.note('Outside');
   const extra=field+':: [['+outside.basename+']]\n';
   const body=field+':: [['+target.basename+']]\n\nOrdinary prose.';
+  // A second-hop owner reverses the default inferred direction. Its body need not be hot.
+  if(c.stale)await f.note('Other child',body);
   const source=await f.note('Center',c.incoming?'':body),edited=c.incoming?target:source;
   if(!c.incoming)await app.vault.modify(target,extra);
   let editedBody=c.incoming?extra+field+':: [['+source.basename+']]\n\nOrdinary prose.':body;
@@ -63,7 +65,7 @@ async function scenario(app,c){
     }
    }
    if(mode==='eager')setupLeaf.detach();
-   p=await f.reload(false);
+   p=await f.reload(false,c.stale);
    if(c.startup)startup=c.holdStartup(app,c,f,edited,generation);
    await c.sessions(p).off();
    f.check(p.index.isOnDemandMode()===(mode==='on-demand'),'Actual desktop indexing mode '+mode);
@@ -113,7 +115,8 @@ async function scenario(app,c){
     const gates=[...root.querySelectorAll('.kplex-gate-wrap')].map(element=>({element,text:element.textContent,empty:element.classList.contains('is-empty')}));
     if(startup&&!c.dense){
      // Center and peer each have four gates. The peer also links to Outside.
-     const totals=c.incoming?[0,1,0,0,2,0,0,0]:[1,0,0,0,1,1,0,0];
+     const children=Number(!!c.stale);
+     const totals=c.incoming?[0,1,0,0,2,children,0,0]:[1,0,0,0,1,1+children,0,0];
      f.check(gates.length===totals.length,'Expected both native gate sets');
      gates.forEach((row,i)=>{row.expected=totals[i];});
     }
@@ -199,6 +202,10 @@ async function scenario(app,c){
       f.check(startup.ready()&&settled()&&linked()&&recovery.frames>0,'The recovered graph did not stay ready');
       f.check(recovery.after.semantic.fullBuilds===0&&recovery.after.work.fullBuildStarts===0,'Startup prose admitted a full build');
       const h=recovery.after.hydration;
+      if(c.stale){
+       f.check(h.repairAttempts>0&&p.index.state.pages.has(target.parent.path+'/Offline.md'),'Offline note did not join the finite repair');
+       f.check(p.index.getIndexDiagnostics().some(row=>row.reason==='complete-snapshot-stale'),'Expected a stale cached graph');
+      }
       f.check(h.attempts===1&&h.observedSaves>=3&&h.editedFiles===1&&h.outcome==='complete','Repeated or missed startup recovery');
       f.check(recovery.after.work.sourceInventoryPasses===0,'Startup prose triggered a global source inventory');
       f.check(gates.every(row=>!/[≥…]/.test(row.text)),'Unresolved gate after global convergence');
@@ -218,7 +225,7 @@ async function scenario(app,c){
      const fullBuilds=p.index.getSemanticPreparationDiagnostics().fullBuilds-buildsBefore;
      f.check(fullBuilds===0,'Plain Markdown autosaves admitted a full graph rebuild');
      f.check(observed.vaultReads-sourceBefore.vaultReads<=3&&observed.parses-sourceBefore.parses<=3,'Prose-only autosaves repeated body acquisition');
-     results.push({mode,view,incomingContributor:!!c.incoming,paused:!!c.paused,backgroundEffort:p.settings.backgroundIndexingEffort,
+     results.push({mode,view,incomingContributor:!!c.incoming,stale:!!c.stale,paused:!!c.paused,backgroundEffort:p.settings.backgroundIndexingEffort,
       saves:3,samples,nodeCount:baseline.length,edgeCount:edges.length,gates:gates.length,presentations,semanticEvents,sceneStable:true,globalInventories,fullBuilds,
       concurrentStatus,recovery,editWork:{reads:observed.vaultReads-sourceBefore.vaultReads,parses:observed.parses-sourceBefore.parses,
        parserCalls:editedParses-parsesBefore,urlReads:p.index.getUrlIndexProgress().reads-urlReadsBefore}});
@@ -263,11 +270,13 @@ const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPa
 if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit disposable Small required');
 const requested=process.env.KPLEX_PROSE_STARTUP;
 const startup=requested==='true'?'evidence':requested==='false'?'':requested??'';
+const stale=process.env.KPLEX_PROSE_STALE==='true';
+if(stale&&(!startup||process.env.KPLEX_PROSE_DENSE==='true'))throw Error('Stale parent counts require the two-node startup scene');
 if(startup&&(!['pages','evidence'].includes(startup)||process.env.KPLEX_PROSE_PAUSED==='true'))throw Error('Use pages or evidence with active background indexing for startup');
 const userData=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(homedir(),'.config','obsidian'));
 const lock=acquireHostLock({userDataPath:userData});
 try{
  const definitions='c.incoming='+JSON.stringify(process.env.KPLEX_PROSE_INCOMING==='true')+';c.paused='+JSON.stringify(process.env.KPLEX_PROSE_PAUSED==='true')+';c.dense='+JSON.stringify(process.env.KPLEX_PROSE_DENSE==='true')+';c.fixturePrefix="__kplex_prose_scene_";c.sessions='+nativeDocumentSessions.toString()+';c.fixture='+nativeBatch270.toString()+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
- const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.holdStartup='+holdProseStartup.toString()+';c.advanceStartupGate='+advanceStartupGate.toString()+';':'';
+ const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.stale='+JSON.stringify(stale)+';c.holdStartup='+holdProseStartup.toString()+';c.advanceStartupGate='+advanceStartupGate.toString()+';':'';
  await runControlledProbe('prose-scene-stability',scenario,definitions+startupDefinition,['src/main.ts','src/ui/PlexGraph.tsx','src/ui/ThoughtNode.tsx'],{maximumMs:420000});
 }finally{lock.release();}

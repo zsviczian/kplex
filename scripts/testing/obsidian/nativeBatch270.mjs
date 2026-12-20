@@ -98,7 +98,16 @@ export function nativeBatch270(app,c){
  /** Resolve the actual mounted action registration, never a guessed ID or another canvas's fallback. */
  const surface=leaf=>{const id=[...plugin.actionSurfaceHosts].find(([,registration])=>registration.leaf===leaf)?.[0];check(id,'Live action surface');return id;};
  /** Plugin reload invalidates every captured plugin/view callback; callers reacquire explicitly. */
- const reload=async(awaitIndex=true)=>{await plugin.settingsWriteQueue;await app.plugins.disablePlugin('k-plex');disabled=true;await app.plugins.enablePlugin('k-plex');disabled=false;plugin=app.plugins.plugins['k-plex'];if(plugin?.whenInitialized)check(await plugin.whenInitialized(),'Plugin initialization');check(plugin?.index,'Plugin reload');if(awaitIndex)await until(()=>plugin.initialIndexComplete&&!plugin.index.isBuilding()&&plugin.getIndexStatus().upToDate,'Reloaded current index',120000);return plugin;};
+ const reload=async(awaitIndex=true,addOfflineNote=false)=>{
+  await plugin.settingsWriteQueue;await app.plugins.disablePlugin('k-plex');disabled=true;
+  // Only the fixture owns this delta. The disabled index cannot observe or persist it before restart.
+  if(addOfflineNote)files.push(await app.vault.create(folder+'/Offline.md','Offline addition.'));
+  await app.plugins.enablePlugin('k-plex');disabled=false;plugin=app.plugins.plugins['k-plex'];
+  if(plugin?.whenInitialized)check(await plugin.whenInitialized(),'Plugin initialization');
+  check(plugin?.index,'Plugin reload');
+  if(awaitIndex)await until(()=>plugin.initialIndexComplete&&!plugin.index.isBuilding()&&plugin.getIndexStatus().upToDate,'Reloaded current index',120000);
+  return plugin;
+ };
  /** Independently restore every owned resource even if an earlier assertion or native operation fails. */
  const cleanup=async()=>{const errors=[],clean=async(name,action)=>{try{await action();}catch(error){errors.push(name+': '+error);}};
   for(const restore of restores.reverse())await clean('observer',restore);
