@@ -174,6 +174,7 @@ export function projectSupportIndex(input: unknown) {
   if (source === null || typeof source !== "object" || supportIsArray(source)) return { availability: "unavailable" as const };
   const status = supportField(source, "status"), graph = supportField(source, "graph"), hydration = supportField(source, "hydration");
   const recovery = supportField(source, "recovery"), builds = supportField(source, "graphBuilds");
+  const persistence = supportField(source, "persistence");
   const inventories = supportField(supportField(recovery, "source"), "inventories");
   const saved = supportField(source, "saved"), sources = supportField(source, "sources"), plugin = supportField(source, "plugin"), device = supportField(source, "device");
   const decisions = supportRows(supportField(source, "decisions"), 20).map(/** Each retained decision is rebuilt without extra fields, raw errors or dynamic setting values. */ row => {
@@ -189,10 +190,12 @@ export function projectSupportIndex(input: unknown) {
     ...(builds == null && inventories == null ? {} : {work: {clock: "renderer-monotonic", duration: "await-inclusive-elapsed",
       graphBuilds: supportPassWindow(builds, GRAPH_BUILD_LIMIT, supportGraphBuild),
       sourceInventories: supportPassWindow(inventories, SOURCE_INVENTORY_LIMIT, supportSourceInventory)}}),
-    persistence: {pending: supportBoolean(supportField(supportField(source, "persistence"), "pending")),
-      active: supportBoolean(supportField(supportField(source, "persistence"), "active")),
-      waitingForFocus: supportBoolean(supportField(supportField(source, "persistence"), "waitingForFocus")),
-      dueInMs: supportDuration(supportField(supportField(source, "persistence"), "dueInMs"))},
+    persistence: {pending: supportBoolean(supportField(persistence, "pending")),
+      active: supportBoolean(supportField(persistence, "active")),
+      waitingForFocus: supportBoolean(supportField(persistence, "waitingForFocus")),
+      ...supportCounters(persistence, ["focusWaits", "focusSupersessions"]),
+      focusWaitMs: supportDuration(supportField(persistence, "focusWaitMs")),
+      dueInMs: supportDuration(supportField(persistence, "dueInMs"))},
     decisionsOmitted: Math.max(0, supportRowCount(supportField(source, "decisions")) - 20), formatVersion: supportCount(supportField(source, "formatVersion")),
     generatedAt: supportIsoTime(supportField(source, "generatedAt")), plugin: { id: "k-plex", version: supportVersion(supportField(plugin, "version")) },
     platform: supportCode(supportField(source, "platform"), ["ios", "android", "desktop"]),
@@ -218,7 +221,8 @@ export function projectSupportIndex(input: unknown) {
       connection: supportStorageDiagnostics(supportField(saved, "connection")),
       active: supportSavedGeneration(supportField(saved, "active"), false), checkpoint: supportSavedGeneration(supportField(saved, "checkpoint"), true) },
     sources: { ...supportCounters(sources, ["formatVersion", "databaseVersion", "factFormatVersion", "factCompilerVersion", "bodyParserVersion", "resolutionVersion", "activated",
-      "unsaved", "empty", "chunksWritten", "bytesWritten", "familiesReused", "readFailures", "sequenceMin", "sequenceMax", "peakDecodeBytes"]),
+      "unsaved", "empty", "chunksWritten", "bytesWritten", "familiesReused", "readFailures", "readCancellations", "readSupersessions",
+      "sequenceMin", "sequenceMax", "peakDecodeBytes"]),
       storage: supportCode(supportField(sources, "storage"), ["unchecked", "available", "unavailable"]), lastReason: supportCode(supportField(sources, "lastReason"), SOURCE_REASONS),
       lastReadFailure: supportField(sources,"lastReadFailure") == null ? null : supportCode(supportField(sources,"lastReadFailure"), SOURCE_REASONS),
       familyFailures: supportCounters(supportField(sources, "familyFailures"), ["values", "body-urls", "metadata", "resolution"]) }, decisions,

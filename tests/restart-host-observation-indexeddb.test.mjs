@@ -1,5 +1,6 @@
 /** Restart host equality reuses exact source activations. Known-file changes during a header
- * comparison recheck the edited owners. Interrupted coordinate waves retain only committed
+ * comparison recheck the edited owners. Contiguous local coordinate-only changes repeat only
+ * the affected comparisons and reclose the projection. Interrupted waves retain only committed
  * progress and require a fresh native proof. Family integrity remains checked on use. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -162,7 +163,7 @@ for(const situation of ['one','multiple','retired','fact-change'])test('a concur
    f.acquisition.startupDiagnostics=new Proxy({}, {get:(_,key)=>key==='beginActivity'?(kind)=>{if(kind==='host-inventory')globals++;return 0}:()=>{}});
    const page=f.repository.headPage.bind(f.repository);
    f.repository.headPage=async(...args)=>{const result=await page(...args);
-    if(races<('${situation}'==='multiple'?3:1)&&args[2]?.hostObservations){races++;
+    if(races<('${situation}'==='multiple'?3:1)&&args[2]?.hostObservations&&result.heads.length){races++;
      if('${situation}'==='fact-change')ok((await f.repository.tombstone('Owner47.md')).outcome==='activated','An actual source activation is independent from coordinates');
      else equal(await f.repository.ensureLocalDependencies('Owner0.md',777+races,888+races),'ready','Independent foreground coordinate CAS');
      if('${situation}'==='retired')f.acquisition.close();
@@ -179,8 +180,80 @@ for(const situation of ['one','multiple','retired','fact-change'])test('a concur
     equal(globals,0,'A superseded valid root is not evidence that all source families need auditing');
     equal(f.acquisition.getCounters().checked,0,'No unchanged source acquisition');equal(f.work.visits,[],'No source-family authentication');
     equal(f.work.inspections,[],'No per-owner source inspection');
+    if('${situation}'!=='retired'){
+     const d=f.acquisition.getRecoveryDiagnostics();
+     equal(d.restartOwnersExamined,48+races,'Only affected owners need a fresh header after each coordinate update');
+     equal([d.restartRootProjectionChanges,d.restartRootProjectionReuses],[races,races],'Every contiguous order-only update accounted');
+     const receipts=(await page(null,undefined,{hostObservations:true})).hostObservations;
+     equal(receipts.find(r=>r.sourceId==='Owner0.md').markdownOrder,0,'Native order repaired before authority');
+    }
     equal(f.work.writes,[],'No source activations');equal(f.reads,[],'No vault reads');equal(f.parses,[],'No parsing');return true;
    }finally{f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
+for(const mode of ['local','external-gap','reopened','overflow'])test('restart coordinate window authenticates every revision ('+mode+')',
+ /** Only a contiguous bounded interval of confirmed local commits permits a targeted recheck.
+  * A separate connection in the middle or overflow must initiate a new complete comparison. */
+ async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(`(async()=>{
+   const mode='${mode}',name='restart-window-'+mode,paths=['A.md','B.md','C.md','D.md','E.md','F.md'];
+   const seed=await fixture(name);
+   try{for(const path of paths)seed.add(path,'');await seed.acquire();ok(await seed.acquisition.reconcile(),'Seed closed authority');}finally{seed.close();}
+   const f=await fixture(name),a=f.acquisition,r=f.repository,other=new sourceModules.KplexIndexedDbCache(name);
+   for(const path of paths)f.add(path,'');
+   const read=r.headPage.bind(r),points=[];
+   const original=(await read(null,undefined,{hostObservations:true})).hostObservations;
+   const first=original.find(row=>row.sourceId===paths[0]);
+   let fired=false;
+   r.headPage=async(...args)=>{
+    const result=await read(...args);
+    if(args[2]?.sourceId)points.push(args[2].sourceId);
+    if(!fired&&args[2]?.hostObservations&&!result.heads.length){
+     fired=true;
+     const current=()=>true;
+     equal(await r.ensureLocalDependencies(paths[0],543,543,current),'ready','First committed revision');
+     const middle=mode==='external-gap'?other.sources:r;
+     const originalOpen=r.storage.open;
+     if(mode==='reopened')r.storage.open=()=>other.open();
+     try{equal(await middle.ensureLocalDependencies(paths[1],777,777,current),'ready','Middle committed revision');}
+     finally{r.storage.open=originalOpen;}
+     equal(await r.ensureLocalDependencies(paths[0],first.order,first.markdownOrder,current),'ready','Revert first owner to native order');
+     if(mode==='overflow'){
+      for(let i=3;i<257;i++)equal(await r.ensureLocalDependencies(paths[1],900+i,900+i,current),'ready','Exceed bounded history');
+     }else if(mode==='local'){
+      // The order-only change must not hide a distinct same-stat edit to a checked owner.
+      f.metadata.get(paths[2]).frontmatter={aliases:['New alias']};
+      f.app.metadataCache.trigger('changed',f.files.get(paths[2]));
+     }
+     ok(!a.hasSemanticDependencies(),'No authority during the interrupted read');
+    }
+    return result;
+   };
+   try{
+    ok(await a.reconcile()&&a.hasSemanticDependencies(),'Current proof closes');
+    const d=a.getRecoveryDiagnostics();
+    equal(d.inventories.recent,[],'No broad fallback for moved coordinates');
+    equal([d.restartRootProjectionChanges,d.restartRootProjectionReuses],[1,mode==='local'?1:0],'Only complete local intervals qualify');
+    equal(d.restartOwnersExamined,mode==='local'?9:12,'Bounded recheck or full replacement proof');
+    equal(points.sort(),mode==='local'?paths.slice(0,3):[],'Coalesce duplicate owners and keep the native change');
+    ok(!r.coordinateWindow,'Final publication retires the observed interval');
+    equal(f.reads,[],'No vault reads');equal(f.parses,[],'No body parsing');
+    equal(f.work.writes,mode==='local'?['replace:C.md']:[],'Only the changed alias needs a source activation');
+    const shape=rows=>rows.map(row=>[row.sourceId,row.order,row.markdownOrder]);
+    equal(shape((await read(null,undefined,{hostObservations:true})).hostObservations),shape(original),'Every durable coordinate restored');
+   }finally{other.close();f.close();}
+   const warm=await fixture(name);
+   try{
+    for(const path of paths)warm.add(path,'',mode==='local'&&path===paths[2]?{aliases:['New alias']}:{});
+    ok(await warm.acquisition.reconcile()&&warm.acquisition.hasSemanticDependencies(),'Unchanged restart closes');
+    equal(warm.acquisition.getRecoveryDiagnostics().restartOwnersRepeated,0,'No repeated checks on the next restart');
+    equal([warm.work.writes.length,warm.work.localEnsures,warm.reads.length,warm.parses.length],[0,0,0,0],'No subsequent repair');
+    return true;
+   }finally{warm.close();}
   })()`));
  }finally{await browser.cleanup();}
 });
@@ -341,6 +414,8 @@ for(const sourceChange of [false,true])test('coordinate closure distinguishes an
       let ready=await a.reconcile();if(!ready)ready=await a.reconcile();
       ok(fired&&!early&&ready&&a.hasSemanticDependencies(),'No premature readiness and recovery closes');
       const receipt=a.getRecoveryDiagnostics();
+      equal([receipt.restartRootSequenceChanges,receipt.restartRootProjectionChanges,receipt.restartRootProjectionReuses],
+       ${sourceChange}?[1,0,0]:[0,1,0],'A second connection never contributes local order-only receipts');
       if(${sourceChange}){
         equal(receipt.restartOutcome,'root-changed','Changed source sequence rejected');
         equal(receipt.inventories.recent.length,1,'Real source change retains conservative fallback');
