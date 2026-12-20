@@ -886,6 +886,105 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
   }finally{off?.();offPresentation?.();allowRead?.();releaseVisible?.();release?.();index?.destroy();unlock?.();await restore;o.close();}
 })()`));
 
+/** A stale Eager restore can publish the saved full adjacency while local host counts are active.
+ * B's other child is an incoming inline declaration outside A's acquisition radius. */
+for(const variant of ['without typing','through repeated autosaves','with an inferred link','across a real cut'])
+test('stale Eager parent gates keep hydrated incoming roles '+variant,async()=>scenario(`(async()=>{
+  const typing=${variant==='through repeated autosaves'},inferred=${variant==='with an inferred link'},cut=${variant==='across a real cut'};
+  const o=await onDemandFixture('stale-parent-gates-${variant}',{indexingMode:'eager',showInferredNodes:true});
+  const {f,index:seed}=o;
+  let index,release,unlock,restore,off,offPresentation,resumeAudit;
+  try{
+    const center=f.add('A.md','Parent:: [[B]]'),outer=f.add('Other.md',inferred?'[[B]]':'Parent:: [[B]]');
+    f.add('B.md','Parent:: [[Outside]]');f.add('Outside.md','');f.add('C.md','Parent:: [[A]]');
+    f.app.metadataCache.resolvedLinks={'A.md':{'B.md':1},'B.md':{'Outside.md':1},'C.md':{'A.md':1},'Other.md':{'B.md':1}};
+    delete seed.sourceAcquisition.enableInventory;seed.plugin.startupDiagnostics.processed=()=>{};
+    ok(await seed.rebuild(),'Full graph');await seed.sourceAcquisition.flush();seed.cancelPendingPersistence();
+    ok(await seed.persistIndexedDbSnapshot(seed.snapshotPersistGeneration),'Real active generation persisted');seed.destroy();
+    f.add('Unrelated.md','');
+    index=new sourceModules.GraphIndex(seed.plugin,f.app);index.scheduleOrphanCleanup=()=>{};
+    const hold=new Promise(resolve=>resumeAudit=resolve),audit=index.sourceAcquisition.reconcile.bind(index.sourceAcquisition);
+    index.sourceAcquisition.reconcile=async(...args)=>{await hold;return audit(...args);};
+    let enter;
+    const start=new Promise(resolve=>enter=resolve),gate=new Promise(resolve=>unlock=resolve);
+    const pages=index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+    index.indexedDb.iterateSnapshotPages=async(...args)=>{enter();await gate;return pages(...args);};
+    release=index.acquireSemanticDemand(center.path);
+    restore=index.restorePersistedSnapshot([center.path],{deferEagerVocabulary:true,deferEagerUrlRestore:true});
+    await start;await settleDemand(index);
+    ok(index.getIndexDiagnostics().some(row=>row.reason==='complete-snapshot-stale'),'Added note selects the stale path');
+    const targets=new Set([center.path,outer.path,'Outside.md']),reads=f.reads.length;
+    const read=()=>{
+      const peer=index.get('B.md'),{top,bottom}=index.gateStats(peer);
+      const sides=index.captureSemanticGateRead().read(peer,targets);
+      return [top.countUnavailable?null:top.visibleCount,bottom.countUnavailable?null:bottom.visibleCount,
+        ...[...targets].map(path=>sides?.get(path)?.join(',')??'')];
+    };
+    const exact=inferred?[2,1,'bottom','top','top']:[1,2,'bottom','bottom','top'];
+    const frames=[];
+    const observe=()=>{
+      const frame=read();
+      if(JSON.stringify(frame)!==JSON.stringify(frames.at(-1)))frames.push(frame);
+    };
+    const settle=async()=>{
+      await settleDemand(index);observe();
+      while(index.onDemandGateTasks.size)await Promise.all([...index.onDemandGateTasks.values()]);
+      observe();
+    };
+    const edit=async(file,text,linked=true)=>{
+      const previous=index.plugin.getIndexSourceRevision();
+      f.texts.set(file.path,text);file.stat.mtime++;file.stat.size=text.length;
+      f.app.metadataCache.resolvedLinks[file.path]=linked?{'B.md':1}:{};
+      f.app.vault.trigger('modify',file);index.observeSnapshotMarkdownEdit(file);
+      f.app.metadataCache.trigger('changed',file);o.bump();index.refreshVisibleHostMetadataPreviews(file.path,previous);
+      f.app.metadataCache.trigger('resolve',file);index.refreshVisibleHostMetadataPreviews(file.path);
+      if(file===center)await index.refreshVisibleMarkdownPath(file.path);
+      else equal((await index.patchMarkdownPaths([file.path])).outcome,'patched','Publish a genuine change to the incoming owner');
+      await settle();
+    };
+    off=index.subscribe(observe);offPresentation=index.subscribePresentation(observe);
+    await settle();
+    equal(read(),[1,1,'bottom','','top'],'Host-only direction for the outside owner stays unknown until its body role arrives');
+    const early=index.gateStats(index.get('B.md'));
+    ok(early.top.complete===false&&!early.top.coverage&&early.bottom.complete===false&&!early.bottom.coverage,
+      'The first role counts are lower bounds');
+    ok(!index.isSemanticWriteReady(center.path,'B.md'),'Provisional counts cannot certify edits');
+    if(typing)await edit(center,'Parent:: [[B]]\\nFirst prose save');
+    unlock();await restore;await index.waitForSnapshotHydration();await settle();
+    ok(index.isFullSnapshotHydrated(),'The full saved relation list is visible');
+    if(typing)for(let i=0;i<2;i++)await edit(center,'Parent:: [[B]]\\nParagraph '+i);
+    ok(!f.reads.slice(reads).includes(outer.path),'Gate coverage never acquires the incoming owner body');
+    equal(read(),exact,'Saved relations drive counts before source validation finishes');
+    if(inferred){
+      off();offPresentation();
+      o.settings.showInferredNodes=false;
+      equal(read(),[1,1,'bottom','','top'],'Visibility excludes the inferred contributor from counts and membership');
+      o.settings.showInferredNodes=true;
+      equal(read(),exact,'Showing inferred roles again restores the same incidence');
+    }
+    if(cut){
+      off();offPresentation();
+      await edit(center,'Cut link',false);
+      equal(read(),[1,1,'','bottom','top'],'A real center removal retires its incoming contribution during the audit');
+      await edit(center,'Parent:: [[B]]');
+      equal(read(),exact,'Restored center declaration replaces the committed removal');
+    }
+    resumeAudit();await index.sourceAcquisition.flush();await settle();
+    ok((await index.reconcileRestoredSnapshot()).reconciled,'Stale generation repaired');
+    await settle();
+    off();offPresentation();
+    equal(read(),exact,'Full repair preserves the right membership and counts');
+    if(!cut)equal(frames,[[1,1,'bottom','','top'],exact],'One lower-bound upgrade without any direction reversal');
+    if(typing){
+      await edit(outer,'Gone',false);
+      equal(read(),[1,1,'bottom','','top'],'Removing the real incoming declaration updates both reads');
+      await edit(outer,'Parent:: [[B]]');
+      equal(read(),exact,'Restoring the incoming declaration restores the matching gate');
+    }
+    return true;
+  }finally{off?.();offPresentation?.();unlock?.();resumeAudit?.();release?.();index?.destroy();await restore;o.close();}
+})()`));
+
 /** A stationary Eager center can be body-enriched before any ordinary source patch is admitted. */
 for (const incoming of [false, true]) test('Eager partial graph keeps the stationary neighborhood through autosave (' + (incoming ? 'incoming' : 'center') + ')', async () => scenario(`(async()=>{
   const o=await onDemandFixture('partial-autosave-${incoming}',{indexingMode:'eager',showInferredNodes:false}),{f,index}=o;

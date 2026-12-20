@@ -383,7 +383,7 @@ export default class KplexPlugin extends Plugin {
   private reactiveIndexListenersRegistered = false;
   private preRestoreUncoveredChanges = false;
   /** Initial discovery is retired only after a source-fenced compatible-cache repair. */
-  private readonly preRestoreInventoryCreatePaths = new Set<string>();
+  private preRestoreInventoryCreatePaths: Set<string> | null = null;
   private readonly preRestoreActualMarkdownChanges = new Set<string>();
   private readonly preRestoreReasons = new Map<string, number>();
   private readonly preRestoreMarkdownPaths = new Map<string, number>();
@@ -426,6 +426,8 @@ export default class KplexPlugin extends Plugin {
     cancelled: () => this.translator("addRelated.endpointChanged"),
   });
   private initialIndexTask: Promise<void> | null = null;
+  /** One intact cache repair can wait for its current writer or retry a stalled source closure. */
+  private initialIndexDeferred: Readonly<{ index: GraphIndex; revision: number; reason: "busy" | "source-pending" }> | null = null;
   private initialIndexComplete = false;
   private initialSourceIndexIncomplete = false;
   /** One latest meaningful recovery signal; the normal initial-index task still owns adoption. */
@@ -932,6 +934,7 @@ export default class KplexPlugin extends Plugin {
     this.disposePublicApiWindows?.();this.disposePublicApiWindows=null;
     this.publicApiOwner?.dispose();this.publicApiOwner=null;
     this.initialSourceRecovery = null;
+    this.initialIndexDeferred = null;
     this.savedSettingsRefresh?.close();
     this.settingsReconciliation?.dispose();
     this.settingsTab?.disposeOntologySettings();
@@ -1002,6 +1005,7 @@ export default class KplexPlugin extends Plugin {
       else if (this.app.vault.getFileByPath(file.path) === file) {
         // The managed create suppresses Vault's ordinary create handler. Queue its exact source
         // here so a writer that started earlier can catch up without scanning the whole vault.
+        this.preRestoreInventoryCreatePaths?.delete(file.path);
         this.dirtyMarkdownPaths.add(file.path);
         this.scheduleRebuild("vault:create-markdown");
       }
@@ -1038,7 +1042,7 @@ export default class KplexPlugin extends Plugin {
   /** Discard startup events already covered by the captured physical inventory. */
   private classifyPreRestoreChanges(snapshotFresh: boolean): void {
     const inventoryRevision = this.index.getRestoreInventorySourceRevision();
-    this.preRestoreInventoryCreatePaths.clear();
+    this.preRestoreInventoryCreatePaths = null;
     const uncoveredCreates = new Set<string>();
     const uncoveredCreateReasons = new Set<string>();
     const observedCreateReasons = new Set<string>();
@@ -1048,9 +1052,11 @@ export default class KplexPlugin extends Plugin {
         ? this.app.vault.getFileByPath(path) === token.item
           && token.item.stat.mtime === token.mtime && token.item.stat.ctime === token.ctime && token.item.stat.size === token.size
         : this.app.vault.getFolderByPath(path) === token.item;
-      if (inventoryRevision !== null && token.revision <= inventoryRevision && token.item.path === path && current
+      if (!snapshotFresh && inventoryRevision !== null && token.revision <= inventoryRevision && token.item.path === path && current
         && token.item instanceof TFile && token.item.extension === "md" && !this.preRestoreActualMarkdownChanges.has(path)) {
-        this.preRestoreInventoryCreatePaths.add(path);
+        // Fresh classification already drops these creates. Retain the set only for a
+        // stale snapshot whose source-fenced repair can later discharge discovery work.
+        (this.preRestoreInventoryCreatePaths ??= new Set()).add(path);
       }
       // Matching physical signatures alone cannot prove a replaced native identity. This only
       // retires an unchanged create seen before capture; full hydration keeps its own final fences.
@@ -1308,6 +1314,7 @@ export default class KplexPlugin extends Plugin {
           // A new note has one new source. Materialize its file-tree endpoint immediately when an
           // authoritative graph is already available; if startup is still building, reconcile it
           // after that pass instead of restarting the entire vault scan for one created file.
+          this.preRestoreInventoryCreatePaths?.delete(created.path);
           this.dirtyMarkdownPaths.add(created.path);
           if (this.initialIndexComplete && !this.rebuildTask && this.hasIndexMaintenanceDemand() && this.index?.hasPhysicalBaseline()) {
             this.index.insertCreatedFile(created);
@@ -1452,6 +1459,8 @@ export default class KplexPlugin extends Plugin {
       }
       if (renameSuppression) this.renameMetadataSuppressions.delete(file.path);
       if (file.extension === "md") {
+        // A real edit replaces the earlier discovery-only receipt, even on the same path.
+        this.preRestoreInventoryCreatePaths?.delete(file.path);
         this.dirtyMarkdownPaths.add(file.path);
       }
       // A file created by K-Plex is already present optimistically, but normal metadata changes are
@@ -1598,7 +1607,7 @@ export default class KplexPlugin extends Plugin {
   /** A successful complete build covers its captured create, never a newer native creation. */
   private retireCoveredCreateReason(revision: number): void {
     if (this.pendingCreateRevision === revision) this.indexBacklogReasons.delete("vault:create");
-    this.preRestoreInventoryCreatePaths.clear();
+    this.preRestoreInventoryCreatePaths = null;
   }
 
   async onKplexViewOpened(hostLeaf?: WorkspaceLeaf, session?: KplexDocumentSession): Promise<void> {
@@ -1832,6 +1841,9 @@ export default class KplexPlugin extends Plugin {
     if (this.initialIndexTask) {
       return this.initialIndexTask;
     }
+    const deferred = this.initialIndexDeferred;
+    if (deferred?.index === this.index && (this.rebuildTimer !== null || this.index.isBuilding())) return;
+    this.initialIndexDeferred = null;
     this.initialIndexTask = (async () => {
       if (!this.layoutReady) {
         return;
@@ -1901,22 +1913,43 @@ export default class KplexPlugin extends Plugin {
       // the snapshot instead of reparsing/re-resolving every note. This is the common case after
       // editing a few notes between Obsidian sessions and is especially important for 20k+ vaults.
       if (this.indexDirty && this.index.size > 0 && this.index.hasIncrementalRestorePatch()) {
+        // Install the initial task before entering a repair whose progress callbacks can
+        // synchronously request interval or visibility catch-up.
+        const index = this.index;
+        await Promise.resolve();
+        if (this.unloading || this.index !== index) return;
         const patchRevision = this.indexDirtyRevision;
-        const patched = await this.index.reconcileRestoredSnapshot();
-        if (this.unloading) return;
+        const patched = await index.reconcileRestoredSnapshot();
+        if (this.unloading || this.index !== index) return;
+        if (patched.deferred && index.hasIncrementalRestorePatch()) {
+          // A busy writer owns its release signal. A source flush can also fail permanently
+          // without another notification. Give unchanged, inactive inputs one coalesced retry.
+          const repeatedFailure = patched.deferred === "source-pending" && deferred?.reason === "source-pending"
+            && deferred.index === index && deferred.revision === this.indexDirtyRevision && !index.hasActiveSourcePreparation();
+          if (!repeatedFailure) {
+            this.initialIndexDeferred = {index, revision: patchRevision, reason: patched.deferred};
+            return;
+          }
+        }
         if (patched.reconciled) {
-          this.indexBacklogReasons.delete("startup:stale-snapshot");
-          if (patched.coveredSourceRevision === patchRevision && patchRevision === this.indexDirtyRevision) {
-            // Initial native create callbacks describe files already covered by the captured
-            // inventory. A completed source-fenced repair covers them; later events cannot borrow
-            // this receipt. Real Markdown changes retain their separate per-file backlog.
-            for (const path of this.preRestoreInventoryCreatePaths) this.dirtyMarkdownPaths.delete(path);
-            this.indexBacklogReasons.delete("vault:create");this.indexBacklogReasons.delete("vault:create-markdown");
+          // The completed graph also covers earlier *unsuccessful* initial requests. Otherwise
+          // even a zero-file interval can misclassify startup:initial-index as a structural edit.
+          for (const reason of ["startup:no-snapshot", "startup:stale-snapshot", "startup:partial-restore-incomplete", "startup:initial-index"]) {
+            this.indexBacklogReasons.delete(reason);
+          }
+          if (patched.coveredSourceRevision !== undefined) {
+            // Only discovery-only paths survive in this set. New file events remove their
+            // own entry; a later structural creation keeps its independent revision.
+            for (const path of this.preRestoreInventoryCreatePaths ?? []) this.dirtyMarkdownPaths.delete(path);
+            this.preRestoreInventoryCreatePaths = null;
+            if (this.pendingCreateRevision <= (index.getRestoreInventorySourceRevision?.() ?? 0)) {
+              this.indexBacklogReasons.delete("vault:create");
+            }
+            this.retireCoveredMarkdownBacklog();
             this.preRestoreUncoveredChanges = this.indexBacklogReasons.size > 0 || this.dirtyMarkdownPaths.size > 0;
-            this.preRestoreInventoryCreatePaths.clear();
           }
           this.initialIndexComplete = true;
-          if (!this.preRestoreUncoveredChanges && patchRevision === this.indexDirtyRevision &&
+          if (!this.preRestoreUncoveredChanges && (patched.coveredSourceRevision ?? patchRevision) === this.indexDirtyRevision &&
               this.indexBacklogReasons.size === 0 && this.dirtyMarkdownPaths.size === 0) {
             this.indexDirty = false;
           }
@@ -2022,8 +2055,20 @@ export default class KplexPlugin extends Plugin {
       && (perfNow() < this.startupGraphQuietUntil || this.isAutomaticBuildRetryBlocked(index));
   }
 
-  /** One timer owns the quiet window. New edits move its deadline without admitting work. */
+  /** A finite repair waits for writer release or one source retry. Only an interrupted
+   * graph without that repair uses the existing full-builder quiet window. */
   private scheduleStartupGraphRetry(index: GraphIndex): void {
+    const deferred = this.initialIndexDeferred;
+    if (deferred?.index === index && !this.initialIndexComplete) {
+      if (this.index !== index || this.unloading || this.initialIndexTask || this.rebuildTimer !== null
+        || !this.hasIndexMaintenanceDemand() || index.isBuilding()) return;
+      this.rebuildTimer = window.setTimeout(() => {
+        this.rebuildTimer = null;
+        if (!this.unloading && this.index === index && this.initialIndexDeferred === deferred
+          && !this.initialIndexComplete && this.hasIndexMaintenanceDemand()) void this.ensureInitialIndex();
+      }, deferred.reason === "busy" ? 0 : 1100);
+      return;
+    }
     const previous = this.incompleteAutomaticBuild;
     if (previous?.startupTopology == null || previous.index !== index || this.index !== index
       || this.unloading || !this.isInterruptedGraphStartup() || !this.indexDirty || this.initialIndexTask || this.rebuildTask
@@ -2036,9 +2081,9 @@ export default class KplexPlugin extends Plugin {
     }, Math.max(0, this.startupGraphQuietUntil - perfNow()));
   }
 
-  /** Source completion wakes retained recovery without manufacturing another edit revision. */
+  /** Source or writer completion wakes retained recovery without manufacturing another edit revision. */
   resumeAutomaticRebuildAfterSourceRecovery(index: GraphIndex): void {
-    if (this.isInterruptedGraphStartup()) {this.scheduleStartupGraphRetry(index);return;}
+    if (this.isInterruptedGraphStartup() || this.initialIndexDeferred?.index === index) {this.scheduleStartupGraphRetry(index);return;}
     if (this.index !== index || this.incompleteAutomaticBuild?.index !== index || this.unloading || !this.indexDirty
       || !this.initialIndexComplete || this.rebuildTask || this.rebuildTimer !== null
       || !this.hasIndexMaintenanceDemand() || this.isBackgroundIndexingPaused() || this.isAutomaticBuildRetryBlocked(index)) return;
@@ -2057,8 +2102,9 @@ export default class KplexPlugin extends Plugin {
     // Hydration finishing does not retire the initial owner: source closure and finite repair
     // can still be awaiting work. Periodic/reactive catch-up must join that owner before deciding
     // on another writer. The owner's own allow-closed fallback must never await itself.
-    if (!force && !showNotice && !allowClosed && !this.initialIndexComplete && !this.index.isOnDemandMode() && this.initialIndexTask) {
-      await this.initialIndexTask;
+    if (!force && !showNotice && !allowClosed && !this.initialIndexComplete && !this.index.isOnDemandMode()
+      && (this.initialIndexTask || this.index.hasIncrementalRestorePatch?.())) {
+      await (this.initialIndexTask ?? this.ensureInitialIndex());
       if (this.unloading || !this.initialIndexComplete) return;
     }
     if (this.index.hasPendingStructuralMaintenance()) await this.index.waitForStructuralMaintenance();
@@ -2279,6 +2325,7 @@ export default class KplexPlugin extends Plugin {
       // publication must finish that startup too; partial/source-backed publications still belong
       // to their adopter. Newer edits retain their dirty backlog and ordinary catch-up checks.
       if (rebuiltIndex.isFullSnapshotHydrated() && !rebuiltIndex.hasSourceBackedStartup()) {
+        this.initialIndexDeferred = null;
         this.initialIndexComplete = true;
         this.initialSourceIndexIncomplete = false;
       }

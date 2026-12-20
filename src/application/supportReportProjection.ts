@@ -7,7 +7,7 @@
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
 import {projectIndexRecoveryDiagnostics, SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
-  UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
+  SNAPSHOT_REPAIR_BLOCKS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
 import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS} from "./GraphBuildDiagnostics";
 import { SETTING_DIAGNOSTIC_KEYS } from "../core/graph/settingsPolicy";
@@ -199,7 +199,13 @@ export function projectSupportIndex(input: unknown) {
     status: { upToDate: supportBoolean(supportField(status, "upToDate")), phase: supportCode(supportField(status, "phase"), SUPPORT_PHASES),
       ...supportCounters(status, ["indexedFiles", "totalFiles"]) },
     graph: { ...supportCounters(graph, ["nodes", "publishedMarkdownFiles"]), authoritative: supportBoolean(supportField(graph, "authoritative")) },
-    hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts", "observedSaves", "editedFiles"]), phase: supportCode(supportField(hydration, "phase"), SUPPORT_PHASES),
+    hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts", "observedSaves", "editedFiles",
+        "preparationPasses", "preparationSourceRetries", "repairAttempts", "repairDeferrals"]),
+      firstRepairBlock: supportField(hydration, "firstRepairBlock") == null ? null : supportCode(supportField(hydration, "firstRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
+      lastRepairBlock: supportField(hydration, "lastRepairBlock") == null ? null : supportCode(supportField(hydration, "lastRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
+      firstRepairAt: supportMilliseconds(supportField(hydration, "firstRepairAt")),
+      repairElapsedMs: supportMilliseconds(supportField(hydration, "repairElapsedMs")),
+      phase: supportCode(supportField(hydration, "phase"), SUPPORT_PHASES),
       lastActivePhase: supportCode(supportField(hydration, "lastActivePhase"), SUPPORT_PHASES), startedAt: supportMilliseconds(supportField(hydration, "startedAt")),
       phaseStartedAt: supportMilliseconds(supportField(hydration, "phaseStartedAt")), lastProgressAt: supportMilliseconds(supportField(hydration, "lastProgressAt")),
       outcome: supportCode(supportField(hydration, "outcome"), ["idle", "running", "complete", "failed", "timed-out", "cancelled"]),

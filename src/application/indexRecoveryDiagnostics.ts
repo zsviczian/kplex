@@ -8,6 +8,12 @@ export const UNCOVERED_RESOLVER_CAUSES = ["unqualified-native-event", "resolve-n
   "resolve-non-markdown", "resolve-missing-native-file", "resolve-replaced-native-file", "retired-folder-proof",
   "incomplete-folder-proof", "folder-membership-incomplete"] as const;
 export type UncoveredResolverCause = typeof UNCOVERED_RESOLVER_CAUSES[number];
+export const SOURCE_RESTART_OUTCOMES = ["none", "unavailable", "missing-header", "input-changed", "root-changed",
+  "too-many-changes", "coordinates-retired", "coordinates-failed", "changes-failed", "accepted", "resumed"] as const;
+export type SourceRestartOutcome = typeof SOURCE_RESTART_OUTCOMES[number];
+export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
+  "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;
+export type SnapshotRepairBlock = typeof SNAPSHOT_REPAIR_BLOCKS[number];
 export const SOURCE_INVENTORY_LIMIT = 6;
 export const SOURCE_PASS_PHASES = ["queued", "native-resolution", "known-impacts", "local-maintenance", "coordinates", "sources", "dependencies", "resolution", "final-proof"] as const;
 export const SOURCE_PASS_OUTCOMES = ["running", "complete", "incomplete", "cancelled", "failed"] as const;
@@ -36,7 +42,8 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   return {version: 1,
     ...counters(input, ["demandedCenters", "incompleteCenters", "activeCenterTasks", "dependencyPendingCenters", "foregroundLeases"]),
     waitingForSources: boolean(input, "waitingForSources"),
-    source: {...counters(source, ["pendingKnown", "pendingResolution", "knownImpactTasks", "maintenanceRevision"]),
+    source: {...counters(source, ["pendingKnown", "pendingResolution", "knownImpactTasks", "maintenanceRevision", "restartCoordinateRetirements"]),
+      restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
       invalidation: {kind: supportCode(supportField(invalidation, "kind"), ["none", "source", "topology", "resolution", "environment"]),
         reason: supportCode(supportField(invalidation, "reason"), ["none", ...ACTIVITY_REASONS]),
         global: boolean(invalidation, "global"), knownFile: boolean(invalidation, "knownFile"),

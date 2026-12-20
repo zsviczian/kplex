@@ -174,7 +174,7 @@ for(const boundary of ['before-pages','after-pages'])for(const save of [false,tr
  }finally{await browser.cleanup();}
 });
 
-for (const {legacy,alias,discovery,ahead,rename,bookkeeping} of [{legacy:true,alias:false},{legacy:false,alias:false},{legacy:false,alias:true},{legacy:false,alias:false,discovery:true},{legacy:false,alias:true,ahead:true},{legacy:false,alias:false,ahead:true,rename:true},{legacy:false,alias:false,bookkeeping:true},{legacy:false,alias:false,bookkeeping:"before-edit"},{legacy:false,alias:false,bookkeeping:"during-edit"},{legacy:false,alias:false,bookkeeping:"structure"},{legacy:false,alias:false,bookkeeping:"interval"}]) test(`stale compatible graph repairs ${rename?'a rename and its referrer':alias ? 'an alias and its referrer' : 'one offline edit'} without rebuilding${legacy ? ' while a legacy audit is held' : ' using unchanged-owner certificates'}${discovery?' after native startup discovery':''}${ahead?' with newer durable sources':''}${bookkeeping?' after coordinator bookkeeping '+bookkeeping:''}`,async()=>{
+for (const {legacy,alias,discovery,ahead,rename,bookkeeping} of [{legacy:true,alias:false},{legacy:false,alias:false},{legacy:false,alias:true},{legacy:false,alias:false,discovery:true},{legacy:false,alias:true,ahead:true},{legacy:false,alias:false,ahead:true,rename:true},{legacy:false,alias:false,bookkeeping:true},{legacy:false,alias:false,bookkeeping:"before-edit"},{legacy:false,alias:false,bookkeeping:"during-edit"},{legacy:false,alias:false,bookkeeping:"during-mutation"},{legacy:false,alias:false,bookkeeping:"busy",discovery:true},{legacy:false,alias:false,bookkeeping:"structure"},{legacy:false,alias:false,bookkeeping:"interval"}]) test(`stale compatible graph repairs ${rename?'a rename and its referrer':alias ? 'an alias and its referrer' : 'one offline edit'} without rebuilding${legacy ? ' while a legacy audit is held' : ' using unchanged-owner certificates'}${discovery?' after native startup discovery':''}${ahead?' with newer durable sources':''}${bookkeeping?' after coordinator bookkeeping '+bookkeeping:''}`,async()=>{
  const browser=await chromiumHarness(bundle);
  try{
   await browser.evaluate(contributorBrowserInitialize);
@@ -227,17 +227,48 @@ for (const {legacy,alias,discovery,ahead,rename,bookkeeping} of [{legacy:true,al
       if(${JSON.stringify(bookkeeping)}==='before-edit')change();
       if(${JSON.stringify(bookkeeping)}==='structure'){f.add('New.md','');index.invalidateHostStructure();}
       if(${JSON.stringify(bookkeeping)}==='during-edit'){
-        const select=source.snapshotResolutionSources;source.snapshotResolutionSources=async function(...args){const result=await select.apply(this,args);change();return result;};
+        const select=source.snapshotResolutionSources;source.snapshotResolutionSources=async function(...args){
+          source.snapshotResolutionSources=select;
+          const result=await select.apply(this,args);change();return result;
+        };
       }
-      if(['during-edit','structure'].includes(${JSON.stringify(bookkeeping)})){
+      if(${JSON.stringify(bookkeeping)}==='during-mutation'){
+        const patch=M.GraphBuilder.prototype.patchMarkdownFiles;
+        M.GraphBuilder.prototype.patchMarkdownFiles=async function(...args){
+          M.GraphBuilder.prototype.patchMarkdownFiles=patch;
+          const result=await patch.apply(this,args);change();return result;
+        };
+      }
+      if(['during-mutation','structure'].includes(${JSON.stringify(bookkeeping)})){
         p.performRebuild=async()=>{throw Error('One offline edit must reconcile the compatible graph without a full rebuild');};
         let rejected=false;try{await p.finishStartupIndexPreparation();}catch(error){rejected=String(error).includes('without a full rebuild');}
         // The fixture's fail-fast full-builder is the expected conservative fallback here.
         // Its actual error text describes the protected non-race route.
-        ok(rejected,'A newer in-flight edit or native topology must take the conservative fallback');
+        ok(rejected,'A newer edit after patch publication or native topology must take the conservative fallback');
         ok(!index.publicApiCoverage().complete,'Retired repair remains incomplete');return true;
       }
-      if(${JSON.stringify(bookkeeping)}==='interval'){
+      if(${JSON.stringify(bookkeeping)}==='busy'){
+        const patch=M.GraphBuilder.prototype.patchMarkdownFiles;
+        let release,entered;
+        const held=new Promise(done=>release=done),started=new Promise(done=>entered=done);
+        M.GraphBuilder.prototype.patchMarkdownFiles=async function(...args){
+          M.GraphBuilder.prototype.patchMarkdownFiles=patch;entered();await held;return patch.apply(this,args);
+        };
+        p.indexBacklogReasons.add('startup:initial-index');
+        const writer=index.patchMarkdownPaths(['Audit.md']);
+        try {
+          await started;
+          await p.finishStartupIndexPreparation();
+          await p.performRebuild(false,false,'interval',false);
+          ok(index.isBuilding()&&index.hasIncrementalRestorePatch(),'A visible source owns the only live writer');
+          const diagnostics=index.getSnapshotHydrationDiagnostics();
+          equal(diagnostics.firstRepairBlock,'busy','Writer contention is distinguishable from a failed repair');
+          equal(diagnostics.repairDeferrals,1,'An interval cannot readmit the same busy writer');
+          ok(!p.initialIndexComplete&&!index.publicApiCoverage().complete,'Deferral grants no readiness');
+          equal(p.rebuildTimer,null,'No timer polls the active writer');
+        } finally {release();M.GraphBuilder.prototype.patchMarkdownFiles=patch;}
+        equal((await writer).outcome,'patched','Actual foreground publication releases the deferred owner');
+      }else if(${JSON.stringify(bookkeeping)}==='interval'){
         let entered,release;const reached=new Promise(done=>entered=done),held=new Promise(done=>release=done),repair=index.reconcileRestoredSnapshot;
         index.reconcileRestoredSnapshot=async function(...args){entered();await held;return repair.apply(this,args);};
         p.pruneMissingDirtyMarkdownPaths=()=>{};p.hasVisibleKplexSurface=()=>true;p.scheduleRebuild=()=>{};
@@ -248,14 +279,27 @@ for (const {legacy,alias,discovery,ahead,rename,bookkeeping} of [{legacy:true,al
         catchup.catch(()=>{});
         try{await new Promise(done=>setTimeout(done,30));ok(!settled,'Periodic catch-up must join the held initial repair');}
         finally{release();await finishing;await catchup;}
-      }else await p.finishStartupIndexPreparation();
+      }else{
+        await p.finishStartupIndexPreparation();
+        if(${JSON.stringify(bookkeeping)}==='during-edit'){
+          ok(index.hasIncrementalRestorePatch()&&!p.initialIndexComplete&&!index.publicApiCoverage().complete,
+            'An edit before patch mutation invalidates only this attempt, preserving the finite repair');
+          await p.performRebuild(false,false,'view-visible',false);
+        }
+      }
     }
     await source.flush();
     // The opted-in closed-canvas coordinator now owns its ordinary coalesced follow-up.
     // Wait for that real timer/patch owner; a full compiler still throws below.
     const backlogEnd=Date.now()+4000;
-    while(p.rebuildTimer!==null||p.rebuildTask){ok(Date.now()<backlogEnd,'Finite background backlog settles');await new Promise(done=>setTimeout(done,20));}
+    while(p.rebuildTimer!==null||p.rebuildTask||p.initialIndexTask&&!p.initialIndexComplete){ok(Date.now()<backlogEnd,'Finite background backlog settles');await new Promise(done=>setTimeout(done,20));}
     ok(p.initialIndexComplete&&index.publicApiCoverage().complete,'Source audit eventually closes real current graph');
+    if(['busy','during-edit'].includes(${JSON.stringify(bookkeeping)})){
+      const diagnostics=index.getSnapshotHydrationDiagnostics();
+      equal(diagnostics.firstRepairBlock,${JSON.stringify(bookkeeping)}==='busy'?'busy':'source-pending','The first block remains observable');
+      equal(diagnostics.repairAttempts,2,'One release and one successful finite repair');
+      equal(diagnostics.repairDeferrals,1,'No repeated busy polling or duplicate retries');
+    }
     if(!p.indexDirty){
       const persistence=index.getSnapshotPersistenceDiagnostics();
       ok(!persistence.pending,'A coherent completed startup must not leave a delayed cache save');

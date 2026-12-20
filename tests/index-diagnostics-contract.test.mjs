@@ -20,6 +20,13 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const built=await build({entryPoints:[join(root,'src/application/indexRecoveryDiagnostics.ts')],bundle:true,write:false,platform:'node',format:'cjs'});
   const module={exports:{}};new Function('module','exports',built.outputFiles[0].text)(module,module.exports);
   const project=module.exports.projectIndexRecoveryDiagnostics;
+  for(const restartOutcome of ['coordinates-retired','accepted','resumed']){
+    const receipt=project({source:{restartOutcome,restartCoordinateRetirements:3}}).source;
+    assert.equal(receipt.restartOutcome,restartOutcome);
+    assert.equal(receipt.restartCoordinateRetirements,3);
+  }
+  assert.equal(project({source:{restartOutcome:'Private/Note.md'}}).source.restartOutcome,'unavailable');
+  assert.equal(project({source:{restartCoordinateRetirements:-2}}).source.restartCoordinateRetirements,null);
   assert.deepEqual(project({source:{metadataComparison:{outcome:'different',family:'resolution',path:'Private/Note.md'}}}).source.metadataComparison,
     {outcome:'different',family:'resolution'});
   let reads=0;const malformed={outcome:'private exception text'};

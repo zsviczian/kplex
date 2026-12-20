@@ -137,9 +137,13 @@ test('snapshot attempt attribution survives only through finite allowlisted scal
     publicationCause:'file-patch',attempt:1,pages:0,relations:0,evidence:0,expectedPublication:2,actualPublication:3,sourceRevision:0,policyRevision:1,
     path:'private-note.md',signature:'private-source-signature',error:new Error('private-note-body')}});
   h.observedSaves=5;h.editedFiles=2;
+  const repair={preparationPasses:4,preparationSourceRetries:2,repairAttempts:3,repairDeferrals:2,
+    firstRepairAt:1730000000000,repairElapsedMs:471,firstRepairBlock:'busy',lastRepairBlock:'source-pending'};
+  Object.assign(h,repair);
   h.retryFailure={...h.firstFailure,reason:'physical-stat-changed',attempt:2,phase:'evidence'};
   const first=payload(createSupportReport(input)).index.hydration;
   assert.equal(first.observedSaves,5);assert.equal(first.editedFiles,2);
+  for(const [key,value] of Object.entries(repair))assert.equal(first[key],value,key);
   assert.equal(first.retryFailure.reason,'physical-stat-changed');assert.equal(first.retryFailure.attempt,2);
   assert.equal(first.retryFailure.phase,'evidence');
   assert.equal(first.attempts,2);assert.equal(first.route,'full-snapshot');
@@ -147,6 +151,10 @@ test('snapshot attempt attribution survives only through finite allowlisted scal
   assert.equal(first.firstFailure.publicationCause,'file-patch');assert.equal(first.firstFailure.expectedPublication,2);
   const serialized=JSON.stringify(first);assert(!serialized.includes('private-'));
   h.firstFailure.reason='private-note.md';h.firstFailure.operation='private-source-signature';h.route='private-note-body';
+  h.firstRepairBlock='private-note.md';h.lastRepairBlock='private-field';h.repairElapsedMs=Number.NaN;
+  h.preparationPasses=-1;
+  assert.equal(payload(createSupportReport(input)).index.hydration.repairElapsedMs,null);
+  assert.equal(payload(createSupportReport(input)).index.hydration.preparationPasses,null);
   const hostile=JSON.stringify(payload(createSupportReport(input)).index.hydration);
   assert(!hostile.includes('private-'));
   let calls=0;

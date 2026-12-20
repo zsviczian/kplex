@@ -459,7 +459,14 @@ test('hydration guards retain policy/lifetime/physical fences while removing per
       await t.test(`current chunked ${records}-record graph preserves ordered semantics with bounded signature work`, async () => {
         const result=await browser.evaluate(`(async()=>{
           const f=await hydrationWorkFixture('guards-work-${records}',${records},256);
-          const probe=sourceModules.installHydrationWorkProbe(()=>performance.now(),()=>f.index.getSnapshotHydrationDiagnostics().phase);
+          const prepare=f.index.prepareSearchIndex;
+          let preparing=false;
+          // Separate entry preparation from the file and policy checks in the preceding facet batches.
+          f.index.prepareSearchIndex=async function(...args){
+            preparing=true;
+            try{return await prepare.apply(this,args);}finally{preparing=false;}
+          };
+          const probe=sourceModules.installHydrationWorkProbe(()=>performance.now(),()=>preparing?'search-entries':f.index.getSnapshotHydrationDiagnostics().phase);
           try {
             const expected=hydrationWorkValue({state:f.state});
             ok((await f.index.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Preview');
@@ -468,15 +475,49 @@ test('hydration guards retain policy/lifetime/physical fences while removing per
             equal(hydrationWorkValue(f.index),expected,'Exact ordered roles, direction and provenance');
             equal(f.f.reads.length,0,'Warm body reads');equal(f.f.parses.length,0,'Warm parses');
             return {records:${records},phases};
-          } finally {probe.restore();f.close();}
+          } finally {probe.restore();f.index.prepareSearchIndex=prepare;f.close();}
         })()`);
         // Notifications occur every 256 records; storage batches/yields add full checks. This bound
         // detects per-record serialization without asserting scheduler-dependent exact call counts.
-        for (const phase of ['pages','relations','evidence']) {
+        for (const phase of ['pages','relations','evidence','search-entries']) {
           assert.ok(result.phases[phase].calls < records / 8, `${phase}: ${JSON.stringify(result.phases[phase])}`);
         }
       });
     }
+
+    for (const change of ['policy','source','unload']) await t.test(`private preview search rejects obsolete work on ${change}`, async () => {
+      const observed=await browser.evaluate(`(async()=>{
+        const q=await hydrationWorkFixture('guards-search-${change}',1024,24),i=q.index,original=i.makeSearchEntry;
+        let revision=0,calls=0;
+        q.plugin.getIndexSourceRevision=()=>revision;
+        i.makeSearchEntry=function(...args){
+          const entry=original.apply(this,args);
+          if(i.snapshotHydrationDiagnostics.phase==='preview-search'&&i.snapshotHydrationDiagnostics.attempts===1&&++calls===3){
+            if('${change}'==='policy')q.settings.hierarchy.parents.push('New semantic field');
+            if('${change}'==='source')revision++;
+            if('${change}'==='unload')i.destroy();
+          }
+          return entry;
+        };
+        try{
+          await i.restoreIndexedDbSnapshot([q.file.path],true);
+          await i.waitForSnapshotHydration();
+          return {calls,full:i.isFullSnapshotHydrated(),report:i.getSnapshotHydrationDiagnostics()};
+        }finally{i.makeSearchEntry=original;q.close();}
+      })()`);
+      assert.ok(observed.calls>=3,JSON.stringify(observed));
+      if(change==='source'){
+        assert.equal(observed.full,true);
+        assert.equal(observed.report.attempts,1);
+        assert.equal(observed.report.preparationPasses,3,'Targeted preview, interrupted full preparation and one replacement');
+        assert.equal(observed.report.preparationSourceRetries,1);
+      }else{
+        assert.equal(observed.full,false);
+        assert.ok(observed.calls<=256,'Reject before the next batch, even without a timer yield');
+        if(change==='policy')assert.equal(observed.report.firstFailure.reason,'policy-changed');
+        else assert.equal(observed.calls,3,'Lifetime cancellation is checked for each page');
+      }
+    });
 
     for (const mutation of ['in-place','replacement','observed-ABA','invalidate-ABA','unload','purge','supersede','physical-replacement','membership']) {
       await t.test(`${mutation} during a real storage await rejects late hydration`, async () => {

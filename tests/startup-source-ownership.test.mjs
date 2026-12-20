@@ -355,6 +355,109 @@ function eventFixture(options = {}) {
   };
 }
 
+/** Existing Markdown files arrive as native creates before the stale snapshot is classified.
+ * The repair receipt covers that startup inventory, never newer changes to the same path. */
+function repairFixture() {
+  const f = eventFixture({reasons: ['startup:stale-snapshot', 'vault:create', 'vault:create-markdown',
+    'interval', 'metadata:changed'], dirty: ['A.md']});
+  const {p} = f;
+  p.metadataStabilized = true;
+  p.rebuildTimer = null;
+  p.preRestoreInventoryCreatePaths = new Set(['A.md']);
+  p.preRestoreUncoveredChanges = true;
+  p.index.hasIncrementalRestorePatch = () => true;
+  p.index.getRestoreInventorySourceRevision = () => 0;
+  p.index.isBuilding = () => false;
+  p.index.patchMarkdownPaths = async (paths, options) => {
+    f.counts.local++;
+    assert.deepEqual(paths, ['A.md']);
+    options.onCommitted('A.md');
+    return {outcome: 'patched', count: 1};
+  };
+  return f;
+}
+
+for (const event of ['none', 'edit-before-proof', 'edit-after-proof', 'folder-before-repair', 'folder', 'unknown']) {
+  test('a successful repair retires a prior unsuccessful startup request and preserves ' + event, async () => {
+    const f = repairFixture(), {p} = f;
+    try {
+      p.index.rebuild = async () => {f.counts.full++; return false;};
+      await p.performRebuild(false, false, 'startup:initial-index', true);
+      assert(p.indexBacklogReasons.has('startup:initial-index'));
+      assert.equal(f.counts.full, 1);
+      if (event === 'folder-before-repair') f.folderCreated();
+      p.index.reconcileRestoredSnapshot = async () => {
+        if (event === 'edit-before-proof') f.changed();
+        const coveredSourceRevision = p.indexDirtyRevision;
+        if (event === 'edit-after-proof') f.changed();
+        if (event === 'folder') f.folderCreated();
+        if (event === 'unknown') p.scheduleRebuild('startup:unknown-prerequisite');
+        return {reconciled: true, patched: 2, coveredSourceRevision};
+      };
+      await p.ensureInitialIndex();
+      assert.equal(p.initialIndexComplete, true);
+      assert(!p.indexBacklogReasons.has('startup:initial-index'));
+      assert(!p.indexBacklogReasons.has('startup:stale-snapshot'));
+      assert.equal(p.indexBacklogReasons.has('vault:create'), event.startsWith('folder'));
+      assert.equal(p.indexDirty, event !== 'none');
+      assert.deepEqual([...p.dirtyMarkdownPaths], event.startsWith('edit-') ? ['A.md'] : []);
+      await p.performRebuild(false, false, 'view-visible', false);
+      const structural = event.startsWith('folder') || event === 'unknown';
+      assert.equal(f.counts.full, structural ? 2 : 1, 'Only independent structural work gets another full build');
+      assert.equal(f.counts.local, Number(event.startsWith('edit-')));
+      if (!structural) assert.equal(p.indexDirty, false);
+    } finally {f.close();}
+  });
+}
+
+for (const prerequisite of ['busy', 'released-before-return', 'source-pending', 'unavailable', 'unloaded']) {
+  test('an intact startup repair defers a competing writer for ' + prerequisite, async () => {
+    const f = repairFixture(), {p} = f;
+    let attempts = 0, busy = prerequisite === 'busy', joined;
+    const priorRevision = p.indexDirtyRevision;
+    p.index.isBuilding = () => busy;
+    p.index.reconcileRestoredSnapshot = async () => {
+      attempts++;
+      if (attempts === 1) {
+        // A synchronous progress callback can request automatic maintenance before the first
+        // awaited repair step. It must join the initial owner rather than creating a second writer.
+        joined = f.interval();
+        const deferred = busy || prerequisite === 'released-before-return' ? 'busy' : 'source-pending';
+        return {reconciled: false, patched: 0, deferred};
+      }
+      if (prerequisite === 'unavailable') return {reconciled: false, patched: 0, deferred: 'source-pending'};
+      return {reconciled: true, patched: 2, coveredSourceRevision: p.indexDirtyRevision};
+    };
+    try {
+      await p.ensureInitialIndex(); await joined;
+      assert.equal(attempts, 1);
+      assert.equal(f.counts.full, 0);
+      assert.equal(p.initialIndexComplete, false);
+      assert(p.indexDirty);
+      await f.interval();
+      assert.equal(attempts, 1, 'Interval cannot bypass a deferred owner');
+      assert.equal(f.counts.full, 0);
+      if (busy) {
+        await f.advance(5000);
+        assert.equal(attempts, 1, 'A busy graph writer is never polled');
+        busy = false;
+        p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+        p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+      }
+      if (prerequisite === 'unloaded') p.unloading = true;
+      await f.advance(1100);
+      await f.advance(6000);
+      assert.equal(attempts, prerequisite === 'unloaded' ? 1 : 2);
+      assert.equal(f.counts.full, Number(prerequisite === 'unavailable'), 'Only a repeated stable failure falls back');
+      assert.equal(p.indexDirtyRevision, priorRevision, 'No synthetic source event');
+      if (!['unloaded','unavailable'].includes(prerequisite)) {
+        assert(p.initialIndexComplete);
+        assert(!p.indexDirty);
+      }
+    } finally {f.close();}
+  });
+}
+
 test('a late deleted-file notification cannot drop the coordinator acknowledgement of a visible commit',async()=>{
   const f=eventFixture({complete:true,sourceBacked:false,reasons:['metadata:changed'],dirty:['A.md']});
   const {p}=f;let acknowledgements=0,bookmarks=0;
