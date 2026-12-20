@@ -50,7 +50,9 @@ assert(graphBuilderSource.includes("publishFileCommit?: PatchFilePublisher"), "I
 assert(graphIndexSource.includes("private publishIncrementalFile: PatchFilePublisher"), "GraphIndex must own the coherent graph/fingerprint/search/cache observer boundary");
 assert(graphBuilderSource.includes("async buildStructuralBaseline()"), "Cold startup must have a low-cost structure/link baseline before Markdown ingestion");
 assert(graphIndexSource.includes("async rebuildProgressively("), "GraphIndex must own progressive cold-start publication");
-assert(mainSource.includes("rebuiltIndex.rebuildProgressively(this.startupGraphSeedPaths()"), "Initial cold startup must use the progressive index path on its captured index");
+assert(mainSource.includes('this.initialIndexBuild(rebuiltIndex, progressiveStartup ? "progressive"')
+  && /mode === "progressive"\s*\? await index\.rebuildProgressively\(this\.startupGraphSeedPaths\(\)/.test(mainSource),
+  "Initial cold startup must use the progressive index path on its captured index");
 assert(mainSource.includes('this.performRebuild(false, false, "startup:initial-index", true)'), "Cold startup must not accidentally set the force flag that bypasses progressive publication");
 assert(mainSource.includes("this.index.size > 0 && !structuralDirty && this.dirtyMarkdownPaths.size === 0"), "An empty cold index must not take the clean-index early return");
 const startupSeedSource = mainSource.slice(mainSource.indexOf("  private startupGraphSeedPaths()"), mainSource.indexOf("  /** Resolve a missing center", mainSource.indexOf("  private startupGraphSeedPaths()")));
@@ -2183,7 +2185,14 @@ for (const [adopted, completed] of [[true, true], [true, false], [false, false]]
     finishStartupSnapshot: () => {},
     size: 1, hasPendingSnapshotHydration: () => false, hasPhysicalBaseline: () => true,
     hasSourceBackedStartup: () => true, adoptStartupSources: async () => adopted,
-    rebuild: async () => { progressiveBuilds++; return completed; },
+    getHostStructuralRevision: () => 1, hasReusableSourceInventory: () => adopted,
+    hasActiveSourcePreparation: () => false, hasPendingSourceAuthority: () => !adopted,
+    rebuild: async options => {
+      assert.equal(options.retainSourceInventory, true, "The startup compiler must reuse the adopted source inventory");
+      assert.equal(options.startupChanges.owners.size, 0, "A new writer starts with no native events");
+      progressiveBuilds++;
+      return completed;
+    },
     isFullSnapshotHydrated: () => false,
   };
   startup.app = app; startup.layoutReady = true; startup.indexPreparationAdmitted = true; startup.indexDirty = true;
@@ -2195,6 +2204,7 @@ for (const [adopted, completed] of [[true, true], [true, false], [false, false]]
   await startup.ensureInitialIndex();
   assert.equal(fullBuilds, 0, "Source-backed startup retains its own coordinator instead of an unrelated fallback");
   assert.equal(progressiveBuilds, adopted ? 1 : 0, "Only recovered sources admit eager relationship completion");
+  assert.equal(startup.rebuildTimer, null, "Identical incomplete inputs must wait for new work before retrying");
   assert.equal(startup.initialIndexComplete, completed, "Unavailable/incomplete graph recovery remains explicit");
   assert.equal(optionalUrlStarts, Number(completed), "Only completed primary Eager graph recovery admits independent URL inventory");
   assert.equal(startup.indexDirty, !completed, "Only completed eager graph recovery retires the startup backlog");
