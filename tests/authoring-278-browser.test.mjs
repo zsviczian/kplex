@@ -594,6 +594,75 @@ for(const linking of [false,true])test('selected ontology editor preserves '+(li
  `),true);
 });
 
+/** Obsidian mounts partner rows under the document body. Dispatch the press before the
+ * native choice callback so the original composer's capture guard sees the real target. */
+for(const create of [true,false])test('nested ontology pointer choice keeps the composer usable after '+(create?'pair creation':'canceling an existing partner'),async()=>{
+ assert.equal(await authoringScenario(`
+ p.isExcalidrawAvailable=()=>true;
+ const modal=openComposer();await waitFor(()=>field(modal));
+ const role=modal.contentEl.querySelector('.kplex-add-related-role-select');
+ check(role.value==='child','Wrong opening gate');
+ reactInput(role,'parent');await waitFor(()=>field(modal).value==='Parent');
+ const edit=modal.contentEl.querySelector('.kplex-edit-selected-ontology');edit.click();
+ const child=modal.ontologyEditor.dialog,partner=${create}?'Gives rise to':'Child',before=p.writes.length;
+ input(child.partnerControl.inputEl,partner);
+ const choice=child.suggestions.getSuggestions(partner).find(value=>${create}?value.create===partner:value===partner);
+ check(choice,'Reciprocal suggestion missing');
+ const popup=document.body.createDiv({cls:'suggestion-container'}),row=popup.createDiv({cls:'suggestion-item'});
+ child.suggestions.renderSuggestion(choice,row);
+ row.querySelector('.suggestion-title').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+ child.suggestions.selectSuggestion(choice);
+ check(child.partner===partner&&!modal.isSessionOpen(),'Child selection lost or parent submit unlocked early');
+ button(child,${create}?'common.save':'common.cancel').click();await waitFor(()=>!child.modalEl.isConnected);
+ check(modal.isSessionOpen(),'Partner row press retired the composer');
+ check(!modal.ownsInteractionTarget(row),'Closed editor still owns its old suggestion');popup.remove();
+ check(document.activeElement===edit&&p.writes.length===before+${create?1:0},'Wrong editor focus or write count');
+ check(M.ontologyConfiguration(p.settings).pairs.get('parent')?.partner===(${create}?partner:undefined),'Wrong saved pair');
+ reactInput(name(modal),'New draft');
+ for(const kind of ['excalidraw','placeholder','markdown']){
+   const tab=modal.contentEl.querySelector('[role=tab][id$="tab-'+kind+'"]');
+   check(tab&&!tab.disabled,'Unavailable tab '+kind);tab.click();await waitFor(()=>tab.getAttribute('aria-selected')==='true');
+ }
+ check(name(modal).value==='New draft'&&field(modal).value==='Parent','Tab selection reset the draft');
+ button(modal,'addRelated.createMarkdownLink').click();await waitFor(()=>!modal.modalEl.isConnected);
+ check(links.length===1&&links[0][1]==='parent'&&links[0][2]===files.get('New draft.md')&&links[0][3]==='Parent','Submission lost or changed the relationship');
+ `),true);
+});
+
+/** Usage is a sibling modal in the DOM. Only a viewer opened by this live editor is owned. */
+test('nested ontology usage interaction survives returning to the editor and composer',async()=>{
+ assert.equal(await authoringScenario(`
+ p.index.ontologyUsage=async()=>({documents:[],partial:false});
+ const modal=openComposer();await waitFor(()=>field(modal));
+ modal.contentEl.querySelector('.kplex-edit-selected-ontology').click();
+ const child=modal.ontologyEditor.dialog;button(child,'ontology.usage.show').click();
+ const usage=[...child.usageDialogs][0],search=usage.contentEl.querySelector('input[type=search]');
+ search.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));search.focus();
+ check(modal.canComplete()&&!modal.isSessionOpen(),'Usage search retired or unlocked the parent');
+ usage.close();check(!modal.ownsInteractionTarget(usage.modalEl),'Closed usage viewer remained owned');
+ button(child,'common.cancel').click();check(modal.isSessionOpen(),'Closing editor retired the parent');modal.close();
+ `),true);
+});
+
+/** A retired partner popup must remain outside a subsequent editor in the same composer. */
+test('nested ontology ownership rejects foreign and retired suggestion rows',async()=>{
+ assert.equal(await authoringScenario(`
+ for(const stale of [false,true]){
+   const modal=openComposer();await waitFor(()=>field(modal));
+   const edit=modal.contentEl.querySelector('.kplex-edit-selected-ontology');edit.click();
+   const popup=document.body.createDiv({cls:'suggestion-container'}),row=popup.createDiv({cls:'suggestion-item'});
+   if(stale){
+     const child=modal.ontologyEditor.dialog;child.suggestions.renderSuggestion('Parent',row);
+     button(child,'common.cancel').click();edit.click();
+     check(modal.ontologyEditor.active&&modal.ontologyEditor.dialog!==child,'Expected a new child');
+   }else row.dataset.fuzzyOwner='unrelated';
+   row.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));popup.remove();
+   button(modal.ontologyEditor.dialog,'common.cancel').click();
+   check(!modal.canComplete()&&!modal.isSessionOpen(),'Unrelated suggestion kept completion alive');modal.close();
+ }
+ `),true);
+});
+
 test('parent close and native migration retire ontology children and stale callbacks',async()=>{
  assert.equal(await authoringScenario(`
  for(const migrate of [false,true]){const modal=openComposer();await waitFor(()=>field(modal));modal.contentEl.querySelector('.kplex-edit-selected-ontology').click();const child=modal.ontologyEditor.dialog;check(child,'Child missing');const before=p.writes.length;

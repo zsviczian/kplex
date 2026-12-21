@@ -1,5 +1,5 @@
 ﻿/** Native input adapter for reciprocal ontology matching and explicit new-partner choices.
- * The caller validates creation and owns assignment; this adapter renders bounded suggestions. */
+ * The caller validates assignments and supplies its identity for native rows outside the modal. */
 import {AbstractInputSuggest,type App} from 'obsidian';
 import {fuzzyFilterStrings} from './FuzzySearchInput';
 import {ontologyFieldDetail,ontologyFieldViews,ontologyFuzzyMatches} from './features/ontologyPresentation';
@@ -12,8 +12,21 @@ import type {Translator} from '../lang';
 type OntologyPartnerSuggestion=string|Readonly<{create:string}>;
 
 export class OntologyPartnerSuggest extends AbstractInputSuggest<OntologyPartnerSuggestion> {
-  /** Attach one native input; no vault or graph inventory is acquired. */
-  constructor(app:App,input:HTMLInputElement,private readonly fields:()=>readonly string[],private readonly choose:(field:string,create:boolean)=>void,private readonly configuration?:()=>OntologyConfiguration,private readonly translate?:Translator,private readonly canCreate?:(field:string)=>boolean,private readonly descriptions:()=>OntologyDescriptions=()=>({})){super(app,input);this.limit=24;}
+  /** Attach one input and retain the invoking editor's popup identity for its lifetime. */
+  constructor(
+    app: App,
+    input: HTMLInputElement,
+    private readonly fields: () => readonly string[],
+    private readonly choose: (field: string, create: boolean) => void,
+    private readonly configuration?: () => OntologyConfiguration,
+    private readonly translate?: Translator,
+    private readonly canCreate?: (field: string) => boolean,
+    private readonly descriptions: () => OntologyDescriptions = () => ({}),
+    private readonly ownerId?: string,
+  ) {
+    super(app, input);
+    this.limit = 24;
+  }
   /** Reuse reciprocal-field matching and reserve a row for a valid, explicitly new name. */
   protected getSuggestions(query:string):OntologyPartnerSuggestion[]{
     const field=query.trim(),create=Boolean(this.translate&&this.canCreate?.(field));
@@ -22,8 +35,9 @@ export class OntologyPartnerSuggest extends AbstractInputSuggest<OntologyPartner
     if(create)matches.push({create:field});
     return matches;
   }
-  /** Native rows use the owning document and physical field spelling. */
+  /** Tag both native row kinds before the parent sees a pointer press on their contents. */
   renderSuggestion(suggestion:OntologyPartnerSuggestion,element:HTMLElement):void {
+    if (this.ownerId) element.dataset.fuzzyOwner = this.ownerId;
     if(typeof suggestion!=='string'){
       element.createDiv({text:this.translate!('ontology.manager.createPartnerChoice',{field:suggestion.create}),cls:'suggestion-title'});return;
     }

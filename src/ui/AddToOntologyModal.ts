@@ -1,5 +1,6 @@
 /** Native structured ontology editor. Drafts are local; complete field/pair intents enter the
  * established queue once, with raw endpoint conflict checks and durable-before-publication semantics.
+ * The editor owns its native partner popup and usage viewers even outside its modal element.
  * Description rows stack their labels above full-width literal text editors. Wording-only input
  * reuses detached structural validation; it never clones the whole vocabulary per keystroke. */
 import {formActions, iconButton, FormSetting as Setting, KplexModal as Modal} from "../adapters/obsidian/KplexModal";
@@ -54,6 +55,17 @@ export class AddToOntologyModal extends Modal {
    * Existing identities stay read-only. Save returns the accepted physical name to its owner. */
   constructor(private plugin:KplexPlugin,private fieldName:string,private onSaved?:(field:string)=>void,private onClosed?:()=>void,private onUsage?:(field:string,result:OntologyUsageResult)=>void,private context?:Readonly<{role:OntologyRole}>){super(plugin.app);}
 
+  /** Obsidian places the picker and usage windows beside this modal. Only its live descendants
+   * can preserve the parent draft when the document captures an outside pointer press. */
+  ownsInteractionTarget(target: EventTarget): boolean {
+    if (!this.opened || !this.modalEl.isConnected || !("nodeType" in target)) return false;
+    const node = target as Node;
+    if (!node.isConnected || node.ownerDocument !== this.modalEl.ownerDocument) return false;
+    if (this.modalEl.contains(node) || this.ownsSuggestionTarget(target)) return true;
+    for (const usage of this.usageDialogs) if (usage.modalEl.contains(node)) return true;
+    return false;
+  }
+
   /** Capture raw configuration and remote owner before mounting an explicit Save/Cancel form. */
   onOpen():void {
     this.opened=true;this.committed=false;this.newField=!this.fieldName;this.generation++;
@@ -107,7 +119,16 @@ export class AddToOntologyModal extends Modal {
       this.partnerControl=text;text.setValue(this.partner).setPlaceholder(t('ontology.pairNone'));
       text.inputEl.setAttribute('aria-label',t('ontology.pairWith'));
       text.onChange(/** Typed partner names do not create vocabulary without the explicit new-field choice. */ value=>{this.partner=value;this.refresh();});
-      this.suggestions=new OntologyPartnerSuggest(this.app,text.inputEl,()=>this.eligible(),/** Creation is an explicit local choice; both fields still share the single Save. */ (field,create)=>{if(this.opened&&!this.busy){this.partner=field;this.createPartner=create;this.refresh();}},()=>ontologyConfiguration(this.plugin.settings),t,field=>this.canCreatePartner(field),()=>this.plugin.settings.ontologyDescriptions);
+      this.suggestions = new OntologyPartnerSuggest(this.app, text.inputEl, () => this.eligible(),
+        /** Creation is an explicit local choice. Both fields share the single Save. */
+        (field, create) => {
+          if (!this.opened || this.busy) return;
+          this.partner = field;
+          this.createPartner = create;
+          this.refresh();
+        },
+        () => ontologyConfiguration(this.plugin.settings), t, field => this.canCreatePartner(field),
+        () => this.plugin.settings.ontologyDescriptions, this.suggestionOwnerId);
     });
     this.partnerDescriptionRow=new Setting(this.contentEl).setName(t('ontology.partnerDescription')).setDesc(t('ontology.partnerDescriptionHelp')).addTextArea(/** A partner has independent wording, including when both endpoints are newly created. */ text=>{
       this.partnerDescriptionControl=text;text.setValue(this.description(this.partner));text.inputEl.maxLength=ONTOLOGY_DESCRIPTION_LIMIT;text.inputEl.setAttribute('aria-label',t('ontology.partnerDescription'));text.inputEl.rows=3;
