@@ -67,7 +67,7 @@ export async function startupHistory(){
  const elasticActive=false,elastic=undefined,activeCanvasPath=undefined;
  const navigateSavedNode=entry=>clicks.push(entry);
  const actionNodeRef=page=>({identity:page.path}),nodeListPresentation=(page,title)=>({label:title,icon:'file-text'}),ObsidianIcon=()=>null;
- const rootRef={current:null},environment={device:'desktop'},canvasNameId='test-canvas',indexStatus={},indexStatusRef={current:null},indexStatusInfoOpen=false,indexStatusMessage=null;
+ const rootRef={current:null},environment={device:'desktop'},canvasNameId='test-canvas',indexStatus={},indexStatusRef={current:null},indexStatusInfoOpen=false,indexStatusMessage=null,graphAvailable=undefined;
  const savedNodePreview={current:{clear(){}}},enterSavedNodePreview=()=>{};
  const savedNodeDrag={current:null},endSavedNodeDrag=${endSavedDrag},beginSavedNodeDrag=${beginSavedDrag};
  const IndexStatusIndicator=()=>null,InfoBubble=()=>null,displayState={zen:false},supportButton=null;
