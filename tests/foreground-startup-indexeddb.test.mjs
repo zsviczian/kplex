@@ -543,18 +543,21 @@ async function addedFolderRestore(mode, settings) {
     folder('Library');
     add('Anchor.md');
     add('Waiting.md', 'Ancestor:: [[Child0]]');
-    const child = 'Library/New/Branch/Child0.md';
+    const target = mode === 'existing' || mode === 'unrelated' ? 'Library' : 'Library/New/Branch';
+    const child = target + '/Child0.md';
     host.getFirstLinkpathDest = literal => f.files.get(literal) ?? f.files.get(literal + '.md')
       ?? (literal === 'Child0' ? f.files.get(child) : null);
     host.unresolvedLinks['Waiting.md'] = { Child0: 1 };
     f.offline = /** Change the tree and resolver bindings while K-Plex is closed. */ () => {
       if (mode === 'case collision') { folder('library'); return; }
       if (mode === 'unbounded') { for (let n = 0; n < 257; n++) folder('Set' + n); return; }
-      folder('Library/New/Empty');
+      if (mode === 'missing parent') { folder('Library/New').parent = null; return; }
+      if (mode === 'unrelated') folder('Elsewhere');
+      else if (mode !== 'existing') folder('Library/New/Empty');
       if (mode === 'empty') return;
       if (mode === 'unsupported file') { add('Library/New/map.canvas'); return; }
       for (let n = 0; n < 9; n++) {
-        const file = add('Library/New/Branch/Child' + n + '.md', 'Ancestor:: [[Anchor]]');
+        const file = add(target + '/Child' + n + '.md', 'Ancestor:: [[Anchor]]');
         host.resolvedLinks[file.path] = { 'Anchor.md': 1 };
       }
       host.unresolvedLinks['Waiting.md'] = {};
@@ -586,16 +589,18 @@ async function addedFolderRestore(mode, settings) {
     };
     const result = await open();
     const receipt = index.getSnapshotPersistenceDiagnostics();
-    if (['case collision','unbounded','unsupported file'].includes(mode)) {
+    if (['case collision','unbounded','unsupported file','missing parent'].includes(mode)) {
       ok(!index.hasIncrementalRestorePatch(), 'Ambiguous or unsupported additions require a rebuild');
       equal(receipt.restoreRejection, 'folder-structure-changed', 'Retain the initiating rejection');
       equal((await f.cache.readSnapshotMeta()).generation, previous.generation, 'Old generation preserved');
       return true;
     }
     ok(result.restored && !result.fresh && index.hasIncrementalRestorePatch(), 'A fully accounted new tree must support local repair');
+    const added = mode === 'existing' ? 0 : mode === 'unrelated' ? 1 : mode === 'empty' ? 2 : 3;
     equal([receipt.restoreDelta.classification, receipt.restoreDelta.foldersAdded, receipt.restoreDelta.foldersRemoved,
-      receipt.restoreDelta.markdownAdded], ['folders', mode === 'empty' ? 2 : 3, 0, mode === 'empty' ? 0 : 9], 'Folder and note counts');
-    ok(!index.hasCurrentFullSemanticGraph() && !index.completePhysicalFolderInventory, 'Stale tree cannot grant authority');
+      receipt.restoreDelta.markdownAdded], [added ? 'folders' : 'markdown', added || undefined, added ? 0 : undefined,
+      mode === 'empty' ? 0 : 9], 'Folder and note counts');
+    ok(!index.hasCurrentFullSemanticGraph() && (!added || !index.completePhysicalFolderInventory), 'Stale tree cannot grant authority');
     if (mode === 'replaced') f.replaceFolder();
     const interrupt = ['interrupted','unlinked','late edit'].includes(mode);
     let prepared = false;
@@ -669,7 +674,8 @@ async function addedFolderRestore(mode, settings) {
   } finally { index?.destroy(); oracle?.destroy(); cold?.close(); f.close(); }
 }
 
-for (const mode of ['nested','empty','case collision','unsupported file','unbounded','replaced','interrupted','unlinked','late edit']) {
+for (const mode of ['existing','unrelated','nested','empty','case collision','unsupported file','missing parent',
+  'unbounded','replaced','interrupted','unlinked','late edit']) {
   test('Eager folder changes on restart (' + mode + ')', /** Isolate the native tree and any fault injection. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {
