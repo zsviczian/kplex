@@ -63,6 +63,16 @@ export class GraphBuildDiagnostics {
   /** The first admitted full build may outlive all six recent receipts, independently of its outcome. */
   get firstTrigger(): Trigger | undefined { return this.initialTrigger; }
 
+  /** Expose only the active compiler stage to status readers, without copying historical receipts. */
+  get activePhase(): GraphBuildPhase | null { return this.active?.phase ?? null; }
+
+  /** While compiling notes, never count a previously published graph as this pass's progress. */
+  get noteProgress() {
+    const active = this.active;
+    return active?.phase === "notes" && active.processedNotes !== null && active.totalNotes !== null
+      ? {stage: "notes" as const, processed: active.processedNotes, total: active.totalNotes} : null;
+  }
+
   /** Start an admitted builder. Queued requests that never run cannot become the historical trigger. */
   begin(mode: Receipt["mode"], request: GraphBuildRequest | undefined,
     context: Pick<Receipt, "hadCompleteGraph" | "sourcePreparationActiveAtStart" | "sourceAuthorityReadyAtStart" | "inventoryPauseRequested">): void {

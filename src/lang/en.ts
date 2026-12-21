@@ -2411,6 +2411,31 @@ export const englishCatalog = {
     context: "Actual startup activity; no estimated percentage is implied.",
     params: [],
   },
+  "index.waitingMetadata": {
+    message: "Waiting for Obsidian note metadata",
+    context: "A current note is missing native metadata. Waiting does not imply active indexing.",
+    params: [],
+  },
+  "index.preparingStructure": {
+    message: "Preparing files and folders",
+    context: "Active graph build stage before the note pass.",
+    params: [],
+  },
+  "index.preparingLinks": {
+    message: "Reading links from Obsidian",
+    context: "Reading the host link maps before building the graph.",
+    params: [],
+  },
+  "index.preparingBodies": {
+    message: "Preparing note contents",
+    context: "Preparing note text before the graph build can process it.",
+    params: [],
+  },
+  "index.graphAvailable": {
+    message: "Graph available",
+    context: "Status heading when the graph is usable while background work continues.",
+    params: [],
+  },
   "index.waitingNativeResolution": {
     message: "Waiting for Obsidian link resolution",
     context: "Native cached link maps are still being populated; K-Plex retains cached presentation and waits without auditing incomplete inputs.",
@@ -2542,7 +2567,7 @@ export const englishCatalog = {
     params: ["indexed", "total"], referenceParams: [],
   },
   "index.incompleteBubble": {
-    message: "Indexing in progress. Graph and search results are incomplete. Hover the index indicator to see current status.",
+    message: "Graph and search results may be incomplete during startup. Hover over the indicator or press and hold it for details.",
     context: "One-time startup info bubble shown beside the updating index indicator while K-Plex is still building or hydrating its authoritative graph.",
     params: [],
   },

@@ -8,12 +8,13 @@ import {chromiumHarness} from './support/browserTypeScript.mjs';
 
 const source=ts.createSourceFile('App.tsx',readFileSync('src/ui/App.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const component=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='IndexStatusIndicator');
+const details=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='IndexStatusDetails');
 assert(component,'Actual status component required');
 const statusHook=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='useIndexStatus');
 assert(statusHook,'Actual status subscription hook required');
 const main=ts.createSourceFile('main.ts',readFileSync('src/main.ts','utf8'),ts.ScriptTarget.Latest,true);
 const plugin=main.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='KplexPlugin');
-const statusMethods=['getIndexStatus','notifyIndexStatus'].map(name=>{
+const statusMethods=['computeIndexStatusFacts','getIndexStatus','notifyIndexStatus'].map(name=>{
  const method=plugin.members.find(node=>ts.isMethodDeclaration(node)&&node.name?.getText(main)===name);assert(method,name);return method.getText(main);
 });
 const StatusProbe=new Function(ts.transpileModule('class StatusProbe {'+statusMethods.join('\n')+'}',{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText+';return StatusProbe;')();
@@ -25,6 +26,10 @@ import {flushSync} from 'react-dom';
 import {DoubleTapGesture} from './src/ui/components/DoubleTapGesture';
 import {installKplexLongPressTooltips,KPLEX_CONTROL_LONG_PRESS_EVENT} from './src/ui/LongPressTooltip';
 ${component.getText(source)}
+${details.getText(source)}
+window.renderDetails=(status,available)=>flushSync(()=>statusRoot.render(<>
+  <IndexStatusIndicator status={status} available={available} open={false} onHoverStart={()=>{}} onHoverEnd={()=>{}} onToggle={()=>{}}/>
+  <IndexStatusDetails status={status} available={available}/></>));
 ${statusHook.getText(source)}
 export {IndexStatusIndicator};
 function Fixture(){const ref=useRef(null),[open,setOpen]=useState(false),[summary,setSummary]=useState(0);useEffect(()=>installKplexLongPressTooltips(document),[]);return <main data-kplex-tooltip-scope><IndexStatusIndicator status={{upToDate:false,effortPercent:100,phase:'incomplete',label:'Relationship data is incomplete'}} indicatorRef={ref} open={open} onHoverStart={()=>setOpen(true)} onHoverEnd={()=>setOpen(false)} onToggle={()=>{setOpen(false);setSummary(value=>value+1)}}/>{open&&<aside data-status-callout>Relationship data is incomplete</aside>}<output data-summary>{summary}</output></main>}
@@ -39,6 +44,92 @@ window.mountSubscribedStatus=()=>{
  window.updateSubscribedStatus=(active,pending,hidden,effortPercent=100)=>{visible=!hidden;current={...current,activeWork:active,cacheSavePending:pending,effortPercent,label:active?'Loading cached web links':pending?'Index ready; cache save pending':'Index ready'};flushSync(()=>{for(const listener of listeners)listener()})};window.statusListenerCount=()=>listeners.size;
 };
 `},write:false,bundle:true,format:'iife',globalName:'sourceModules',platform:'browser'});
+
+/** The coordinator may try to join an active pass many times before any compiler starts. */
+function statusOwner() {
+ const owner=new StatusProbe(), transitions=[];
+ Object.assign(owner,{initialIndexComplete:false,indexPreparationAdmitted:true,indexDirty:true,cachedMarkdownFileCount:12529,
+  rebuildTask:null,rebuildTimer:null,translator:(key,params)=>params?.activity?params.activity+' '+params.percent+'%':key,
+  supportEvents:{record:(_event,{phase})=>transitions.push(phase)},indexStatusListeners:new Set(),
+  app:{vault:{getMarkdownFiles:assert.fail}},index:{
+   isOnDemandMode:()=>false,hasPendingSnapshotHydration:()=>false,hasPendingSemanticPreparation:()=>false,
+   isCheckpointSaving:()=>false,indexedMarkdownFileCount:()=>12529,hasIncrementalRestorePatch:()=>false,
+   hasPendingSearchVocabulary:()=>false,getActiveGraphBuildPhase:()=>null,
+   getUrlIndexProgress:()=>({active:false}),getSnapshotPersistenceDiagnostics:()=>({})}});
+ return {owner,transitions};
+}
+
+test('deferred checks never advertise a graph rebuild or reset source progress',()=>{
+ const {owner,transitions}=statusOwner();
+ owner.index.hasActiveSourcePreparation=()=>true;
+ owner.startupDiagnostics={progress:()=>({phase:'source-reconciliation',pass:1,processed:6400,total:12529})};
+ let updates=0;owner.indexStatusListeners.add(()=>updates++);
+ owner.notifyIndexStatus();
+ for(let n=0;n<42;n++){
+  owner.rebuildTask=Promise.resolve();owner.notifyIndexStatus();
+  owner.rebuildTask=null;owner.notifyIndexStatus();
+ }
+ assert.deepEqual(transitions,['preparing']);assert.equal(updates,1);
+ assert.equal(owner.getIndexStatus().label,'index.startupChecking 51%');
+ assert.equal(owner.getIndexStatus().progressPercent,51);
+ owner.index.getActiveGraphBuildPhase=()=> 'structure';owner.notifyIndexStatus();
+ assert.deepEqual(transitions,['preparing','indexing']);
+ assert.equal(owner.getIndexStatus().label,'index.preparingStructure\nindex.startupChecking 51%');
+ assert.equal(owner.getIndexStatus().progressPercent,undefined);
+ owner.index.getActiveGraphBuildPhase=()=> 'notes';
+ owner.index.isBuilding=()=>true;
+ owner.index.getBuildProgress=()=>({stage:'notes',processed:30,total:60});
+ assert.equal(owner.getIndexStatus().label,'index.startupSemantics 50%\nindex.startupChecking 51%');
+ assert.equal(owner.getIndexStatus().progressPercent,50);
+ owner.index.getActiveGraphBuildPhase=()=>null;
+ owner.index.hasActiveSourcePreparation=()=>false;
+ assert.equal(owner.getIndexStatus().label,'index.statusPreparing','idle source counters are historical');
+});
+
+test('cache and source activities stay together and waiting for metadata never reports stale progress',()=>{
+ const {owner}=statusOwner();
+ owner.index.hasActiveSourcePreparation=()=>true;
+ owner.index.hasPendingSnapshotHydration=()=>true;
+ owner.index.getSnapshotHydrationDiagnostics=()=>({phase:'pages'});
+ owner.startupDiagnostics={progress:lane=>lane==='source'?{phase:'host-metadata-comparison',processed:1,total:4}:{phase:'pages',processed:0,total:null}};
+ assert.equal(owner.getIndexStatus().label,'index.startupPages\nindex.startupHostComparison 25%');
+ owner.index.hasPendingSnapshotHydration=()=>false;
+ owner.index.hasActiveSourcePreparation=()=>false;
+ owner.index.isWaitingForMetadata=()=>true;
+ owner.index.hasPendingSemanticPreparation=()=>true;
+ owner.initialIndexComplete=true;owner.indexDirty=false;
+ const pending=owner.getIndexStatus();
+ assert.equal(pending.phase,'updating','a live metadata wait is not a terminal failure');
+ assert.equal(pending.label,'index.waitingMetadata');
+ assert.equal(pending.activeWork,false);assert.equal(pending.upToDate,false);
+ owner.index.getUrlIndexProgress=()=>({active:true,total:4,processed:1});
+ assert.equal(owner.getIndexStatus().label,'index.waitingMetadata\nindexing.urlsProgress');
+ assert.equal(owner.getIndexStatus().activeWork,true);
+});
+
+test('waiting stays still and only a measured, labelled activity gets a meter',async()=>{
+ const host=await chromiumHarness(bundle.outputFiles[0].text);try{
+  const result=await host.evaluate(`(()=>{
+   const style=document.createElement('style');style.textContent=${JSON.stringify(stylesheet)};document.head.append(style);
+   mountStatus();
+   const status={phase:'preparing',activeWork:false,upToDate:false,label:'Waiting for Obsidian note metadata',effortPercent:100};
+   renderDetails(status);
+   const button=document.querySelector('button'),panel=document.querySelector('.kplex-index-status-details');
+   const waiting=button.classList.contains('is-waiting')&&!button.getAnimations().length&&!panel.querySelector('progress');
+   renderDetails({...status,activeWork:true,upToDate:true,progressPercent:0,label:'Checking 0%\\nSaving'},'Graph available');
+   const meter=panel.querySelector('progress');
+   const zero=meter.position===0&&meter.previousElementSibling.textContent==='Checking 0%'&&meter.nextElementSibling.textContent==='Saving'
+    &&getComputedStyle(button,'::after').content!=='none'&&button.classList.contains('is-available');
+   const name=document.getElementById(button.getAttribute('aria-labelledby')).textContent;
+   renderDetails({...status,activeWork:true,label:'Checking 50%',progressPercent:50});
+   const progress=meter.position;
+   const coreStable=button.getAnimations().every(animation=>animation.effect.getKeyframes().every(frame=>frame.opacity===undefined));
+   renderDetails(status);const removed=!panel.querySelector('progress')&&!button.getAnimations().length;
+   statusRoot.unmount();return{waiting,zero,name,progress,coreStable,removed};
+  })()`);
+  assert.deepEqual(result,{waiting:true,zero:true,name:'Graph available\nChecking 0%\nSaving',progress:.5,coreStable:true,removed:true});
+ }finally{await host.cleanup()}
+});
 
 test('passive status publishes live effort changes without source work and exempts startup and admitted saves',()=>{
  const owner=new StatusProbe();let notifications=0,saving=false;

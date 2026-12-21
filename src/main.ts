@@ -5042,6 +5042,8 @@ export default class KplexPlugin extends Plugin {
       return {upToDate: false, phase: awaitingView ? "deferred" : "preparing", indexedFiles: 0, totalFiles};
     }
     const loadingCache = this.index.hasPendingSnapshotHydration();
+    const compiling = Boolean(this.index.getActiveGraphBuildPhase?.());
+    const waitingMetadata = this.index.isWaitingForMetadata?.();
     const semanticPreparing = this.index.hasPendingSemanticPreparation();
     const startupIncomplete = !this.initialIndexComplete && this.initialSourceIndexIncomplete;
     const semanticIncomplete = semanticPreparing && !this.index.hasActiveSemanticPreparation?.() && !this.index.hasActiveSourcePreparation?.()
@@ -5051,6 +5053,8 @@ export default class KplexPlugin extends Plugin {
       && this.rebuildTask === null
       && this.rebuildTimer === null
       && !loadingCache
+      && !compiling
+      && !waitingMetadata
       && !this.index.hasPendingSourceAuthority?.()
       && !semanticPreparing
       && !semanticIncomplete
@@ -5066,9 +5070,9 @@ export default class KplexPlugin extends Plugin {
         ? "loading-cache"
         : this.index.isCheckpointSaving()
           ? "saving-cache"
-        : !this.initialIndexComplete && (this.rebuildTask !== null || this.index.isBuilding?.())
+        : compiling
           ? "indexing"
-          : semanticIncomplete && this.rebuildTask === null && this.rebuildTimer === null && (startupIncomplete || !this.indexDirty)
+          : semanticIncomplete && !waitingMetadata && this.rebuildTimer === null && (startupIncomplete || !this.indexDirty)
             ? "incomplete"
           : !this.initialIndexComplete && this.index.size > 0 && this.index.hasIncrementalRestorePatch()
             ? "checking-cache"
@@ -5091,6 +5095,8 @@ export default class KplexPlugin extends Plugin {
     activeWork: boolean;
     cacheSavePending: boolean;
     effortPercent: number;
+    /** Percentage for the first labelled activity only, never a whole-startup estimate. */
+    progressPercent?: number;
     phase: "ready" | "loading-cache" | "preparing" | "checking-cache" | "indexing" | "saving-cache" | "updating" | "incomplete" | "deferred";
     label: string;
     indexedFiles: number;
@@ -5107,6 +5113,24 @@ export default class KplexPlugin extends Plugin {
     const aliasProgress = phase === "updating" ? this.index.getUrlAliasUpgradeProgress?.() : null;
     const urlProgress = this.index.getUrlIndexProgress();
     const buildProgress = phase === "indexing" ? this.index.getBuildProgress?.() : null;
+    const buildStage = phase === "indexing" ? this.index.getActiveGraphBuildPhase?.() : null;
+    const sourceActive = this.index.hasActiveSourcePreparation?.();
+    const waitingMetadata = phase !== "deferred" && this.index.isWaitingForMetadata?.();
+    // A previous graph can remain visible during a rebuild. Its file count says nothing about
+    // the new compiler's structural pass. Once notes start, keep that pass's own denominator.
+    const buildTotal = buildProgress?.total ?? totalFiles;
+    const buildDone = buildProgress?.processed ?? (buildStage === "notes" ? 0 : indexedFiles);
+    let progressPercent: number | undefined;
+    const buildLabel = phase !== "indexing" ? null
+      : buildStage === "structure" ? this.translator("index.preparingStructure")
+      : buildStage === "host-links" ? this.translator("index.preparingLinks")
+      : buildStage === "foreground-preview" ? this.translator("index.startupPreview")
+      : buildStage === "body-prewarm" ? this.translator("index.preparingBodies")
+      : buildStage === "publication" ? this.translator("index.startupPromotion")
+      : buildStage === "presentation" || buildProgress?.stage === "presentation" ? this.translator("index.startupSearch")
+      : buildStage === "verify-structure" || buildStage === "relationships" || buildStage === "bind-graph"
+        || buildProgress?.stage === "relationships" ? this.translator("index.startupResolution")
+      : null;
     const urlLabel = urlProgress.active
       ? urlProgress.total === 0
         ? urlProgress.restored > 0
@@ -5138,23 +5162,19 @@ export default class KplexPlugin extends Plugin {
           : phase === "checking-cache"
             ? this.translator("index.statusCheckingCache")
             : phase === "indexing"
-              ? buildProgress?.stage === "relationships" ? this.translator("index.startupResolution")
-                : buildProgress?.stage === "presentation" ? this.translator("index.startupSearch")
-                : this.index.isBuilding?.()
+              ? buildLabel ?? (this.index.isBuilding?.() && buildTotal > 0
                 ? this.translator("index.startupNotesProgress", {activity: this.translator("index.startupSemantics"),
-                  processed: indexedFiles.toLocaleString(), total: totalFiles.toLocaleString(),
-                  percent: totalFiles > 0 ? Math.floor(indexedFiles * 100 / totalFiles) : 0})
-                : this.translator("index.statusIndexingProgress", { indexed: indexedFiles, total: totalFiles })
+                  processed: buildDone.toLocaleString(), total: buildTotal.toLocaleString(),
+                  percent: Math.min(100, Math.floor(buildDone * 100 / buildTotal))})
+                : this.translator("index.statusIndexingProgress", { indexed: indexedFiles, total: totalFiles }))
               : phase === "saving-cache"
                 ? this.translator("index.statusSavingCache")
               : this.translator("index.statusUpdating");
     const hydration = this.index.getSnapshotHydrationDiagnostics?.();
-    const sourceProgress = (phase === "preparing" || this.index.hasActiveSourcePreparation?.())
-      && !this.index.isOnDemandMode()
+    const sourceProgress = phase !== "deferred" && !waitingMetadata && !this.index.isOnDemandMode() && sourceActive
       ? this.startupDiagnostics?.progress("source") : null;
-    const progress = phase === "loading-cache" && hydration?.phase === "source-authority"
-      ? this.startupDiagnostics?.progress("source") : phase === "loading-cache" ? this.startupDiagnostics?.progress("hydration")
-        : sourceProgress?.phase !== "complete" ? sourceProgress : null;
+    const hydrationProgress = phase === "loading-cache" && hydration?.phase !== "source-authority"
+      ? this.startupDiagnostics?.progress("hydration") : null;
     const activityKeys = {
       "metadata": "index.startupMetadata", "preview": "index.startupPreview", "source-authority": "index.startupSourceAuthority",
       "source-inventory": "index.startupInventory", "source-coordinates": "index.startupInventory", "dependency-upgrade-validation": "index.startupDependencies",
@@ -5166,21 +5186,33 @@ export default class KplexPlugin extends Plugin {
       "relations": "index.startupRelations", "preview-search": "index.startupSearch", "evidence": "index.startupEvidence",
       "resolve": "index.startupResolution", "authoritative-search": "index.startupSearch", "promote": "index.startupPromotion",
     } as const;
-    const activityKey = progress?.phase === "source-reconciliation" && progress.pass > 1
-      ? "index.startupRechecking" : progress && activityKeys[progress.phase as keyof typeof activityKeys];
-    const activity = activityKey ? this.translator(activityKey) : null;
-    const progressLabel = progress && activity
-      ? progress.total !== null && progress.total > 0
+    /** Each active lane has its own unit and lifetime. Do not mix cache records with source totals. */
+    const describe = (progress: typeof sourceProgress): string | null => {
+      if (!progress) return null;
+      const key = progress.phase === "source-reconciliation" && progress.pass > 1
+        ? "index.startupRechecking" : activityKeys[progress.phase as keyof typeof activityKeys];
+      if (!key) return null;
+      const activity = this.translator(key);
+      return progress.total !== null && progress.total > 0
         ? this.translator("index.startupNotesProgress", { activity, processed: progress.processed.toLocaleString(),
-          total: progress.total.toLocaleString(), percent: Math.floor(progress.processed * 100 / progress.total) })
+          total: progress.total.toLocaleString(), percent: Math.min(100, Math.floor(progress.processed * 100 / progress.total)) })
         : progress.processed > 0
-          ? this.translator("index.startupRecordsProgress", { activity, processed: progress.processed.toLocaleString() }) : activity
-      : label;
-    // Independent lanes remain visible together. An unrelated source/URL notification must not
-    // replace the current full-build progress with a single alternating activity description.
-    const labels = [progressLabel];
+          ? this.translator("index.startupRecordsProgress", { activity, processed: progress.processed.toLocaleString() }) : activity;
+    };
+    const sourceLabel = waitingMetadata ? this.translator("index.waitingMetadata") : describe(sourceProgress);
+    const hydrationLabel = describe(hydrationProgress);
+    const graphLabel = hydrationLabel ?? label;
+    const showGraph = !sourceLabel || phase === "indexing" || phase === "saving-cache" || Boolean(hydrationLabel)
+      || Boolean(failure || searchFailure || aliasProgress);
+    const labels = showGraph ? [graphLabel] : [];
+    if (sourceLabel) labels.push(sourceLabel);
+    const leadingProgress = showGraph ? hydrationLabel && hydrationProgress : sourceProgress;
+    if (leadingProgress && leadingProgress.total && leadingProgress.total > 0) {
+      progressPercent = Math.min(100, Math.floor(leadingProgress.processed * 100 / leadingProgress.total));
+    } else if (buildProgress?.stage === "notes" && !buildLabel && buildTotal > 0 && !this.index.isOnDemandMode()) {
+      progressPercent = Math.min(100, Math.floor(buildDone * 100 / buildTotal));
+    }
     if (this.index.isWaitingForNativeResolution?.()) labels.push(this.translator("index.waitingNativeResolution"));
-    if (phase === "indexing" && progressLabel !== label) labels.unshift(label);
     if (urlLabel && phase !== "deferred") labels.push(urlLabel);
     const persistence = this.index.getSnapshotPersistenceDiagnostics?.();
     const cacheSavePending = phase !== "deferred" && Boolean(persistence?.pending);
@@ -5188,11 +5220,11 @@ export default class KplexPlugin extends Plugin {
     else if (persistence?.active) labels.push(this.translator("index.statusSavingCache"));
     else if (cacheSavePending) labels.push(this.translator("index.statusCacheSavePending"));
     const activeWork = phase !== "deferred" && Boolean(phase === "loading-cache" || phase === "indexing" || phase === "saving-cache"
-      || this.index.hasActiveSemanticPreparation?.() || this.index.hasActiveSourcePreparation?.()
+      || this.index.hasActiveSemanticPreparation?.() || sourceActive || aliasProgress
       || urlProgress.active || persistence?.active);
     // Read authority is independent of background completion. Describe the remaining work here;
     // an unqualified ready line beside loading/saving makes the indicator contradict itself.
-    if (phase === "ready" && progressLabel === label && (activeWork || urlLabel)) {
+    if (phase === "ready" && showGraph && (activeWork || urlLabel)) {
       labels.shift();
       if (!labels.length) labels.push(this.translator("index.statusUpdating"));
     }
@@ -5201,7 +5233,8 @@ export default class KplexPlugin extends Plugin {
     if (activeWork && effortPercent < 100) {
       labels.push(this.translator(effortPercent === 0 ? "indexing.backgroundPausedStatus" : "indexing.backgroundReducedStatus"));
     }
-    return { ...facts, activeWork, cacheSavePending, effortPercent, label: [...new Set(labels)].join("\n"), totalFiles };
+    return { ...facts, activeWork, cacheSavePending, effortPercent, label: [...new Set(labels)].join("\n"), totalFiles,
+      ...(progressPercent !== undefined ? {progressPercent} : {}) };
   }
 
   /**
@@ -5242,7 +5275,7 @@ export default class KplexPlugin extends Plugin {
       this.lastSupportIndexPhase = status.phase;
       this.supportEvents.record("index-phase-change", { category: "index", phase: status.phase });
     }
-    const key = `${status.upToDate ? "1" : "0"}:${status.activeWork ? "1" : "0"}:${status.cacheSavePending ? "1" : "0"}:${status.effortPercent}:${status.phase}:${status.indexedFiles}:${status.totalFiles}:${status.label}`;
+    const key = `${status.upToDate ? "1" : "0"}:${status.activeWork ? "1" : "0"}:${status.cacheSavePending ? "1" : "0"}:${status.effortPercent}:${status.phase}:${status.indexedFiles}:${status.totalFiles}:${status.progressPercent ?? ""}:${status.label}`;
     if (key === this.lastIndexStatusKey) return;
     this.lastIndexStatusKey = key;
     for (const listener of this.indexStatusListeners) listener();

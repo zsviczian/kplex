@@ -4879,9 +4879,11 @@ export class GraphIndex {
   indexedMarkdownFileCount(): number { return this.semanticFingerprints.size; }
   /** Actual compiler ownership, including source recovery outside the host rebuild-task wrapper. */
   isBuilding(): boolean { return this.building; }
+  /** Incremental patch locks and coordinator requests do not start a full graph compiler. */
+  getActiveGraphBuildPhase() { return this.buildDiagnostics.activePhase; }
   /** Actual validated full-compiler inputs; staged work is never a completed graph certificate. */
   getBuildProgress(): Readonly<{processed: number; total: number; stage: "notes" | "relationships" | "presentation"}> | null {
-    return this.fullBuildProgress ? {...this.fullBuildProgress} : null;
+    return this.fullBuildProgress ? {...this.fullBuildProgress} : this.buildDiagnostics.noteProgress;
   }
   /** The progressive builder pauses source ingestion while a checkpoint is made durable. */
   isCheckpointSaving(): boolean { return this.checkpointSaving; }
@@ -8878,6 +8880,7 @@ export class GraphIndex {
     try {
       await this.workScheduler.checkpoint(workPriority);
       if (!isCurrent()) return false;
+      this.plugin.notifyStartupProgress?.(true);
       const resuming = this.resumableCheckpointPaths !== null;
       const nextFingerprints = resuming ? this.semanticFingerprints : new Map<string, string>();
       this.sourceAcquisition.start();
@@ -8912,6 +8915,7 @@ export class GraphIndex {
       const indexedPaths = new Set<string>(resuming ? this.resumableCheckpointPaths ?? [] : []);
       this.buildDiagnostics.phase("foreground-preview");
       this.buildDiagnostics.progress(indexedPaths.size, markdownFiles.length);
+      this.plugin.notifyStartupProgress?.(true);
       let centerPath: string | null = null;
       for (const seed of seedPaths) {
         const page = getGraphPage(next, seed);
@@ -9013,6 +9017,7 @@ export class GraphIndex {
       if (!isCurrent()) return false;
       if (options.prewarmBodyCache && indexedPaths.size < markdownFiles.length) {
         this.buildDiagnostics.phase("body-prewarm");
+        this.plugin.notifyStartupProgress?.(true);
         const warmed = await this.prewarmBodyCache(isCurrent);
         if (!warmed || !isCurrent()) return false;
       }
@@ -9034,6 +9039,8 @@ export class GraphIndex {
 
       const notifyEvery = Platform.isIosApp ? 3 : Platform.isMobile ? 5 : 10;
       this.buildDiagnostics.phase("notes");
+      this.buildDiagnostics.progress(indexedPaths.size, markdownFiles.length);
+      this.plugin.notifyStartupProgress?.(true);
       let commitsSinceNotify = 0;
       /** Drain a finite visible batch only between complete source transactions of this writer.
        * No independent compiler/writer runs beside a staged source or an unfinished native read. */
@@ -9086,6 +9093,7 @@ export class GraphIndex {
       // The bounded startup search intentionally grows from per-file commits. Rebuild it once at
       // completion so standalone attachments/folders/tags and untouched virtual nodes are included.
       this.buildDiagnostics.phase("publication");
+      this.plugin.notifyStartupProgress?.(true);
       this.rebuildSearchIndex();
       this.fullSemanticSettings = graphCompilerSettingsFromLegacy(this.plugin.settings);
       this.sourceBackedSemantics = false;
@@ -9174,6 +9182,7 @@ export class GraphIndex {
       let failure: GraphBuildFailure | null = "compiler-incomplete";
       try {
         const nextFingerprints = new Map<string, string>();
+        this.plugin.notifyStartupProgress?.(true);
         this.sourceAcquisition.start();
         const builder = new GraphBuilder(
           this.plugin,
@@ -9188,7 +9197,11 @@ export class GraphIndex {
           options.startupChanges,
         );
         const next = await builder.build({ acquireSources: false,
-          onPhase: phase => this.buildDiagnostics.phase(phase),
+          /** Only admitted compiler transitions bypass the per-note notification throttle. */
+          onPhase: phase => {
+            this.buildDiagnostics.phase(phase);
+            if (current() && phase !== "notes") this.plugin.notifyStartupProgress?.(true);
+          },
           /** Count actual completed source compilation, with the existing throttled status owner. */
           onProgress: (processed, total) => {
             if (!current()) return;

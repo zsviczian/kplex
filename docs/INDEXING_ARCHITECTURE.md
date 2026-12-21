@@ -300,6 +300,10 @@ Incremental publication has one synchronous repository boundary per committed Ma
 A newly created Markdown note is materialized as one file-tree endpoint and placed in the per-file patch backlog. Creation during an in-flight startup pass is reconciled after that pass; it does not by itself schedule another full-vault scan. A changed source revision cancels and retries a visible cold pass after the current task settles. Folder and non-Markdown structural changes still use the full structural path.
 
 
+## Index indicator
+
+Only an admitted graph compiler can announce indexing. A coordinator attempt that immediately defers keeps the underlying activity visible. The indicator distinguishes settled work, waiting and active work. A hollow center during activity means the graph is already available. The dot remains visible during the pulse. Reduced motion or a paused effort disables the animation. Hover or long press shows concurrent activities. The meter appears only when the leading activity has a known total and measures that activity alone.
+
 ## Presentation predicates are not graph indexing
 
 The visible Plex can be filtered through a declarative predicate engine without broadening the persistent graph snapshot. The existing Keyword / Tag / Note type controls compile to that generic predicate representation. Named Graph Lenses parse a safe Bases-inspired expression syntax into the same AST; style rules will reuse that selector layer.

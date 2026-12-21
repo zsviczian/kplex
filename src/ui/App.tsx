@@ -154,10 +154,12 @@ function useIndexStatus(plugin: KplexPlugin, hostLeaf: WorkspaceLeaf): IndexStat
         && previous.activeWork === next.activeWork
         && previous.cacheSavePending === next.cacheSavePending
         && previous.effortPercent === next.effortPercent
+        && previous.progressPercent === next.progressPercent
         && previous.phase === next.phase
         && previous.label === next.label
-        && previous.indexedFiles === next.indexedFiles
-        && previous.totalFiles === next.totalFiles) return;
+        // Only a checkpoint renders the independent published-file count.
+        && (next.phase !== "saving-cache" || previous.indexedFiles === next.indexedFiles
+          && previous.totalFiles === next.totalFiles)) return;
       lastStatusRef.current = next;
       setStatus(next);
     };
@@ -177,10 +179,28 @@ function useIndexStatus(plugin: KplexPlugin, hostLeaf: WorkspaceLeaf): IndexStat
   return status;
 }
 
-/** Scale CSS blink frequency with live effort, keeping paused work red without UI timers.
+/** Keep the meter next to its activity, separate from concurrent work with different units. */
+function IndexStatusDetails({status, available, checkpoint}: {
+  status: IndexStatus;
+  available?: string;
+  checkpoint?: string;
+}) {
+  const [first, ...others] = status.label.split("\n");
+  return <div className="kplex-index-status-details">
+    {available && <strong>{available}</strong>}
+    <div>{first}</div>
+    {status.progressPercent !== undefined &&
+      <progress aria-hidden="true" max={100} value={status.progressPercent} />}
+    {checkpoint && <div>{checkpoint}</div>}
+    {others.length > 0 && <div className="kplex-index-activities">{others.join("\n")}</div>}
+  </div>;
+}
+
+/** Scale the CSS halo with live effort, keeping paused work red without UI timers.
  * Show one status callout on hover/long press; double-tap and keyboard open the vault summary. */
 function IndexStatusIndicator({
   status,
+  available,
   indicatorRef,
   open,
   onHoverStart,
@@ -188,6 +208,7 @@ function IndexStatusIndicator({
   onToggle,
 }: {
   status: IndexStatus;
+  available?: string;
   indicatorRef?: RefObject<HTMLButtonElement | null>;
   open: boolean;
   onHoverStart: () => void;
@@ -206,12 +227,14 @@ function IndexStatusIndicator({
     control.addEventListener(KPLEX_CONTROL_LONG_PRESS_EVENT, onHoverStart);
     return () => control.removeEventListener(KPLEX_CONTROL_LONG_PRESS_EVENT, onHoverStart);
   }, [controlRef, onHoverStart]);
+  const state = status.upToDate && !status.activeWork ? "is-ready"
+    : status.phase === "incomplete" ? "is-incomplete" : status.activeWork ? "is-updating" : "is-waiting";
   return <>
-    <span id={nameId} className="kplex-accessible-name">{status.label}</span>
+    <span id={nameId} className="kplex-accessible-name">{available && available + "\n"}{status.label}</span>
     <button
       ref={controlRef}
       type="button"
-      className={`kplex-index-status${status.upToDate && !status.activeWork ? " is-ready" : status.phase === "incomplete" ? " is-incomplete" : " is-updating"}${status.effortPercent === 0 ? " is-paused" : ""}`}
+      className={`kplex-index-status ${state}${available ? " is-available" : ""}${status.effortPercent === 0 ? " is-paused" : ""}`}
       style={{animationDuration: `${100 / Math.max(1, status.effortPercent)}s`}}
       aria-labelledby={nameId}
       data-kplex-tooltip="callout"
@@ -997,12 +1020,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   }, []);
 
   const indexStatusInfoOpen = indexStatusInfoMode !== "closed";
-  const indexStatusMessage = <div className="kplex-index-status-details">
-    {!plugin.index.isOnDemandMode() && ["indexing", "saving-cache", "updating"].includes(indexStatus.phase) &&
-      <div>{translate("index.filesIndexed", { indexed: indexStatus.indexedFiles, total: indexStatus.totalFiles })}</div>
-    }
-    <div className="kplex-index-activities">{indexStatus.label}</div>
-  </div>;
+  const graphAvailable = indexStatus.upToDate && indexStatus.activeWork ? translate("index.graphAvailable") : undefined;
+  const indexStatusMessage = <IndexStatusDetails status={indexStatus} available={graphAvailable}
+    checkpoint={!plugin.index.isOnDemandMode() && indexStatus.phase === "saving-cache"
+      ? translate("index.filesIndexed", { indexed: indexStatus.indexedFiles, total: indexStatus.totalFiles }) : undefined} />;
 
   // The first render can show the empty indexing view, which has no rootRef. Attach once the
   // graph root appears, and release the document-scoped hover/long-press owner on teardown.
@@ -2097,6 +2118,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         <div className="kplex-index-status-empty">
           <IndexStatusIndicator
             status={indexStatus}
+            available={graphAvailable}
             indicatorRef={indexStatusRef}
             open={indexStatusInfoOpen}
             onHoverStart={showIndexStatusOnHover}
@@ -2192,6 +2214,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         <header className="kplex-topbar">
           <IndexStatusIndicator
             status={indexStatus}
+            available={graphAvailable}
             indicatorRef={indexStatusRef}
             open={indexStatusInfoOpen}
             onHoverStart={showIndexStatusOnHover}
