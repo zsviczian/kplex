@@ -1,7 +1,7 @@
 /** Exact-artifact #302 cache acceptance in the approved disposable Small vault. All saves use
  * production deadlines/owners. Plugin reload preserves this controller; full application reloads
  * belong to the Node-owned warmRestart driver and require the separately proven isolated session.
- * The nested folder lane owns only its new tree and verifies the unchanged original inventory. */
+ * The folder lanes own only their new trees and verify the unchanged original inventory. */
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
@@ -224,6 +224,54 @@ async function folders(app,c){
   f.check(!f.p.index.state.pages.has('folder:'+tree+'/Empty')&&fallback.meta.generation!==meta.generation,'Removal durably reconciled');
   return{cases};
  }catch(error){throw Error(String(error)+'; folder results: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
+/** Reproduce the reported single new folder and non-Markdown file. The diagnostic did not
+ * record their relative placement, so check both layouts against a settled custom ontology. */
+async function folderAttachments(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h,owned=[];
+ try{
+  const {a,b,baseline}=await h.initialize();
+  f.restores.push(/** Remove an owned asset before checking that its owned folder is empty. */ async()=>{
+   for(const item of owned.reverse()){
+    if(app.vault.getAbstractFileByPath(item.path)!==item)continue;
+    f.check(!item.children?.length,'Preserve folders with unexpected content');
+    await app.vault.delete(item,true);
+   }
+  });
+  let generation=baseline.meta.generation;
+  for(const placement of ['nested','separate']){
+   const folder=await app.vault.createFolder(f.folder+'/'+placement);
+   owned.push(folder);
+   const parent=placement==='nested'?folder.path:f.folder;
+   const asset=await app.vault.create(parent+'/'+placement+'.svg','<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+   owned.push(asset);
+   const folderKey='folder:'+folder.path,parentKey='folder:'+parent,paths=[a.path,b.path,folderKey,parentKey,asset.path];
+   for(let n=0;n<3;n++){
+    await f.reload();await f.canvas(a);await f.ready();
+    await h.until(/** Wait for the production writer, without initiating a save. */ ()=>{
+     const p=f.p.index.getSnapshotPersistenceDiagnostics();
+     return h.coherent()&&!p.pending&&!p.active;
+    },'Stable folder and attachment '+placement+' '+n);
+    const state=h.capture(placement+'-'+n,paths),index=f.p.index,current=await h.saved(paths),delta=state.persistence.restoreDelta;
+    f.check(h.pair(a.path,b.path)&&index.get(folderKey)?.isFolder,'Custom ontology and folder remain available');
+    f.check(index.get(asset.path)?.file===asset&&index.get(parentKey)?.neighbours.get(asset.path)?.target===index.get(asset.path)
+     &&index.get(asset.path)?.neighbours.get(parentKey)?.target===index.get(parentKey),'Canonical attachment and parent');
+    f.check(current.pages.some(page=>page.path===folderKey)&&current.pages.some(page=>page.path===parentKey
+     &&page.relations.some(relation=>relation.targetPath===asset.path)),'Durable tree and attachment');
+    f.check(!state.work.fullBuildStarts&&!state.work.sourceInventoryPasses&&!state.semantic.fullBuilds,'No global fallback');
+    f.check(!state.source.vaultReads&&!state.source.parses,'No Markdown body needed for an unreferenced asset');
+    if(!n){
+     f.check(delta?.foldersAdded===1&&delta.foldersRemoved===0&&delta.added===1&&!delta.removed&&delta.markdownAdded===0,
+      'Exactly one new folder and attachment');
+     f.check(state.persistence.writerReason==='restore-repair'&&state.work.completeSnapshotSaves===1
+      &&current.meta.generation!==generation,'One durable local repair');
+     generation=current.meta.generation;
+    }else f.check(!delta&&!state.work.completeSnapshotSaves&&current.meta.generation===generation,'Reuse active generation twice');
+   }
+  }
+  return{cases};
+ }catch(error){throw Error(String(error)+'; attachment tree results: '+JSON.stringify(cases));}finally{await f.cleanup();}
 }
 
 /** Stretch a genuine startup save to the duration of a large vault write. The only injected
@@ -449,7 +497,7 @@ async function mutations(app,c){
 
 if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit disposable Small required');
 const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
-const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose,fold,folders}[lane];
+const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose,fold,folders,'folder-attachments':folderAttachments}[lane];
 if(!scenario)throw Error('Unknown authoring cache lane');
 const userDataPath=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(process.env.XDG_CONFIG_HOME??join(homedir(),'.config'),'obsidian'));
 const lock=acquireHostLock({userDataPath});

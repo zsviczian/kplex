@@ -10,8 +10,8 @@
  * in a private store that is sealed before resolution or publication. Sparse hydrated rows and
  * fresh pairs compare by supplied values. A pending body edit can retain read-only incidence
  * and cached gate labels without extending any source or write proof.
- * A compatible stale graph can bind attachments in existing folders or a bounded extension
- * of the folder tree with Markdown files. The added endpoints and affected owners publish
+ * A compatible stale graph can bind attachments alongside a bounded extension of the
+ * folder tree and Markdown files. The added endpoints and affected owners publish
  * together after source closure. A preview never establishes the missing folder coverage.
  * Cold builders can inspect the startup coordinator's Markdown journal without advancing the
  * captured publication revision. Affected readers still require an exact current commit.
@@ -6609,13 +6609,13 @@ export class GraphIndex {
       }
       const folderDelta = compareSnapshotFolders(savedFolders, inventory.folderPaths);
       // Only a compatible, active Eager candidate can keep a read-only baseline through
-      // source closure. Never infer a rename or combine folder and attachment migrations.
+      // source closure. A new attachment must satisfy both proofs. Never infer a move.
       const folders = folderDelta && !folderDelta.counts.foldersRemoved && !removedPaths.length
         && folderDelta.counts.foldersAdded + addedPaths.length <= SOURCE_MAX_BATCH_RECORDS
-        && !missingFileBindings.size && !attachments && !this.isOnDemandMode() && !fresh
+        && !missingFileBindings.size && !this.isOnDemandMode() && !fresh
         && retainForegroundPatches && meta.key === "active" && meta.schema === 3 && !semanticCurrent()
         && patchPolicyCurrent() && physicalFoldersRevision === this.hostStructuralRevision
-        ? captureFolderAdditions(this.app.vault, next, inventory, folderDelta.added, addedPaths) : null;
+        ? captureFolderAdditions(this.app.vault, next, inventory, folderDelta.added, addedPaths, attachments?.additions) : null;
       // Mixed note deltas require the readonly source-fenced repair path: inbound resolution
       // can change even when a declaring note's physical timestamp did not change.
       const mixedMarkdownDelta = addedPaths.length > 0 && removedPaths.length > 0;
@@ -6731,7 +6731,7 @@ export class GraphIndex {
       if (!evidenceOk || !isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
       this.plugin.startupDiagnostics?.mark("evidence-hydration-end");
       if (attachments && !this.captureAttachmentReferrers(attachments, endpoints, next, inventory.filesByPath)) {
-        this.recordRestoreDelta(addedPaths, removedPaths, inventory.filesByPath, "unsupported");
+        this.recordRestoreDelta(addedPaths, removedPaths, inventory.filesByPath, "unsupported", folderDelta?.counts);
         this.recordIndexDiagnostic("restore", "unsupported-physical-change",
           { added: addedPaths.length, removed: removedPaths.length, modified: modifiedMarkdownPaths.size });
         this.retireRestoredPatchPlan();
@@ -7880,7 +7880,9 @@ export class GraphIndex {
       const paths = new Set([...this.restoredModifiedMarkdownPaths, ...this.restoredAddedMarkdownPaths,
         ...[...(pendingSources?.keys() ?? [])].filter(path => this.app.vault.getFileByPath(path)?.extension === "md")]);
       const directOwners = paths.size;
-      let referrers: ReadonlySet<string> | undefined = folders ? new Set<string>() : undefined;
+      // Force recompilation of affected owners from both lookups. A saved fingerprint can
+      // still match after an unresolved link starts pointing into the new subtree.
+      const referrers = batch ? new Set<string>() : undefined;
       if (closesStartupSources) {
         // The source journal may already have closed in a previous lifetime. Include incoming
         // short links and embeds even then, but never pass an attachment to the Markdown parser.
@@ -7896,19 +7898,20 @@ export class GraphIndex {
           if (repairSourceRevision !== this.plugin.getIndexSourceRevision()
             || maintenance !== this.sourceAcquisition.getMaintenanceRevision()) return blocked("source-pending");
           if (!impacted) return blocked("dependency-lookup");
-          if (group === endpoints && attachments) {
-            referrers = new Set([...impacted, ...attachments.referrers]);
-            for (const path of referrers) paths.add(path);
-          } else {
-            if (folders) referrers = new Set(impacted);
-            for (const path of impacted) paths.add(path);
+          for (const path of impacted) {
+            paths.add(path);
+            if (folders || group === endpoints) referrers?.add(path);
+          }
+          if (group === endpoints && attachments) for (const path of attachments.referrers) {
+            paths.add(path);
+            referrers?.add(path);
           }
         }
       }
       const removedSources = new Map([...(pendingSources ?? [])].filter(([path]) => !this.app.vault.getFileByPath(path)));
       // The private transaction retains parsed owner data until the last owner is ready.
       // Keep that work bounded and never fold an unexplained journal deletion into this plan.
-      if (batch && (!referrers || paths.size > SOURCE_MAX_BATCH_RECORDS
+      if (batch && (!closesStartupSources || paths.size > SOURCE_MAX_BATCH_RECORDS
         || [...removedSources.keys()].some(path => !attachments?.removals.has(path)))) return blocked("dependency-lookup");
       const files: TFile[] = [];
       let ownerBytes = 0;

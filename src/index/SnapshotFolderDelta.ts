@@ -1,6 +1,6 @@
 /**
  * Classify folder changes against the already captured startup inventory. Only an exact,
- * bounded extension of the old tree can join a Markdown repair. Hold native identities
+ * bounded extension of the old tree can join an endpoint repair. Hold native identities
  * through the asynchronous source proof, never a second inventory or another graph.
  */
 import { TFile, TFolder, type Vault } from "obsidian";
@@ -60,9 +60,12 @@ export function currentFolderAdditions(vault: Vault, plan: SnapshotFolderAdditio
 }
 
 /** Capture parents before descendants. The new path must have an unambiguous spelling in
- * both the file and folder namespaces and its complete ancestry must exist in the inventory. */
+ * both the file and folder namespaces and its complete ancestry must exist in the inventory.
+ * A non-Markdown file also needs its own attachment proof for this exact native identity.
+ * Keep link-bearing Canvas documents outside this joint repair even before their links arrive. */
 export function captureFolderAdditions(vault: Vault, state: GraphState, inventory: VaultInventory,
-  addedFolders: readonly string[], addedFiles: readonly string[]): SnapshotFolderAdditions | null {
+  addedFolders: readonly string[], addedFiles: readonly string[],
+  attachments?: ReadonlyMap<string, {readonly file: TFile}>): SnapshotFolderAdditions | null {
   if (!state.pages.get("folder:/")?.isFolder || addedFolders.length + addedFiles.length > SOURCE_MAX_BATCH_RECORDS) return null;
   const folders: TFolder[] = [], members = new Map<string, TFolder | TFile>();
   const parents = new Map<string, TFolder>(), folded = new Set<string>();
@@ -72,7 +75,9 @@ export function captureFolderAdditions(vault: Vault, state: GraphState, inventor
     const old = state.lowercasePathMap.get(key);
     if (!path || !item || !item.parent || item.name !== path.slice(path.lastIndexOf("/") + 1)
       || folded.has(key) || state.lowercasePathMap.has("folder:" + key)
-      || old && (folder || old !== path) || !folder && (!(item instanceof TFile) || item.extension !== "md")) return null;
+      || old && (folder || old !== path)) return null;
+    if (!folder && (!(item instanceof TFile) || item.extension !== "md"
+      && (item.extension.toLowerCase() === "canvas" || attachments?.get(path)?.file !== item))) return null;
     const parent = parentPath(path);
     if (!inventory.folderPaths.has(parent)) return null;
     if (item instanceof TFolder) folders.push(item);

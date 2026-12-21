@@ -518,6 +518,9 @@ for (const mode of ['unresolved', 'mixed', 'unreferenced', 'folder-rename', 'fol
  * the repaired index with a separate cold compilation, including search and both edge directions. */
 async function addedFolderRestore(mode, settings) {
   const M = window.sourceModules;
+  const attachment = mode.startsWith('attachment');
+  const combined = mode === 'attachment and Markdown';
+  const image = (mode === 'attachment separate' ? 'Library/' : 'Library/New/') + 'diagram.png';
   const setup = /** Each side of the comparison has an independent native tree and database. */ async name => {
     const f = await fixture(name), { vault, metadataCache: host } = f.app;
     const root = vault.getRoot(), folders = new Map([['', root], ['/', root]]);
@@ -543,15 +546,34 @@ async function addedFolderRestore(mode, settings) {
     folder('Library');
     add('Anchor.md');
     add('Waiting.md', 'Ancestor:: [[Child0]]');
+    if (attachment && mode !== 'attachment alone') {
+      add('Embed.md', '![[diagram.png]]');
+      f.metadata.get('Embed.md').embeds = [{link:'diagram.png',original:'![[diagram.png]]',position:{
+        start:{line:0,col:0,offset:0},end:{line:0,col:16,offset:16},
+      }}];
+      host.unresolvedLinks['Embed.md'] = {'diagram.png':1};
+    }
     const target = mode === 'existing' || mode === 'unrelated' ? 'Library' : 'Library/New/Branch';
     const child = target + '/Child0.md';
     host.getFirstLinkpathDest = literal => f.files.get(literal) ?? f.files.get(literal + '.md')
-      ?? (literal === 'Child0' ? f.files.get(child) : null);
+      ?? (literal === 'Child0' ? f.files.get(child) : literal === 'diagram.png' ? f.files.get(image) : null);
     host.unresolvedLinks['Waiting.md'] = { Child0: 1 };
     f.offline = /** Change the tree and resolver bindings while K-Plex is closed. */ () => {
       if (mode === 'case collision') { folder('library'); return; }
       if (mode === 'unbounded') { for (let n = 0; n < 257; n++) folder('Set' + n); return; }
       if (mode === 'missing parent') { folder('Library/New').parent = null; return; }
+      if (attachment) {
+        folder('Library/New');
+        const file = add(image);
+        file.stat.size = 128;
+        if (mode === 'attachment outgoing') host.resolvedLinks[image] = {'Anchor.md':1};
+        if (mode === 'attachment collision') add('Library/New/Diagram.png');
+        if (mode !== 'attachment alone') {
+          host.unresolvedLinks['Embed.md'] = {};
+          host.resolvedLinks['Embed.md'] = {[image]:1};
+        }
+        if (!combined) return;
+      }
       if (mode === 'unrelated') folder('Elsewhere');
       else if (mode !== 'existing') folder('Library/New/Empty');
       if (mode === 'empty') return;
@@ -589,20 +611,21 @@ async function addedFolderRestore(mode, settings) {
     };
     const result = await open();
     const receipt = index.getSnapshotPersistenceDiagnostics();
-    if (['case collision','unbounded','unsupported file','missing parent'].includes(mode)) {
+    if (['case collision','unbounded','unsupported file','missing parent','attachment outgoing','attachment collision'].includes(mode)) {
       ok(!index.hasIncrementalRestorePatch(), 'Ambiguous or unsupported additions require a rebuild');
       equal(receipt.restoreRejection, 'folder-structure-changed', 'Retain the initiating rejection');
       equal((await f.cache.readSnapshotMeta()).generation, previous.generation, 'Old generation preserved');
       return true;
     }
     ok(result.restored && !result.fresh && index.hasIncrementalRestorePatch(), 'A fully accounted new tree must support local repair');
-    const added = mode === 'existing' ? 0 : mode === 'unrelated' ? 1 : mode === 'empty' ? 2 : 3;
+    const added = mode === 'existing' ? 0 : mode === 'unrelated' || attachment && !combined ? 1 : mode === 'empty' ? 2 : 3;
     equal([receipt.restoreDelta.classification, receipt.restoreDelta.foldersAdded, receipt.restoreDelta.foldersRemoved,
       receipt.restoreDelta.markdownAdded], [added ? 'folders' : 'markdown', added || undefined, added ? 0 : undefined,
-      mode === 'empty' ? 0 : 9], 'Folder and note counts');
+      mode === 'empty' || attachment && !combined ? 0 : 9], 'Folder and note counts');
+    if (attachment) equal(receipt.restoreDelta.added, combined ? 10 : 1, 'Count the attachment once');
     ok(!index.hasCurrentFullSemanticGraph() && (!added || !index.completePhysicalFolderInventory), 'Stale tree cannot grant authority');
     if (mode === 'replaced') f.replaceFolder();
-    const interrupt = ['interrupted','unlinked','late edit'].includes(mode);
+    const interrupt = ['interrupted','unlinked','late edit','attachment edited','attachment replaced','attachment new link'].includes(mode);
     let prepared = false;
     if (interrupt) {
       const original = M.GraphBuilder.prototype.prepareEndpointRepair;
@@ -612,6 +635,9 @@ async function addedFolderRestore(mode, settings) {
         ok(!index.state.pages.has('folder:Library/New'), 'Staged tree is still private');
         if (mode === 'unlinked') f.app.vault.getFolderByPath('Library/New/Branch').children.pop();
         else if (mode === 'late edit') f.files.get('Library/New/Branch/Child0.md').stat.mtime++;
+        else if (mode === 'attachment edited') f.files.get(image).stat.size++;
+        else if (mode === 'attachment new link') f.app.metadataCache.unresolvedLinks[image] = {'unknown':1};
+        else if (mode === 'attachment replaced') f.files.set(image, Object.assign(new window.ContributorFile(image), f.files.get(image)));
         else f.replaceFolder();
         return batch;
       };
@@ -647,10 +673,14 @@ async function addedFolderRestore(mode, settings) {
         return JSON.stringify(row);
       }).sort(),
       evidence: [...source.state.evidence.declarations()].map(row => JSON.stringify(M.persistedDeclarationFromEvidence(row))).sort(),
-      search: ['New','Empty','Child0','Branch'].map(query => source.search(query,20,'vault').map(page => page.path).sort()),
+      search: ['New','Empty','Child0','Branch','diagram'].map(query => source.search(query,20,'vault').map(page => page.path).sort()),
     });
     const expected = graph(oracle);
     const parity = /** Check both persisted facets and live canonical endpoint identities. */ () => {
+      if (attachment) {
+        ok(index.get(image)?.file === f.files.get(image), 'Bound attachment');
+        if (mode !== 'attachment alone') ok(index.get('Embed.md').neighbours.get(image)?.target === index.get(image), 'Embed resolved');
+      }
       const actual = graph(index);
       for (const key of Object.keys(expected)) equal(actual[key], expected[key], 'Cold '+key+' equivalence');
       for (const page of index.state.pages.values()) for (const [path, edge] of page.neighbours) {
@@ -675,6 +705,8 @@ async function addedFolderRestore(mode, settings) {
 }
 
 for (const mode of ['existing','unrelated','nested','empty','case collision','unsupported file','missing parent',
+  'attachment alone','attachment nested','attachment separate','attachment and Markdown','attachment outgoing',
+  'attachment collision','attachment edited','attachment replaced','attachment new link',
   'unbounded','replaced','interrupted','unlinked','late edit']) {
   test('Eager folder changes on restart (' + mode + ')', /** Isolate the native tree and any fault injection. */ async () => {
     const browser = await chromiumHarness(bundle);
