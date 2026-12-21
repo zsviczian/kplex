@@ -683,6 +683,7 @@ for (const file of [
   "src/index/GraphBuilder.ts",
   "src/index/UrlAdjacencyMap.ts",
   "src/index/SourceFingerprint.ts",
+  "src/index/SnapshotFolderDelta.ts",
   "src/index/GraphIndex.ts",
   "src/index/ForegroundWorkScheduler.ts",
   "src/index/HostMetadataPreview.ts",
