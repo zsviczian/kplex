@@ -1294,8 +1294,13 @@ guard/observer/cancellation tests run in the ordinary non-host test lane.
 ### Local folder wave validation
 
 After exact-build staging, run `npm run verify:obsidian:folder-wave -- <fresh-absolute-report-directory>`
-with the three explicit disposable `kplex-test-small` vault variables. The driver requires the
-107-file baseline used by the matched fixture and refuses collisions before mutation. Run native,
+with the three explicit disposable `kplex-test-small` vault variables. The default profile requires the
+107-file baseline used by the original matched fixture. Select `KPLEX_NATIVE_FOLDER_PROFILE=small-117`
+for the 117-file fixture with 98 Markdown notes. This profile checks that active work settles
+within 90 seconds, then waits separately for the production edit timer and verifies one
+complete save and a full drain before each subsequent edit. Allow about 35 minutes for
+seven production timers. Compare builds within the same profile.
+The driver refuses collisions before mutation. Run native,
 browser and resource lanes serially with the original foreground/throttling policy.
 
 Set `KPLEX_NATIVE_QUIET_SECONDS=610` for the post-drain quiet control (`0` omits it). Optional
