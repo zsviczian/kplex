@@ -1615,6 +1615,11 @@ export default class KplexPlugin extends Plugin {
     }, 120);
   }
 
+  /** A rejected full save must repair the current graph through the usual demand and pause checks. */
+  requestSnapshotStructureRecovery(index: GraphIndex): void {
+    if (this.index === index && !this.unloading) this.scheduleRebuild("vault:snapshot-structure");
+  }
+
   /** Advance the public observation on every request. Only a live, queued Markdown owner
    * can be accounted separately inside an active startup build. Never infer one from a reason. */
   private scheduleRebuild(reason = "unknown", file?: TFile): void {
@@ -2194,15 +2199,32 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Join the current source pass once, outside any compiler or foreground priority lease.
-   * Its result never grants authority. Builder selection rechecks the live inventory. Limit
-   * a stalled join to the existing 90-second hydration budget, with immediate release for
-   * disposal and explicit rebuilds. Only the source owner can follow a newer observation. */
+   * Its result never grants authority. Builder selection rechecks the live inventory. While a
+   * clipped preview remains useful, one finite sweep can extend the 90-second inactivity budget
+   * by completing owners. Disposal and explicit rebuilds still release this observer immediately. */
   private async initialIndexAwaitActiveSources(index: GraphIndex): Promise<void> {
     let release!: () => void;
     const interrupted = new Promise<void>(/** Retain a single cancellation handle for this observer. */
       resolve => { release = resolve; });
     this.initialIndexSourceRelease = release;
-    const timer = window.setTimeout(release, 90_000);
+    const started = perfNow(), budget = 90_000;
+    let sweep = index.activeSourceSweep();
+    /** A header comparison may hand off to a sweep after the join starts. Never follow a second
+     * sweep or extend the deadline for a new event, a status notification or a queued retry. */
+    const expire = (): void => {
+      const current = index.activeSourceSweep();
+      sweep ??= current;
+      if (current && current === sweep && current.advancedAt > started && index.hasRejectedStructuralPreview()
+        && !this.unloading && this.index === index && (!Platform.isIosApp || this.hasIndexMaintenanceDemand())) {
+        const remaining = current.advancedAt + budget - perfNow();
+        if (remaining > 0) {
+          timer = window.setTimeout(expire, remaining);
+          return;
+        }
+      }
+      release();
+    };
+    let timer = window.setTimeout(expire, budget);
     try {
       await Promise.race([index.flushSourceRepository(), interrupted]);
     } catch {

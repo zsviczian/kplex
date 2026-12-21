@@ -163,11 +163,12 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
     pendingTimers: () => scheduled.size,
     /** Fire the exact registered callback without advancing a watchdog or awaiting the held adopter. */
     async interval() { callback(); await pending; },
-    async advance(ms) {
+    async advance(ms, settle = true) {
       now += ms;
       for (const [handle, {work, due}] of [...scheduled].sort((a,b) => a[1].due - b[1].due)) {
         if (due > now || !scheduled.delete(handle)) continue;
-        work(); await p.initialIndexTask; await p.rebuildTask;
+        work();
+        if (settle) { await p.initialIndexTask; await p.rebuildTask; }
         await new Promise(resolve => setImmediate(resolve));
       }
     },
@@ -176,13 +177,15 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
   };
 }
 
-for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'unload', 'manual', 'native', 'damaged', 'cold', 'idle', 'hidden']) {
+for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'progress', 'then-stalled', 'replacement',
+  'unload', 'manual', 'native', 'damaged', 'cold', 'idle', 'hidden']) {
   test('structural preview fallback with ' + state + ' source work',
     /** A held source task owns no compiler. Its completion only permits another live admission check. */ async () => {
       const f = fixture({ reasons: [state === 'cold' ? 'startup:no-snapshot' : 'startup:stale-snapshot'],
         sourceBacked: false, isIosApp: state === 'hidden' });
       const { p } = f, builds = [];
       let hydrated = false, active = state !== 'idle', reusable = false, joins = 0, finish, fail;
+      let sweep = state === 'progress' ? null : { advancedAt: 0 };
       const source = new Promise(/** Drive the real observer without a host clock or storage. */
         (resolve, reject) => { finish = resolve; fail = reject; });
       p.metadataStabilized = true;
@@ -199,6 +202,8 @@ for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'unl
         isWaitingForNativeResolution: () => state === 'native',
         /** Measure current availability independently of the observer's earlier result. */
         hasActiveSourcePreparation: () => active, hasReusableSourceInventory: () => reusable && !active,
+        /** Only validated owners of the same sweep renew an otherwise idle deadline. */
+        activeSourceSweep: () => sweep,
         /** Count joins on the single held owner. */
         flushSourceRepository: () => { joins++; return source; },
         /** Only actual builder completion makes the fixture authoritative. */
@@ -221,6 +226,24 @@ for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'unl
           await f.advance(89_999);
           assert.deepEqual(builds, [], 'Wait without admitting a competing writer');
           await f.advance(1);
+        } else if (['progress', 'then-stalled', 'replacement'].includes(state)) {
+          await f.advance(63_000);
+          if (state === 'replacement' || !sweep) sweep = { advancedAt: 63_000 };
+          else sweep.advancedAt = 63_000;
+          await f.advance(27_000, false);
+          if (state === 'replacement') {
+            assert.deepEqual(builds, ['progressive'], 'A different sweep cannot renew the wait');
+          } else {
+            assert.deepEqual(builds, [], 'An advancing sweep retains the preview beyond 90 seconds');
+            await f.advance(62_999);
+            assert.deepEqual(builds, [], 'Allow exactly 90 seconds from the last successful owner');
+            if (state === 'then-stalled') await f.advance(1);
+            else {
+              active = false;
+              reusable = true;
+              finish(true);
+            }
+          }
         } else if (state === 'unload') {
           p.unloading = true;
           p.initialIndexSourceRelease();
@@ -240,7 +263,7 @@ for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'unl
         assert.equal(p.initialIndexSourceRelease, null, 'Release the observer on every exit');
         const retired = state === 'unload' || state === 'hidden';
         assert.equal(p.initialIndexComplete, !retired);
-        assert.deepEqual(builds, retired ? [] : [state === 'ready' ? 'reuse' : state === 'manual' ? 'manual' : 'progressive'],
+        assert.deepEqual(builds, retired ? [] : [['ready', 'progress'].includes(state) ? 'reuse' : state === 'manual' ? 'manual' : 'progressive'],
           'Late source completion cannot launch another builder');
       } finally { finish(false); f.close(); }
     });

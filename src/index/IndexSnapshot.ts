@@ -111,14 +111,17 @@ export type VaultInventory = {
 };
 
 type PreviousStamp = Readonly<{ file: TFile; mtime: number; size: number }>;
+type SnapshotStamp = Readonly<{ signature: string; previousSignature?: string; physicalCount: number | null }>;
 
 /** When saving a single physical edit, fork the running marker at that exact native file.
  * The old marker must still cover every other file and folder. Share sorting, traversal and
  * the entire unchanged prefix with the normal signature, without retaining another inventory. */
-function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp): VaultInventory & { previousSignature?: string } {
+function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp,
+  pages?: ReadonlyMap<string, GraphPage>): VaultInventory & SnapshotStamp {
   let hash = 2166136261 >>> 0;
   let prior: number | undefined;
   let count = 0;
+  let matches = true;
   const filesByPath = new Map<string, TFile>();
   const folderPaths = new Set<string>();
   const root = app.vault.getRoot();
@@ -128,6 +131,11 @@ function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp)
     // Obsidian's real root reports "/" while some test/adapter roots report "". Folder graph
     // identity uses "folder:/" for both; retain that canonical inventory identity only here.
     if (retainInventory) folderPaths.add(folder === root ? "" : folder.path);
+    if (pages && matches) {
+      const path = folder === root ? "folder:/" : `folder:${folder.path}`;
+      const page = pages.get(path);
+      matches = page?.path === path && page.isFolder && !page.transient;
+    }
     const directory = `D\0${folder.path}\0`;
     hash = hashText(hash, directory);
     if (prior !== undefined) prior = hashText(prior, directory);
@@ -140,6 +148,10 @@ function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp)
       }
       if (!(child instanceof TFile)) continue;
       if (retainInventory) filesByPath.set(child.path, child);
+      if (pages && matches) {
+        const page = pages.get(child.path);
+        matches = page?.path === child.path && page.file === child && !page.transient;
+      }
       const stamp = `F\0${child.path}\0${child.stat.mtime}\0${child.stat.size}\0`;
       if (child === previous?.file) prior = hashText(hash, `F\0${child.path}\0${previous.mtime}\0${previous.size}\0`);
       else if (prior !== undefined) prior = hashText(prior, stamp);
@@ -148,7 +160,7 @@ function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp)
     }
   }
   const marker = (value: number): string => `${count}:${value.toString(16).padStart(8, "0")}`;
-  return { signature: marker(hash), filesByPath, folderPaths,
+  return { signature: marker(hash), filesByPath, folderPaths, physicalCount: matches ? count : null,
     ...(prior === undefined ? {} : { previousSignature: marker(prior) }) };
 }
 
@@ -161,9 +173,16 @@ export function computeVaultSignature(app: App): string {
   return scanVault(app, false).signature;
 }
 
-/** Reconstruct the durable and current physical markers in the same no-read pass. */
+/** A verified active root and one changed page need only their previous and current markers. */
 export function compareVaultStamp(app: App, previous: PreviousStamp): { signature: string; previousSignature?: string } {
   return scanVault(app, false, previous);
+}
+
+/** Prove every native endpoint has its exact graph owner while computing the ordinary save
+ * stamp. A null count means an absent or replaced endpoint. The writer compares a successful
+ * count with its actual outgoing rows to rule out stale extras without a second inventory. */
+export function captureSnapshotStamp(app: App, pages: ReadonlyMap<string, GraphPage>, previous?: PreviousStamp): SnapshotStamp {
+  return scanVault(app, false, previous, pages);
 }
 
 /** Format 2 separates semantic validity from the disposable schema-3 presentation fields. */

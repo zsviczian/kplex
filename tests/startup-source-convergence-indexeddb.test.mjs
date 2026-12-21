@@ -4,7 +4,8 @@
  * acquisition, persistence, semantic preparation and automatic notification are production code.
  * Hold publication on either side of referrer lookup to distinguish discovery from later edits.
  * Cold builds receive native edits at actual collector boundaries before publication and catch-up.
- * A saved preview stays navigable while an independently held restart comparison settles.
+ * A saved preview stays navigable across a structural rejection or native rename while an
+ * independently held restart comparison settles.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -760,9 +761,9 @@ for (const fault of ['metadata', 'evicted-unsaved']) test(`real ${fault} recover
   } finally { await browser.cleanup(); }
 });
 
-/** Reject a real saved graph after an empty folder disappears. A metadata revision interrupts the
- * source-backed baseline while the existing restart proof is still checking durable owners. */
-async function interruptedStructuralRestore(view) {
+/** Reject a real saved graph after a removed folder or an exact live rename. A metadata revision
+ * interrupts the source-backed baseline while the restart proof is still checking durable owners. */
+async function interruptedStructuralRestore(view, rename) {
   const M = window.sourceModules, name = 'interrupted-structural-restore', f = await fixture(name);
   const { vault, metadataCache: host } = f.app;
   const settings = { ...view, indexingMode: 'eager', hierarchy: { hidden: [], parents: ['Parent'], children: [],
@@ -786,9 +787,10 @@ async function interruptedStructuralRestore(view) {
   f.add('A.md', 'Parent:: [[B]]');
   f.add('B.md', '');
   f.add('C.md', '', { Parent: '[[B]]' });
+  const moving = rename ? f.add('Before.md') : null;
   host.resolvedLinks = { 'A.md': { 'B.md': 1 }, 'C.md': { 'B.md': 1 } };
   const root = vault.getRoot(), old = Object.assign(new window.ContributorFolder(), { path: 'Old', name: 'Old', parent: root });
-  root.children.push(old);
+  if (!rename) root.children.push(old);
   vault.getRoot = /** Keep native identities stable through a plugin restart. */ () => root;
   vault.getFolderByPath = /** A retired folder is absent from both native views. */
     path => !path || path === '/' ? root : path === old.path && root.children.includes(old) ? old : null;
@@ -799,8 +801,28 @@ async function interruptedStructuralRestore(view) {
     index.cancelPendingPersistence();
     ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration), 'Seed generation active');
     const previous = await f.cache.readSnapshotMeta();
-    root.children.pop();
+    if (rename) f.files.get('C.md').stat.mtime++;
+    else root.children.pop();
     open();
+    if (rename) {
+      const prepare = index.preparePresentationPublication.bind(index);
+      index.preparePresentationPublication = /** Move one native preview page while full search is private. */ async (...args) => {
+        if (moving.path === 'Before.md' && index.snapshotHydrationDiagnostics.phase === 'preview-search'
+          && index.snapshotHydrationDiagnostics.pages > 0) {
+          const prior = moving.path;
+          moving.name = moving.path = 'After.md';
+          moving.basename = 'After';
+          for (const map of [f.files, f.texts, f.metadata]) {
+            map.set(moving.path, map.get(prior));
+            map.delete(prior);
+          }
+          vault.trigger('rename', moving, prior);
+          index.invalidateHostStructure();
+          ok(index.renameFile(prior, moving), 'Preview page follows the native identity');
+        }
+        return prepare(...args);
+      };
+    }
     const repository = index.sourceAcquisition.repository, read = repository.headPage.bind(repository);
     let enter;
     const reached = new Promise(/** Signal the first restart header read. */ done => enter = done);
@@ -818,11 +840,17 @@ async function interruptedStructuralRestore(view) {
         p.scheduleRebuild('metadata:changed', owner);
         return result;
       };
-    const preview = await index.restorePersistedSnapshot(['A.md'], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
+    const preview = await index.restorePersistedSnapshot(rename ? ['A.md', moving.path] : ['A.md'],
+      { deferEagerVocabulary: true, deferEagerUrlRestore: true });
     ok(preview.partial && !preview.fresh, 'Stale preview available');
     p.indexBacklogReasons.add('startup:stale-snapshot');
     ok(!(await index.waitForSnapshotHydration()).restored, 'Interrupted recovery has no complete baseline');
-    equal(index.getSnapshotPersistenceDiagnostics().restoreRejection, 'folder-structure-changed', 'Retired folder rejected');
+    if (rename) {
+      const failure = index.getSnapshotHydrationDiagnostics().firstFailure;
+      equal([failure?.phase, failure?.reason, failure?.publicationCause],
+        ['preview-search', 'publication-superseded', 'rename'], 'The native publication superseded private hydration');
+      ok(index.get('After.md')?.file === moving && !index.get('Before.md'), 'Retained preview has only the current path');
+    } else equal(index.getSnapshotPersistenceDiagnostics().restoreRejection, 'folder-structure-changed', 'Retired folder rejected');
     await reached;
     ok(index.hasActiveSourcePreparation(), 'Header comparison still owns preparation');
     let writing;
@@ -861,6 +889,7 @@ async function interruptedStructuralRestore(view) {
       ok(await index.flushSourceRepository(), 'Warm source closure');
       ok(restored.fresh && p.initialIndexComplete && index.isFullSnapshotHydrated(), 'Warm startup remains fresh');
       ok(!index.get('folder:Old') && index.get('A.md').neighbours.get('B.md')?.isParent, 'Warm graph parity');
+      if (rename) ok(!index.get('Before.md') && index.get('After.md')?.file === moving, 'Only the current path persisted');
       const source = index.getSourceAcquisitionCounters(), persistence = index.getSnapshotPersistenceDiagnostics();
       equal([index.getSemanticPreparationDiagnostics().fullBuilds, source.vaultReads, source.parses, source.repaired],
         [0, 0, 0, 0], 'No restart rebuild, reads, parses or repairs');
@@ -877,12 +906,12 @@ async function interruptedStructuralRestore(view) {
   }
 }
 
-test('rejected structural preview joins active restart comparison before choosing a builder',
+for (const rename of [false, true]) test('rejected structural preview joins active restart comparison after ' + (rename ? 'rename' : 'folder deletion'),
   /** Exercise real asynchronous source, graph and coordinator owners in a fresh profile. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);
-      assert(await browser.evaluate(`(${interruptedStructuralRestore})(${JSON.stringify(centerGateSettings())})`));
+      assert(await browser.evaluate(`(${interruptedStructuralRestore})(${JSON.stringify(centerGateSettings())}, ${rename})`));
     } finally { await browser.cleanup(); }
   });
 

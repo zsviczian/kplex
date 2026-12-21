@@ -49,6 +49,7 @@ const initialize=`(()=>{
   ${pluginSettingsMethodSource('onKplexViewClosed')}
   ${pluginSettingsMethodSource('countDeletedMarkdownFile')}
   ${pluginSettingsMethodSource('retireReactiveMarkdownFile')}
+  ${pluginSettingsMethodSource('requestSnapshotStructureRecovery')}
   ${pluginSettingsMethodSource('remapReactiveFilePath')}
   window.closeLastPlex=plugin_onKplexViewClosed;
   ${externalVaultEventSource('create','makeExternalCreate')}
@@ -88,6 +89,7 @@ const initialize=`(()=>{
       dirtyMarkdownPaths:new Set(),deletedMarkdownFiles:new WeakSet(),managedCreatedPaths:new Map(),initialIndexComplete:true,rebuildTask:null,
       renameMetadataSuppressions:new Map(),remapNavigationPaths(){return false;},managedMetadataWrites:new Map(),managedCreatedFiles:new WeakSet(),
       countDeletedMarkdownFile:plugin_countDeletedMarkdownFile,retireReactiveMarkdownFile:plugin_retireReactiveMarkdownFile,settlePatchOnlyBacklogIfIdle(){},
+      requestSnapshotStructureRecovery:plugin_requestSnapshotStructureRecovery,
       remapReactiveFilePath:plugin_remapReactiveFilePath,
       pruneManagedMetadataWrites(){},adjustCachedMarkdownFileCount(){},notifyIndexStatus(){},hasVisibleKplexSurface:()=>true,
       hasIndexMaintenanceDemand:plugin_hasIndexMaintenanceDemand,scheduleRebuild(reason){rebuildRequests.push(reason);}};
@@ -228,6 +230,119 @@ const initialize=`(()=>{
   window.installPinSaveFixture=p=>{const saved=[];p.persistSettingsSnapshot=async()=>{saved.push(structuredClone(p.settings));};p.refreshPeriodicPins=()=>{};p.savedSettingsPolicy=captureSettingsPolicy(p.settings);p.saveSettings=plugin_saveSettings;p.refreshSavedSettings=plugin_refreshSavedSettings;return saved;};
   return true;
 })()`;
+
+/** Exercise native topology drift against a real active generation and the ordinary IDB writer. */
+test('complete snapshots require exact native structure',async t=>{
+  const browser=await chromiumHarness(bundle);
+  try{
+    assert.equal(await browser.evaluate(contributorBrowserInitialize),true);assert.equal(await browser.evaluate(initialize),true);
+    await t.test('a root-only delete with an emptied native children array retires the published subtree',async()=>{
+      assert.equal(await browser.evaluate(`(async()=>{
+        const f=await folderWaveFixture({deleteTree:true});
+        try{
+          const {imported,nested,note,attachment}=f.tree;
+          f.deleteTree('folder-only',()=>{imported.children.length=0;});
+          await f.index.waitForStructuralMaintenance();
+          for(const path of [imported.path,nested.path,nested.path+'/Empty']){
+            ok(!f.index.state.pages.get('folder:'+path)?.isFolder,'Retire stale folder '+path);
+          }
+          for(const file of [note,attachment])ok(!f.index.state.pages.get(file.path)?.file,'Retire stale file '+file.path);
+          ok(!f.index.semanticFingerprints.has(note.path),'Remove retired Markdown fingerprint');
+          ok(f.plugin.deletedMarkdownFiles.has(note),'Deliver missing Markdown retirement to the reactive owner');
+          ok(f.index.state.pages.get(f.ref.path)?.file===f.ref,'Preserve external referrer');
+          f.closeWave();ok(await f.settle(),'Conservative source recovery finishes');
+          await f.index.eagerGraphMaintenanceTask;
+          equal((await f.repo.inspect(note.path,[])).reason,'tombstone','Retire the deleted source');
+          f.index.cancelPendingPersistence();
+          ok(await f.index.persistIndexedDbSnapshot(f.index.snapshotPersistGeneration),'The repaired topology can save immediately');
+          equal(f.rebuildRequests,[],'Local physical cleanup needs no full graph rebuild');
+          const topology=index=>({
+            pages:[...index.state.pages.values()].filter(page=>page.isFolder||page.file)
+              .map(page=>[page.path,page.isFolder?'folder':page.file.path]).sort(),
+            membership:[...index.state.evidence.declarations()].filter(d=>d.sourceKind==='file-tree')
+              .map(d=>[d.declaredByPath,d.declaredTargetPath]).sort(),
+            fingerprints:[...index.semanticFingerprints.keys()].sort(),
+          });
+          const expected=topology(f.index),generation=(await f.index.indexedDb.readSnapshotCatalog()).active.generation;
+          f.index.destroy();
+          for(const boundary of ['restart','restart','cold']){
+            const fresh=new sourceModules.GraphIndex(f.plugin,f.f.app);f.plugin.index=fresh;fresh.scheduleOrphanCleanup=()=>{};
+            try{
+              if(boundary==='cold')ok(await fresh.rebuild(),'Independent compilation from the remaining native files');
+              else{
+                ok((await fresh.restorePersistedSnapshot(['Ref.md'],{deferEagerVocabulary:true})).restored,'The saved preview loads');
+                ok((await fresh.waitForSnapshotHydration()).restored,'Deleted subtree stays absent after hydration');
+                equal(fresh.getSemanticPreparationDiagnostics().fullBuilds,0,'No compilation on unchanged restart');
+                equal((await fresh.indexedDb.readSnapshotCatalog()).active.generation,generation,'No replacement save');
+              }
+              equal(topology(fresh),expected,'Live deletion, durable restore and cold compilation agree on physical membership');
+            }finally{fresh.destroy();}
+          }
+          return true;
+        }finally{f.close();}
+      })()`),true);
+    });
+    for(const mode of ['extra','replacement','missing','during-write'])await t.test('do not activate a stale writer after '+mode,async()=>{
+      assert.equal(await browser.evaluate(`(async()=>{
+        const f=await folderWaveFixture({deleteTree:true}),i=f.index,mode=${JSON.stringify(mode)};
+        let reopened;
+        try{
+          const save=()=>i.persistIndexedDbSnapshot(i.snapshotPersistGeneration);
+          const generation=async owner=>(await owner.indexedDb.readSnapshotCatalog()).active?.generation;
+          i.cancelPendingPersistence();
+          ok(await save(),'Real initial generation');
+          const active=await generation(i);ok(active,'Original generation active');
+          if(mode==='during-write'){
+            const write=i.indexedDb.writeSnapshot;
+            /** Deliver a topology invalidation after admission, without a second writer superseding it. */
+            i.indexedDb.writeSnapshot=function(...args){
+              const result=write.apply(this,args);i.invalidateHostStructure();return result;
+            };
+            ok(!await save(),'A later structural revision retires the writer');
+            equal(await generation(i),active,'Retired writer preserves prior active generation');
+            equal(f.rebuildRequests,[],'The new event owns its own maintenance');
+            return true;
+          }
+          if(mode==='extra')f.deleteTree('no-delivery');
+          else if(mode==='missing')f.folder('New');
+          else{
+            const old=f.tree.attachment;
+            old.parent.children=old.parent.children.filter(item=>item!==old);
+            f.f.files.delete(old.path);
+            f.add(old.path,'');
+          }
+          f.f.work.reset();
+          for(let n=0;n<2;n++){
+            ok(!await save(),'A stale graph cannot borrow the current native stamp');
+            equal(await generation(i),active,'Preserve the previous complete generation');
+            equal(i.getIndexDiagnostics().at(-1)?.reason,'snapshot-structure-mismatch','Record the failed structural proof');
+          }
+          equal(f.f.work.rootEnumerations,2,'Each attempt reuses its single signature traversal');
+          equal(f.rebuildRequests,['vault:snapshot-structure'],'Recovery is bounded even when a save is requested again');
+          i.invalidateHostStructure();
+          ok(!await save(),'An independent structural revision is checked again');
+          equal(f.rebuildRequests,['vault:snapshot-structure','vault:snapshot-structure'],'A later structural event can request fresh recovery');
+          ok(await i.rebuild(),'Real graph recovery');
+          ok(await f.settle(),'Close recovery source work');
+          i.cancelPendingPersistence();f.f.work.reset();
+          ok(await save(),'Reconciled graph can save');
+          equal(f.f.work.rootEnumerations,1,'No added walk for a matching graph');
+          const recovered=await generation(i);ok(recovered&&recovered!==active,'Repaired generation active');
+          i.destroy();
+          for(let n=0;n<2;n++){
+            reopened=new sourceModules.GraphIndex(f.plugin,f.f.app);f.plugin.index=reopened;reopened.scheduleOrphanCleanup=()=>{};
+            ok((await reopened.restorePersistedSnapshot(['Ref.md'],{deferEagerVocabulary:true})).restored,'Restore genuine saved preview');
+            ok((await reopened.waitForSnapshotHydration()).restored,'Hydrate a matching inventory');
+            equal(reopened.getSemanticPreparationDiagnostics().fullBuilds,0,'No full rebuild on unchanged restart');
+            equal(await generation(reopened),recovered,'Keep the same generation across unchanged restarts');
+            reopened.destroy();reopened=null;
+          }
+          return true;
+        }finally{reopened?.destroy();f.close();}
+      })()`),true);
+    });
+  }finally{await browser.cleanup();}
+});
 
 /** Keep the same stale graph and foreground edit across exact and ambiguous folder bursts. */
 test('startup folder activity preserves only proven source-local changes',async(t)=>{
@@ -416,6 +531,9 @@ test('populated folder structural events retain bounded source authority',async(
           ok(f.index.get('folder:'+imported.path)?.isFolder&&!f.index.get('folder:'+oldFolder),'Folder membership follows the new path');
           equal(f.wholePasses,0,'Qualified populated rename starts no global source inventory');
           ok(f.summary.reads.every(path=>path===note.path||path==='Ref.md'),'Only actual moved/referrer owners may read');
+          await f.index.eagerGraphMaintenanceTask;
+          f.index.cancelPendingPersistence();
+          ok(await f.index.persistIndexedDbSnapshot(f.index.snapshotPersistGeneration),'The renamed subtree forms a complete snapshot');
           return true;
         }finally{f.close();}
       })()`),true);

@@ -46,6 +46,8 @@
  * retries preserve coherent predecessors and yield host tasks under one finite retry window.
  * A rejected startup preview may lend the unchanged native folder names for a single source-only
  * create wave. The private builder remains revocable and graph coverage stays incomplete.
+ * A live rename that supersedes private hydration can leave a navigable preview while the source
+ * sweep finishes. The moved preview supplies neither folder coverage nor publication authority.
  * Complete fresh physical ownership can qualify one observed empty-folder create before insertion;
  * the short source-local witness never turns partial presentation into negative inventory authority.
  * Touched canonical physical facets retire their cached exact-pair facade before selected reads.
@@ -207,6 +209,7 @@ import { MetadataParser } from "./MetadataParser";
 import {
   addPersistedEvidenceToState,
   addPersistedPageToState,
+  captureSnapshotStamp,
   captureVaultInventory,
   compareVaultStamp,
   computeIndexSettingsSignature,
@@ -784,6 +787,8 @@ export class GraphIndex {
   /** Native preparation supplies exact folder degrees; render-time sorting never queries the Vault. */
   private nativeFolderDegrees = new WeakMap<GraphPage, Readonly<{ structuralRevision: number; degree: number }>>();
   private hostStructuralRevision = 0;
+  /** One repair request per observed topology, even if the resulting build also fails verification. */
+  private snapshotStructureRecoveryRevision: number | null = null;
   private hostPreviewRequests = new Map<string, number>();
   /** Awaiters of a cancelled native request join its current replacement, never obsolete CPU work. */
   private hostPreviewTasks = new Map<string, Readonly<{ request: number; workPriority: IndexWorkPriority; task: Promise<void> }>>();
@@ -948,6 +953,7 @@ export class GraphIndex {
   private urlAliasUpgradeProgress: { phase: "repair" | "vocabulary"; processed: number; total: number | null } | null = null;
   private nodeImpactTask: Promise<void> | null = null;
   private previewSnapshotPublished = false;
+  private movedPreviewRevision: number | null = null;
   private activeSnapshotGeneration: string | null = null;
   private nodeVisualCache = new Map<string, { signature: string; visual: NodeVisual | null }>();
   private nodeVisualRevision = 0;
@@ -998,8 +1004,12 @@ export class GraphIndex {
         // reuse an already-authoritative graph and therefore emit no publication of their own.
         this.plugin.notifyStartupProgress?.(true);
       },
-      /** Refresh subscribed source progress; only the source-authority phase advances its watchdog. */
-      () => {
+      /** Metadata wait transitions change the indicator without advancing progress or the watchdog. */
+      (metadataWaitChanged) => {
+        if (metadataWaitChanged) {
+          this.plugin.notifyStartupProgress?.(true);
+          return;
+        }
         if (this.snapshotHydrationDiagnostics.phase === "source-authority") {
           this.touchSnapshotHydrationProgress(this.snapshotHydrationRun);
         }
@@ -2772,10 +2782,11 @@ export class GraphIndex {
   /** Physical maintenance may use a complete inventory without pretending it is a complete graph. */
   hasPhysicalBaseline(): boolean { return this.fullSnapshotHydrated || this.sourceBackedStartup; }
 
-  /** A rejected structural candidate can leave a usable local preview while its independent
-   * source proof closes. A cold start, damaged snapshot or checkpoint cannot claim it. */
+  /** An early structural rejection or one live rename can leave a usable local preview while its
+   * independent source proof closes. A cold start, damaged snapshot or checkpoint cannot claim it. */
   hasRejectedStructuralPreview(): boolean {
-    return this.previewSnapshotPublished && this.restoredStructuralMismatch && this.size > 0
+    return this.previewSnapshotPublished && (this.restoredStructuralMismatch || this.movedPreviewRevision === this.publicationRevision)
+      && this.size > 0
       && !this.hasPhysicalBaseline() && !this.hasRestoredCheckpoint() && !this.hasPendingSnapshotHydration()
       && !this.diagnosticsClosed && !this.persistentCachePurged;
   }
@@ -3161,10 +3172,14 @@ export class GraphIndex {
 
   /** Distinguish an actively validating source audit from a settled unavailable relationship scope. */
   hasActiveSourcePreparation(): boolean { return this.sourceAcquisition.getActivityState().sourceActive > 0; }
+  /** The startup observer may follow real progress within one source sweep, without admitting work. */
+  activeSourceSweep(): Readonly<{advancedAt: number}> | null { return this.sourceAcquisition.activeSourceSweep(); }
   /** Pending required source work can outlive a published graph and its apparent readiness. */
   hasPendingSourceAuthority(): boolean { return !this.isOnDemandMode() && this.sourceAcquisition.hasPendingSourceAuthority(); }
   /** Waiting on native links is active startup work, independently of a usable cached graph. */
   isWaitingForNativeResolution(): boolean { return this.sourceAcquisition.isWaitingForNativeResolution(); }
+  /** A missing host record can outlive an inventory. Reading status must never retry it. */
+  isWaitingForMetadata(): boolean { return this.sourceAcquisition.isWaitingForMetadata(); }
 
   /** Read existing requested-scope certificates without acquisition, parsing, retry or global completeness claims.
    * Current local presentation is usable but cannot prove absent children. Native/view demand owners prepare it separately. */
@@ -6465,6 +6480,13 @@ export class GraphIndex {
             return true;
           }
         }
+        // A single native move can remap the already-published neighborhood during private search.
+        // Keep only that exact public revision eligible to wait for sources. The private candidate
+        // still fails here and cannot supply any folder, source or snapshot repair authority.
+        if (retainForegroundPatches && foreground?.run === run && this.previewSnapshotPublished
+          && this.snapshotPublicationCause === "rename" && this.publicationRevision === expectedPublicationRevision + 1
+          && physicalFoldersRevision !== undefined && this.hostStructuralRevision === physicalFoldersRevision + 1
+          && patchPolicyCurrent()) this.movedPreviewRevision = this.publicationRevision;
         publicationSuperseded = true;
         this.recordSnapshotHydrationFailure(run, "publication-superseded", operation, expectedPublicationRevision);
         return false;
@@ -6947,6 +6969,7 @@ export class GraphIndex {
     this.sourceNodeVocabularyPublished = false;
     this.retireRestoredPatchPlan();
     this.restoredStructuralMismatch = false;
+    this.movedPreviewRevision = null;
     this.previewSnapshotPublished = false;
     this.restoredAddedMarkdownPaths = [];
     this.restoredRemovedMarkdownPaths = [];
@@ -8504,22 +8527,13 @@ export class GraphIndex {
       if (run !== this.snapshotPersistGeneration || (!checkpoint && !this.fullSnapshotHydrated) || this.state.pages.size === 0) return false;
       const state = this.state;
       const semanticFingerprints = this.semanticFingerprints;
-      function* pageRecords(): IterableIterator<PersistedPage> {
-        for (const page of state.pages.values()) {
-          if (!page.transient) yield persistedPageFromGraphPage(page, semanticFingerprints.get(page.path));
-        }
-      }
-      function* evidenceRecords(): IterableIterator<PersistedEvidenceDeclaration> {
-        for (const item of state.evidence.declarations()) yield persistedDeclarationFromEvidence(item);
-      }
-      const pages = pageRecords();
-      const evidence = evidenceRecords();
-
+      const structuralRevision = this.hostStructuralRevision;
       const settingsSignature = computeIndexSettingsSignature(this.plugin.settings);
       const base = !checkpoint && !knownVaultSignature && this.physicalRefresh?.edit
         && this.physicalRefresh.settingsSignature === settingsSignature ? this.physicalRefresh : null;
-      const stamps = base?.edit && compareVaultStamp(this.app, { file: base.edit.file, ...base.edit.previous });
-      let vaultSignature = knownVaultSignature ?? stamps?.signature ?? computeVaultSignature(this.app);
+      // Reusing the verified active root changes only one page. Keep ordinary prose saves
+      // independent of graph lookups for the rest of the vault.
+      const refresh = base?.edit && compareVaultStamp(this.app, { file: base.edit.file, ...base.edit.previous });
       const snapshotCreatedAt = Date.now();
       const completedPaths = completedMarkdownPaths ? [...completedMarkdownPaths] : null;
       const completedMarkdownFiles = completedPaths?.length;
@@ -8527,11 +8541,11 @@ export class GraphIndex {
       // Separate a coalesced request from the writer that actually passed the focus/epoch gates.
       this.writerReason = checkpoint ? "checkpoint" : this.scheduledReason;
       this.writerPatch = checkpoint ? null : this.scheduledPatch;
-      if (base) {
+      if (base && refresh) {
         // A second file may have changed before its native notification arrived. Neither
         // writer may stamp that unobserved change fresh. The next publication owns recovery.
-        const outcome = stamps?.previousSignature !== base.vaultSignature ? "superseded"
-          : await this.refreshPhysicalPage(base, vaultSignature, Math.max(snapshotCreatedAt, base.createdAt + 1),
+        const outcome = refresh.previousSignature !== base.vaultSignature ? "superseded"
+          : await this.refreshPhysicalPage(base, refresh.signature, Math.max(snapshotCreatedAt, base.createdAt + 1),
             () => run === this.snapshotPersistGeneration && isCurrent());
         if (outcome === "saved") return true;
         if (outcome === "superseded" || run !== this.snapshotPersistGeneration || !isCurrent()) {
@@ -8541,6 +8555,44 @@ export class GraphIndex {
         }
       }
       if (!checkpoint) this.invalidatePhysicalRefresh();
+      const stamps = checkpoint ? null : captureSnapshotStamp(this.app, state.pages);
+      let vaultSignature = stamps?.signature ?? knownVaultSignature ?? computeVaultSignature(this.app);
+      let structureMismatch = stamps?.physicalCount === null;
+      /** A still-current inconsistent graph needs one coordinated repair. Superseding events
+       * and active tree operations already own reconciliation, and retries cannot self-schedule. */
+      const rejectStructure = (): void => {
+        if (this.diagnosticsClosed || this.persistentCachePurged || this.snapshotPersistGeneration !== run
+          || this.hostStructuralRevision !== structuralRevision || this.state !== state || !isCurrent()) return;
+        this.recordIndexDiagnostic("persist", "snapshot-structure-mismatch");
+        if (this.snapshotStructureRecoveryRevision === structuralRevision || this.hasPendingStructuralMaintenance()) return;
+        this.snapshotStructureRecoveryRevision = structuralRevision;
+        this.retirePhysicalFolderInventory();
+        this.plugin.requestSnapshotStructureRecovery?.(this);
+      };
+      if (structureMismatch) { rejectStructure(); return false; }
+      // A legacy locator can fail asynchronously. Never claim an intervening edit when
+      // switching from a one-page refresh to a new complete generation.
+      if (refresh && vaultSignature !== refresh.signature) {
+        this.recordIndexDiagnostic("persist", "snapshot-write-cancelled");
+        return false;
+      }
+      /** Compare physical cardinality only after streaming every durable row. Ghosts, tags,
+       * URLs and disposable previews are not members of the native tree. */
+      function* pageRecords(): IterableIterator<PersistedPage> {
+        let physicalCount = 0;
+        for (const page of state.pages.values()) {
+          if (page.transient) continue;
+          if (page.isFolder || page.file) physicalCount += 1;
+          yield persistedPageFromGraphPage(page, semanticFingerprints.get(page.path));
+        }
+        if (stamps && stamps.physicalCount !== physicalCount) structureMismatch = true;
+      }
+      function* evidenceRecords(): IterableIterator<PersistedEvidenceDeclaration> {
+        for (const item of state.evidence.declarations()) yield persistedDeclarationFromEvidence(item);
+      }
+      const pages = pageRecords();
+      const evidence = evidenceRecords();
+
       const admission: AdmittedSnapshotRun | null = checkpoint ? null : {generation: run, phase: "none", kind: "other"};
       if (admission && knownVaultSignature === undefined && this.indexingMode === "eager"
         && this.urlAliasFacetVersion === URL_ALIAS_FACET_VERSION && this.startupSnapshotCoherent()) {
@@ -8550,6 +8602,7 @@ export class GraphIndex {
       if (admission) this.admittedSnapshotRun = admission;
       const fold = admission?.fold;
       const current = (): boolean => run === this.snapshotPersistGeneration && isCurrent()
+        && !structureMismatch && (checkpoint || this.hostStructuralRevision === structuralRevision)
         && (!fold?.sealed || !fold.edit || (this.state === state && this.startupSnapshotCoherent()
           && fold.structuralRevision === this.hostStructuralRevision && fold.policyRevision === this.semanticPolicyRevision
           && fold.urlAliasVersion === this.urlAliasFacetVersion && this.currentPhysicalPage(fold.edit) !== null
@@ -8564,7 +8617,8 @@ export class GraphIndex {
         if (!current()) return false;
         const page = this.currentPhysicalPage(edit);
         if (!page || computeIndexSettingsSignature(this.plugin.settings) !== settingsSignature) return false;
-        const latest = compareVaultStamp(this.app, {file: edit.file, ...edit.previous});
+        const latest = captureSnapshotStamp(this.app, state.pages, {file: edit.file, ...edit.previous});
+        if (latest.physicalCount !== stamps?.physicalCount) { structureMismatch = true; return false; }
         if (latest.previousSignature !== vaultSignature) return false;
         vaultSignature = latest.signature;
         return {page: persistedPageFromGraphPage(page, edit.signature), vaultSignature};
@@ -8601,6 +8655,7 @@ export class GraphIndex {
       this.plugin.notifyStartupProgress?.(true);
       const persisted = await writing;
       if (this.admittedSnapshotRun === admission) this.admittedSnapshotRun = null;
+      if (structureMismatch) { rejectStructure(); return false; }
       if (persisted && fold?.edit && fold.sealed) this.snapshotSaveDiagnostics.recordFoldedSave();
       if (!persisted && fold?.edit && run === this.snapshotPersistGeneration && !this.diagnosticsClosed) {
         // A failed guard may mean an unobserved edit or a competing root. Leave the debt
@@ -10214,29 +10269,59 @@ export class GraphIndex {
       }
     }
     this.invalidateHostStructure();
-    const pending: Array<TFile | TFolder> = [folder]; let markdown = 0;
+    // A root-only callback can arrive after Obsidian emptied the detached children array.
+    // Keep folder paths for published descendants which no longer have a native object.
+    const pending: Array<TFile | TFolder | string> = [folder]; let markdown = 0;
+    const touched = new Set<string>();
     this.pendingStructuralTasks += 1; let sliceStarted = performance.now();
     try {
       await this.updateHostFolderAvailability(folder.path);
       while (pending.length && !this.diagnosticsClosed) {
         const item = pending.pop()!;
-        if (this.app.vault.getAbstractFileByPath(item.path)) continue;
-        if (item instanceof TFolder) {
-          for (const child of item.children) if (child instanceof TFile || child instanceof TFolder) pending.push(child);
-          this.removeDeletedFolderEndpoint(`folder:${item.path}`);
+        const path = typeof item === "string" ? item : item.path;
+        if (this.app.vault.getAbstractFileByPath(path)) continue;
+        if (!(item instanceof TFile)) {
+          this.enqueueDeletedFolderChildren(item, pending);
+          this.removeDeletedFolderEndpoint(`folder:${path}`, touched);
         } else {
           if (item.extension === "md") onMarkdownRemoved?.(item);
           if (item.extension === "md" && this.state.pages.get(item.path)?.file) markdown += 1;
-          this.dematerializeFile(item.path);
+          this.dematerializeFile(item.path, touched);
         }
-        if (performance.now() - sliceStarted >= 8) {
+        if (touched.size >= SOURCE_MAX_BATCH_RECORDS || performance.now() - sliceStarted >= 8) {
+          if (touched.size) { this.publishDeletedEndpoints(touched); touched.clear(); }
           await yieldToHostTask(); sliceStarted = performance.now();
         }
       }
       return markdown;
     } finally {
       this.pendingStructuralTasks = Math.max(0, this.pendingStructuralTasks - 1);
-      this.retryDemandedSemanticScopes(); this.emit();
+      this.retryDemandedSemanticScopes();
+      if (touched.size && !this.diagnosticsClosed) this.publishDeletedEndpoints(touched);
+      else this.emit();
+    }
+  }
+
+  /** Follow only direct physical children before removal drops their membership declarations.
+   * Detached native children also cover recent imports without graph rows. Recheck native
+   * occupancy when consuming the queue so a replacement or concurrent move is preserved. */
+  private enqueueDeletedFolderChildren(folder: TFolder | string, pending: Array<TFolder | TFile | string>): void {
+    const path = typeof folder === "string" ? folder : folder.path;
+    const key = `folder:${path}`;
+    const native = new Set<string>();
+    if (typeof folder !== "string") for (const child of folder.children) {
+      if (!(child instanceof TFile || child instanceof TFolder) || child.path !== `${path}/${child.name}`) continue;
+      native.add(child.path);
+      pending.push(child);
+    }
+    for (const declaration of this.state.evidence.declarationsTouchingIterator(key)) {
+      if (declaration.sourceKind !== "file-tree" || declaration.declaredByPath !== key) continue;
+      const child = this.state.pages.get(declaration.declaredTargetPath);
+      if (!child) continue;
+      const childPath = child.isFolder ? child.path.slice("folder:".length) : child.path;
+      if (native.has(childPath) || childPath.lastIndexOf("/") !== path.length || !childPath.startsWith(path)) continue;
+      if (child.isFolder) pending.push(childPath);
+      else if (child.file?.path === childPath) pending.push(child.file);
     }
   }
 

@@ -170,7 +170,7 @@ test('an edit cancelling an active writer retains its already-due save instead o
 function admittedWriter() {
   const f = fixture(), index = f.index, attempts = [], decisions = [];
   const deps = {window: f.window, INDEX_WORK_PRIORITY: {background: 3},
-    computeVaultSignature: () => 'vault', computeIndexSettingsSignature: () => 'settings'};
+    captureSnapshotStamp: () => ({signature: 'vault', physicalCount: 1}), computeIndexSettingsSignature: () => 'settings'};
   for (const name of ['finishStartupSnapshot', 'waitForCacheFocus', 'persistIndexedDbSnapshot']) {
     index[name] = load('src/index/GraphIndex.ts', name, deps);
   }
