@@ -1,5 +1,5 @@
 /** Eager foreground availability and authority fences through production GraphIndex with real browser IndexedDB.
- * Mixed attachment recovery also exercises concurrent native source replacement and two fresh restarts. */
+ * Compare fallback decisions, mixed attachment recovery and post-activation prose saves across fresh restarts. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
@@ -144,7 +144,13 @@ async function attachmentRestore(mode, settings, view) {
       for (let n = 0; n < 260; n++) add('Note-' + n + '.md');
       for (let n = 1; n < removedCount; n++) add('Assets/old-' + n + '.jpg');
     }
-    f.offline = () => {
+    f.offline = /** Change the host tree after the previous graph and sources are durable. */ () => {
+      if (mode === 'folder-only') {
+        const folder = Object.assign(new window.ContributorFolder(), { path: 'New', name: 'New', parent: root });
+        root.children.push(folder);
+        folders.set(folder.path, folder);
+        return;
+      }
       if (removed) {
         for (let n = 0; n < removedCount; n++) {
           const path = n ? 'Assets/old-' + n + '.jpg' : old, file = f.files.get(path);
@@ -262,11 +268,23 @@ async function attachmentRestore(mode, settings, view) {
       return deadline(index.waitForSnapshotHydration(), 'Attachment hydration');
     };
     const stale = await restore();
-    if (['outgoing', 'removed-owner', 'case-only', 'case-shadow', 'incoming'].includes(mode)) {
+    const rejection = {
+      'folder-only': 'folder-structure-changed', outgoing: 'non-markdown-file-added', incoming: 'non-markdown-file-added',
+      'removed-owner': 'unsupported-physical-change', 'case-only': 'possible-file-rename', 'case-shadow': 'possible-file-rename',
+    }[mode];
+    if (rejection) {
       ok(!index.hasIncrementalRestorePatch(), 'An unsupported owner or ambiguous identity requires complete recovery');
       ok(index.getIndexDiagnostics().some(row => row.reason === 'source-backed-physical-baseline'),
         'Use source recovery for an unsafe attachment delta');
-      equal(index.getSnapshotPersistenceDiagnostics().restoreDelta?.classification, 'unsupported', 'Unsupported attachment classification');
+      const d = index.getSnapshotPersistenceDiagnostics();
+      equal([d.restoreRejection, d.restoreRoute], [rejection, 'source-recovery'],
+        'Successful source recovery preserves the initiating rejection for history');
+      if (mode === 'folder-only') {
+        const hydration = index.getSnapshotHydrationDiagnostics();
+        ok(hydration.pages > 0, 'Decode the saved pages before comparing folders');
+        equal([d.restoreDelta, hydration.firstFailure, hydration.relations, hydration.evidence], [null, null, 0, 0],
+          'Folder drift needs neither a file delta nor a storage failure to reject the candidate');
+      } else equal(d.restoreDelta?.classification, 'unsupported', 'Unsupported attachment classification');
       equal((await f.cache.readSnapshotMeta()).generation, before, 'Unsafe candidate cannot replace the old generation');
       return true;
     }
@@ -461,22 +479,134 @@ async function attachmentRestore(mode, settings, view) {
   }
 }
 
-for (const mode of ['unresolved', 'mixed', 'unreferenced', 'outgoing', 'incoming', 'replaced',
+/** Exercise the same warm Eager settings for startup repairs and post-activation edits. */
+function eagerRestartSettings(lastActivePath) {
+  return centerGateSettings({
+    indexingMode: 'eager', urlIndexingMode: 'background', lastActivePath, pinnedNodes: [],
+    hierarchy: { hidden: ['Hidden'], parents: ['Parent', 'Ancestor'], children: ['Child'], leftFriends: ['Friend'],
+      rightFriends: ['Right'], previous: ['Previous'], next: ['Next'], exclusions: [] },
+    inferAllLinksAsFriends: false, inverseInfer: false, showFullTagName: true, tagStyleList: [], renderSiblings: false,
+  });
+}
+
+for (const mode of ['unresolved', 'mixed', 'unreferenced', 'folder-only', 'outgoing', 'incoming', 'replaced',
   'move', 'exchange', 'exchange-saves', 'delete', 'orphan', 'removed-owner', 'case-only', 'case-shadow', 'returned', 'interrupted', 'edited-owner'
-]) test('Eager attachment changes on restart (' + mode + ')', async () => {
+]) test('Eager attachment changes on restart (' + mode + ')', /** Run each host delta in its own IndexedDB profile. */ async () => {
   const browser = await chromiumHarness(bundle);
   try {
     await browser.evaluate(contributorBrowserInitialize);
     await browser.evaluate(initialize);
-    const settings = centerGateSettings({
-      indexingMode: 'eager', urlIndexingMode: 'background', lastActivePath: 'Assets/A.md', pinnedNodes: [],
-      hierarchy: { hidden: ['Hidden'], parents: ['Parent', 'Ancestor'], children: ['Child'], leftFriends: ['Friend'],
-        rightFriends: ['Right'], previous: ['Previous'], next: ['Next'], exclusions: [] },
-      inferAllLinksAsFriends: false, inverseInfer: false, showFullTagName: true, tagStyleList: [], renderSiblings: false,
-    });
+    const settings = eagerRestartSettings('Assets/A.md');
     assert(await browser.evaluate(`(${attachmentRestore})(${JSON.stringify(mode)}, ${JSON.stringify(settings)}, ${currentNeighborhoodView})`));
   } finally { await browser.cleanup(); }
 });
+
+/** Drive whole-graph startup activation, then exercise the separate single-page refresh path. */
+async function durableProse(settings, view) {
+  const M = window.sourceModules, name = 'durable-prose', f = await fixture(name);
+  const { vault, metadataCache: host } = f.app;
+  vault.getName = /** Share only this fixture's IndexedDB across restarts. */ () => name;
+  const owner = f.add('Typing.md', 'Parent:: [[Anchor]]'), parent = f.add('Anchor.md');
+  host.resolvedLinks[owner.path] = { [parent.path]: 1 };
+  let index, revision, writing;
+  /** Recreate the runtime and observe its actual asynchronous writes, including cleanup. */
+  const open = () => {
+    revision = 0;
+    writing = undefined;
+    index = new M.GraphIndex({ app: f.app, settings,
+      getIndexSourceRevision: /** Advance once per native save. */ () => revision }, f.app);
+    index.scheduleOrphanCleanup = /** Keep fixture teardown independent of idle maintenance. */ () => {};
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = /** Join the startup or edit writer without changing admission. */
+      (...args) => writing = persist(...args);
+  };
+  /** Await promotion after the preview, retaining only the native vault and durable stores. */
+  const restart = async () => {
+    index.destroy();
+    open();
+    await index.restorePersistedSnapshot([owner.path], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
+    return deadline(index.waitForSnapshotHydration(), 'Durable prose restart');
+  };
+  try {
+    open();
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'Initial authoritative graph');
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Seed write'), 'Initial snapshot activation');
+    const before = await f.cache.readSnapshotMeta();
+    for (let n = 0; n < 8; n++) {
+      const file = f.add('Added-' + n + '.md', 'Parent:: [[Anchor]]');
+      host.resolvedLinks[file.path] = { [parent.path]: 1 };
+    }
+    const stale = await restart();
+    ok(stale.restored && !stale.fresh && index.hasIncrementalRestorePatch(), 'Pending local additions');
+    const repair = await deadline(index.reconcileRestoredSnapshot(), 'Eight additions');
+    ok(repair.reconciled && repair.patched === 8, 'Eight changed owners reconciled');
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Repaired graph'), 'Repaired snapshot activation');
+    let active = await f.cache.readSnapshotMeta();
+    ok(active.generation !== before.generation, 'All eight additions are durable before the first edit');
+    const expected = view(index, parent.path);
+    equal(expected.children.length, 9, 'Original owner and all eight new children');
+    // Coalesce three saves against the same durable stamp, then advance from the refreshed root.
+    for (const [saves, refreshes] of [[3, 1], [1, 2]]) {
+      writing = undefined;
+      for (let n = 0; n < saves; n++) {
+        const text = f.texts.get(owner.path) + '\nPlain prose ' + ++revision;
+        f.texts.set(owner.path, text);
+        owner.stat.mtime++;
+        owner.stat.size = text.length;
+        vault.trigger('modify', owner);
+        host.trigger('changed', owner);
+        host.trigger('resolve', owner);
+        host.trigger('resolved');
+        ok(await index.refreshVisibleMarkdownPath(owner.path), 'Published a visible prose save');
+        ok(await index.flushSourceRepository(), 'Prose source closure');
+        index.acknowledgeHostPresentation();
+        equal(view(index, parent.path), expected, 'Parent gates and ordered children stay stable');
+      }
+      // Advance the five-minute idle interval only. The production writer owns focus and closure.
+      ok(!writing && index.snapshotPersistTimer !== null, 'Edits share one pending save');
+      window.clearTimeout(index.snapshotPersistTimer);
+      index.snapshotPersistTimer = null;
+      index.startSnapshotPersist(index.snapshotPersistGeneration);
+      ok(writing && await deadline(writing, 'Page refresh'), 'Saved the latest physical stamp');
+      const next = await f.cache.readSnapshotMeta(), d = index.getSnapshotPersistenceDiagnostics();
+      equal([d.pageRefreshes, d.writerPatch.physicalOnly, d.admittedCancellations], [refreshes, 1, 0],
+        'One physical refresh per burst without interrupted replacements');
+      equal(next.generation, active.generation, 'No full snapshot replacement after prose edits');
+      ok(next.createdAt > active.createdAt && next.vaultSignature === M.computeVaultSignature(f.app),
+        'The refreshed root records the current inventory');
+      const points = await f.cache.getPages(next.generation, [owner.path]);
+      equal(points.get(owner.path).mtime, owner.stat.mtime, 'Preview reads the last saved stamp');
+      active = next;
+    }
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full graph build for additions or edits');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const warm = await restart();
+      ok(warm.restored && warm.fresh && index.isFullSnapshotHydrated(), 'Fresh chunked restart');
+      ok(await index.flushSourceRepository(), 'Fresh source closure');
+      index.finishStartupSnapshot();
+      equal(index.get(owner.path).mtime, owner.stat.mtime, 'Chunk hydration reads the last saved stamp');
+      equal(view(index, parent.path), expected, 'All nine children and parent gates survive restart');
+      const source = index.getSourceAcquisitionCounters(), d = index.getSnapshotPersistenceDiagnostics();
+      equal([source.checked, source.vaultReads, source.parses, source.repaired, index.getSemanticPreparationDiagnostics().fullBuilds],
+        [0, 0, 0, 0, 0], 'No source reacquisition or graph rebuild');
+      ok(!writing && !d.pending && !d.active, 'Neither restart schedules another save');
+    }
+    return true;
+  } finally { index?.destroy(); f.close(); }
+}
+
+test('prose after eight durable additions updates only the saved page and survives two warm restarts',
+  /** Use a fresh browser profile with actual IndexedDB point and chunk readers. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      await browser.evaluate(initialize);
+      const settings = eagerRestartSettings('Typing.md');
+      assert(await browser.evaluate(`(${durableProse})(${JSON.stringify(settings)}, ${currentNeighborhoodView})`));
+    } finally { await browser.cleanup(); }
+  });
 
 test('body-free startup keeps pending pin styles on the same note only, without reading extra bodies',async()=>{
  const browser=await chromiumHarness(bundle);try{

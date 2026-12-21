@@ -1,7 +1,8 @@
-/** Fixed-size, path-free recovery facts shared by both user-exported diagnostics. Raw
- * host objects, exception messages and dynamic source/ontology keys never cross this boundary. */
+/** Fixed-size, path-free application receipts shared by both diagnostics exports and cache history.
+ * The session counters own no timers or I/O. Native objects, dynamic keys and errors stay private. */
 import {supportField, supportCode, supportCount, supportDuration} from "./SessionEventRecorder";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
+import {GRAPH_BUILD_TRIGGERS} from "./GraphBuildDiagnostics";
 
 /** Native event categories only; no file identity, path, property or raw exception is retained. */
 export const UNCOVERED_RESOLVER_CAUSES = ["unqualified-native-event", "resolve-no-owner", "resolve-non-file",
@@ -28,6 +29,83 @@ export const SOURCE_PASS_PHASES = ["queued", "native-resolution", "known-impacts
 export const SOURCE_PASS_OUTCOMES = ["running", "complete", "incomplete", "cancelled", "failed"] as const;
 export const SOURCE_INVENTORY_END_CAUSES = ["build-paused", "scope-changed", "closed", "proof-incomplete", "exception"] as const;
 export type SourceInventoryEndCause = typeof SOURCE_INVENTORY_END_CAUSES[number];
+
+export const SNAPSHOT_CANCEL_PHASES = ["none", "open", "pages", "evidence", "activate"] as const;
+export const SNAPSHOT_CANCEL_KINDS = ["none", "physical", "semantic", "discovery", "other"] as const;
+export const SNAPSHOT_RESTORE_ROUTES = ["saved-preview", "full-snapshot", "checkpoint", "source-recovery", "source-vocabulary", "on-demand-preview"] as const;
+export const SNAPSHOT_HYDRATION_FAILURES = ["publication-superseded", "physical-membership-changed", "physical-identity-changed",
+  "physical-stat-changed", "physical-inventory-changed", "policy-changed", "restore-superseded", "storage-unavailable", "missing-chunk",
+  "invalid-chunk", "invalid-record", "read-error", "cancelled"] as const;
+const RESTORE_REJECTIONS = ["folder-structure-changed", "possible-file-rename", "non-markdown-file-added", "missing-file-binding",
+  "unsupported-physical-change", "snapshot-attachment-revision-changed", "snapshot-markdown-creation-stamp-changed",
+  "invalid-snapshot-metadata", "no-complete-snapshot", "semantic-settings-changed", "signature-format-unknown",
+  "startup-source-authority-pending", "snapshot-foreground-proof-mismatch", "hydration-incomplete", "restore-exception", "hydration-stalled",
+  ...SNAPSHOT_HYDRATION_FAILURES] as const;
+
+/** Only rejected candidates qualify. A stale selection or an adapted signature may still restore. */
+export function snapshotRestoreRejection(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 64) return;
+  if (/^(active|checkpoint)-(pages|relations|evidence)-(storage-unavailable|missing-chunk|invalid-chunk|invalid-record|read-error|cancelled)$/.test(value)) return value;
+  const reason = supportCode(value, RESTORE_REJECTIONS);
+  return reason === "unavailable" ? undefined : reason;
+}
+
+/** Record each storage-confirmed cancellation once on each axis. These lifetime counters retain
+ * neither the abandoned writer nor its edit and do not grow with the number of retries. */
+export class SnapshotSaveDiagnostics {
+  private readonly phases: Partial<Record<typeof SNAPSHOT_CANCEL_PHASES[number], number>> = {};
+  private readonly kinds: Partial<Record<typeof SNAPSHOT_CANCEL_KINDS[number], number>> = {};
+  private rejection?: string;
+  private folded = 0;
+
+  /** Keep the initial rejection even after a fallback published successfully or later decisions rotated. */
+  recordRestore(reason: string): void { this.rejection ??= snapshotRestoreRejection(reason); }
+
+  /** Count the interrupted phase and triggering change independently of subsequent admissions. */
+  recordCancellation(phase: typeof SNAPSHOT_CANCEL_PHASES[number], kind: typeof SNAPSHOT_CANCEL_KINDS[number]): void {
+    if (!SNAPSHOT_CANCEL_PHASES.includes(phase) || !SNAPSHOT_CANCEL_KINDS.includes(kind)) return;
+    this.phases[phase] = Math.min(Number.MAX_SAFE_INTEGER, (this.phases[phase] ?? 0) + 1);
+    this.kinds[kind] = Math.min(Number.MAX_SAFE_INTEGER, (this.kinds[kind] ?? 0) + 1);
+  }
+
+  /** An activated save counts once even when it absorbed multiple edits. */
+  recordFoldedSave(): void { this.folded = Math.min(Number.MAX_SAFE_INTEGER, this.folded + 1); }
+
+  /** Prefer the initiating guard failure over a generic incomplete or cancelled stream receipt.
+   * Return detached counters so later cancellations cannot rewrite an earlier observation. */
+  snapshot(failure?: unknown) {
+    let restoreRejection = this.rejection;
+    if (!restoreRejection || restoreRejection === "hydration-incomplete" || restoreRejection.endsWith("-cancelled")) {
+      const guard = supportCode(failure, SNAPSHOT_HYDRATION_FAILURES);
+      if (guard !== "unavailable" && guard !== "cancelled") restoreRejection = guard;
+    }
+    return {...(restoreRejection ? {restoreRejection} : {}),
+      ...(this.folded ? {foldedSaves: this.folded} : {}),
+      ...(Object.keys(this.phases).length ? {cancellationsByPhase: {...this.phases}, cancellationsByKind: {...this.kinds}} : {})};
+  }
+}
+
+/** Read positive own counters for the fixed axes only. Never enumerate an untrusted dictionary. */
+function cancellationCounts<T extends string>(input: unknown, keys: readonly T[]) {
+  if (!input || typeof input !== "object") return;
+  const counts: Partial<Record<T, number>> = {};
+  for (const key of keys) {
+    const count = supportCount(supportField(input, key));
+    if (count) counts[key] = count;
+  }
+  return Object.keys(counts).length ? Object.freeze(counts) : undefined;
+}
+
+/** Project both live and decoded session facts. Missing fields on earlier checkpoints stay absent. */
+export function projectSnapshotSaveDiagnostics(input: unknown) {
+  const restoreRejection = snapshotRestoreRejection(supportField(input, "restoreRejection"));
+  const buildTrigger = supportCode(supportField(input, "buildTrigger"), GRAPH_BUILD_TRIGGERS);
+  const foldedSaves = supportCount(supportField(input, "foldedSaves"));
+  const cancellationsByPhase = cancellationCounts(supportField(input, "cancellationsByPhase"), SNAPSHOT_CANCEL_PHASES);
+  const cancellationsByKind = cancellationCounts(supportField(input, "cancellationsByKind"), SNAPSHOT_CANCEL_KINDS);
+  return {...(restoreRejection ? {restoreRejection} : {}), ...(buildTrigger !== "unavailable" ? {buildTrigger} : {}),
+    ...(foldedSaves ? {foldedSaves} : {}), ...(cancellationsByPhase ? {cancellationsByPhase} : {}), ...(cancellationsByKind ? {cancellationsByKind} : {})};
+}
 
 /** Shared closed vocabulary for live and historical cache-writer receipts, excluding raw errors. */
 export function projectSnapshotWriteDiagnostics(snapshot: unknown) {

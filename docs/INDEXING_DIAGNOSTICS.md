@@ -35,6 +35,21 @@ The recorded pacing preference is still Responsive/Balanced/Faster; these passiv
 record a focus timeline or measure CPU. The inactive native brand mark dims to 0.5 independently
 of whether there is currently work to do.
 
+Within `index.cache.persistence`, `cancellationsByPhase` groups storage-confirmed cancellations
+by interrupted phase and `cancellationsByKind` groups them by the change that interrupted
+the writer. Each summary adds up to `admittedCancellations`.
+A wait for focus contributes to neither. The two distributions do not identify which edit
+interrupted a particular phase. `foldedSaves` counts activated writers that incorporated
+physical-only edits, once per save regardless of the number of edits. Only positive counts
+appear in these optional fields. Earlier builds did not capture them.
+
+`restoreRejection` retains the first rejected candidate's reason even if a later fallback
+succeeds. It can identify a structural mismatch with no chunk read error. A specific guard
+failure takes precedence over a generic incomplete or cancelled read. `buildTrigger` identifies
+the first full build that actually started in this plugin lifetime, including
+`startup:source-adoption`. The two fields are independent. Use `index.hydration.route` and
+`index.work` to check the recovery path and outcome.
+
 `index.work` shows the active and six most recent finished attempts of each kind in the current
 plugin lifetime. Graph builds record the trigger, coalesced backlog categories, queued Markdown
 count, last reported note progress, phase durations and the outcome at the publication or
@@ -103,6 +118,10 @@ Each row contains manifest/build identities, UTC start/checkpoint timestamps, te
 aggregate counters, reason ordinals, phase durations, the last global explanation, up to four
 recent outcomes, incomplete/active work and the compact cache-save pending/active/writer receipt.
 This preserves a failed or stalled cache writer even if graph preparation already settled.
+When available, `previousSessions[].cache` also carries the recovery path in `restoreRoute`
+and the same optional `restoreRejection`, `buildTrigger`, cancellation counts and
+`foldedSaves` as the live persistence section. These fixed categories and counts share the
+existing checkpoint without adding an event log, per-edit writes or a new storage key.
 Elapsed measurements use the existing monotonic
 recorder; wall time only describes historical observations and ordering. A missing normal-unload
 marker is **`interrupted-or-unknown`**, which does not assert that Obsidian crashed.
@@ -186,9 +205,11 @@ remains requested until that owner and its pending graph repairs close; existing
 completion callbacks consume the debt. A later startup repair must not inherit the edit-idle wait.
 An unchanged metadata patch with unchanged physical stamps and no new discovered fields does
 not schedule another snapshot or cancel a valid writer. Physical-only edits, including an
-equal-mtime size change, still require persistence. The retained deadline also spans an active writer. A newer patch still cancels obsolete output,
-but its replacement save does not wait another full edit-idle interval. Only the current writer
-can clear its completed deadline; a retired writer cannot clear a newer scheduled retry.
+equal-mtime size change, still require persistence. An admitted Eager writer can absorb repeated
+physical changes to one proven owner before activation. A host acknowledgment still pending at
+the end of staging can delay activation for up to 30 seconds. This wait holds no transaction.
+Each successful writer that absorbs edits increments `foldedSaves` once. A change that invalidates
+the writer retains the previous deadline for its replacement. Only the current writer can clear it.
 The full snapshot includes the entire graph, including URL and virtual nodes, rather than just
 Markdown files. Its per-path page records support requested-center startup; bulk page/evidence
 chunks support full restoration. Rewriting both representations is substantial maintenance in a

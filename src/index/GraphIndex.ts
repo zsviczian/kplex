@@ -196,7 +196,7 @@ import { createGraphState, getGraphPage, type GraphState } from "./GraphState";
 import {centerRelationCounts, type CenterCoverage, type CenterRecoveryDiagnostic, type CenterRelationCounts} from "../core/contracts/centerRecovery";
 import { ACTIVITY_CURRENT_COLUMNS, type ActivityKind, type ActivityOutcome, type ActivityReason } from "../application/IndexingActivity";
 import { GraphBuildDiagnostics, type GraphBuildCancellation, type GraphBuildFailure, type GraphBuildRequest } from "../application/GraphBuildDiagnostics";
-import type { RestoreDeltaClass, SnapshotRepairBlock, SnapshotSaveReason } from "../application/indexRecoveryDiagnostics";
+import { SnapshotSaveDiagnostics, type RestoreDeltaClass, type SnapshotRepairBlock, type SnapshotSaveReason } from "../application/indexRecoveryDiagnostics";
 import type { EvidenceRole, EvidenceSourceKind, RelationEvidence } from "./RelationEvidence";
 import { MetadataParser } from "./MetadataParser";
 import {
@@ -367,12 +367,13 @@ type PreparedPhysicalAliases = Readonly<{ reason: "ready"; byPath: ReadonlyMap<s
 
 const captureFileRevision = (file: TFile): FileRevision => ({ mtime: file.stat.mtime, size: file.stat.size });
 type SnapshotFileToken = { file: TFile; revision: FileRevision; ctime: number };
+type PhysicalEdit = SnapshotFileToken & { previous: FileRevision; path: string; signature: string };
 /** One confirmed saved root, optionally followed by edits to a single native Markdown file.
  * Never retain the page's neighbours or discovery table while waiting for the edit deadline. */
 type PhysicalRefresh = Readonly<{
   generation: string; createdAt: number; vaultSignature: string; settingsSignature: string;
   urlAliasVersion: number; structuralRevision: number;
-  edit?: SnapshotFileToken & { previous: FileRevision; path: string; signature: string };
+  edit?: PhysicalEdit;
 }>;
 /** Current identities, proven absences and old referrers from one compatible active snapshot. */
 type RestoredAttachments = {
@@ -421,11 +422,16 @@ function snapshotPatchCounts(targets: number) {
 }
 type SnapshotPatchCounts = ReturnType<typeof snapshotPatchCounts>;
 /** Keep attribution local to an admitted writer so a late completion cannot read the
- * phase or triggering edit of a newer generation. Never retain files or commit objects. */
+ * phase or triggering edit of a newer generation. A coherent writer can absorb changes
+ * to at most one Markdown file until it seals its private generation for activation. */
 type AdmittedSnapshotRun = {
   generation: number;
   phase: "none" | "open" | "pages" | "evidence" | "activate";
   kind: "none" | "physical" | "semantic" | "discovery" | "other";
+  fold?: {
+    structuralRevision: number; policyRevision: number; urlAliasVersion: number;
+    sealed: boolean; edit?: PhysicalEdit; wake?: () => void;
+  };
 };
 const SNAPSHOT_MAINTENANCE_IDLE_MS = 5 * 60 * 1000;
 const SNAPSHOT_HYDRATION_STALL_MS = 90 * 1000;
@@ -829,6 +835,7 @@ export class GraphIndex {
   private snapshotPersistDueAt: number | null = null;
   /** Only a complete writer past focus admission can trigger the bounded retry policy. */
   private admittedSnapshotRun: AdmittedSnapshotRun | null = null;
+  private readonly snapshotSaveDiagnostics = new SnapshotSaveDiagnostics();
   private snapshotRetryCount = 0;
   private snapshotRetryUntil: number | null = null;
   private deferredPatchPersist = false;
@@ -1911,6 +1918,7 @@ export class GraphIndex {
    * ordinary catch-up stays background and all work yields to canvas mutations. */
   private retryEagerGraphMaintenance(): void {
     if (this.acknowledgeEagerGraphMaintenance()) this.emitPresentation();
+    this.admittedSnapshotRun?.fold?.wake?.();
     if (this.startupSnapshotRequested) this.finishStartupSnapshot();
     const changes = this.sourceAcquisition.pendingGraphSources();
     if (this.eagerGraphMaintenanceTask || !changes?.size || this.diagnosticsClosed || this.persistentCachePurged
@@ -4863,6 +4871,8 @@ export class GraphIndex {
     const now = window.performance.now();
     const activeWait = this.cacheFocusWaitingSince === null ? 0 : Math.max(0, now - this.cacheFocusWaitingSince);
     return {pending: this.snapshotPersistTimer !== null || waitingForFocus || this.deferredPatchPersist, waitingForFocus,
+      ...this.snapshotSaveDiagnostics.snapshot(this.snapshotHydrationDiagnostics.firstFailure?.reason),
+      buildTrigger: this.buildDiagnostics.firstTrigger, restoreRoute: this.snapshotHydrationDiagnostics.route,
       admittedCancellations: this.admittedCancellations, deferredRetries: this.deferredRetries,
       lastCancellationPhase: this.lastCancellationPhase, lastCancellationKind: this.lastCancellationKind,
       scheduledReason: this.scheduledReason, writerReason: this.writerReason,
@@ -5947,6 +5957,7 @@ export class GraphIndex {
         ? phase : "none";
       admitted.kind = commit?.semanticChanged ? "semantic" : commit?.discoveryChanged ? "discovery"
         : commit?.unchangedSource && !commit.provenanceChanged ? "physical" : "other";
+      admitted.fold?.wake?.();
     }
     if (!preserveDeadline) {
       this.snapshotRetryCount = 0;
@@ -7419,6 +7430,7 @@ export class GraphIndex {
     reason: string,
     counts: Pick<IndexDiagnosticEntry, "added" | "removed" | "modified" | "completedMarkdownFiles" | "durationMs" | "changedKeys" | "centerCheck"> = {},
   ): void {
+    if (stage === "restore") this.snapshotSaveDiagnostics.recordRestore(reason);
     this.indexDiagnostics = sanitizeIndexDiagnostics([...this.indexDiagnostics, { at: Date.now(), stage, reason, ...counts }]);
     const entries = this.getIndexDiagnostics();
     this.diagnosticWriteTask = this.diagnosticWriteTask.then(() =>
@@ -8033,11 +8045,13 @@ export class GraphIndex {
         awaitBodyWrite: options.useDurableCache === true,
         publishFileCommit: (commit, publishPreparedState) => {
           if (this.fileCommitChangesSnapshot(commit, counts)) {
-            refresh = files.length === 1 && counts.physicalOnly === 1 && !counts.resolution
-              ? this.preparePhysicalRefresh(commit.sourcePath) : null;
-            this.cancelPendingPersistence(true, commit);
-            refreshRun = this.snapshotPersistGeneration;
-            snapshotChanged = true;
+            const physicalOnly = files.length === 1 && counts.physicalOnly === 1 && !counts.resolution;
+            if (!physicalOnly || !this.foldPhysicalEdit(commit.sourcePath)) {
+              refresh = physicalOnly ? this.preparePhysicalRefresh(commit.sourcePath) : null;
+              this.cancelPendingPersistence(true, commit);
+              refreshRun = this.snapshotPersistGeneration;
+              snapshotChanged = true;
+            }
           }
           this.publishIncrementalFile(commit, /** Retire source backlog at the synchronous graph/cache commit,
            * before derived-cache refresh and subscribers can deliver a later native observation. */ () => {
@@ -8336,15 +8350,62 @@ export class GraphIndex {
       || this.sourceBackedSemantics || !this.fullSnapshotFresh || this.admittedSnapshotRun !== null
       || this.snapshotRetryCount || base.structuralRevision !== this.hostStructuralRevision
       || (base.edit ? this.snapshotPersistTimer === null : this.snapshotPersistDueAt !== null)) return null;
+    const edit = this.capturePhysicalEdit(path, base.edit);
+    return edit && { ...base, edit };
+  }
+
+  /** Capture the pre-publication revision once. Subsequent commits can replace only the
+   * proposed stamp for that exact file and semantic/provenance fingerprint. */
+  private capturePhysicalEdit(path: string, prior?: PhysicalEdit): PhysicalEdit | null {
     const page = this.state.pages.get(path);
     const signature = this.semanticFingerprints.get(path);
     if (!page?.file || page.transient || this.app.vault.getFileByPath(path) !== page.file
       || !signature?.startsWith("v3:") || !signature.includes("~")) return null;
-    if (base.edit && (base.edit.path !== path || base.edit.file !== page.file
-      || base.edit.ctime !== page.file.stat.ctime || base.edit.signature !== signature)) return null;
-    const previous = base.edit?.previous ?? this.patchedSnapshotFileRevisions.get(page) ?? this.snapshotFileRevisions.get(page);
-    if (!previous || (!base.edit && previous.mtime !== page.mtime)) return null;
-    return { ...base, edit: { ...captureSnapshotFile(page.file), path, previous, signature } };
+    if (prior && (prior.path !== path || prior.file !== page.file
+      || prior.ctime !== page.file.stat.ctime || prior.signature !== signature)) return null;
+    const previous = prior?.previous ?? this.patchedSnapshotFileRevisions.get(page) ?? this.snapshotFileRevisions.get(page);
+    if (!previous || (prior?.revision ?? previous).mtime !== page.mtime) return null;
+    return { ...captureSnapshotFile(page.file), path, previous, signature };
+  }
+
+  /** A prose-only file commit can leave an admitted full save running. Keep no page or
+   * neighbour copy and do no inventory work in the foreground publication callback. */
+  private foldPhysicalEdit(path: string): boolean {
+    const admission = this.admittedSnapshotRun;
+    const fold = admission?.fold;
+    if (!fold || fold.sealed || admission.generation !== this.snapshotPersistGeneration
+      || fold.structuralRevision !== this.hostStructuralRevision || fold.policyRevision !== this.semanticPolicyRevision
+      || fold.urlAliasVersion !== this.urlAliasFacetVersion) return false;
+    const edit = this.capturePhysicalEdit(path, fold.edit);
+    if (!edit) return false;
+    fold.edit = edit;
+    return true;
+  }
+
+  /** A visible file can commit before the coordinator acknowledges the new source revision.
+   * Await its existing completion signal outside IndexedDB. A supersession wakes immediately
+   * and the deadline bounds a missing host callback without polling or renewing authority. */
+  private waitForFoldClosure(fold: NonNullable<AdmittedSnapshotRun["fold"]>): Promise<void> {
+    return new Promise(resolve => {
+      const release = (): void => {
+        window.clearTimeout(timer);
+        fold.wake = undefined;
+        resolve();
+      };
+      const timer = window.setTimeout(release, 30_000);
+      fold.wake = () => {
+        if (this.admittedSnapshotRun?.fold !== fold || this.startupSnapshotCoherent()) release();
+      };
+    });
+  }
+
+  /** Recheck the live publication and native revision through the last guarded IDB request. */
+  private currentPhysicalPage(edit: PhysicalEdit): GraphPage | null {
+    const page = this.state.pages.get(edit.path);
+    return page?.file === edit.file && page.mtime === edit.revision.mtime && !page.transient
+      && this.app.vault.getFileByPath(edit.path) === edit.file && edit.file.stat.ctime === edit.ctime
+      && fileRevisionMatches(edit.file, edit.revision) && this.semanticFingerprints.get(edit.path) === edit.signature
+      ? page : null;
   }
 
   /** The page and chunk may advance together only while all the original closure fences hold.
@@ -8356,9 +8417,7 @@ export class GraphIndex {
     const page = this.state.pages.get(edit.path);
     const valid = (): boolean => current() && this.physicalRefresh === base && this.startupSnapshotCoherent()
       && this.hostStructuralRevision === base.structuralRevision && this.urlAliasFacetVersion === base.urlAliasVersion
-      && this.state.pages.get(edit.path) === page && page?.file === edit.file && page.mtime === edit.revision.mtime
-      && this.app.vault.getFileByPath(edit.path) === edit.file && edit.file.stat.ctime === edit.ctime
-      && fileRevisionMatches(edit.file, edit.revision) && this.semanticFingerprints.get(edit.path) === edit.signature;
+      && this.currentPhysicalPage(edit) === page;
     if (!page || !valid()) return "superseded";
     const result = await this.indexedDb.refreshSnapshotPage({
       generation: base.generation, createdAt: base.createdAt, settingsSignature: base.settingsSignature,
@@ -8409,7 +8468,7 @@ export class GraphIndex {
       const base = !checkpoint && !knownVaultSignature && this.physicalRefresh?.edit
         && this.physicalRefresh.settingsSignature === settingsSignature ? this.physicalRefresh : null;
       const stamps = base?.edit && compareVaultStamp(this.app, { file: base.edit.file, ...base.edit.previous });
-      const vaultSignature = knownVaultSignature ?? stamps?.signature ?? computeVaultSignature(this.app);
+      let vaultSignature = knownVaultSignature ?? stamps?.signature ?? computeVaultSignature(this.app);
       const snapshotCreatedAt = Date.now();
       const completedPaths = completedMarkdownPaths ? [...completedMarkdownPaths] : null;
       const completedMarkdownFiles = completedPaths?.length;
@@ -8432,7 +8491,35 @@ export class GraphIndex {
       }
       if (!checkpoint) this.invalidatePhysicalRefresh();
       const admission: AdmittedSnapshotRun | null = checkpoint ? null : {generation: run, phase: "none", kind: "other"};
+      if (admission && knownVaultSignature === undefined && this.indexingMode === "eager"
+        && this.urlAliasFacetVersion === URL_ALIAS_FACET_VERSION && this.startupSnapshotCoherent()) {
+        admission.fold = {structuralRevision: this.hostStructuralRevision, policyRevision: this.semanticPolicyRevision,
+          urlAliasVersion: this.urlAliasFacetVersion, sealed: false};
+      }
       if (admission) this.admittedSnapshotRun = admission;
+      const fold = admission?.fold;
+      const current = (): boolean => run === this.snapshotPersistGeneration && isCurrent()
+        && (!fold?.sealed || !fold.edit || (this.state === state && this.startupSnapshotCoherent()
+          && fold.structuralRevision === this.hostStructuralRevision && fold.policyRevision === this.semanticPolicyRevision
+          && fold.urlAliasVersion === this.urlAliasFacetVersion && this.currentPhysicalPage(fold.edit) !== null
+          && !this.sourceAcquisition.needsBodyRead(fold.edit.file)));
+      // Only after the last wave, compare the admission inventory and the latest one in a
+      // single traversal. A later commit must retire the writer, even if it is prose again.
+      const finishSeal = (): false | null | { page: PersistedPage; vaultSignature: string } => {
+        if (!fold) return null;
+        fold.sealed = true;
+        const edit = fold.edit;
+        if (!edit) return null;
+        if (!current()) return false;
+        const page = this.currentPhysicalPage(edit);
+        if (!page || computeIndexSettingsSignature(this.plugin.settings) !== settingsSignature) return false;
+        const latest = compareVaultStamp(this.app, {file: edit.file, ...edit.previous});
+        if (latest.previousSignature !== vaultSignature) return false;
+        vaultSignature = latest.signature;
+        return {page: persistedPageFromGraphPage(page, edit.signature), vaultSignature};
+      };
+      const seal = fold && (() => fold.edit && !this.startupSnapshotCoherent()
+        ? this.waitForFoldClosure(fold).then(finishSeal) : finishSeal());
       const writing = this.indexedDb.writeSnapshot({
         createdAt: snapshotCreatedAt,
         vaultSignature,
@@ -8440,24 +8527,35 @@ export class GraphIndex {
         urlAliasVersion: this.urlAliasFacetVersion,
         discoveredFields: [...this.state.discoveredFields.entries()],
         ...(completedPaths ? { completedMarkdownPaths: completedPaths } : {}),
-      }, pages, evidence, () => run === this.snapshotPersistGeneration && isCurrent(), checkpoint ? "checkpoint" : "active",
+      }, pages, evidence, current, checkpoint ? "checkpoint" : "active",
       /** A supersession during metadata activation may already have committed. Count only
        * cancellations confirmed by storage, using the superseded writer's own receipt. */
       (reason) => {
         failureReason = reason;
         if (reason === "cancelled" && admission) {
+          if (fold?.sealed && fold.edit && admission.phase === "none") {
+            admission.phase = "activate";
+            admission.kind = "physical";
+          }
+          this.snapshotSaveDiagnostics.recordCancellation(admission.phase, admission.kind);
           this.admittedCancellations = Math.min(Number.MAX_SAFE_INTEGER, this.admittedCancellations + 1);
           this.lastCancellationPhase = admission.phase;
           this.lastCancellationKind = admission.kind;
         }
       },
       /** Once admitted, finish the save at the selected normal pace even if tabs change or effort is zero. */
-      () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background, true));
+      () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background, true), seal);
       // A deferred request was last reported as waiting. Publish the actual running writer now,
       // rather than leaving that old label visible until another unrelated graph event arrives.
       this.plugin.notifyStartupProgress?.(true);
       const persisted = await writing;
       if (this.admittedSnapshotRun === admission) this.admittedSnapshotRun = null;
+      if (persisted && fold?.edit && fold.sealed) this.snapshotSaveDiagnostics.recordFoldedSave();
+      if (!persisted && fold?.edit && run === this.snapshotPersistGeneration && !this.diagnosticsClosed) {
+        // A failed guard may mean an unobserved edit or a competing root. Leave the debt
+        // for the next settled publication. Never stamp that drift current by retrying here.
+        this.deferredPatchPersist = true;
+      }
 
       if (!persisted || run !== this.snapshotPersistGeneration) {
         if (run === this.snapshotPersistGeneration && failureReason !== "cancelled") {
@@ -8529,6 +8627,7 @@ export class GraphIndex {
    * retain ordinary coalescing, and partial/source-backed views cannot flush a complete cache. */
   finishStartupSnapshot(): void {
     if (this.diagnosticsClosed) return;
+    this.admittedSnapshotRun?.fold?.wake?.();
     if (this.startupSnapshotHandedOff) {this.refreshStartupCacheFocus();return;}
     this.startupSnapshotRequested = true;
     if (!this.startupSnapshotCoherent()) return;

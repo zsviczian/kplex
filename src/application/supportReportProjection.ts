@@ -2,11 +2,14 @@
  * Public support-report privacy projection. Only enumerated categories and bounded counters cross
  * this application boundary, together with explicitly requested plugin/theme metadata; native
  * diagnostics remain unknown input and are never serialized intact.
- * Both host diagnostics commands share this projection. No host/API reads or effectful callbacks
+ * Both host diagnostics commands share this projection. Persistence counters and rejection
+ * codes use the history allowlists. No host/API reads or effectful callbacks
  * are accepted, including own accessors and arbitrary toJSON implementations.
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
-import {projectIndexRecoveryDiagnostics, SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
+import {projectIndexRecoveryDiagnostics, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
+  SNAPSHOT_CANCEL_KINDS, SNAPSHOT_CANCEL_PHASES, SNAPSHOT_HYDRATION_FAILURES, SNAPSHOT_RESTORE_ROUTES,
+  SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
   RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
 import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS, GRAPH_BUILD_RETRY_REASONS} from "./GraphBuildDiagnostics";
@@ -19,11 +22,9 @@ const SOURCE_REASONS = ["ready", "missing", "stale", "pending-metadata", "tombst
   "read-error", "write-error", "cancelled", "superseded", "backpressure", "unsaved", "memory-budget", "catalog-uncertain", "activated", "activated-not-live",
   "dependency-pending", "dependency-invalid", "host-catalog-stale", "unsupported-scope"] as const;
 const DECISION_REASONS = ["source-backed-physical-baseline", "source-node-incidence-recovery", "source-node-impact-pending", "presentation-inputs-pending",
-  "presentation-settings-adapted", "url-cache-stalled", "folder-structure-changed", "possible-file-rename", "non-markdown-file-added", "missing-file-binding",
-  "unsupported-physical-change", "startup-host-wave-cached-presentation", "checkpoint-restored", "complete-markdown-delta", "complete-modified-markdown", "complete-restored",
-  "storage-unavailable", "invalid-snapshot-metadata", "no-complete-snapshot", "source-backed-policy-baseline", "compatible", "signature-format-changed",
-  "semantic-settings-changed", "signature-format-unknown", "retired-policy-reconcile", "retired-policy-no-affected-sources", "checkpoint-selected",
-  "complete-snapshot-fresh", "complete-snapshot-stale", "startup-source-authority-pending", "hydration-incomplete", "restore-exception", "hydration-stalled", "snapshot-foreground-proof-mismatch",
+  "presentation-settings-adapted", "url-cache-stalled", "startup-host-wave-cached-presentation", "checkpoint-restored", "complete-markdown-delta", "complete-modified-markdown", "complete-restored",
+  "source-backed-policy-baseline", "compatible", "signature-format-changed", "retired-policy-reconcile", "retired-policy-no-affected-sources", "checkpoint-selected",
+  "complete-snapshot-fresh", "complete-snapshot-stale",
   "source-changed-during-reconcile", "per-file-reconcile-complete", "physical-folder-inventory-revalidated",
   "snapshot-write-cancelled", "checkpoint-saved", "complete-saved"] as const;
 const BUILD_PARTS = ["cold-progressive", "full-rebuild", "per-file-patch", "startup", "vault", "metadata", "kplex", "stale-snapshot", "no-snapshot",
@@ -60,14 +61,13 @@ export function supportRows(input: unknown, limit: number): unknown[] {
   for (let index = Math.max(0, length - limit); index < length; index++) result.push(supportField(input, String(index)));
   return result;
 }
-/** Recognize only current built-in diagnostic reasons, including finite composed build/stream codes. */
+/** Recognize built-in decisions, with the same finite rejected-stream codes used by cache history. */
 function supportDecisionReason(input: unknown): string {
   if (typeof input !== "string" || input.length > 240) return "unrecognized";
   if (DECISION_REASONS.some(/** Compare an enum literal, never a regular expression accepting private text. */ code => code === input)) return input;
   if (CENTER_RECOVERY_OUTCOMES.some(outcome => `center-watchdog:${outcome}` === input)) return input;
-  const stream = /^(active|checkpoint)-(pages|relations|evidence)-(storage-unavailable|missing-chunk|invalid-chunk|invalid-record|read-error|cancelled)$/.test(input);
   const write = /^(checkpoint|complete)-(storage-unavailable|cancelled|quota-exceeded|write-error|write-failed)$/.test(input);
-  if (stream || write) return input;
+  if (snapshotRestoreRejection(input) || write) return input;
   const parts = input.split(/[|:]/);
   return parts.length <= 16 && parts.every(/** Each composed component belongs to the fixed production boundary vocabulary. */
     part => BUILD_PARTS.some(/** Refuse arbitrary ASCII tokens even if the legacy sanitizer accepted their syntax. */ code => code === part)) ? input : "unrecognized";
@@ -109,9 +109,7 @@ function supportStorageDiagnostics(input: unknown) {
 function supportHydrationFailure(input: unknown) {
   if (!input || typeof input !== "object" || supportIsArray(input)) return null;
   return {
-    reason: supportCode(supportField(input, "reason"), ["publication-superseded", "physical-membership-changed", "physical-identity-changed",
-      "physical-stat-changed", "physical-inventory-changed", "policy-changed", "restore-superseded", "storage-unavailable", "missing-chunk",
-      "invalid-chunk", "invalid-record", "read-error", "cancelled"]),
+    reason: supportCode(supportField(input, "reason"), SNAPSHOT_HYDRATION_FAILURES),
     phase: supportCode(supportField(input, "phase"), SUPPORT_PHASES),
     operation: supportCode(supportField(input, "operation"), ["guard", "open", "checkpoint", "transaction", "record", "task", "chunk"]),
     publicationCause: supportCode(supportField(input, "publicationCause"), ["none", "snapshot", "file-patch", "progressive-build", "full-build", "rename"]),
@@ -168,7 +166,8 @@ function supportSourceInventory(row: unknown) {
     }))}),
     ...supportCounters(row, ["visited", "total", "sourceChanges", "scopeChanges", "hostChanges"])};
 }
-/** Rebuild the existing native index schema from explicit safe fields; unavailable input is named. */
+/** Rebuild the native index schema from explicit safe fields. Writer cancellation summaries
+ * remain sparse to avoid inventing counts for earlier builds. */
 export function projectSupportIndex(input: unknown) {
   const source = supportIndexInput(input);
   if (source === null || typeof source !== "object" || supportIsArray(source)) return { availability: "unavailable" as const };
@@ -204,8 +203,9 @@ export function projectSupportIndex(input: unknown) {
       ...(repair == null ? {} : {lastRepair: supportCounters(repair, ["journal", "extraReferrers", ...patchCounts])}),
       ...(writerPatch == null ? {} : {writerPatch: supportCounters(writerPatch, patchCounts)}),
       ...supportCounters(persistence, ["focusWaits", "focusSupersessions", "admittedCancellations", "deferredRetries", "pageRefreshes"]),
-      lastCancellationPhase: supportCode(supportField(persistence, "lastCancellationPhase"), ["none", "open", "pages", "evidence", "activate"]),
-      lastCancellationKind: supportCode(supportField(persistence, "lastCancellationKind"), ["none", "physical", "semantic", "discovery", "other"]),
+      ...projectSnapshotSaveDiagnostics(persistence),
+      lastCancellationPhase: supportCode(supportField(persistence, "lastCancellationPhase"), SNAPSHOT_CANCEL_PHASES),
+      lastCancellationKind: supportCode(supportField(persistence, "lastCancellationKind"), SNAPSHOT_CANCEL_KINDS),
       focusWaitMs: supportDuration(supportField(persistence, "focusWaitMs")),
       dueInMs: supportDuration(supportField(persistence, "dueInMs"))},
     decisionsOmitted: Math.max(0, supportRowCount(supportField(source, "decisions")) - 20), formatVersion: supportCount(supportField(source, "formatVersion")),
@@ -226,7 +226,7 @@ export function projectSupportIndex(input: unknown) {
       lastActivePhase: supportCode(supportField(hydration, "lastActivePhase"), SUPPORT_PHASES), startedAt: supportMilliseconds(supportField(hydration, "startedAt")),
       phaseStartedAt: supportMilliseconds(supportField(hydration, "phaseStartedAt")), lastProgressAt: supportMilliseconds(supportField(hydration, "lastProgressAt")),
       outcome: supportCode(supportField(hydration, "outcome"), ["idle", "running", "complete", "failed", "timed-out", "cancelled"]),
-      route: supportCode(supportField(hydration, "route"), ["none", "saved-preview", "full-snapshot", "checkpoint", "source-recovery", "source-vocabulary", "on-demand-preview"]),
+      route: supportCode(supportField(hydration, "route"), ["none", ...SNAPSHOT_RESTORE_ROUTES]),
       firstFailure: supportHydrationFailure(supportField(hydration, "firstFailure")),
       retryFailure: supportHydrationFailure(supportField(hydration, "retryFailure")) },
     saved: { storage: supportCode(supportField(saved, "storage"), ["unchecked", "available", "unavailable"]), invalidActive: supportBoolean(supportField(saved, "invalidActive")),

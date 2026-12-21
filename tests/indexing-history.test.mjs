@@ -1,8 +1,10 @@
-/** Cross-lifetime statistical persistence without source, Vault or indexing capabilities. */
+/** Cross-lifetime statistical persistence of activity and bounded cache recovery facts,
+ * without source, Vault or indexing capabilities. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {browserBundle} from './support/browserTypeScript.mjs';
-const host={};new Function('window',await browserBundle(['src/application/IndexingHistory.ts','src/application/IndexingActivity.ts','src/application/supportReport.ts','src/application/diagnosticBuildIdentity.ts']))(host);
+const host={};new Function('window',await browserBundle(['src/application/IndexingHistory.ts','src/application/IndexingActivity.ts','src/application/supportReport.ts',
+  'src/application/diagnosticBuildIdentity.ts','src/application/GraphBuildDiagnostics.ts','src/application/indexRecoveryDiagnostics.ts']))(host);
 const {IndexingHistory,IndexingActivity,decodeIndexingHistory,summarizeIndexingActivity,INDEXING_HISTORY_INTERVAL_MS:INTERVAL,
   INDEXING_HISTORY_BYTE_LIMIT:BYTES,INDEXING_ACTIVITY_COLUMNS:C,createDiagnosticJson,wrapDiagnosticJson,SUPPORT_REPORT_BYTE_LIMIT}=host.sourceModules;
 const tick=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
@@ -133,12 +135,57 @@ test('stalled cache writers and throttled early failures survive quick reloads w
   f.history.close();await tick();const next=fixture(store,'0.4.3','0.4.3');next.history.start();await tick();assert.equal(next.history.snapshot().previousSessions[0].cache.writer.errorName,'QuotaExceededError');next.history.close();await tick();
 });
 
-test('history cache receipts share current allowlists and never retain private exception or phase data',async()=>{
+test('history retains the first actual build trigger and restore rejection after rotation and a successful save', /** Exercise live capture, storage, reload and copy. */ async()=>{
+  const {GraphBuildDiagnostics,SnapshotSaveDiagnostics,GRAPH_BUILD_LIMIT}=host.sourceModules;
+  const builds=new GraphBuildDiagnostics(/** Ignore clock variation in the trigger fixture. */ ()=>0),saves=new SnapshotSaveDiagnostics();
+  assert.equal(builds.firstTrigger,undefined);
+  for(let n=0;n<=GRAPH_BUILD_LIMIT;n++){
+    builds.begin('atomic',{trigger:n?'manual':'startup:source-adoption'},{hadCompleteGraph:false,sourcePreparationActiveAtStart:false,
+      sourceAuthorityReadyAtStart:true,inventoryPauseRequested:false});
+    builds.finish('complete',null,false,false);
+  }
+  assert.equal(builds.snapshot().omitted,1);
+  for(const reason of ['complete-snapshot-stale','signature-format-changed','private-reason','source-backed-physical-baseline'])saves.recordRestore(reason);
+  assert.deepEqual(saves.snapshot(),{});
+  saves.recordRestore('active-pages-invalid-chunk');saves.recordRestore('hydration-incomplete');saves.recordRestore('checkpoint-pages-missing-chunk');
+  saves.recordCancellation('pages','physical');const before=saves.snapshot();
+  saves.recordCancellation('pages','semantic');saves.recordCancellation('evidence','physical');saves.recordFoldedSave();
+  assert.deepEqual(before.cancellationsByKind,{physical:1});
+  const f=fixture(),cache={...saves.snapshot(),buildTrigger:builds.firstTrigger,restoreRoute:'source-recovery',writer:{outcome:'complete'}};
+  f.setCache(cache);f.history.start();await tick();f.history.close();await tick();
+  const next=fixture(f.store);next.history.start();await tick();const indexingHistory=next.history.snapshot(),prior=indexingHistory.previousSessions[0].cache;
+  assert.equal(prior.restoreRejection,'active-pages-invalid-chunk');assert.equal(prior.buildTrigger,'startup:source-adoption');
+  assert.equal(prior.restoreRoute,'source-recovery');assert.equal(prior.foldedSaves,1);
+  assert.deepEqual(prior.cancellationsByPhase,{pages:2,evidence:1});assert.deepEqual(prior.cancellationsByKind,{physical:2,semantic:1});
+  assert(Object.isFrozen(prior.cancellationsByPhase)&&Object.isFrozen(prior.cancellationsByKind));
+  assert.deepEqual(JSON.parse(createDiagnosticJson({indexingHistory},next.capture())).indexingHistory.previousSessions[0].cache,prior);
+  next.history.close();await tick();
+});
+
+test('older sessions stay unknown and a specific guard failure beats generic restore fallback', /** Preserve absent fields in schema-one rows. */ async()=>{
+  const f=fixture();f.setCache({pending:false,writer:{outcome:'complete'}});f.history.start();await tick();f.history.close();await tick();
+  const raw=JSON.parse(f.store.json);assert.equal(raw.formatVersion,1);
+  const cache=raw.sessions[0].cache;
+  for(const name of ['restoreRoute','restoreRejection','buildTrigger','foldedSaves','cancellationsByPhase','cancellationsByKind'])assert(!(name in cache));
+  assert.deepEqual(decodeIndexingHistory(f.store.json).record.sessions[0].cache,cache);
+  const saves=new host.sourceModules.SnapshotSaveDiagnostics();saves.recordRestore('hydration-incomplete');
+  assert.equal(saves.snapshot('physical-identity-changed').restoreRejection,'physical-identity-changed');
+  assert.equal(saves.snapshot('private-guard').restoreRejection,'hydration-incomplete');
+});
+
+test('history cache receipts share current allowlists and never retain private exception or phase data', /** Probe both capture and forged storage. */ async()=>{
   const f=fixture();let calls=0;const writer={phase:'private-note',outcome:'failed',errorName:'private-error',elapsedMs:Infinity,pageChunks:-1,rawException:'private-token',toJSON(){calls++;assert.fail();}};
   Object.defineProperty(writer,'evidenceChunks',{get(){calls++;assert.fail();}});
-  f.setCache({pending:'private-path',active:false,dueInMs:'private-duration',writer});f.history.start();await tick();
+  const hostile={restoreRejection:'active-pages-private-reason',restoreRoute:'private-route',buildTrigger:'startup:private-name',foldedSaves:Infinity,
+    cancellationsByKind:{'private-note':1,physical:1.5,semantic:-1,discovery:'13'},cancellationsByPhase:writer};
+  Object.defineProperty(writer,'pages',{/** A diagnostic projection must never execute accessor code. */ get(){calls++;assert.fail();}});
+  f.setCache({pending:'private-path',active:false,dueInMs:'private-duration',writer,...hostile});f.history.start();await tick();
   assert.equal(calls,0);assert(!f.store.json.includes('private-'));const decoded=decodeIndexingHistory(f.store.json).record.sessions[0].cache;
-  assert.equal(decoded.pending,null);assert.equal(decoded.writer.phase,'unavailable');assert.equal(decoded.writer.errorName,'unavailable');f.history.close();await tick();
+  assert.equal(decoded.pending,null);assert.equal(decoded.writer.phase,'unavailable');assert.equal(decoded.writer.errorName,'unavailable');
+  for(const name of Object.keys(hostile))assert(!(name in decoded));
+  const forged=JSON.parse(f.store.json);Object.assign(forged.sessions[0].cache,{...hostile,cancellationsByPhase:{'private-path':1,pages:0}});
+  assert.deepEqual(decodeIndexingHistory(JSON.stringify(forged)).record.sessions[0].cache,decoded);
+  f.history.close();await tick();
 });
 
 test('bounded build grammar accepts local UTC identities and rejects private or impossible date strings',()=>{
@@ -149,17 +196,23 @@ test('bounded build grammar accepts local UTC identities and rejects private or 
     '0.4.2+abcdef012345.local.20261108T250000000Z','0.4.2+private-vault-name','x'.repeat(101),{toString(){assert.fail()}}])assert.equal(validate(id),null);
 });
 
-test('export pressure deterministically omits history without removing persisted rows or current failures',async()=>{
-  const store=memory();
-  for(let n=0;n<17;n++){const f=fixture(store,'0.4.'+n,'0.4.'+n);f.recorder.begin('full-build','global','manual');f.history.start();await tick();if(n<16){f.history.close();await tick();}}
+test('export pressure deterministically omits history without removing persisted rows or current failures', /** Fill all counters and force trimming. */ async t=>{
+  const store=memory(),max=Number.MAX_SAFE_INTEGER;
+  const full={restoreRejection:'checkpoint-evidence-storage-unavailable',restoreRoute:'source-vocabulary',buildTrigger:'startup:partial-restore-incomplete',foldedSaves:max,
+    cancellationsByPhase:{none:max,open:max,pages:max,evidence:max,activate:max},cancellationsByKind:{none:max,physical:max,semantic:max,discovery:max,other:max}};
+  for(let n=0;n<17;n++){const f=fixture(store,'0.4.'+n,'0.4.'+n);f.setCache(full);f.recorder.begin('full-build','global','manual');f.history.start();await tick();if(n<16){f.history.close();await tick();}}
   const f=fixture(store,'0.5.0','0.5.0');f.history.start();await tick();const prior=f.history.snapshot(),persisted=store.json;
   const input={capturedAt:'2026-11-08T07:00:00.000Z',indexingHistory:prior,
-    indexReport:{hydration:{outcome:'failed',firstFailure:{reason:'read-error',phase:'pages',operation:'chunk'}}},
+    indexReport:{persistence:full,hydration:{outcome:'failed',firstFailure:{reason:'read-error',phase:'pages',operation:'chunk'}}},
     environment:{activePluginsAvailability:'available',activePluginTotalCount:160,
       activePlugins:Array.from({length:160},(_,n)=>({kind:'community',id:'plugin-'+n,name:'Representative installed plugin '+('x'.repeat(60)),version:'1.2.3'}))}};
   const capture=f.capture(),first=createDiagnosticJson(input,capture),report=JSON.parse(first);
   assert.equal(createDiagnosticJson(input,capture),first);assert(Buffer.byteLength(wrapDiagnosticJson(first))<=SUPPORT_REPORT_BYTE_LIMIT);
   assert(report.truncation.historicalSessionsOmitted>0);assert.equal(report.indexingHistory.previousSessions.length+report.truncation.historicalSessionsOmitted,prior.previousSessions.length);
   assert.equal(report.index.hydration.outcome,'failed');assert.equal(report.index.hydration.firstFailure.reason,'read-error');
+  assert.equal(report.index.cache.persistence.foldedSaves,max);assert(Buffer.byteLength(store.json)<=BYTES);
+  assert.equal(prior.previousSessions.length,16);assert.equal(prior.previousSessions[0].cache.foldedSaves,max);
+  assert.deepEqual(report.indexingHistory.previousSessions[0],prior.previousSessions[0],'The latest historical recovery remains available');
+  t.diagnostic(`History with 16 previous sessions uses ${Buffer.byteLength(persisted)} bytes. The wrapped export uses ${Buffer.byteLength(wrapDiagnosticJson(first))} bytes and omits ${report.truncation.historicalSessionsOmitted} sessions.`);
   assert.equal(store.json,persisted);assert.equal(decodeIndexingHistory(store.json).record.sessions.length,17);f.history.close();await tick();
 });

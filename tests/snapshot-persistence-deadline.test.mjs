@@ -19,6 +19,8 @@ function fixture(){let now=0,serial=0;const timers=new Map(),writes=[];
   const notifications=[];
   const index={snapshotPersistTimer:null,snapshotPersistDueAt:null,snapshotPersistGeneration:0,orphanCleanupTimer:null,
     invalidatePhysicalRefresh(){},
+    snapshotHydrationDiagnostics:{route:'none'},buildDiagnostics:{},
+    snapshotSaveDiagnostics:{snapshot:()=>({}),recordCancellation(){}},
     admittedSnapshotRun:null,snapshotRetryCount:0,snapshotRetryUntil:null,deferredPatchPersist:false,
     admittedCancellations:0,deferredRetries:0,lastCancellationPhase:'none',lastCancellationKind:'none',
     fullSnapshotHydrated:true,fullSnapshotFresh:true,cacheFocusWaiters:new Set(),cacheFocusWaitingSince:null,cacheFocusWaitMs:0,cacheFocusWaits:0,cacheFocusSupersessions:0,

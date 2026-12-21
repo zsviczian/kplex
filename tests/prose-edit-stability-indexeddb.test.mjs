@@ -127,6 +127,164 @@ test('warm resolution map order preserves the active source and graph while a ne
  }finally{await browser.cleanup();}
 });
 
+/** Interrupt both real storage phases after a warm eight-owner repair. Staging must remain
+ * private, including when a later commit revokes permission to fold the first edit. */
+for(const scenario of ['prose','delayed acknowledgment','retired while waiting','other owner','topology','provenance',
+ 'discovery','unobserved drift','late revision','native replacement'])test(
+ 'full save after eight additions with '+scenario,async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(String.raw`(async()=>{
+   const scenario=${JSON.stringify(scenario)}, M=sourceModules, f=await fixture('prose-full-save');let index;
+   try{
+    const owner=f.add('A.md','Parent:: [[B]]'),parent=f.add('B.md',''),other=f.add('C.md','');
+    f.app.vault.getName=()=> 'prose-full-save';
+    f.app.vault.getAbstractFileByPath=path=>f.files.get(path)??(path===''||path==='/'?f.app.vault.getRoot():null);
+    const settings={...(${centerGateSettings.toString()})({showFolderNodes:false}),indexingMode:'eager',
+     hierarchy:{hidden:[],parents:['Parent'],children:[],leftFriends:[],rightFriends:[],previous:[],next:[],exclusions:[]},
+     tagStyleList:[],showFullTagName:true,inferAllLinksAsFriends:false,inverseInfer:false,lastActivePath:'',pinnedNodes:[]};
+    let revision=0,held=false;
+    const plugin={app:f.app,settings,getIndexSourceRevision:()=>revision};
+    index=new M.GraphIndex(plugin,f.app);
+    ok(await index.rebuild(),'Full graph');await index.sourceAcquisition.flush();index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Complete generation');
+    const base=await index.indexedDb.readSnapshotMeta();
+    index.destroy();
+    const additions=Array.from({length:8},(_,n)=>f.add('New '+n+'.md','Parent:: [[B]]'));
+    const open=async()=>{
+     index=new M.GraphIndex(plugin,f.app);
+     ok((await index.restorePersistedSnapshot([owner.path],{deferEagerVocabulary:true})).restored,'Warm preview');
+     return index.waitForSnapshotHydration();
+    };
+    ok(!(await open()).fresh&&index.hasIncrementalRestorePatch(),'Pasted notes need repair');
+    const repair=await index.reconcileRestoredSnapshot();
+    ok(repair.reconciled&&repair.patched===8,'Eight additions repaired '+JSON.stringify(repair));
+    await index.sourceAcquisition.flush();index.acknowledgeHostPresentation();
+    const edit=async(file,text)=>{
+     revision++;
+     f.texts.set(file.path,text);file.stat.size=text.length;file.stat.mtime++;
+     f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
+     equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','Publish saved note');
+     await index.sourceAcquisition.flush();if(!held)index.acknowledgeHostPresentation();
+    };
+    const storage=index.indexedDb,write=storage.writeSnapshot.bind(storage),persist=index.persistIndexedDbSnapshot.bind(index);
+    let writing,checkpointError,writes=0,retry;
+    const phases=[];
+    storage.writeSnapshot=(...args)=>{
+     writes++;
+     const checkpoint=args[6],generation=index.snapshotPersistGeneration,seal=args[7];
+     args[6]=async()=>{
+      await checkpoint();
+      const phase=storage.getSnapshotWriteDiagnostics().phase;
+      if(phases.includes(phase))return;
+      phases.push(phase);
+      try{
+       equal((await storage.readSnapshotMeta()).generation,base.generation,'No partial activation');
+       if(phase==='pages'){
+        await edit(owner,'Parent:: [[B]]\nFirst');
+        await edit(owner,'Parent:: [[B]]\nSecond');
+        equal(index.snapshotPersistGeneration,generation,'Two prose edits retain the admitted writer');
+        ok(index.get(additions[7].path).neighbours.get(parent.path)?.isParent,'Navigate to an added note');
+       }else{
+        held=scenario==='delayed acknowledgment'||scenario==='retired while waiting';
+        await edit(owner,'Parent:: [[B]]\nThird');
+        equal(index.snapshotPersistGeneration,generation,'Prose during evidence retains the admitted writer');
+        if(scenario==='other owner')await edit(other,'New prose');
+        if(scenario==='topology')await edit(owner,'Parent:: [[C]]');
+        if(scenario==='provenance')await edit(owner,'New line\nParent:: [[B]]');
+        if(scenario==='discovery'){
+         f.metadata.get(owner.path).frontmatter['Novel property']='plain value';
+         await edit(owner,'Parent:: [[B]]\nMore prose');
+        }
+        if(scenario==='unobserved drift')other.stat.mtime++;
+        if(scenario==='native replacement'){
+         const next=f.add(owner.path,f.texts.get(owner.path));Object.assign(next.stat,owner.stat);
+        }
+       }
+      }catch(error){checkpointError=error;throw error;}
+     };
+     if(scenario==='late revision')args[7]=()=>{const result=seal();owner.stat.mtime++;return result;};
+     return write(...args);
+    };
+    index.persistIndexedDbSnapshot=(...args)=>writing=persist(...args);
+    // Hold only a replacement to inspect the failed generation before its immediate retry.
+    const start=index.startSnapshotPersist.bind(index);
+    index.startSnapshotPersist=run=>{if(writes===0)start(run);else retry=run;};
+    index.finishStartupSnapshot();
+    ok(writing,'Save admitted immediately at startup closure');
+    if(scenario==='delayed acknowledgment'||scenario==='retired while waiting'){
+     for(let n=0;n<400&&!index.admittedSnapshotRun?.fold?.wake&&!checkpointError;n++){
+      await new Promise(done=>setTimeout(done,10));
+     }
+     if(checkpointError)throw checkpointError;
+     ok(held&&index.admittedSnapshotRun?.fold?.wake,'Writer awaits the actual host acknowledgment before activation');
+     equal((await storage.readSnapshotMeta()).generation,base.generation,'No active change before host confirmation');
+     if(scenario==='retired while waiting'){
+      index.cancelPendingPersistence();
+      ok(!await writing,'Retirement releases the waiting writer');
+      equal((await storage.readSnapshotMeta()).generation,base.generation,'Retirement preserves the active generation');
+      return true;
+     }
+     index.acknowledgeHostPresentation();index.finishStartupSnapshot();
+    }
+    const saved=await writing;
+    if(checkpointError)throw checkpointError;
+    equal(phases,['pages','evidence'],'Both phases interrupted');equal(writes,1,'One full writer');
+    const meta=await storage.readSnapshotMeta(),diag=index.getSnapshotPersistenceDiagnostics();
+    if(scenario!=='prose'&&scenario!=='delayed acknowledgment'){
+     ok(!saved&&meta.generation===base.generation,'Revoked fold preserves the previous root');
+     equal(diag.admittedCancellations,1,'Only one writer cancelled');
+     ok(diag.pending||retry!==undefined,'Unpaid edits retain persistence debt');
+     if(['other owner','topology','provenance','discovery'].includes(scenario)){
+      for(let n=0;retry===undefined&&n<100;n++)await new Promise(done=>setTimeout(done,10));
+      equal(retry,index.snapshotPersistGeneration,'Prompt replacement for a real second change');
+      storage.writeSnapshot=write;start(retry);
+      ok(await writing,'Replacement committed');
+      index.destroy();ok((await open()).fresh,'Replacement restores');
+      ok(index.get(owner.path).neighbours.get(scenario==='topology'?other.path:parent.path)?.isParent,'Latest relationship');
+      equal(index.get(owner.path).mtime,owner.stat.mtime,'Replacement stamped both edits');
+      if(scenario==='discovery')ok(index.suggestionCatalog().properties.includes('Novel property'),'Restored new field');
+     }
+     return true;
+    }
+    ok(saved&&meta.generation!==base.generation,'Repaired graph activated');
+    equal(meta.vaultSignature,M.computeVaultSignature(f.app),'Latest physical signature');
+    equal([diag.foldedSaves,diag.admittedCancellations,diag.pending],[1,0,false],'One durable fold without a replacement');
+    const graph=source=>({
+     pages:[...source.state.pages.values()].map(page=>{
+      const stored=M.persistedPageFromGraphPage(page);
+      stored.relations.sort((a,b)=>a.targetPath.localeCompare(b.targetPath));
+      return JSON.stringify(stored);
+     }).sort(),
+     declarations:[...source.state.evidence.declarations()].map(item=>JSON.stringify(M.persistedDeclarationFromEvidence(item))).sort(),
+    });
+    const cold=await fixture('cold-prose-full-save');
+    cold.app.vault.getName=()=> 'cold-prose-full-save';
+    cold.app.vault.getAbstractFileByPath=path=>cold.files.get(path)??(path===''||path==='/'?cold.app.vault.getRoot():null);
+    for(const file of f.files.values())Object.assign(cold.add(file.path,f.texts.get(file.path)).stat,file.stat);
+    const oracle=new M.GraphIndex({...plugin,app:cold.app},cold.app);
+    let expected;
+    try{
+     ok(await oracle.rebuild(),'Independent cold graph');
+     await oracle.sourceAcquisition.flush();expected=graph(oracle);
+    }finally{oracle.destroy();cold.close()}
+    for(let n=0;n<2;n++){
+     index.destroy();ok((await open()).fresh,'Fresh unchanged restart '+n);
+     await index.sourceAcquisition.flush();index.acknowledgeHostPresentation();index.finishStartupSnapshot();
+     equal(index.get(owner.path).mtime,owner.stat.mtime,'Latest owner revision');
+     equal(graph(index),expected,'Cold pages, relationship roles and evidence');
+     for(const file of [owner,...additions])ok(index.get(file.path).neighbours.get(parent.path)?.isParent,'Saved ontology');
+     equal([index.sourceAcquisition.getCounters().vaultReads,index.sourceAcquisition.getCounters().parses,
+      index.getSemanticPreparationDiagnostics().fullBuilds],[0,0,0],'No repeat reads, parses or builds');
+     const state=index.getSnapshotPersistenceDiagnostics();
+     ok(!state.pending&&!state.active,'No repeat save');
+    }
+    return true;
+   }finally{index?.destroy();f.close()}
+  })()`));
+ }finally{await browser.cleanup()}
+});
+
 test('settled prose saves refresh one durable page, retain provenance and survive two unchanged restarts',async()=>{
  const browser=await chromiumHarness(bundle);try{
   await browser.evaluate(contributorBrowserInitialize);

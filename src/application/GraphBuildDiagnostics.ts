@@ -1,4 +1,5 @@
-/** Session-local receipts for actual full-graph builds. No caller identities or native data are retained. */
+/** Application receipts for actual full-graph builds. The first fixed trigger survives receipt
+ * rotation for the existing session checkpoint. No caller identities or native data are retained. */
 import type { ActivityOutcome } from "./IndexingActivity";
 
 export const GRAPH_BUILD_LIMIT = 6;
@@ -55,9 +56,14 @@ export class GraphBuildDiagnostics {
   private active: Receipt | null = null;
   private phaseStarted = 0;
   private omitted = 0;
+  private initialTrigger?: Trigger;
 
   constructor(private readonly now: () => number) {}
 
+  /** The first admitted full build may outlive all six recent receipts, independently of its outcome. */
+  get firstTrigger(): Trigger | undefined { return this.initialTrigger; }
+
+  /** Start an admitted builder. Queued requests that never run cannot become the historical trigger. */
   begin(mode: Receipt["mode"], request: GraphBuildRequest | undefined,
     context: Pick<Receipt, "hadCompleteGraph" | "sourcePreparationActiveAtStart" | "sourceAuthorityReadyAtStart" | "inventoryPauseRequested">): void {
     const at = this.now();
@@ -67,6 +73,7 @@ export class GraphBuildDiagnostics {
       retryQuietMs: request?.retryQuietMs ?? null,
       startMs: at, elapsedMs: 0, phase: "structure", phaseMs: {}, processedNotes: null, totalNotes: null,
       outcome: "running", failure: null, cancelledBy: null, sourceChanged: null, topologyChanged: null};
+    this.initialTrigger ??= this.active.trigger;
     this.phaseStarted = at;
   }
 

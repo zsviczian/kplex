@@ -164,6 +164,76 @@ async function pending(app,c){
  }catch(error){throw Error(String(error)+'; cache cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
 }
 
+/** Stretch a genuine startup save to the duration of a large vault write. The only injected
+ * delay is between completed IndexedDB batches. All edits, navigation and admission are native. */
+async function fold(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h;
+ try{
+  const {a,b,baseline}=await h.initialize(),added=[];
+  for(let n=0;n<8;n++)added.push(await f.note('Pasted '+n,'---\nOpposes302: '+JSON.stringify('[['+b.path+']]')+'\n---\n'));
+  const paths=[a.path,b.path,...added.map(file=>file.path)];
+  await f.reload(false);
+  const index=f.p.index,cache=index.indexedDb,write=cache.writeSnapshot;
+  let writers=0,phase,release,started;
+  const resume=()=>{release?.();release=undefined;};
+  cache.writeSnapshot=function(...args){
+   if(args[4]==='active'){
+    writers++;started=Date.now();
+    const checkpoint=args[6];
+    args[6]=async()=>{
+     await checkpoint();
+     const current=cache.getSnapshotWriteDiagnostics().phase;
+     if(writers===1&&current!==phase){
+      phase=current;
+      await new Promise(done=>{release=done;});
+     }
+    };
+   }
+   return write.apply(this,args);
+  };
+  f.restores.push(()=>{cache.writeSnapshot=write;resume();});
+  const leaf=await f.canvas(a);
+  for(const wave of ['pages','evidence']){
+   await h.until(()=>phase===wave&&!!release&&h.coherent(),'Startup save held after '+wave);
+   f.check(writers===1&&(await cache.readSnapshotMeta()).generation===baseline.meta.generation,'Replacement remains private');
+   f.check(index.getSnapshotPersistenceDiagnostics().lastRepair?.targets===8,'Eight locally repaired additions');
+   for(let n=0;n<4;n++){
+    const previous=a.stat.mtime;
+    await app.vault.append(a,'\nProse '+wave+' '+n+'.');
+    await h.until(()=>a.stat.mtime!==previous&&index.get(a.path)?.mtime===a.stat.mtime&&h.coherent(),'Native prose publication');
+    f.check(h.pair(a.path,b.path)&&writers===1&&!index.getSnapshotPersistenceDiagnostics().pending,'Prose retains relationship and writer');
+    if(n===1){
+     const center=wave==='pages'?added[7]:a;
+     f.p.notifyNavigation(center.path,leaf);
+     await h.until(()=>leaf.view.contentEl.querySelector('[data-kplex-path="'+center.path+'"]'),'Navigate during the save');
+    }
+    await f.wait(500);
+   }
+   await f.wait(Math.max(0,started+(wave==='pages'?12500:25000)-Date.now()));
+   h.capture('during-'+wave,paths);resume();
+  }
+  await h.until(()=>h.coherent()&&!index.getSnapshotPersistenceDiagnostics().active,'Final activation');
+  const current=h.capture('folded-activation',paths),saved=await h.saved(paths);
+  f.check(writers===1&&current.persistence.foldedSaves===1&&current.persistence.admittedCancellations===0
+   &&current.work.completeSnapshotSaves===1&&!current.persistence.pending,'One durable generation without cancellation');
+  f.check(current.work.fullBuildStarts===0&&current.work.sourceInventoryPasses===0,'No global graph or source rebuild');
+  f.check(saved.meta.generation!==baseline.meta.generation&&saved.pages.find(row=>row.path===a.path)?.mtime===a.stat.mtime,'Latest stamp durable');
+  for(const file of [a,...added])f.check(saved.evidence.some(row=>row.sourcePath===file.path&&row.targetPath===b.path
+   &&row.kind==='frontmatter-ontology'),'Durable evidence for each owner');
+  cases.push({phase:'eight-edits-and-navigation',writers,elapsedMs:Date.now()-started,saved});
+  for(let n=0;n<2;n++){
+   await f.reload();await f.canvas(a);await f.ready();
+   await h.until(()=>h.coherent()&&h.pair(a.path,b.path),'Warm ontology after folded activation');
+   const state=h.capture('after-fold-'+n,paths),meta=await f.p.index.indexedDb.readSnapshotMeta();
+   f.check(meta.generation===saved.meta.generation&&f.p.index.get(a.path)?.mtime===a.stat.mtime,'Reused latest stamp and root');
+   f.check(!state.persistence.pending&&!state.persistence.active&&!state.source.parses&&!state.source.vaultReads,'No repeat save or body work');
+   for(const name of ['fullBuildStarts','sourceInventoryPasses','completeSnapshotSaves'])f.check(state.work[name]===0,'No repeated '+name);
+   for(const file of added)f.check(h.pair(file.path,b.path),'Pasted relationship after restart');
+  }
+  return{cases};
+ }catch(error){throw Error(String(error)+'; fold cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
 /** Edit one warm owner twice. Wait for the ordinary five-minute deadline and verify both the
  * refreshed physical marker and the unchanged ontology/evidence through two plugin reloads. */
 async function prose(app,c){
@@ -317,7 +387,7 @@ async function mutations(app,c){
 
 if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit disposable Small required');
 const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
-const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose}[lane];
+const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose,fold}[lane];
 if(!scenario)throw Error('Unknown authoring cache lane');
 const userDataPath=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(process.env.XDG_CONFIG_HOME??join(homedir(),'.config'),'obsidian'));
 const lock=acquireHostLock({userDataPath});

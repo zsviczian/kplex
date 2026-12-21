@@ -162,6 +162,8 @@ test('recovery blockers and writer error classes survive both exports without pr
  index.getSnapshotPersistenceDiagnostics=()=>({waitingForFocus:false,focusWaitMs:3456.7,focusWaits:2,focusSupersessions:1,
   scheduledReason:'PRIVATE-PATH',writerReason:'restore-repair',
   admittedCancellations:8,deferredRetries:7,lastCancellationPhase:'evidence',lastCancellationKind:'physical',pageRefreshes:2,
+  restoreRejection:'folder-structure-changed',buildTrigger:'startup:source-adoption',foldedSaves:3,
+  cancellationsByPhase:{pages:5,evidence:3,open:0,'PRIVATE-PATH':2},cancellationsByKind:{physical:6,semantic:2,other:-1,'PRIVATE-PATH':4},
   restoreDelta:{classification:'attachments',added:2,removed:1,markdownAdded:0,markdownRemoved:0,path:'PRIVATE-PATH'},
   writerPatch:{targets:1,changed:1,unchanged:0,semantic:1,discovery:0,physicalOnly:0,resolution:1,path:'PRIVATE-PATH'},
   lastRepair:{journal:3,extraReferrers:4,targets:7,changed:5,unchanged:2,semantic:3,discovery:1,physicalOnly:1,resolution:2,path:'PRIVATE-PATH'}});
@@ -180,6 +182,8 @@ test('recovery blockers and writer error classes survive both exports without pr
   assert.deepEqual([s.restartRootUnavailable,s.restartRootSequenceChanges,s.restartRootProjectionChanges,s.restartRootProjectionReuses],[1,2,5,4]);
   assert.deepEqual([s.restartRootSequenceReuses,s.restartRootSequenceRechecks,s.restartRootSequenceUnproven],[13,1,1]);
   assert.deepEqual([p.admittedCancellations,p.deferredRetries,p.lastCancellationPhase,p.lastCancellationKind,p.pageRefreshes],[8,7,'evidence','physical',2]);
+  assert.deepEqual([p.restoreRejection,p.buildTrigger,p.foldedSaves],['folder-structure-changed','startup:source-adoption',3]);
+  assert.deepEqual(p.cancellationsByPhase,{pages:5,evidence:3});assert.deepEqual(p.cancellationsByKind,{physical:6,semantic:2});
   assert.deepEqual([p.focusWaitMs,p.focusWaits,p.focusSupersessions],[3456,2,1]);
   assert.equal(p.writerReason,'restore-repair');
   assert.deepEqual(p.restoreDelta,{classification:'attachments',added:2,removed:1,markdownAdded:0,markdownRemoved:0});
@@ -192,9 +196,10 @@ test('recovery blockers and writer error classes survive both exports without pr
  assert.equal(parsed.index.cache.writer.errorName,'DataCloneError');assert.equal(parsed.index.recovery.waitingForSources,true);
  assert.equal(getters,0);assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
  assert(Buffer.byteLength(native)<=49152&&Buffer.byteLength(support)<=49152);
- index.getSnapshotPersistenceDiagnostics=()=>({lastCancellationKind:'PRIVATE-NOTE',lastCancellationPhase:'PRIVATE-PATH'});
+ index.getSnapshotPersistenceDiagnostics=()=>({lastCancellationKind:'PRIVATE-NOTE',lastCancellationPhase:'PRIVATE-PATH',restoreRejection:'active-pages-PRIVATE',
+  buildTrigger:'startup:PRIVATE-NOTE',foldedSaves:-1,cancellationsByKind:{get physical(){getters++;throw Error('PRIVATE-ERROR');}}});
  const sanitized=api.createIndexDiagnosticsReport(index,()=>({upToDate:true,phase:'ready',indexedFiles:3,totalFiles:3}),'1.2.3');
- assert(!sanitized.includes('PRIVATE'));
+ assert(!sanitized.includes('PRIVATE'));assert.equal(getters,0);
 });
 
 test('fixed source failure and folder revalidation reasons survive the canonical projection',async()=>{
