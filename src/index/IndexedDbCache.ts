@@ -13,8 +13,9 @@
  * storage faults still close the handle and enter the existing bounded recovery backoff. A caller
  * may observe completed neutral-source work without receiving identities/content or acquiring
  * source readiness; the repository owns observer isolation and closed-lifetime fencing.
- * Identical neighbour rows within one page chunk share a structured clone. The schema and separate
- * point reads stay unchanged; the snapshot decoder owns independent mutable graph relations.
+ * Identical neighbour rows within one page chunk share a structured clone. Signed Markdown point
+ * records may locate that chunk for a physical-only stamp refresh. The active root and both page
+ * copies advance in one transaction. Older records fall back to a normal generation write.
  * Snapshot decoding and mobile write batches release CPU slices through host event tasks; connection
  * opening, delayed body writes and failure recovery retain their actual timed waits.
  * Chunk readers accept a cheap private-record lifetime guard independently of full caller value
@@ -147,7 +148,14 @@ type StorageFailureReceipt = Readonly<{at: number; cause: StorageFailureCause;
 /** Path-free reason codes for a failed generation write. */
 export type SnapshotWriteFailureReason = "storage-unavailable" | "cancelled" | "quota-exceeded" | "write-error";
 
-type PageRecord = { generation: string; path: string; value: PersistedPage };
+type PageRecord = { generation: string; path: string; value: PersistedPage; chunkIndex?: number };
+type SnapshotPageRefresh = Readonly<Pick<IndexedDbSnapshotMeta,
+  "generation" | "createdAt" | "vaultSignature" | "settingsSignature" | "urlAliasVersion"> & {
+  nextCreatedAt: number;
+  nextVaultSignature: string;
+  previousMtime: number;
+  page: PersistedPage;
+}>;
 type EvidenceRecord = { generation: string; key: string; value: PersistedEvidenceDeclaration };
 /** An optional exact-input token binds this record to an observation instead of only path/mtime. */
 export type BodyCacheRequest = { path: string; mtime: number; inputToken?: string };
@@ -263,6 +271,35 @@ function sameStoredRelation(left: Readonly<Record<string, unknown>>, right: Read
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     if (key !== other[i] || !Object.is(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+/** Only physical Markdown pages with a semantic fingerprint can prove a stamp-only edit. */
+function canLocateSnapshotPage(page: PersistedPage): boolean {
+  return !!page.semanticSignature && page.filePath === page.path && /\.md$/i.test(page.path)
+    && !page.isFolder && !page.isTag && !page.url;
+}
+
+/** Require all ordered facets and neighbours to match the live page. Relation property order
+ * can differ after decoding, but role definitions and every other primitive must still agree. */
+function sameSnapshotPage(value: unknown, page: PersistedPage, previousMtime: number): value is PersistedPage {
+  if (!isUnknownRecord(value) || value.mtime !== previousMtime || value.path !== page.path || value.filePath !== page.filePath
+    || value.name !== page.name || value.url !== page.url || value.isFolder !== page.isFolder || value.isTag !== page.isTag
+    || value.noteType !== page.noteType || value.primaryStyleTag !== page.primaryStyleTag || value.maxLabelLength !== page.maxLabelLength
+    || value.semanticSignature !== page.semanticSignature || value.resolvedDirectionPolicyVersion !== page.resolvedDirectionPolicyVersion
+    || !page.relations || !Array.isArray(value.relations) || value.relations.length !== page.relations.length) return false;
+  for (const key of ["aliases", "tags", "styleTags"] as const) {
+    const stored = value[key];
+    if (!Array.isArray(stored) || stored.length !== page[key].length) return false;
+    for (let i = 0; i < stored.length; i++) if (stored[i] !== page[key][i]) return false;
+  }
+  for (let i = 0; i < page.relations.length; i++) {
+    const stored: unknown = value.relations[i];
+    const next: Readonly<Record<string, unknown>> = page.relations[i];
+    if (!isUnknownRecord(stored)) return false;
+    for (const key of Object.keys(stored)) if (!Object.is(stored[key], next[key])) return false;
+    for (const key of Object.keys(next)) if (!Object.is(stored[key], next[key])) return false;
   }
   return true;
 }
@@ -479,7 +516,7 @@ export class KplexIndexedDbCache {
   private readonly snapshotWriters = new Set<string>();
   /** Latest writer only; fixed categories and counts exclude exception messages and source data. */
   private snapshotWriteReceipt = {phase: "idle", outcome: "idle", errorName: "none", pageChunks: 0, evidenceChunks: 0,
-    startedAt: 0, elapsedMs: 0};
+    startedAt: 0, elapsedMs: 0, pageRefresh: false};
   private snapshotWriteStartedAtMonotonic = 0;
 
   /** Read the active/last snapshot writer without opening IndexedDB or requesting a save. */
@@ -1085,6 +1122,79 @@ export class KplexIndexedDbCache {
     }
   }
 
+  /** Advance the active physical signature and both copies of one unchanged Markdown page.
+   * Never recover a lost root or cancelled save by overwriting a competing writer. A missing
+   * locator or incompatible payload can use the normal generation writer. All checks and writes
+   * share one transaction, with no scheduler yields or unrelated work while it holds the stores. */
+  async refreshSnapshotPage(input: SnapshotPageRefresh,
+    isCurrent: () => boolean): Promise<"saved" | "unavailable" | "superseded"> {
+    const {generation, page, previousMtime} = input;
+    /** A closed cache or a superseded graph cannot advance either stored copy. */
+    const current = (): boolean => !this.closed && isCurrent();
+    if (!current()) return "superseded";
+    if (!canLocateSnapshotPage(page) || !Number.isFinite(previousMtime) || !Number.isFinite(page.mtime)
+      || !Number.isFinite(input.nextCreatedAt) || !input.nextVaultSignature) return "unavailable";
+    const previousWriter = this.snapshotWriteReceipt;
+    const startedAt = Date.now(), startedAtMonotonic = window.performance.now();
+    const db = await this.open();
+    if (!current()) return "superseded";
+    if (!db) return "unavailable";
+    let writing: IDBTransaction | undefined;
+    try {
+      const tx = this.openTransaction(db, [META_STORE, PAGE_STORE, SNAPSHOT_CHUNK_STORE], "readwrite");
+      const done = transactionDone(tx);
+      const meta = tx.objectStore(META_STORE), pages = tx.objectStore(PAGE_STORE), chunks = tx.objectStore(SNAPSHOT_CHUNK_STORE);
+      const [active, checkpoint, point] = await Promise.all([
+        requestUnknownResult(meta.get("active")), requestUnknownResult(meta.get("checkpoint")),
+        requestUnknownResult(pages.get([generation, page.path])),
+      ]);
+      if (!current() || !isIndexedDbSnapshotMeta(active) || active.key !== "active" || active.generation !== generation
+        || active.createdAt !== input.createdAt || active.vaultSignature !== input.vaultSignature
+        || active.settingsSignature !== input.settingsSignature || active.urlAliasVersion !== input.urlAliasVersion) return "superseded";
+      if (active.schema !== 3 || active.urlAliasVersion !== URL_ALIAS_FACET_VERSION || input.nextCreatedAt <= active.createdAt
+        || (isUnknownRecord(checkpoint) && checkpoint.generation === generation)
+        || !isUnknownRecord(point) || point.generation !== generation || point.path !== page.path
+        || typeof point.chunkIndex !== "number" || !Number.isSafeInteger(point.chunkIndex)
+        || point.chunkIndex < 0 || point.chunkIndex >= (active.pageChunkCount ?? 0)
+        || !sameSnapshotPage(point.value, page, previousMtime)) return "unavailable";
+      const chunk = await requestUnknownResult(chunks.get([generation, "pages", point.chunkIndex]));
+      if (!current()) return "superseded";
+      if (!isUnknownRecord(chunk) || chunk.generation !== generation || chunk.kind !== "pages"
+        || chunk.index !== point.chunkIndex || !Array.isArray(chunk.values)) return "unavailable";
+      let copy: PersistedPage | undefined;
+      for (const candidate of chunk.values) {
+        if (!isUnknownRecord(candidate) || typeof candidate.path !== "string") return "unavailable";
+        if (candidate.path !== page.path) continue;
+        if (copy || !sameSnapshotPage(candidate, page, previousMtime)) return "unavailable";
+        copy = candidate;
+      }
+      if (!copy) return "unavailable";
+      // Mutate only the transaction's detached clones. Preserve shared neighbour rows and all
+      // other facets, including the independent evidence chunks and the checkpoint pointer.
+      point.value.mtime = copy.mtime = page.mtime;
+      active.vaultSignature = input.nextVaultSignature;
+      active.createdAt = input.nextCreatedAt;
+      writing = tx;
+      pages.put(point);
+      chunks.put(chunk);
+      await requestUnknownResult(meta.put(active));
+      if (!current()) {
+        tx.abort();
+        return "superseded";
+      }
+      await done;
+      if (this.snapshotWriteReceipt === previousWriter && previousWriter.outcome !== "running") {
+        this.snapshotWriteReceipt = {phase: "activate", outcome: "complete", errorName: "none", pageChunks: 1,
+          evidenceChunks: 0, pageRefresh: true, startedAt, elapsedMs: Math.max(0, window.performance.now() - startedAtMonotonic)};
+      }
+      return "saved";
+    } catch {
+      // A synchronous put exception can leave earlier requests queued to commit on their own.
+      try { writing?.abort(); } catch { /* The failed transaction already finished. */ }
+      return current() ? "unavailable" : "superseded";
+    }
+  }
+
   /** Serialize one graph generation in bounded transactions, then atomically activate its key.
    * Budget the full unshared payload even when repeated neighbours take less space in a chunk.
    * Cancellation leaves unreachable chunks for later orphan cleanup and preserves prior metadata.
@@ -1102,7 +1212,7 @@ export class KplexIndexedDbCache {
     const startedAtMonotonic = window.performance.now();
     this.snapshotWriteStartedAtMonotonic = startedAtMonotonic;
     const receipt = this.snapshotWriteReceipt = {phase: "open", outcome: "running", errorName: "none",
-      pageChunks: 0, evidenceChunks: 0, startedAt: Date.now(), elapsedMs: 0};
+      pageChunks: 0, evidenceChunks: 0, startedAt: Date.now(), elapsedMs: 0, pageRefresh: false};
     const db = await this.open();
     if (!db) { receipt.outcome = "unavailable"; receipt.elapsedMs = Math.max(0, window.performance.now() - startedAtMonotonic); onFailure?.("storage-unavailable"); return false; }
     const generation = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1172,7 +1282,10 @@ export class KplexIndexedDbCache {
         const estimatedBytes = estimatedPageBytes(input);
         // Stage a single page for both stores, releasing any redundant input arrays immediately.
         const page = pageForSnapshotChunk(input, sharedRelations);
-        pageBatch.push({ generation, path: page.path, value: page });
+        const record: PageRecord = { generation, path: page.path, value: page };
+        // The current chunk may close on either a byte or a row limit, independently of page batches.
+        if (canLocateSnapshotPage(page)) record.chunkIndex = pageChunkCount;
+        pageBatch.push(record);
         pageBatchBytes += estimatedBytes;
         pageChunkValues.push(page);
         pageChunkBytes += estimatedBytes;
