@@ -3,7 +3,8 @@
  * structure, cached link maps and Markdown semantics into a private snapshot. Complete parser output
  * is shared with source/URL consumers using exact observation tokens on existing
  * hot and batched body records. Parser reuse never grants neutral-source durability or clears dirty state.
- * Current parser tokens supersede equal-mtime hot bodies; graph receipts fence the final source commit.
+ * Full builds retain selected parser inputs only for their lookup batch. Current parser tokens
+ * supersede equal-mtime hot bodies and graph receipts fence the final source commit.
  * A cold coordinator can distinguish queued Markdown edits from unrelated compiler inputs.
  * Physical and host digests still fence publication. Edited atomic owners require a later patch.
  * Cold startup can publish a structure/link baseline and then reuse the same atomic per-file patch boundary to add
@@ -124,6 +125,14 @@ type FileRevision = {
   ctime: number;
   sourceRevision?: number;
 };
+
+/** Private to one lookup batch. The selected body can outlive eviction but never its native input. */
+type BodyBatchRevision = FileRevision & {
+  inputToken?: string;
+  retained?: FieldCacheEntry;
+  sourceBody?: ParsedBodyMetadata;
+};
+type BodyBatchFailure = "body-input-changed" | "body-unavailable";
 
 /** These original declaration kinds alone sustain the existing URL-origin lifetime policy. */
 const URL_ORIGIN_REFERENCE_KINDS: ReadonlySet<EvidenceSourceKind> = new Set([
@@ -311,12 +320,22 @@ export type StartupMarkdownChanges = {
  */
 export class GraphBuilder {
   private sliceStartedAt = perfNow();
+  private batchFailure: BodyBatchFailure | null = null;
   private patchTouchedPagePaths: Set<string> | null = null;
   private readonly sourcePublications = new Map<string, SourceGraphPublication>();
   private readonly semanticFrontmatterFields: Set<string>;
   private readonly semanticInlineFields: Set<string>;
   private readonly metadataSourceHost: ObsidianMetadataSourceHost;
   private readonly metadataSourceSettings: ObsidianMetadataSourceSettings;
+
+  /** Expose one anonymous failure reason for the last full build without retaining any file inputs. */
+  get bodyBatchFailure(): BodyBatchFailure | null { return this.batchFailure; }
+
+  /** Fail closed on a changed or lost selection. Caller cancellation remains a separate outcome. */
+  private abortBodyBatch(reason: BodyBatchFailure = "body-input-changed"): false {
+    this.batchFailure = reason;
+    return false;
+  }
 
   /** Retain finite compatibility facets without selecting ontology/image inputs for collection.
    * An explicit fingerprint map is the sole proof of semantics already applied to its canonical
@@ -778,6 +797,7 @@ export class GraphBuilder {
    */
   async build(options: Readonly<{ acquireSources?: boolean; onProgress?: (processed: number, total: number) => void;
     onPhase?: (phase: "host-links" | "notes" | "verify-structure" | "relationships" | "bind-graph") => void }> = {}): Promise<GraphState | null> {
+    this.batchFailure = null;
     this.plugin.startupDiagnostics?.recordWork("fullBuildStarts");
     const compiler = this.createFullCompiler();
     const structuralRead = await this.collectStructuralSources(compiler);
@@ -1399,7 +1419,9 @@ export class GraphBuilder {
     return state;
   }
 
-  /** Acquire bounded body batches, stream neutral facts and hash cooperatively under source/file fences. */
+  /** Acquire bounded body batches, stream neutral facts and hash cooperatively under source/file fences.
+   * Retain references to hot hits skipped by IndexedDB until this batch is consumed. Inserting a
+   * preceding miss can evict a later hit, particularly after an interrupted full build. */
   private async collectMarkdownSources(compiler: NormalizedGraphCompiler, acquireSources: boolean,
     onProgress?: (processed: number, total: number) => void): Promise<boolean> {
     const files = this.app.vault.getMarkdownFiles();
@@ -1455,44 +1477,44 @@ export class GraphBuilder {
     for (let batchStart = 0; batchStart < files.length; batchStart += lookupBatchSize) {
       if (!this.isCurrent()) return false;
       const batchFiles = files.slice(batchStart, batchStart + lookupBatchSize);
-      const revisions = new Map(batchFiles.map((file) => [file, this.captureFileRevision(file)] as const));
-      const misses = batchFiles.filter((file) => {
-        const revision = revisions.get(file)!;
+      const revisions = new Map<TFile, BodyBatchRevision>();
+      const misses: TFile[] = [];
+      const requests: BodyCacheRequest[] = [];
+      for (const file of batchFiles) {
+        const revision: BodyBatchRevision = this.captureFileRevision(file);
+        revisions.set(file, revision);
+        const request: BodyCacheRequest | null = this.sourceAcquisition ? this.sourceAcquisition.getBodyCacheRequest(file)
+          : { path: revision.path, mtime: revision.mtime };
+        revision.inputToken = request?.inputToken;
         const hot = this.fieldCache.get(revision.path);
-        const inputToken = this.sourceAcquisition?.getBodyCacheRequest(file)?.inputToken;
-        return hot?.mtime !== revision.mtime || (inputToken !== undefined
-          ? hot?.inputToken !== inputToken : this.sourceAcquisition?.needsBodyRead(file));
-      });
-      const durable = new Map<string, ParsedBodyMetadata>();
-      const durableTokens = new Map<string, string>();
+        if (request && hot?.mtime === revision.mtime && (request.inputToken === undefined || hot.inputToken === request.inputToken)) {
+          revision.retained = hot;
+        } else {
+          misses.push(file);
+          if (request) requests.push(request);
+        }
+      }
       // Current grammar body-cache records are already batched. On a complete settings rebuild, use those
       // first, then decode neutral chunks only for actual body-cache misses. Reading and pinning
       // every neutral source before the batch lookup made large-vault rebuilds IDB-bound.
-      const legacyRequests = misses.flatMap((file) => {
-        const revision = revisions.get(file)!;
-        const request: BodyCacheRequest | null = this.sourceAcquisition ? this.sourceAcquisition.getBodyCacheRequest(file)
-          : { path: revision.path, mtime: revision.mtime };
-        return request ? [request] : [];
-      });
-      const legacy = await this.bodyCache.getBodies(legacyRequests);
-      for (const [path, body] of legacy) durable.set(path, body);
-      for (const request of legacyRequests) if (request.inputToken !== undefined && legacy.has(request.path)) {
-        durableTokens.set(request.path, request.inputToken);
-      }
+      const durable = await this.bodyCache.getBodies(requests);
       if (this.sourceAcquisition) for (const file of misses) {
         if (durable.has(file.path) || this.sourceAcquisition.needsBodyRead(file)) continue;
         const body = await this.sourceAcquisition.readBody(file, this.isCurrent, true);
-        if (!this.isCurrent() || !this.fileRevisionMatches(file, revisions.get(file)!)) return false;
-        if (body) durable.set(file.path, body);
+        if (!this.isCurrent()) return false;
+        const revision = revisions.get(file)!;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
+        if (body) revision.sourceBody = body;
       }
       if (!this.isCurrent()) return false;
       // TFile.stat is mutable. Never let an old body read be committed under a newer revision.
       // Abort this private full build if a source changed while the durable lookup was in flight;
       // Main.ts retains the dirty backlog and coalesces the replacement build.
-      if (batchFiles.some((file) => !this.fileRevisionMatches(file, revisions.get(file)!))) return false;
+      if (batchFiles.some(/** Reject superseded durable inputs before native reads. */ file =>
+        !this.fileRevisionMatches(file, revisions.get(file)!))) return this.abortBodyBatch();
 
-      const fresh = new Map<string, FieldCacheEntry>();
-      const needsRead = misses.filter((file) => !durable.has(file.path));
+      const needsRead = misses.filter(/** Native reads are the last resort for an uncovered body. */ file =>
+        !durable.has(file.path) && !revisions.get(file)!.sourceBody);
       for (const group of readGroups(needsRead)) {
         if (!this.isCurrent()) return false;
         const contents = await Promise.all(group.map(async (file) => ({
@@ -1508,7 +1530,8 @@ export class GraphBuilder {
           // The worker itself does not checkpoint. Admit this P4 submission before checking whether
           // higher-priority work completed the exact input during native I/O or priority suspension.
           if (this.backgroundCheckpoint) await this.backgroundCheckpoint();
-          if (!this.isCurrent() || !this.fileRevisionMatches(file, revision) || bodyInput?.isCurrent() === false) return false;
+          if (!this.isCurrent()) return false;
+          if (!this.fileRevisionMatches(file, revision) || bodyInput?.isCurrent() === false) return this.abortBodyBatch();
           const request = this.sourceAcquisition?.getBodyCacheRequest(file);
           if (request?.inputToken !== undefined) {
             const hot = this.fieldCache.get(revision.path);
@@ -1516,15 +1539,18 @@ export class GraphBuilder {
               : this.bodyCache.getQueuedBody(revision.path, revision.mtime, request.inputToken);
             if (shared) {
               const entry = { mtime: revision.mtime, body: shared, inputToken: request.inputToken };
-              fresh.set(revision.path, entry);
+              revision.retained = entry;
+              revision.inputToken = entry.inputToken;
               this.rememberFieldCache(revision.path, entry);
               continue;
             }
           }
           const body = await this.parseBody(content);
-          if (!body || !this.isCurrent() || !this.fileRevisionMatches(file, revision) || bodyInput?.accept() === false) return false;
+          if (!body || !this.isCurrent()) return false;
+          if (!this.fileRevisionMatches(file, revision) || bodyInput?.accept() === false) return this.abortBodyBatch();
           const entry = { mtime: revision.mtime, body, inputToken: bodyInput?.inputToken };
-          fresh.set(revision.path, entry);
+          revision.retained = entry;
+          revision.inputToken = entry.inputToken;
           // Complete lexical input may serve URL/foreground work before this private graph's
           // group yield. Durability stays batched; semantic signatures publish only below.
           this.rememberFieldCache(revision.path, entry);
@@ -1538,15 +1564,25 @@ export class GraphBuilder {
       for (const file of batchFiles) {
         if (!this.isCurrent()) return false;
         const revision = revisions.get(file)!;
-        if (!this.fileRevisionMatches(file, revision)) return false;
-        let entry = this.fieldCache.get(revision.path);
-        const inputToken = this.sourceAcquisition?.getBodyCacheRequest(file)?.inputToken;
-        if (!entry || entry.mtime !== revision.mtime || (inputToken !== undefined
-          ? entry.inputToken !== inputToken : this.sourceAcquisition?.needsBodyRead(file))) {
-          const body = durable.get(revision.path) ?? fresh.get(revision.path)?.body;
-          if (!body) return false;
-          entry = { mtime: revision.mtime, body,
-            inputToken: durable.has(revision.path) ? durableTokens.get(revision.path) : fresh.get(revision.path)?.inputToken };
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
+        const request = this.sourceAcquisition?.getBodyCacheRequest(file);
+        if (request === null) return this.abortBodyBatch();
+        // A later completed parser observation can supersede an equal-stat body. Take an
+        // exact live replacement, or require the original selection to remain current.
+        const inputToken = request?.inputToken;
+        let entry = revision.retained;
+        if (inputToken !== revision.inputToken) {
+          const current = this.fieldCache.get(revision.path);
+          if (inputToken === undefined || current?.inputToken !== inputToken || current.mtime !== revision.mtime) return this.abortBodyBatch();
+          entry = current;
+        }
+        // Do not reinsert evicted hits. Doing so would cascade evictions into the next batch.
+        if (!entry) {
+          const body = revision.sourceBody ?? durable.get(revision.path);
+          if (!body) return this.abortBodyBatch("body-unavailable");
+          // A neutral source is independently authenticated. It cannot inherit a parser token
+          // from a body-cache request that missed.
+          entry = { mtime: revision.mtime, body, inputToken: revision.sourceBody ? undefined : inputToken };
           this.rememberFieldCache(revision.path, entry);
         }
 
@@ -1554,14 +1590,17 @@ export class GraphBuilder {
         // Its durable source inventory runs independently after publication; awaiting one source
         // activation per file here would put storage latency on every settings rebuild.
         const acquisition = acquireSources ? await this.sourceAcquisition?.acquire(file, entry.body, this.isCurrent, true) : undefined;
-        if (acquisition?.current === false || !this.isCurrent() || !this.fileRevisionMatches(file, revision)) return false;
+        if (acquisition?.current === false || !this.isCurrent()) return false;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
         const sourcePublication = this.sourceAcquisition?.captureGraphSource(file);
         const meta = mergeFileMetadata(this.app.metadataCache.getFileCache(file), entry.body);
         const signature = await this.semanticSourceSignatureCooperative(file, entry.body);
-        if (!signature || !this.isCurrent() || !this.fileRevisionMatches(file, revision)) return false;
+        if (!signature || !this.isCurrent()) return false;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
         entry.semanticSignature = signature;
         this.semanticFingerprints?.set(revision.path, signature);
-        if (!(await this.collectMetadataSources(compiler, file, meta)) || !this.fileRevisionMatches(file, revision)) return false;
+        if (!(await this.collectMetadataSources(compiler, file, meta))) return false;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
         if (!(await this.yieldToHost())) return false;
         if (sourcePublication) this.sourcePublications.set(file.path, sourcePublication);
         onProgress?.(++processed, files.length);

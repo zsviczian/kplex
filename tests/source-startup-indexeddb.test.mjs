@@ -1,4 +1,4 @@
-/** Production restart adoption, source repair, bounded snapshot reclamation and exact
+/** Production restart adoption, interrupted body batches, source repair, bounded snapshot reclamation and exact
  * resource-observer forwarding through real browser IndexedDB. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -766,6 +766,114 @@ test('finite alias preparation rejects supersession, cyclic values and the exist
       }finally{index?.destroy();f.close();}
     })()`),true);
   }finally{await browser.cleanup();}
+});
+
+/** Use the production body reader, source receipts and compiler. A fallback parse would
+ * conceal a lost batch hit, so reject it even if the resulting graph looks correct. */
+function fullBatchBuilder(f, hot, current) {
+  const settings = { hierarchy: { hidden: [], parents: [], children: ['Child'], leftFriends: [],
+    rightFriends: [], previous: [], next: [] }, noteTypeField: 'Type', primaryTagField: 'Style', tagStyleList: [],
+    baseNodeStyle: {maxLabelLength: 30} };
+  const plugin = { settings, app: f.app,
+    /** Expose the acquisition's current generation to structural collection. */
+    getIndexSourceRevision: () => f.acquisition.getMaintenanceRevision() };
+  const parser = { /** These workloads always have valid cached bodies. */ parse: () => { throw Error('Unexpected parse'); }};
+  return new sourceModules.GraphBuilder(plugin, f.app, hot, parser, f.cache, current, new Map(), f.acquisition);
+}
+
+/** The desktop hot set spans 1,200 files. Interrupt an otherwise fully durable build
+ * after the 1,236th entry is remembered but before progress advances from 1,235.
+ * Its retry must survive the first 36 insertions evicting later hits in that batch. */
+test("full compiler retries an interrupted hot batch without rereading its evicted bodies", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert(await browser.evaluate(contributorBrowserInitialize));
+    assert(await browser.evaluate(`(async () => {
+      const M = sourceModules, f = await fixture('full-batch-eviction');
+      try {
+        const builder = ${fullBatchBuilder.toString()};
+        const files = Array.from({length: 1280}, (_, i) => f.add(i + '.md', i === 36 ? 'Child:: [[0.md]]' : ''));
+        for (let i = 0; i < files.length; i += 256) {
+          ok(await f.cache.putBodies(files.slice(i, i + 256).map(file => ({ path: file.path, mtime: file.stat.mtime,
+            body: M.parseBodyMetadata(f.texts.get(file.path)) }))), 'Seed real IndexedDB bodies');
+        }
+        const hot = new Map();
+        let done = 0, interrupt = true;
+        const current = () => !(interrupt && done === 1235 && hot.has('1235.md'));
+        const build = () => builder(f, hot, current)
+          .build({acquireSources: false, onProgress: count => {done = count;}});
+        equal(await build(), null, 'Interrupted private graph stays unpublished');
+        equal([done, hot.size, hot.keys().next().value], [1235, 1200, '36.md'], 'Exact warm retry boundary');
+        const lookup = f.cache.getBodies.bind(f.cache), requests = [];
+        f.cache.getBodies = async batch => {
+          requests.push(...batch.map(request => request.path));
+          return lookup(batch);
+        };
+        interrupt = false;
+        const graph = await build();
+        equal(done, files.length, 'Unchanged retry must complete in one pass');
+        ok(graph?.pages.get('36.md')?.neighbours.has('0.md'), 'Evicted hot body contributes its authored link');
+        equal([hot.size, requests.length, requests.includes('36.md')], [1200, 80, false], 'Only original misses need IndexedDB');
+        equal(f.reads, [], 'No vault reads');
+      } finally {f.close();}
+      return true;
+    })()`));
+  } finally {await browser.cleanup();}
+});
+
+/** A batch hit is a parser input, never a lifetime guarantee. Change the pending
+ * second file while compiling the first and independently check each source fence. */
+test("full compiler rejects stale retained bodies and reports the failed selection", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert(await browser.evaluate(contributorBrowserInitialize));
+    assert(await browser.evaluate(`(async () => {
+      const M = sourceModules;
+      for (const change of ['same-stat-edit', 'replacement', 'parser-token', 'retired-token', 'new-hot-token']) {
+        const f = await fixture('full-batch-' + change);
+        try {
+          const first = f.add('A.md'), next = f.add('B.md');
+          ok(await f.cache.putBody(first.path, first.stat.mtime, M.parseBodyMetadata('')), 'Seed first durable body');
+          const initial = f.acquisition.captureBodyInput(next, () => true);
+          ok(initial.accept(), 'Initial accepted input');
+          const hot = new Map([[next.path, {mtime: next.stat.mtime, inputToken: initial.inputToken, body: M.parseBodyMetadata('')}]]);
+          const builder = (${fullBatchBuilder.toString()})(f, hot, () => true);
+          let changed = false;
+          const graph = await builder.build({acquireSources: false, onProgress: count => {
+            if (count !== 1) return;
+            changed = true;
+            hot.delete(next.path);
+            if (change === 'same-stat-edit') f.app.vault.trigger('modify', next);
+            else if (change === 'replacement') f.add(next.path);
+            else if (change === 'retired-token') f.acquisition.retireBodyInput(next);
+            else {
+              const token = f.acquisition.captureBodyInput(next, () => true);
+              ok(token.accept(), 'Superseding equal-stat parser input');
+              if (change === 'new-hot-token') hot.set(next.path, {mtime: next.stat.mtime,
+                inputToken: token.inputToken, body: M.parseBodyMetadata('Child:: [[A.md]]')});
+            }
+          }});
+          ok(changed, 'Mid-batch transition occurred');
+          if (change === 'new-hot-token') {
+            ok(graph?.pages.get(next.path)?.neighbours.has(first.path), 'Prefer a newer exact body when available');
+            equal(builder.bodyBatchFailure, null, 'A replacement hit is usable');
+          } else {
+            equal(graph, null, 'Reject stale input: ' + change);
+            equal(builder.bodyBatchFailure, 'body-input-changed', 'Bounded abort reason: ' + change);
+            ok(!hot.has(next.path), 'Do not reinstate an invalidated hot entry');
+            if (change === 'parser-token') {
+              const request = f.acquisition.getBodyCacheRequest(next);
+              ok(await f.cache.putBodies([{...request, body: M.parseBodyMetadata('Child:: [[A.md]]')}]), 'Store new observation');
+              const retry = await builder.build({acquireSources: false});
+              ok(retry?.pages.get(next.path)?.neighbours.has(first.path), 'Later durable replacement reopens the input');
+              equal(builder.bodyBatchFailure, null, 'Failure reason expires on the next build');
+            }
+          }
+        } finally {f.close();}
+      }
+      return true;
+    })()`));
+  } finally {await browser.cleanup();}
 });
 
 /** Storage repair may accept fresh lexical input before its delayed native notification. */
