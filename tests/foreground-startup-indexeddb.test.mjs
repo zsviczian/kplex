@@ -1,4 +1,5 @@
-/** Eager foreground availability and authority fences through production GraphIndex with real browser IndexedDB. */
+/** Eager foreground availability and authority fences through production GraphIndex with real browser IndexedDB.
+ * Mixed attachment recovery also exercises concurrent native source replacement and two fresh restarts. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
@@ -44,14 +45,25 @@ const initialize = `(() => {
   return true;
 })()`;
 
-/** Exercise the real complete-snapshot writer, restore inventory, and repair against a separate cold graph. */
+/** Exercise the real complete-snapshot writer, restore inventory, and repair against a separate cold graph.
+ * The exchange-saves case holds closing header reads across foreground saves while attachment repair is pending. */
 async function attachmentRestore(mode, settings, view) {
   const M = window.sourceModules, center = 'Assets/A.md', image = 'Assets/chart.png', pdf = 'Assets/report.pdf';
   const mixed = mode === 'mixed', referenced = mode === 'unresolved' || mixed;
-  const removed = ['move', 'exchange', 'delete', 'orphan', 'removed-owner', 'case-only', 'case-shadow',
+  const saves = mode === 'exchange-saves', exchange = mode === 'exchange' || saves;
+  const removed = exchange || ['move', 'delete', 'orphan', 'removed-owner', 'case-only', 'case-shadow',
     'returned', 'interrupted', 'edited-owner'].includes(mode);
   const archive = 'Archive/chart.png', old = mode === 'removed-owner' ? 'Assets/map.canvas' : image;
-  const added = mode === 'exchange' ? 2 : mode === 'delete' || mode === 'orphan' ? 0 : 1;
+  const added = saves ? 6 : exchange ? 2 : mode === 'delete' || mode === 'orphan' ? 0 : 1;
+  const removedCount = saves ? 5 : removed ? 1 : 0;
+  /** Reproduce the final saved note in the independently compiled cold vault. */
+  const appendProse = (vault, number) => {
+    const file = vault.files.get('Typing.md'), text = vault.texts.get(file.path) + '\nProse ' + number;
+    vault.texts.set(file.path, text);
+    file.stat.mtime++;
+    file.stat.size = text.length;
+    return file;
+  };
   const paperLink = mixed ? 'report.pdf' : pdf;
   const setup = async name => {
     const f = await fixture(name), { vault, metadataCache: host } = f.app;
@@ -105,7 +117,7 @@ async function attachmentRestore(mode, settings, view) {
       else {
         // A basename changes destination while an explicit path becomes a ghost. The old
         // graph and the current source catalog must both contribute the right owners.
-        if (mode === 'exchange') add(archive);
+        if (exchange) add(archive);
         embed(center, 'chart.png', 'Chart');
         embed('Explicit.md', image, 'Old chart');
         embed('Paper.md', 'report.pdf', 'Preview');
@@ -122,16 +134,29 @@ async function attachmentRestore(mode, settings, view) {
       add('Typing.md', 'Original text');
       add('Journal.md', 'Original text');
     } else add('Unrelated.md');
+    if (saves) {
+      add('Typing.md', 'Ancestor:: [[Anchor]]');
+      add('Inbound.md', 'Ancestor:: [[Typing]]');
+      add('Anchor.md');
+      resolve('Typing.md', 'Anchor');
+      resolve('Inbound.md', 'Typing');
+      // Cross a real 256-head catalog page without adding unrelated candidates to the repair.
+      for (let n = 0; n < 260; n++) add('Note-' + n + '.md');
+      for (let n = 1; n < removedCount; n++) add('Assets/old-' + n + '.jpg');
+    }
     f.offline = () => {
       if (removed) {
-        const file = f.files.get(old);
-        file.parent.children.splice(file.parent.children.indexOf(file), 1);
-        f.files.delete(old);
-        f.metadata.delete(old);
-        f.texts.delete(old);
-        delete host.resolvedLinks[old];
-        delete host.unresolvedLinks[old];
-        if (mode === 'exchange') { add(pdf); add('Assets/unused.jpg'); }
+        for (let n = 0; n < removedCount; n++) {
+          const path = n ? 'Assets/old-' + n + '.jpg' : old, file = f.files.get(path);
+          file.parent.children.splice(file.parent.children.indexOf(file), 1);
+          f.files.delete(path);
+          f.metadata.delete(path);
+          f.texts.delete(path);
+          delete host.resolvedLinks[path];
+          delete host.unresolvedLinks[path];
+          if (n) add('Assets/new-' + n + '.jpg');
+        }
+        if (exchange) { add(pdf); add('Assets/unused.jpg'); }
         else if (mode === 'case-only') add('Assets/Chart.png');
         else if (added) add(archive);
         if (f.files.has('Explicit.md')) {
@@ -197,7 +222,7 @@ async function attachmentRestore(mode, settings, view) {
     const before = (await f.cache.readSnapshotMeta()).generation;
     index.destroy();
     f.offline();
-    if (mixed || mode === 'exchange' || mode === 'move') {
+    if (mixed || exchange || mode === 'move') {
       // Another plugin lifetime may have closed its neutral source journal before it could
       // replace the graph. The next lifetime must rediscover the unchanged inbound owners.
       f.acquisition.enableInventory();
@@ -207,6 +232,31 @@ async function attachmentRestore(mode, settings, view) {
     }
     const reads = f.reads.length;
     index = f.open();
+    let edits = 0;
+    if (saves) {
+      const source = index.sourceAcquisition, repository = source.repository, host = f.app.metadataCache;
+      const page = repository.headPage.bind(repository), lookup = repository.lookupLocalDependencyCounts.bind(repository);
+      let held = false;
+      repository.headPage = /** Interrupt after the initial catalog and each real point recheck. */ async (...args) => {
+        const selected = await page(...args);
+        if (args[2]?.hostObservations && selected.next === null) held = true;
+        return selected;
+      };
+      repository.lookupLocalDependencyCounts = /** Commit an actual foreground input before the closing root is read. */ async (...args) => {
+        if (held && args[2] === true && edits < 13) {
+          held = false;
+          const file = appendProse(f, ++edits);
+          f.app.vault.trigger('modify', file);
+          host.trigger('changed', file);
+          host.trigger('resolve', file);
+          host.trigger('resolved');
+          const parsed = await source.loadBody(file, () => true, true);
+          ok(parsed && (await source.acquire(file, parsed, () => true, true)).saved, 'Foreground owner activated');
+          ok(!source.hasSemanticDependencies() && !index.isSemanticWriteReady(center, image), 'Held source and graph stay read-only');
+        }
+        return lookup(...args);
+      };
+    }
     const restore = async () => {
       await index.restorePersistedSnapshot([center], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
       return deadline(index.waitForSnapshotHydration(), 'Attachment hydration');
@@ -223,10 +273,10 @@ async function attachmentRestore(mode, settings, view) {
     ok(stale.restored && !stale.fresh && index.hasIncrementalRestorePatch(),
       'Stale graph offers a local patch ' + JSON.stringify(index.getIndexDiagnostics()));
     const receipt = index.getIndexDiagnostics().find(row => row.reason === 'startup-host-wave-cached-presentation');
-    equal([receipt?.added, receipt?.removed, receipt?.modified], removed ? [added, 1, 0] : mixed ? [16, 0, 3] : [2, 0, 0],
+    equal([receipt?.added, receipt?.removed, receipt?.modified], removed ? [added, removedCount, 0] : mixed ? [16, 0, 3] : [2, 0, 0],
       'Physical delta appears in restore diagnostics');
     equal(index.getSnapshotPersistenceDiagnostics().restoreDelta, {
-      classification: 'attachments', added: removed ? added : mixed ? 16 : 2, removed: removed ? 1 : 0,
+      classification: 'attachments', added: removed ? added : mixed ? 16 : 2, removed: removedCount,
       markdownAdded: mixed ? 1 : 0, markdownRemoved: 0,
     }, 'Attachment diagnostics distinguish unchanged Markdown from new notes');
     ok(!index.isSemanticWriteReady(center, image), 'Stale snapshot cannot authorize writes');
@@ -294,10 +344,23 @@ async function attachmentRestore(mode, settings, view) {
     ok(index.isSemanticWriteReady(center, image), 'Repaired graph regains authority');
     ok(f.reads.slice(reads).every(path => path.endsWith('.md')), 'Attachments never require body reads');
     if (removed) {
-      equal(f.reads.slice(reads), [], 'No Markdown reads for an attachment-only change');
+      equal(f.reads.slice(reads), saves ? Array(13).fill('Typing.md') : [], 'Only actual foreground saves read Markdown');
       const repair = index.getSnapshotPersistenceDiagnostics().lastRepair;
-      const owners = mode === 'orphan' ? 0 : mode === 'exchange' ? 4 : 3;
-      equal([result.patched, repair.targets], [owners, owners], 'Only inbound owners require compilation');
+      const owners = saves ? 6 : mode === 'orphan' ? 0 : exchange ? 4 : 3;
+      equal([result.patched, repair.targets], [owners, owners], 'Repair scope matches actual edits and inbound owners');
+      if (saves) {
+        const d = index.sourceAcquisition.getRecoveryDiagnostics();
+        equal([edits, d.restartRootSequenceChanges, d.restartRootSequenceReuses, d.restartRootSequenceUnproven],
+          [13, 13, 13, 0], 'Every real interruption closes under the selected root');
+        equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.restartRootSequenceRechecks],
+          [f.app.vault.getMarkdownFiles().length + 13, 13, 13], 'No full scan repeated');
+        equal(d.inventories.recent, [], 'No broad source inventory');
+        equal([...commits.keys()].sort(), [center, 'Explicit.md', 'Paper.md', 'Relationship.md', 'Typing.md', 'Inbound.md'].sort(),
+          'No unrelated owner enters the mixed repair');
+        equal(commits.get('Typing.md'), false, 'Prose-only changes preserve the compiled relationships');
+        ok(index.get('Typing.md').neighbours.get('Anchor.md')?.isParent, 'Outgoing ontology survives');
+        ok(index.get('Typing.md').neighbours.get('Inbound.md')?.isChild, 'Incoming ontology survives');
+      }
       if (mode === 'move' || mode === 'exchange') {
         equal(repair.extraReferrers, owners, 'An already closed journal still recovers old and new referrers');
       }
@@ -327,6 +390,7 @@ async function attachmentRestore(mode, settings, view) {
     ok(replacement && replacement !== before, 'Repaired graph activated');
     cold = await setup('cold-attachments-' + mode);
     cold.offline();
+    if (saves) for (let n = 1; n <= 13; n++) appendProse(cold, n);
     oracle = cold.open();
     ok(await oracle.rebuild(), 'Independent cold graph');
     ok(await oracle.flushSourceRepository(), 'Cold source closure');
@@ -362,6 +426,16 @@ async function attachmentRestore(mode, settings, view) {
     equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'Warm restart does not rebuild');
     const counters = index.getSourceAcquisitionCounters();
     for (const key of ['vaultReads', 'parses', 'repaired']) equal(counters[key], 0, 'Warm reuse avoids ' + key);
+    /** A fresh generation should need one native header pass and no more source or graph work. */
+    const checkReuse = () => {
+      const source = index.getSourceAcquisitionCounters(), recovery = index.sourceAcquisition.getRecoveryDiagnostics();
+      equal([source.checked, source.vaultReads, source.parses, source.repaired, source.resolutionRefreshes], [0, 0, 0, 0, 0],
+        'No reacquisition after mixed recovery');
+      equal([recovery.restartOwnersExamined, recovery.restartOwnersRepeated, recovery.inventories.recent.length],
+        [f.app.vault.getMarkdownFiles().length, 0, 0], 'Only one unchanged restart comparison');
+      equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No follow-up rebuild');
+    };
+    if (saves) checkReuse();
     parity();
     index.finishStartupSnapshot();
     equal((await f.cache.readSnapshotMeta()).generation, replacement, 'Warm graph keeps its generation');
@@ -371,9 +445,12 @@ async function attachmentRestore(mode, settings, view) {
       index.destroy();
       index = f.open();
       ok((await restore()).fresh && await index.flushSourceRepository(), 'Second warm restart stays fresh');
+      if (saves) checkReuse();
       parity();
       index.finishStartupSnapshot();
       equal((await f.cache.readSnapshotMeta()).generation, replacement, 'Second warm restart reuses the activation');
+      const second = index.getSnapshotPersistenceDiagnostics();
+      ok(!second.pending && !second.active, 'Second restart schedules no additional write');
     }
     return true;
   } finally {
@@ -385,7 +462,7 @@ async function attachmentRestore(mode, settings, view) {
 }
 
 for (const mode of ['unresolved', 'mixed', 'unreferenced', 'outgoing', 'incoming', 'replaced',
-  'move', 'exchange', 'delete', 'orphan', 'removed-owner', 'case-only', 'case-shadow', 'returned', 'interrupted', 'edited-owner'
+  'move', 'exchange', 'exchange-saves', 'delete', 'orphan', 'removed-owner', 'case-only', 'case-shadow', 'returned', 'interrupted', 'edited-owner'
 ]) test('Eager attachment changes on restart (' + mode + ')', async () => {
   const browser = await chromiumHarness(bundle);
   try {

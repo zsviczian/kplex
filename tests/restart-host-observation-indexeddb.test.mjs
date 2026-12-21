@@ -2,7 +2,8 @@
  * comparison recheck the edited owners. Contiguous local coordinate-only changes repeat only
  * the affected comparisons and reclose the projection. Interrupted waves retain only committed
  * progress and require a fresh native proof. Family integrity remains checked on use. Native
- * count-map insertion order alone cannot invalidate otherwise identical source facts. */
+ * count-map insertion order alone cannot invalidate otherwise identical source facts. Known
+ * foreground replacements race real IndexedDB restart validation and must retain unrelated work. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -57,6 +58,183 @@ test('known file bursts during restart headers revisit only edited owners and cl
     ok(facts.some(row=>row.kind==='reference-value'&&row.fieldName==='Parents'),'Same-stat body edit is acquired');
     return true;
    }finally{f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
+test('thirteen foreground prose saves during restart recheck the selected owner without rescanning the other headers',
+ /** Let the actual foreground body producer and writer commit after each read, before its closing root lookup. */async t=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  const measured=await browser.evaluate(String.raw`(async()=>{
+   const name='restart-foreground-replacements',count=96,paths=Array.from({length:count},(_,i)=>'Owner'+String(i).padStart(2,'0')+'.md');
+   let body='Parent:: [[Owner01]]\n\nOriginal prose.',stat;
+   const open=async()=>{
+    const f=await fixture(name);
+    for(const path of paths)f.add(path,path===paths[0]?body:'');
+    f.app.metadataCache.resolvedLinks[paths[0]]={[paths[1]]:1};
+    if(stat)Object.assign(f.files.get(paths[0]).stat,stat);
+    return f;
+   };
+   const seed=await open();
+   try{await seed.acquire();ok(await seed.acquisition.reconcile(),'Seed durable source and dependency observations');}finally{seed.close();}
+   const f=await open(),a=f.acquisition,r=f.repository,file=f.files.get(paths[0]),point=[],lookup=r.lookupLocalDependencyCounts.bind(r),headPage=r.headPage.bind(r);
+   let saves=0,pages=0,inject=false,passes=0,lastRevision,evidence;
+   r.headPage=async(...args)=>{
+    const result=await headPage(...args);
+    if(args[2]?.hostObservations){inject=true;if(args[2].sourceId)point.push(args[2].sourceId);else pages++;}
+    return result;
+   };
+   r.lookupLocalDependencyCounts=async(...args)=>{
+    if(inject&&args[2]===true&&saves<13){
+     inject=false;saves++;
+     ok(!a.hasSemanticDependencies(),'A held header cannot authorize semantic reads');
+     body+='\nMore prose '+saves;f.texts.set(file.path,body);file.stat.size=body.length;file.stat.mtime++;
+     f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
+     f.app.metadataCache.trigger('resolve',file);f.app.metadataCache.trigger('resolved');
+     const parsed=await a.loadBody(file,()=>true,true);
+     ok(parsed&&(await a.acquire(file,parsed,()=>true,true)).saved,'A genuine foreground body replacement committed');
+     lastRevision=(await r.inspect(file.path,[])).head.sourceRevision;
+     ok(!a.hasSemanticDependencies(),'A foreground commit cannot close a held background pass');
+    }
+    return lookup(...args);
+   };
+   try{
+    a.beginGraphPublication();
+    const start=performance.now();
+    while(!a.hasSemanticDependencies()&&passes<15){passes++;await a.reconcile();}
+    const d=a.getRecoveryDiagnostics();evidence=JSON.stringify({passes,pages,point:point.length,examined:d.restartOwnersExamined,
+     repeated:d.restartOwnersRepeated,saves,checked:a.getCounters().checked,global:d.inventories.recent.length,elapsedMs:Math.round(performance.now()-start)});
+    ok(a.hasSemanticDependencies()&&saves===13,'Every injected save and complete source authority were observed '+evidence);
+    equal(d.restartOwnersExamined,count+13,'One complete comparison plus one point read per interruption '+evidence);
+    equal([passes,pages,point.length,d.restartOwnersRepeated],[1,2,13,13],'One catalog page and its empty terminal page '+evidence);
+    ok(point.every(path=>path===file.path),'Only the edited owner was reread');
+    equal([d.restartRootSequenceChanges,d.restartRootSequenceReuses,d.restartRootSequenceRechecks],[13,13,13],'Each verified transaction renewed its root');
+    equal(d.restartRootSequenceUnproven,0,'No unexplained source sequence changes');
+    equal(d.inventories.recent,[],'No broad source family scan');
+    equal(f.work.writes,Array(13).fill('replace:'+file.path),'Exactly the real foreground source activations');
+    equal(f.reads,Array(13).fill(file.path),'Read only the new foreground bodies');equal(f.parses.length,13,'No duplicate parsing');
+    ok(f.work.visits.every(key=>key.startsWith(file.path+':'))&&f.work.inspections.every(path=>path===file.path),'No unrelated source replay');
+    equal((await r.inspect(file.path,[])).head.sourceRevision,lastRevision,'Last committed source remains selected');
+    ok(a.pendingGraphSources()?.has(file.path),'A validated source cannot acknowledge the unpublished graph change');
+    stat={...file.stat};
+   }finally{f.close();}
+   for(let cycle=0;cycle<2;cycle++){
+    const warm=await open();
+    try{
+     ok(await warm.acquisition.reconcile()&&warm.acquisition.hasSemanticDependencies(),'Unchanged restart '+cycle+' restores authority');
+     equal(warm.acquisition.getRecoveryDiagnostics().restartOwnersExamined,count,'No recurring restart repairs');
+     equal([warm.work.writes,warm.work.visits,warm.work.inspections,warm.reads,warm.parses],[[],[],[],[],[]],'Closed headers avoid source work');
+    }finally{warm.close();}
+   }
+   return evidence;
+  })()`);
+  assert(measured);t.diagnostic('Restart header workload '+measured);
+ }finally{await browser.cleanup();}
+});
+
+for(const mode of ['burst','alias','alias-retry','late','membership','foreign','unowned','mixed','missing','damaged','scope','retired','capacity'])test('foreground source renewal requires complete local coverage: '+mode,
+ /** Only native saves with intact owner receipts and equal memberships can renew the captured restart root. */async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(String.raw`(async()=>{
+   const mode='${mode}',name='restart-local-proof-'+mode;
+   const open=async()=>{
+    const f=await fixture(name);
+    f.add('A.md',mode==='late'?'Parent:: [[B]]':'Owner',{aliases:['Before']});f.add('B.md','Unrelated');f.add('C.md',mode.startsWith('alias')?'Parent:: [[Before]]':'');
+    const lookup=f.app.metadataCache.getFirstLinkpathDest;
+    f.app.metadataCache.getFirstLinkpathDest=(literal,...args)=>literal==='Before'&&f.metadata.get('A.md').frontmatter.aliases.includes(literal)
+      ?f.files.get('A.md'):lookup(literal,...args);
+    return f;
+   };
+   const seed=await open();
+   try{await seed.acquire();ok(await seed.acquisition.reconcile(),'Seed durable observations');}finally{seed.close();}
+   const f=await open(),a=f.acquisition,r=f.repository,owner=f.files.get('A.md'),other=f.files.get('B.md'),host=f.app.metadataCache;
+   let peer,entered=false,held=false,saveCount=0;
+   const lookup=r.lookupLocalDependencyCounts.bind(r),read=r.headPage.bind(r);
+   const save=async file=>{
+    const body=f.texts.get(file.path)+(mode==='membership'?'\nParent:: [[B]]':'\nProse '+(++saveCount));
+    f.texts.set(file.path,body);file.stat.size=body.length;file.stat.mtime++;
+    f.app.vault.trigger('modify',file);host.trigger('changed',file);host.trigger('resolved');
+    ok((await a.acquire(file,sourceModules.parseBodyMetadata(body),()=>true,true)).saved,'Real foreground acquisition');
+    ok(!a.hasSemanticDependencies(),'No authority during the held comparison');
+   };
+   r.headPage=async(...args)=>{
+    const page=await read(...args);
+    if(args[2]?.hostObservations&&!args[2]?.sourceId)held=true;
+    if(args[2]?.sourceId&&mode==='retired')a.close();
+    if(args[2]?.sourceId&&mode==='late'){
+     const resolve=host.getFirstLinkpathDest;
+     host.getFirstLinkpathDest=(literal,...args)=>literal==='B'?f.files.get('C.md'):resolve(literal,...args);
+     host.trigger('changed',owner);host.trigger('resolved');
+    }
+    return page;
+   };
+   r.lookupLocalDependencyCounts=async(...args)=>{
+    if(held&&!entered&&args[2]===true){
+     entered=true;
+     if(mode.startsWith('alias'))f.metadata.get(owner.path).frontmatter.aliases=['After'];
+     if(mode==='damaged'){
+      const selected=await r.inspect(owner.path,[]);
+      await edit(await f.cache.open(),['sourceChunks'],tx=>tx.objectStore('sourceChunks').delete([owner.path,selected.head.families.metadata.revision,'metadata',0]));
+      equal((await r.inspect(owner.path,['metadata'])).reason,'missing-chunk','The selected source really was damaged');
+     }
+     await save(owner);
+     if(mode==='burst'){await save(other);await save(owner);await save(owner);await save(other);}
+     if(mode==='capacity')for(let i=1;i<257;i++)await save(owner);
+     if(mode==='mixed'||mode==='alias-retry')equal(await r.ensureLocalDependencies(other.path,77,88),'ready','A real coordinate change cannot be folded into an activation-only interval');
+     if(mode==='missing')await edit(await f.cache.open(),['meta'],tx=>tx.objectStore('meta').delete('source-host-observation:A.md'));
+     if(mode==='scope')f.app.vault.trigger('create',f.add('New.md',''));
+     if(mode==='foreign'||mode==='unowned'){
+      const selected=await r.inspect(other.path,[]),header=(await read(null,1,{hostObservations:true,sourceId:other.path})).hostObservations[0];
+      if(mode==='foreign'){peer=new sourceModules.KplexIndexedDbCache(name);ok(await peer.open(),'Independent connection');}
+      const writer=peer?.sources??r;
+      const actual=await writer.replace({sourceId:other.path,physical:selected.head.physical,observation:selected.head.observation,
+       expected:selected.expected,families:selected.head.families,hostObservationDigest:header.digest});
+      equal(actual.outcome,'activated','A complete independently selected source increments both counters');
+     }
+    }
+    return lookup(...args);
+   };
+   try{
+    a.beginGraphPublication();
+    const ready=await a.reconcile(),d=a.getRecoveryDiagnostics();
+    ok(entered,'Injected at the closing root lookup');
+    if(mode==='late'){
+     ok(ready&&a.hasSemanticDependencies(),'A newer native notification closes only after fresh acquisition');
+     const targets=[];
+     equal(await r.visit(owner.path,'resolution',rows=>{for(const row of rows)if(row.kind==='reference-resolution')targets.push(row.target?.entity.id);return true;}),'ready','Current target family');
+     equal(targets,['C.md'],'The earlier foreground commit cannot consume the later native rebind');
+    }else if(mode==='burst'||mode.startsWith('alias')){
+     if(mode==='alias-retry'){
+      ok(!ready&&!a.hasSemanticDependencies(),'Independent movement retires the first attempt');
+      ok(await a.reconcile()&&a.hasSemanticDependencies(),'Fresh proof closes with the pending alias change');
+     }else{
+     ok(ready&&a.hasSemanticDependencies(),'Verified source replacements close in a single header pass '+JSON.stringify(d));
+     equal([d.restartRootSequenceChanges,d.restartRootSequenceReuses,d.restartRootSequenceRechecks,d.restartRootSequenceUnproven],
+      mode==='burst'?[1,5,2,0]:[1,1,1,0],'One closing interval counts actual activations separately from distinct owners');
+     }
+     equal(d.inventories.recent,[],'No all-source inventory');
+     ok(a.pendingGraphSources()?.has(owner.path),'Source closure cannot erase a real graph edit');
+     if(mode.startsWith('alias')){
+      const targets=[];
+      equal(await r.visit('C.md','resolution',rows=>{for(const row of rows)if(row.kind==='reference-resolution')targets.push(row.target?.entity.state);return true;}),'ready','Authenticated referrer');
+      equal(targets,['unresolved'],'Retired alias still repairs the real incoming reference');
+      ok(a.pendingGraphSources()?.has('C.md'),'Rebound incoming contributor still awaits publication');
+     }
+    }else{
+     ok(!ready&&!a.hasSemanticDependencies()&&!d.restartChecked&&!d.localAuthorityReady,'No false authority '+mode+' '+JSON.stringify(d));
+     equal(d.restartRootSequenceReuses,0,'No source accepted without complete proof');
+     if(mode!=='scope')equal(d.restartRootSequenceUnproven,1,'Uncovered interval counted once');
+     if(mode!=='retired')ok(a.pendingGraphSources()?.has(owner.path),'A retired comparison cannot consume graph debt');
+     if(mode==='capacity')equal(d.restartRootSequenceRechecks,0,'Retire the over-budget window before point reads');
+     if(mode==='membership'||mode==='capacity'){
+      ok(await a.reconcile()&&a.hasSemanticDependencies(),'A fresh quiet comparison can close without stale evidence');
+      ok(a.pendingGraphSources()?.has(owner.path),'A second header pass cannot publish an earlier source by itself');
+     }
+    }
+    ok(!r.coordinateWindow,'Restart receipts released');return true;
+   }finally{peer?.close();f.close();}
   })()`));
  }finally{await browser.cleanup();}
 });
@@ -419,6 +597,7 @@ for(const sourceChange of [false,true])test('coordinate closure distinguishes an
        ${sourceChange}?[1,0,0]:[0,1,0],'A second connection never contributes local order-only receipts');
       if(${sourceChange}){
         equal(receipt.restartOutcome,'root-changed','Changed source sequence rejected');
+        equal(receipt.restartRootSequenceUnproven,1,'A competing source change after the header seal remains unexplained');
         equal(receipt.inventories.recent.length,1,'Real source change retains conservative fallback');
       }else{
         equal(receipt.inventories.recent,[],'Fresh coordinate-only proof avoids broad work');
