@@ -72,6 +72,21 @@ Elapsed phase time includes waits and yields. Every field is a fixed category, c
 Boolean. No note or folder keys, content, or exception messages are recorded. These receipts are
 held in memory and exported through the same privacy projection on both commands.
 
+When a broad inventory cannot finish validation, `firstProofMiss` gives the first known
+stage that lacked evidence. For example, `dependency-selection` concerns the per-note lookup
+and `final-dependencies` concerns the check of the entire result. A cancelled inventory can
+have an end cause without a missing proof. Optional positive counts distinguish observed
+storage unavailability (`storageUnavailable`), attempts to wait for a live connection
+(`storageWaits`), successful reconnects (`storageRecoveries`) and in-memory repairs
+without a durable receipt (`unsavedRepairs`). A reconnect still requires validation.
+These counts concern operations and may overlap. They do not measure unique notes.
+
+`index.recovery.source.folderProofFailure` identifies the last failed folder check at
+resolver close. It distinguishes incomplete membership, missing source authority, and
+missing or invalidated checks for creation or mutation. `restartFirstSequenceBlock` identifies
+the first obstacle to retaining source header work across an observed sequence change.
+These optional codes stay in the current session. They add no per-file records to history.
+
 When native topology changes require broad source validation, K-Plex waits for a one-second
 quiet interval within a four-second coalescing window. If Obsidian still reports that link
 resolution is busy, the window releases waiters and the next clean resolver close wakes the

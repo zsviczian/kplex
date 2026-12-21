@@ -183,8 +183,10 @@ test('recovery blockers and writer error classes survive both exports without pr
  const source={dependenciesReady:false,localAuthorityReady:false,pendingKnown:2152,inventoryActive:true,
   restartRootUnavailable:1,restartRootSequenceChanges:2,restartRootProjectionChanges:5,restartRootProjectionReuses:4,
   restartRootSequenceReuses:13,restartRootSequenceRechecks:1,restartRootSequenceUnproven:1,
+  restartFirstSequenceBlock:'point-mismatch',folderProofFailure:'membership',
   pass:{phase:'sources',outcome:'cancelled',elapsedMs:1000,visited:42,total:11988,scopeChanges:1,path:'PRIVATE-PATH'},
   inventories:{recent:[{startMs:4,elapsedMs:1000,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',phase:'sources',
+   firstProofMiss:'storage-unavailable',storageUnavailable:3,unsavedRepairs:2,storageWaits:1,storageRecoveries:1,
    outcome:'cancelled',endCause:'build-paused',visited:42,total:11988,path:'PRIVATE-PATH'}]}};
  Object.defineProperty(source,'warmAuthority',{get(){getters++;throw Error('PRIVATE-ERROR')}});
  index.getSnapshotPersistenceDiagnostics=()=>({waitingForFocus:false,focusWaitMs:3456.7,focusWaits:2,focusSupersessions:1,
@@ -209,6 +211,10 @@ test('recovery blockers and writer error classes survive both exports without pr
   const s=out.recovery.source,p=out.cache.persistence;
   assert.deepEqual([s.restartRootUnavailable,s.restartRootSequenceChanges,s.restartRootProjectionChanges,s.restartRootProjectionReuses],[1,2,5,4]);
   assert.deepEqual([s.restartRootSequenceReuses,s.restartRootSequenceRechecks,s.restartRootSequenceUnproven],[13,1,1]);
+  assert.deepEqual([s.restartFirstSequenceBlock,s.folderProofFailure],['point-mismatch','membership']);
+  const pass=out.work.sourceInventories.recent[0];
+  assert.deepEqual([pass.firstProofMiss,pass.storageUnavailable,pass.unsavedRepairs,pass.storageWaits,pass.storageRecoveries],
+   ['storage-unavailable',3,2,1,1]);
   assert.deepEqual([p.admittedCancellations,p.deferredRetries,p.lastCancellationPhase,p.lastCancellationKind,p.pageRefreshes],[8,7,'evidence','physical',2]);
   assert.deepEqual([p.restoreRejection,p.buildTrigger,p.foldedSaves],['folder-structure-changed','startup:source-adoption',3]);
   assert.deepEqual(p.cancellationsByPhase,{pages:5,evidence:3});assert.deepEqual(p.cancellationsByKind,{physical:6,semantic:2});

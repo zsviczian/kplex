@@ -9,7 +9,7 @@
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
 import {projectIndexRecoveryDiagnostics, projectRestoreFolderCounts, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
   SNAPSHOT_CANCEL_KINDS, SNAPSHOT_CANCEL_PHASES, SNAPSHOT_HYDRATION_FAILURES, SNAPSHOT_RESTORE_ROUTES,
-  SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
+  SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_INVENTORY_PROOF_MISSES, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
   RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
 import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS, GRAPH_BUILD_RETRY_REASONS} from "./GraphBuildDiagnostics";
@@ -155,10 +155,16 @@ function supportSourceInventory(row: unknown) {
   const startMs = supportDuration(supportField(row, "startMs"));
   if (startMs === null) return null;
   const sweep = supportField(row, "sourceSweepMs");
+  const firstProofMiss = supportField(row, "firstProofMiss");
   return {startMs, elapsedMs: supportDuration(supportField(row, "elapsedMs")),
     trigger: supportCode(supportField(row, "trigger"), ACTIVITY_REASONS),
     resolverCause: supportField(row, "resolverCause") == null ? null : supportCode(supportField(row, "resolverCause"), UNCOVERED_RESOLVER_CAUSES),
     endCause: supportField(row, "endCause") == null ? null : supportCode(supportField(row, "endCause"), SOURCE_INVENTORY_END_CAUSES),
+    ...(firstProofMiss == null ? {} : {firstProofMiss: supportCode(firstProofMiss, SOURCE_INVENTORY_PROOF_MISSES)}),
+    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries"].flatMap(key => {
+      const count = supportCount(supportField(row, key));
+      return count ? [[key, count]] : [];
+    })),
     phase: supportCode(supportField(row, "phase"), SOURCE_PASS_PHASES), outcome: supportCode(supportField(row, "outcome"), SOURCE_PASS_OUTCOMES),
     ...(sweep == null ? {} : {sourceSweepMs: Object.fromEntries(["pacing", "inspection", "dependencies", "hostObservations", "acquisition"].flatMap(key => {
       const elapsed = supportDuration(supportField(sweep, key));

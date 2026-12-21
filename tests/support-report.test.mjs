@@ -74,13 +74,15 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   builds.begin('progressive',{trigger:'startup:initial-index'},context);now+=3;
   const buildWindow=input.indexReport.graphBuilds=builds.snapshot();
   const receipt={startMs:45,elapsedMs:70,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',endCause:'build-paused',
+    firstProofMiss:privateText,storageWaits:0,storageUnavailable:privateText,unsavedRepairs:-1,
     phase:'sources',outcome:'cancelled',visited:4,total:73,scopeChanges:1,path:privateText,
     sourceSweepMs:{inspection:12.5,dependencies:21,acquisition:privateText,path:privateText},toJSON(){calls++;throw Error(privateText);}};
   Object.defineProperty(receipt,'hostChanges',{get(){calls++;throw Error(privateText);}});
+  Object.defineProperty(receipt,'storageRecoveries',{get(){calls++;throw Error(privateText);}});
   Object.defineProperty(buildWindow.active.phaseMs,'notes',{get(){calls++;throw Error(privateText);}});
   buildWindow.active.cancelledBy=privateText;
   buildWindow.active.retryReason=privateText;buildWindow.active.retryQuietMs=-3;
-  input.indexReport.recovery={source:{inventories:{active:null,recent:[receipt]}}};
+  input.indexReport.recovery={source:{restartFirstSequenceBlock:privateText,folderProofFailure:privateText,inventories:{active:null,recent:[receipt]}}};
   const text=createSupportReport(input),work=payload(text).index.work;
   assert.equal(work.clock,'renderer-monotonic');assert.equal(work.graphBuilds.recent.length,6);assert.equal(work.graphBuilds.omitted,1);
   assert.deepEqual(work.graphBuilds.recent[0].phaseMs,{structure:4,notes:9,presentation:5});
@@ -92,6 +94,9 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   assert.equal(work.graphBuilds.active.phaseMs.notes,undefined);assert.equal(work.sourceInventories.recent[0].hostChanges,null);
   assert.equal(work.sourceInventories.recent[0].endCause,'build-paused');assert.equal(work.sourceInventories.recent[0].resolverCause,'retired-folder-proof');
   assert.deepEqual(work.sourceInventories.recent[0].sourceSweepMs,{inspection:12,dependencies:21});
+  const source=payload(text).index.recovery.source, recent=work.sourceInventories.recent[0];
+  assert.deepEqual([source.restartFirstSequenceBlock,source.folderProofFailure,recent.firstProofMiss],Array(3).fill('unavailable'));
+  for(const key of ['storageUnavailable','unsavedRepairs','storageWaits','storageRecoveries'])assert(!Object.hasOwn(recent,key));
   assert.equal(builds.snapshot().active.cancelledBy,null,'Export cannot mutate the live recorder');
   assert.equal(calls,0);assert(!text.includes(privateText));
 });
@@ -107,6 +112,7 @@ test('maximum environment/event/startup pressure preserves the shared activity c
   const build={startMs:max,elapsedMs:max,mode:'atomic',trigger:'startup:partial-restore-incomplete',backlog:GRAPH_BUILD_TRIGGERS,
     pendingMarkdown:max,totalNotes:max,processedNotes:max,phase:'presentation',phaseMs:Object.fromEntries(GRAPH_BUILD_PHASES.map(phase=>[phase,max])),outcome:'running'};
   const inventory={startMs:max,elapsedMs:max,trigger:'uncovered-non-file',resolverCause:'folder-membership-incomplete',outcome:'running',
+    firstProofMiss:'dependency-completion',storageUnavailable:max,unsavedRepairs:max,storageWaits:max,storageRecoveries:max,
     visited:max,total:max,sourceChanges:max,scopeChanges:max,hostChanges:max};
   input.indexReport.graphBuilds={active:build,recent:Array.from({length:12},()=>({...build,outcome:'complete'}))};
   input.indexReport.recovery={source:{inventories:{active:inventory,recent:Array.from({length:12},()=>({...inventory,outcome:'cancelled'}))}}};

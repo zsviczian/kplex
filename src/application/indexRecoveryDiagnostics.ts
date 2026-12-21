@@ -16,6 +16,14 @@ export type SourceRestartOutcome = typeof SOURCE_RESTART_OUTCOMES[number];
 export const SOURCE_RESTART_INTERRUPTIONS = ["none", "known-file", "scope-changed", "environment",
   "root-changed", "input-changed", "capacity", "closed"] as const;
 export type SourceRestartInterruption = typeof SOURCE_RESTART_INTERRUPTIONS[number];
+/** The first reason a changed source sequence could not renew a header comparison. */
+const RESTART_SEQUENCE_BLOCKS = ["root-unavailable", "window-retired", "interval-gap", "mixed-revisions",
+  "owner-mismatch", "point-unavailable", "point-mismatch", "capacity", "scope-changed", "input-changed"] as const;
+export type SourceRestartSequenceBlock = typeof RESTART_SEQUENCE_BLOCKS[number];
+/** The last failed native folder check. Retain the category only, never the path. */
+const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-unqualified", "create-invalidated",
+  "mutation-unqualified", "mutation-invalidated"] as const;
+export type FolderProofFailure = typeof FOLDER_PROOF_FAILURES[number];
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
   "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;
 export type SnapshotRepairBlock = typeof SNAPSHOT_REPAIR_BLOCKS[number];
@@ -30,6 +38,12 @@ export const SOURCE_PASS_PHASES = ["queued", "native-resolution", "known-impacts
 export const SOURCE_PASS_OUTCOMES = ["running", "complete", "incomplete", "cancelled", "failed"] as const;
 export const SOURCE_INVENTORY_END_CAUSES = ["build-paused", "scope-changed", "closed", "proof-incomplete", "exception"] as const;
 export type SourceInventoryEndCause = typeof SOURCE_INVENTORY_END_CAUSES[number];
+/** The earliest unverified stage in a broad pass, without owner names or storage errors. */
+export const SOURCE_INVENTORY_PROOF_MISSES = ["projection", "metadata", "dependency-selection", "dependency-ensure",
+  "acquisition", "unsaved", "storage-unavailable", "retirement-page", "retirement-invalid", "tombstone",
+  "dependency-completion", "resolution", "local-maintenance", "final-dependencies", "final-pending",
+  "environment", "backpressure"] as const;
+export type SourceInventoryProofMiss = typeof SOURCE_INVENTORY_PROOF_MISSES[number];
 
 export const SNAPSHOT_CANCEL_PHASES = ["none", "open", "pages", "evidence", "activate"] as const;
 export const SNAPSHOT_CANCEL_KINDS = ["none", "physical", "semantic", "discovery", "other"] as const;
@@ -146,6 +160,10 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       "restartRootSequenceReuses", "restartRootSequenceRechecks", "restartRootSequenceUnproven"]),
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
       restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
+      ...(supportField(source, "restartFirstSequenceBlock") == null ? {} : {
+        restartFirstSequenceBlock: supportCode(supportField(source, "restartFirstSequenceBlock"), RESTART_SEQUENCE_BLOCKS)}),
+      ...(supportField(source, "folderProofFailure") == null ? {} : {
+        folderProofFailure: supportCode(supportField(source, "folderProofFailure"), FOLDER_PROOF_FAILURES)}),
       invalidation: {kind: supportCode(supportField(invalidation, "kind"), ["none", "source", "topology", "resolution", "environment"]),
         reason: supportCode(supportField(invalidation, "reason"), ["none", ...ACTIVITY_REASONS]),
         global: boolean(invalidation, "global"), knownFile: boolean(invalidation, "knownFile"),
