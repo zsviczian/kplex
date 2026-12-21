@@ -1,13 +1,13 @@
 /**
  * Bounded, settings-neutral statistical history over the existing activity recorder. Owns one
- * evolving session including compact recovery receipts, one coalesced write and a five-minute
+ * evolving session including compact folder and recovery counts, one coalesced write and a five-minute
  * safeguard. Storage and clocks are injected.
  * No source, graph, Vault, environment enumeration or indexing scheduler capability crosses here.
  */
 import {INDEXING_ACTIVITY_COLUMNS, projectIndexingActivity, type IndexingActivityCapture} from "./IndexingActivity";
 import {diagnosticBuildIdentity, diagnosticManifestVersion} from "./diagnosticBuildIdentity";
 import {supportCode, supportField, supportDuration} from "./SessionEventRecorder";
-import {projectSnapshotSaveDiagnostics, projectSnapshotWriteDiagnostics, SNAPSHOT_RESTORE_ROUTES} from "./indexRecoveryDiagnostics";
+import {projectRestoreFolderCounts, projectSnapshotSaveDiagnostics, projectSnapshotWriteDiagnostics, SNAPSHOT_RESTORE_ROUTES} from "./indexRecoveryDiagnostics";
 
 export const INDEXING_HISTORY_BYTE_LIMIT = 96 * 1024;
 export const INDEXING_HISTORY_PREVIOUS_LIMIT = 16;
@@ -18,6 +18,7 @@ type Statistics = Pick<IndexingActivityCapture, "ageMs" | "totals" | "causes" | 
 };
 type CacheSummary = Readonly<ReturnType<typeof projectSnapshotSaveDiagnostics> & {
   pending: boolean | null; active: boolean | null; dueInMs: number | null; restoreRoute?: typeof SNAPSHOT_RESTORE_ROUTES[number];
+  restoreDelta?: ReturnType<typeof projectRestoreFolderCounts>;
   writer: ReturnType<typeof projectSnapshotWriteDiagnostics>}>;
 export type IndexingHistoricalSession = Readonly<{
   manifestVersion: string; buildId: string | null; startedAt: string; lastCheckpointAt: string;
@@ -112,14 +113,16 @@ function statistics(value: unknown): Statistics | null {
 }
 /** Numeric categories are dictionary ordinals, never unbounded application identifiers. */
 function ordinal(value:number|null,length:number):boolean{return value!==null&&Number.isInteger(value)&&value>=0&&value<length;}
-/** Apply the same closed vocabulary at capture and decode. The compact route distinguishes
- * recovery from a successful full snapshot without storing an entire hydration or build trace. */
+/** Apply the same closed vocabulary at capture and decode. Keep both counts for a changed
+ * folder inventory without storing the complete file delta or hydration trace. */
 function cacheSummary(value: unknown): CacheSummary | null {
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
   const boolean=(key:string):boolean|null=>{const field=supportField(value,key);return typeof field==="boolean"?field:null;};
   const writer=projectSnapshotWriteDiagnostics(supportField(value,"writer"));
   const restoreRoute=supportCode(supportField(value,"restoreRoute"),SNAPSHOT_RESTORE_ROUTES);
+  const restoreDelta=projectRestoreFolderCounts(supportField(value,"restoreDelta"));
   return Object.freeze({pending:boolean("pending"),active:boolean("active"),dueInMs:supportDuration(supportField(value,"dueInMs")),writer:Object.freeze(writer),
+    ...(restoreDelta?.foldersAdded||restoreDelta?.foldersRemoved?{restoreDelta}:{}),
     ...(restoreRoute==="unavailable"?{}:{restoreRoute}),...projectSnapshotSaveDiagnostics(value)});
 }
 /** Persist only compact current statistics; dictionaries/hours and full support reports never enter storage. */

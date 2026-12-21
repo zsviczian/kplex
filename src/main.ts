@@ -1,5 +1,7 @@
 /**
  * Cold Eager builds track native Markdown changes until their own source receipts publish.
+ * A saved preview rejected for structural drift can remain navigable while startup joins an
+ * active source comparison. Failed or stalled comparison retains the progressive fallback.
  * Repeated interruptions share one adaptive retry deadline until the writer makes progress.
  * Visible file commits share the ordinary reactive backlog so a completed priority edit
  * does not trigger a second file patch when the background debounce expires.
@@ -435,6 +437,8 @@ export default class KplexPlugin extends Plugin {
     cancelled: () => this.translator("addRelated.endpointChanged"),
   });
   private initialIndexTask: Promise<void> | null = null;
+  /** Release only the startup observer. The source owner retains its independent lifetime. */
+  private initialIndexSourceRelease: (() => void) | null = null;
   /** One intact cache repair can wait for its current writer or retry a stalled source closure. */
   private initialIndexDeferred: Readonly<{ index: GraphIndex; revision: number; reason: "busy" | "source-pending" }> | null = null;
   private initialIndexComplete = false;
@@ -948,6 +952,7 @@ export default class KplexPlugin extends Plugin {
     this.disposePublicApiWindows?.();this.disposePublicApiWindows=null;
     this.publicApiOwner?.dispose();this.publicApiOwner=null;
     this.initialSourceRecovery = null;
+    this.initialIndexSourceRelease?.();
     this.initialIndexDeferred = null;
     this.savedSettingsRefresh?.close();
     this.settingsReconciliation?.dispose();
@@ -2188,12 +2193,33 @@ export default class KplexPlugin extends Plugin {
     }, 0);
   }
 
+  /** Join the current source pass once, outside any compiler or foreground priority lease.
+   * Its result never grants authority. Builder selection rechecks the live inventory. Limit
+   * a stalled join to the existing 90-second hydration budget, with immediate release for
+   * disposal and explicit rebuilds. Only the source owner can follow a newer observation. */
+  private async initialIndexAwaitActiveSources(index: GraphIndex): Promise<void> {
+    let release!: () => void;
+    const interrupted = new Promise<void>(/** Retain a single cancellation handle for this observer. */
+      resolve => { release = resolve; });
+    this.initialIndexSourceRelease = release;
+    const timer = window.setTimeout(release, 90_000);
+    try {
+      await Promise.race([index.flushSourceRepository(), interrupted]);
+    } catch {
+      // Source storage is optional. The ordinary cold builder remains available on failure.
+    } finally {
+      window.clearTimeout(timer);
+      if (this.initialIndexSourceRelease === release) this.initialIndexSourceRelease = null;
+    }
+  }
+
   /** Run the host rebuild workflow and report localized progress/completion while retaining the
    * existing semantic publication and cancellation ownership. Known startup backlog plus covered
    * patch/scheduling reasons remains with source adoption when no dirty Markdown owner is owed;
    * genuine structural work, dirty sources and explicit rebuilds keep their existing admission. */
   private async performRebuild(showNotice: boolean, force: boolean, reason: string, allowClosed: boolean): Promise<void> {
     if (this.unloading) return;
+    if (force || showNotice) this.initialIndexSourceRelease?.();
     // Hydration finishing does not retire the initial owner: source closure and finite repair
     // can still be awaiting work. Periodic/reactive catch-up must join that owner before deciding
     // on another writer. The owner's own allow-closed fallback must never await itself.
@@ -2230,6 +2256,23 @@ export default class KplexPlugin extends Plugin {
         }
       } else await this.ensureInitialIndex();
       if (this.unloading) return;
+    }
+    // A structural rejection can leave both a navigable preview and a running source comparison
+    // after the optional physical baseline is interrupted. Let that comparison select the batched
+    // compiler before spending a progressive structural pass. Cold starts, checkpoints and
+    // unresolved native metadata keep their ordinary first-publication path.
+    if (allowClosed && !force && !showNotice && reason === "startup:initial-index"
+      && !this.incompleteAutomaticBuild && !this.rebuildTask && this.isInterruptedGraphStartup()
+      && this.indexBacklogReasons.has("startup:stale-snapshot") && !this.index.isOnDemandMode()
+      && this.index.hasActiveSourcePreparation() && this.index.hasRejectedStructuralPreview()
+      && !this.index.isWaitingForNativeResolution()) {
+      const index = this.index;
+      await this.initialIndexAwaitActiveSources(index);
+      if (this.unloading || this.index !== index || this.initialIndexComplete) return;
+      if (index.hasPendingStructuralMaintenance()) await index.waitForStructuralMaintenance();
+      // On iOS the last surface may have closed before there was a builder to cancel.
+      if (this.unloading || this.index !== index || this.initialIndexComplete
+        || Platform.isIosApp && !this.hasIndexMaintenanceDemand()) return;
     }
     // Snapshot hydration can finish before source adoption. A metadata/create path removed by
     // native deletion leaves its patch reason beside startup work; that bookkeeping must not

@@ -12,6 +12,8 @@
  * On-demand owners reuse this patch boundary and durable body records; independent background URL
  * discovery uses canonical source patches in an independent graph without unrelated document relationships.
  * Both patch paths consume ordered contributions and resolve pairs after merging other owners.
+ * Restart repair binds new folder ancestors, native files and affected Markdown owners in
+ * the same overlay so neither partial incidence nor the staged identities leak to readers.
  * Compiler and collector CPU slices dispatch host event tasks, then retain the existing caller-owned
  * cancellation and optional foreground-priority checkpoints before continuing private preparation.
  * URL-only commits may adopt bounded evidence deltas only after their caller confirms exclusive
@@ -1570,13 +1572,14 @@ export class GraphBuilder {
   }
 
   /**
-   * Bind an offline endpoint delta and all its Markdown owners in one sparse overlay. Incoming
+   * Bind an offline endpoint delta and all its Markdown owners in one sparse overlay. Added
+   * folder pages must precede their children and must not replace a published page. Incoming
    * declarations are replaced by their proven owners, so dropping the old endpoint first lets
    * the compiler recreate any remaining literal as a normal unresolved node. The same overlay
    * preserves canonical relation targets for existing identities and keeps the previous read
    * intact if any owner fails. The caller must recheck the native lifetime before publication.
    */
-  async prepareAttachmentRepair(state: GraphState, files: readonly TFile[], additions: readonly GraphPage[],
+  async prepareEndpointRepair(state: GraphState, files: readonly TFile[], additions: readonly GraphPage[],
     removals: ReadonlySet<string>, referrers: ReadonlySet<string>): Promise<{
       touched: ReadonlySet<string>; current: () => boolean; publish: (publisher: PatchFilePublisher) => void;
     } | null> {
@@ -1600,10 +1603,14 @@ export class GraphBuilder {
       if (!(await this.yieldToHost())) return null;
     }
     for (const page of additions) {
-      const path = page.path, folder = page.file?.parent?.path;
+      const path = page.path;
+      // The captured extension is ordered parent first. New folders, including empty
+      // branches, have no TFile and must resolve into this same private overlay.
+      const folder = page.isFolder ? path.slice("folder:".length).split("/").slice(0, -1).join("/") : page.file?.parent?.path;
       const parent = folder && folder !== "/" ? "folder:" + folder : "folder:/";
       if (!staged.pages.get(parent)?.isFolder) return null;
       const previous = staged.pages.get(path);
+      if (page.isFolder && previous) return null;
       if (previous) page.neighbours = previous.neighbours;
       staged.pages.set(path, page);
       staged.lowercasePathMap.set(path.toLowerCase(), path);

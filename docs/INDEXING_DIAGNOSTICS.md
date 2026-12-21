@@ -43,6 +43,13 @@ interrupted a particular phase. `foldedSaves` counts activated writers that inco
 physical-only edits, once per save regardless of the number of edits. Only positive counts
 appear in these optional fields. Earlier builds did not capture them.
 
+`index.cache.persistence.restoreDelta` counts added and removed files separately from
+folders. The optional pair `foldersAdded` and `foldersRemoved` counts folder paths present
+on just one side of the comparison. Nine new notes in two new nested folders count as nine
+added files and two added folders. An empty folder can change with zero file additions.
+Matching positive counts on both sides do not establish a rename. A missing pair means that
+the report supplies no folder counts for that comparison. These counts contain no names.
+
 `restoreRejection` retains the first rejected candidate's reason even if a later fallback
 succeeds. It can identify a structural mismatch with no chunk read error. A specific guard
 failure takes precedence over a generic incomplete or cancelled read. `buildTrigger` identifies
@@ -120,7 +127,9 @@ recent outcomes, incomplete/active work and the compact cache-save pending/activ
 This preserves a failed or stalled cache writer even if graph preparation already settled.
 When available, `previousSessions[].cache` also carries the recovery path in `restoreRoute`
 and the same optional `restoreRejection`, `buildTrigger`, cancellation counts and
-`foldedSaves` as the live persistence section. These fixed categories and counts share the
+`foldedSaves` as the live persistence section. When folders changed, `cache.restoreDelta`
+retains only `foldersAdded` and `foldersRemoved`, including a zero on the unchanged side.
+These fixed categories and counts share the
 existing checkpoint without adding an event log, per-edit writes or a new storage key.
 Elapsed measurements use the existing monotonic
 recorder; wall time only describes historical observations and ordering. A missing normal-unload

@@ -1,4 +1,4 @@
-/** Pure contracts for bounded passive event capture and publicly shareable allowlisted support text. */
+/** Pure contracts for bounded passive event capture, safe recovery counts and allowlisted support text. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { browserBundle } from "./support/browserTypeScript.mjs";
@@ -279,6 +279,7 @@ test("bad injected clocks cannot break capture or move occurrence backwards", /*
 test("maximum hostile-safe report truncates oldest events deterministically before startup rows", /** Bound final clipboard bytes after indented Markdown formatting, not only the raw ring JSON. */ () => {
   const input = inputFixture(), max = Number.MAX_SAFE_INTEGER;
   input.indexReport.persistence = { admittedCancellations: max, deferredRetries: max, pageRefreshes: max,
+    restoreDelta: { classification: "folders", added: max, removed: max, markdownAdded: max, markdownRemoved: max, foldersAdded: max, foldersRemoved: max },
     restoreRejection: "checkpoint-evidence-storage-unavailable", buildTrigger: "startup:partial-restore-incomplete", foldedSaves: max,
     cancellationsByPhase: { none: max, open: max, pages: max, evidence: max, activate: max },
     cancellationsByKind: { none: max, physical: max, semantic: max, discovery: max, other: max },
@@ -293,6 +294,7 @@ test("maximum hostile-safe report truncates oldest events deterministically befo
   const text = createSupportReport(input), report = payload(text); assert.equal(createSupportReport(input), text);
   assert(Buffer.byteLength(text) <= SUPPORT_REPORT_BYTE_LIMIT); assert(report.truncation.oldestEventsOmitted > 0);
   assert.equal(report.index.cache.persistence.admittedCancellations, max);
+  assert.deepEqual(report.index.cache.persistence.restoreDelta, input.indexReport.persistence.restoreDelta);
   assert.deepEqual(report.index.cache.persistence.cancellationsByPhase, input.indexReport.persistence.cancellationsByPhase);
   assert.deepEqual(report.index.cache.persistence.cancellationsByKind, input.indexReport.persistence.cancellationsByKind);
   assert.equal(report.index.cache.writer.pageRefresh, true);

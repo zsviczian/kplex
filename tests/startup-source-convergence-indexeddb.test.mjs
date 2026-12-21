@@ -4,6 +4,7 @@
  * acquisition, persistence, semantic preparation and automatic notification are production code.
  * Hold publication on either side of referrer lookup to distinguish discovery from later edits.
  * Cold builds receive native edits at actual collector boundaries before publication and catch-up.
+ * A saved preview stays navigable while an independently held restart comparison settles.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -758,6 +759,132 @@ for (const fault of ['metadata', 'evicted-unsaved']) test(`real ${fault} recover
     })()`), true);
   } finally { await browser.cleanup(); }
 });
+
+/** Reject a real saved graph after an empty folder disappears. A metadata revision interrupts the
+ * source-backed baseline while the existing restart proof is still checking durable owners. */
+async function interruptedStructuralRestore(view) {
+  const M = window.sourceModules, name = 'interrupted-structural-restore', f = await fixture(name);
+  const { vault, metadataCache: host } = f.app;
+  const settings = { ...view, indexingMode: 'eager', hierarchy: { hidden: [], parents: ['Parent'], children: [],
+    leftFriends: [], rightFriends: [], previous: [], next: [], exclusions: [] }, inferAllLinksAsFriends: false,
+    inverseInfer: false, showFullTagName: true, tagStyleList: [], lastActivePath: 'A.md', pinnedNodes: [] };
+  let index, p, resume, release;
+  /** Recreate both startup owners. Only the native vault and IndexedDB survive a restart. */
+  const open = () => {
+    index?.destroy();
+    p = new M.StartupSourceCoordinator();
+    Object.assign(p, { app: f.app, settings, layoutReady: true, metadataStabilized: true, indexDirty: true,
+      indexPreparationAdmitted: true, startupDiagnostics: new M.StartupDiagnostics(),
+      /** Keep native status rendering outside the coordinator. */ notifyIndexStatus() {},
+      /** Retain startup demand while the user navigates. */ hasVisibleKplexSurface: () => true,
+      /** No persisted bookmarks in this profile. */ refreshBookmarkedEntryPoints: async () => {},
+      /** Select a saved note with a visible parent. */ startupGraphSeedPaths: () => ['A.md'] });
+    p.startupDiagnostics.begin(false);
+    index = p.index = new M.GraphIndex(p, f.app);
+  };
+  vault.getName = /** Share only the fixture's persistent stores. */ () => name;
+  f.add('A.md', 'Parent:: [[B]]');
+  f.add('B.md', '');
+  f.add('C.md', '', { Parent: '[[B]]' });
+  host.resolvedLinks = { 'A.md': { 'B.md': 1 }, 'C.md': { 'B.md': 1 } };
+  const root = vault.getRoot(), old = Object.assign(new window.ContributorFolder(), { path: 'Old', name: 'Old', parent: root });
+  root.children.push(old);
+  vault.getRoot = /** Keep native identities stable through a plugin restart. */ () => root;
+  vault.getFolderByPath = /** A retired folder is absent from both native views. */
+    path => !path || path === '/' ? root : path === old.path && root.children.includes(old) ? old : null;
+  const build = M.GraphBuilder.prototype.buildStructuralNodeBaseline;
+  try {
+    open();
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'Seed complete graph and durable sources');
+    index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration), 'Seed generation active');
+    const previous = await f.cache.readSnapshotMeta();
+    root.children.pop();
+    open();
+    const repository = index.sourceAcquisition.repository, read = repository.headPage.bind(repository);
+    let enter;
+    const reached = new Promise(/** Signal the first restart header read. */ done => enter = done);
+    const held = new Promise(/** Release storage after foreground and admission checks. */ done => resume = done);
+    repository.headPage = /** Hold only the restart comparison, leaving point reads available. */ async (...args) => {
+      if (args[2]?.hostObservations && !args[2]?.sourceId) { enter(); await held; }
+      return read(...args);
+    };
+    M.GraphBuilder.prototype.buildStructuralNodeBaseline = /** Interrupt just the optional baseline before publication. */
+      async function (...args) {
+        const result = await build.apply(this, args);
+        const owner = f.files.get('A.md');
+        host.trigger('changed', owner);
+        p.dirtyMarkdownPaths.add(owner.path);
+        p.scheduleRebuild('metadata:changed', owner);
+        return result;
+      };
+    const preview = await index.restorePersistedSnapshot(['A.md'], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
+    ok(preview.partial && !preview.fresh, 'Stale preview available');
+    p.indexBacklogReasons.add('startup:stale-snapshot');
+    ok(!(await index.waitForSnapshotHydration()).restored, 'Interrupted recovery has no complete baseline');
+    equal(index.getSnapshotPersistenceDiagnostics().restoreRejection, 'folder-structure-changed', 'Retired folder rejected');
+    await reached;
+    ok(index.hasActiveSourcePreparation(), 'Header comparison still owns preparation');
+    let writing;
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = /** Join the startup writer without forcing persistence. */
+      (...args) => writing = persist(...args);
+    const startup = p.finishStartupIndexPreparation();
+    const catchUp = p.performRebuild(false, false, 'interval', false);
+    await Promise.resolve();
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No competing progressive graph while sources are active');
+    ok(!p.initialIndexComplete && index.hasRejectedStructuralPreview(), 'The saved preview grants no startup authority');
+    release = index.acquireSemanticDemand('C.md');
+    await index.publishHostMetadataPreview('C.md');
+    const scene = index.getNeighborhood('C.md');
+    ok(scene?.center.path === 'C.md' && scene.parents.some(/** Verify the new center's actual relationship. */
+      row => row.page.path === 'B.md'), 'Navigate outside the seed while proof is held');
+    release();
+    release = null;
+    resume();
+    await Promise.all([startup, catchUp]);
+    const builds = index.getGraphBuildDiagnostics();
+    equal(builds.recent.map(/** Compare actual admitted work. */ entry => [entry.mode, entry.outcome]),
+      [['atomic', 'complete']], 'One source-backed build, no failed structural pass');
+    ok(p.initialIndexComplete && !p.indexDirty && index.isFullSnapshotHydrated(), 'Startup settles automatically');
+    ok(index.get('A.md').neighbours.get('B.md')?.isParent && !index.get('folder:Old'), 'Correct new graph');
+    ok(writing && await writing, 'The fallback automatically saves the current graph');
+    const current = await f.cache.readSnapshotMeta();
+    ok(current.generation !== previous.generation && current.vaultSignature === M.computeVaultSignature(f.app),
+      'A new generation covers the current folder tree');
+    M.GraphBuilder.prototype.buildStructuralNodeBaseline = build;
+    for (let n = 0; n < 2; n++) {
+      open();
+      const restored = await index.restorePersistedSnapshot(['A.md'], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
+      p.classifyPreRestoreChanges(restored.fresh);
+      await p.finishStartupIndexPreparation();
+      ok(await index.flushSourceRepository(), 'Warm source closure');
+      ok(restored.fresh && p.initialIndexComplete && index.isFullSnapshotHydrated(), 'Warm startup remains fresh');
+      ok(!index.get('folder:Old') && index.get('A.md').neighbours.get('B.md')?.isParent, 'Warm graph parity');
+      const source = index.getSourceAcquisitionCounters(), persistence = index.getSnapshotPersistenceDiagnostics();
+      equal([index.getSemanticPreparationDiagnostics().fullBuilds, source.vaultReads, source.parses, source.repaired],
+        [0, 0, 0, 0], 'No restart rebuild, reads, parses or repairs');
+      ok(!persistence.pending && !persistence.active, 'Warm startup owes no replacement');
+      equal((await f.cache.readSnapshotMeta()).generation, current.generation, 'Durable root reused');
+    }
+    return true;
+  } finally {
+    M.GraphBuilder.prototype.buildStructuralNodeBaseline = build;
+    resume?.();
+    release?.();
+    index?.destroy();
+    f.close();
+  }
+}
+
+test('rejected structural preview joins active restart comparison before choosing a builder',
+  /** Exercise real asynchronous source, graph and coordinator owners in a fresh profile. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${interruptedStructuralRestore})(${JSON.stringify(centerGateSettings())})`));
+    } finally { await browser.cleanup(); }
+  });
 
 test('closed source inventory chooses batched startup after graph recovery falls through',async()=>{
  const browser=await chromiumHarness(bundle);

@@ -2,12 +2,12 @@
  * Public support-report privacy projection. Only enumerated categories and bounded counters cross
  * this application boundary, together with explicitly requested plugin/theme metadata; native
  * diagnostics remain unknown input and are never serialized intact.
- * Both host diagnostics commands share this projection. Persistence counters and rejection
+ * Both host diagnostics commands share this projection. Folder counts, persistence counters and rejection
  * codes use the history allowlists. No host/API reads or effectful callbacks
  * are accepted, including own accessors and arbitrary toJSON implementations.
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
-import {projectIndexRecoveryDiagnostics, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
+import {projectIndexRecoveryDiagnostics, projectRestoreFolderCounts, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
   SNAPSHOT_CANCEL_KINDS, SNAPSHOT_CANCEL_PHASES, SNAPSHOT_HYDRATION_FAILURES, SNAPSHOT_RESTORE_ROUTES,
   SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
   RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
@@ -166,8 +166,8 @@ function supportSourceInventory(row: unknown) {
     }))}),
     ...supportCounters(row, ["visited", "total", "sourceChanges", "scopeChanges", "hostChanges"])};
 }
-/** Rebuild the native index schema from explicit safe fields. Writer cancellation summaries
- * remain sparse to avoid inventing counts for earlier builds. */
+/** Rebuild the native index schema from explicit safe fields. Folder comparisons and writer
+ * summaries stay optional to avoid inventing counts for earlier builds. */
 export function projectSupportIndex(input: unknown) {
   const source = supportIndexInput(input);
   if (source === null || typeof source !== "object" || supportIsArray(source)) return { availability: "unavailable" as const };
@@ -199,7 +199,7 @@ export function projectSupportIndex(input: unknown) {
       writerReason: supportCode(supportField(persistence, "writerReason"), SNAPSHOT_SAVE_REASONS),
       ...(delta == null ? {} : {restoreDelta: {
         classification: supportCode(supportField(delta, "classification"), RESTORE_DELTA_CLASSES),
-        ...supportCounters(delta, ["added", "removed", "markdownAdded", "markdownRemoved"])}}),
+        ...supportCounters(delta, ["added", "removed", "markdownAdded", "markdownRemoved"]), ...projectRestoreFolderCounts(delta)}}),
       ...(repair == null ? {} : {lastRepair: supportCounters(repair, ["journal", "extraReferrers", ...patchCounts])}),
       ...(writerPatch == null ? {} : {writerPatch: supportCounters(writerPatch, patchCounts)}),
       ...supportCounters(persistence, ["focusWaits", "focusSupersessions", "admittedCancellations", "deferredRetries", "pageRefreshes"]),

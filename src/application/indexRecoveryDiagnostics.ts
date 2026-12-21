@@ -1,4 +1,5 @@
-/** Fixed-size, path-free application receipts shared by both diagnostics exports and cache history.
+/** Fixed-size, path-free application receipts for restore inventories and cache writes shared
+ * by both diagnostics exports and cache history.
  * The session counters own no timers or I/O. Native objects, dynamic keys and errors stay private. */
 import {supportField, supportCode, supportCount, supportDuration} from "./SessionEventRecorder";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
@@ -41,6 +42,15 @@ const RESTORE_REJECTIONS = ["folder-structure-changed", "possible-file-rename", 
   "invalid-snapshot-metadata", "no-complete-snapshot", "semantic-settings-changed", "signature-format-unknown",
   "startup-source-authority-pending", "snapshot-foreground-proof-mismatch", "hydration-incomplete", "restore-exception", "hydration-stalled",
   ...SNAPSHOT_HYDRATION_FAILURES] as const;
+
+/** Project one complete folder comparison. A missing or malformed removal count must never
+ * turn an unknown change into evidence that the vault only gained folders. */
+export function projectRestoreFolderCounts(delta: unknown) {
+  const foldersAdded = supportCount(supportField(delta, "foldersAdded"));
+  const foldersRemoved = supportCount(supportField(delta, "foldersRemoved"));
+  if (foldersAdded === null || foldersRemoved === null) return;
+  return Object.freeze({foldersAdded, foldersRemoved});
+}
 
 /** Only rejected candidates qualify. A stale selection or an adapted signature may still restore. */
 export function snapshotRestoreRejection(value: unknown): string | undefined {

@@ -1,6 +1,7 @@
 /** Exact-artifact #302 cache acceptance in the approved disposable Small vault. All saves use
  * production deadlines/owners. Plugin reload preserves this controller; full application reloads
- * belong to the Node-owned warmRestart driver and require the separately proven isolated session. */
+ * belong to the Node-owned warmRestart driver and require the separately proven isolated session.
+ * The nested folder lane owns only its new tree and verifies the unchanged original inventory. */
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
@@ -162,6 +163,67 @@ async function pending(app,c){
   cases.push({phase:'pending-reload-activated',saved:activated});
   return{cases,limitation:'Plugin reload and canvas close/reopen only. Whole-application reload is a separate Node-owned gate.'};
  }catch(error){throw Error(String(error)+'; cache cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
+/** Paste a bounded nested tree immediately before restart. Verify both the real repair
+ * and its durable reuse, then confirm that deleting an empty branch still uses fallback. */
+async function folders(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h,created=[],notes=[];
+ try{
+  const {a,b,baseline}=await h.initialize();
+  f.restores.push(/** Remove only exact native identities, deepest folders first. */ async()=>{
+   for(const file of notes)if(app.vault.getFileByPath(file.path)===file)await app.vault.delete(file,true);
+   for(const folder of created.reverse())if(app.vault.getFolderByPath(folder.path)===folder){
+    f.check(folder.children.length===0,'Only remove the empty owned fixture');
+    await app.vault.delete(folder,true);
+   }
+  });
+  const tree=f.folder+'/Imported',branch=tree+'/Branch';
+  for(const path of [tree,branch,tree+'/Empty'])created.push(await app.vault.createFolder(path));
+  for(let n=0;n<9;n++)notes.push(await app.vault.create(branch+'/Pasted '+n+'.md',
+   '---\nOpposes302: '+JSON.stringify('[['+b.path+']]')+'\n---\n'));
+  const paths=[a.path,b.path,...notes.map(file=>file.path),...created.map(folder=>'folder:'+folder.path)];
+  const restart=/** Reacquire the live plugin, then check durable and current relationships. */ async phase=>{
+   await f.reload();await f.canvas(a);await f.ready();
+   await h.until(/** Wait for the normal startup writer to settle. */ ()=>{
+    const p=f.p.index.getSnapshotPersistenceDiagnostics();
+    return h.coherent()&&!p.pending&&!p.active;
+   },'Settled folder restart '+phase);
+   const state=h.capture(phase,paths),current=await h.saved(paths),index=f.p.index;
+   for(const file of notes){
+    f.check(h.pair(file.path,b.path),'Added ontology survived '+phase);
+    f.check(index.get('folder:'+branch)?.neighbours.get(file.path)?.target===index.get(file.path),'Canonical folder child');
+    f.check(index.get(file.path)?.neighbours.has('folder:'+branch),'Native parent');
+    f.check(current.evidence.some(row=>row.sourcePath===file.path&&row.targetPath===b.path
+     &&row.kind==='frontmatter-ontology'),'Durable authored link');
+   }
+   f.check(h.pair(a.path,b.path),'Preserved previous relationship');
+   f.check(current.pages.some(page=>page.path==='folder:'+branch),'Durable new branch');
+   if(phase!=='folder-removal'){
+    f.check(index.get('folder:'+tree)?.neighbours.has('folder:'+tree+'/Empty'),'Empty branch visible');
+    f.check(current.pages.some(page=>page.path==='folder:'+tree+'/Empty'),'Durable empty branch');
+    f.check(state.work.fullBuildStarts===0&&state.semantic.fullBuilds===0&&state.work.sourceInventoryPasses===0,'Local folder repair');
+   }
+   return {state,meta:current.meta};
+  };
+  const {state,meta}=await restart('folder-additions'),p=state.persistence;
+  f.check(p.restoreDelta?.foldersAdded===3&&p.restoreDelta?.foldersRemoved===0&&p.restoreDelta?.markdownAdded===9
+   &&p.writerReason==='restore-repair'&&p.lastRepair.targets===9,'Nine new Markdown owners and three new folders');
+  f.check(state.work.completeSnapshotSaves===1&&meta.generation!==baseline.meta.generation,'One repaired generation activated');
+  for(let n=1;n<=2;n++){
+   const current=await restart('after-folders-'+n);
+   f.check(current.meta.generation===meta.generation&&current.state.work.completeSnapshotSaves===0,'Warm folder reuse');
+   f.check(!current.state.persistence.restoreDelta&&!current.state.source.vaultReads&&!current.state.source.parses,'No repeated folder work');
+  }
+  const empty=created[2];
+  f.check(empty.children.length===0&&app.vault.getFolderByPath(empty.path)===empty,'Owned empty folder');
+  await app.vault.delete(empty,true);
+  const fallback=await restart('folder-removal'),rejected=fallback.state.persistence;
+  f.check(rejected.restoreRejection==='folder-structure-changed'&&rejected.restoreDelta?.foldersRemoved===1
+   &&rejected.restoreDelta.foldersAdded===0,'Removal still rejects the old folder tree');
+  f.check(!f.p.index.state.pages.has('folder:'+tree+'/Empty')&&fallback.meta.generation!==meta.generation,'Removal durably reconciled');
+  return{cases};
+ }catch(error){throw Error(String(error)+'; folder results: '+JSON.stringify(cases));}finally{await f.cleanup();}
 }
 
 /** Stretch a genuine startup save to the duration of a large vault write. The only injected
@@ -387,7 +449,7 @@ async function mutations(app,c){
 
 if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit disposable Small required');
 const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
-const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose,fold}[lane];
+const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose,fold,folders}[lane];
 if(!scenario)throw Error('Unknown authoring cache lane');
 const userDataPath=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(process.env.XDG_CONFIG_HOME??join(homedir(),'.config'),'obsidian'));
 const lock=acquireHostLock({userDataPath});

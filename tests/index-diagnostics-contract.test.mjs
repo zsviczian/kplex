@@ -3,6 +3,7 @@
  * result contracts. A negative control removes those methods to reproduce TS2339. This focused
  * consumer check is not a substitute for npm run build against the installed host dependencies.
  * Compiler-host overlays are memory-only and use TypeScript's slash-normalized paths on Windows.
+ * Both public exports must retain safe, complete recovery counts without native file or folder details.
  * The positive lane uses unmodified production source;
  * only the negative control removes declarations. No dependency stub is supplied by this test.
  */
@@ -148,6 +149,33 @@ test('center recovery aggregates survive both diagnostic exports without private
   const report=JSON.parse(support.slice(support.indexOf('```json\n')+8,-5));
   assert.deepEqual(parsed.index.decisions[0].centerCheck,report.index.decisions[0].centerCheck);assert.equal(report.index.decisions[0].reason,'center-watchdog:repaired');
   assert.deepEqual(report.index.decisions[0].centerCheck.after,[0,7,0,0,0]);assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
+});
+
+test('diagnostic exports distinguish added folders from file counts and reject partial folder evidence', /** Keep explicit zeros, disallow native values. */ async()=>{
+  const api=await reportRuntime(),index=indexFacts();let reads=0;
+  const status=/** Supply an already captured index state. */ ()=>({upToDate:true,phase:'ready',indexedFiles:12,totalFiles:12});
+  /** Read the exact copies users receive. Folder names and caller methods must never cross the boundary. */
+  function copies(delta){
+    index.getSnapshotPersistenceDiagnostics=/** Expose a passive fixture only. */ ()=>({restoreDelta:delta});
+    const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
+    const support=api.createSupportReport({capturedAt:'2026-11-04T14:11:32.000Z',indexReport:api.captureIndexDiagnostics(index,status,'1.2.3')});
+    assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
+    const raw=JSON.parse(native),wrapped=JSON.parse(support.slice(support.indexOf('```json\n')+8,-5));
+    assert.deepEqual(raw.index.cache.persistence.restoreDelta,wrapped.index.cache.persistence.restoreDelta);
+    return raw.index.cache.persistence.restoreDelta;
+  }
+  const files={classification:'folders',added:9,removed:0,markdownAdded:9,markdownRemoved:0};
+  for(const [foldersAdded,foldersRemoved] of [[2,0],[0,2],[1,1],[0,0]]){
+    const expected={...files,foldersAdded,foldersRemoved};
+    assert.deepEqual(copies({...expected,folderNames:['PRIVATE-FOLDER']}),expected);
+  }
+  const only={...files,added:0,markdownAdded:0,foldersAdded:1,foldersRemoved:0};
+  assert.deepEqual(copies(only),only);
+  for(const invalid of [{},{foldersAdded:1},{foldersRemoved:1},{foldersAdded:'PRIVATE-FOLDER',foldersRemoved:0},
+    {foldersAdded:-1,foldersRemoved:1},{foldersAdded:1,foldersRemoved:1.5},{foldersAdded:Infinity,foldersRemoved:0},
+    {foldersAdded:0,foldersRemoved:Number.MAX_SAFE_INTEGER+1}])assert.deepEqual(copies({...files,...invalid}),files);
+  assert.deepEqual(copies({...files,foldersAdded:1,/** Fail if the projection tries to inspect a native getter. */ get foldersRemoved(){reads++;throw Error('PRIVATE-ERROR');}}),files);
+  assert.equal(reads,0);
 });
 
 test('recovery blockers and writer error classes survive both exports without private values',async()=>{

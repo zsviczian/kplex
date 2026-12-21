@@ -1,4 +1,4 @@
-/** Cross-lifetime statistical persistence of activity and bounded cache recovery facts,
+/** Cross-lifetime statistical persistence of activity, folder counts and bounded cache recovery facts,
  * without source, Vault or indexing capabilities. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -162,11 +162,23 @@ test('history retains the first actual build trigger and restore rejection after
   next.history.close();await tick();
 });
 
+test('history retains just the folder-count pair on a changed inventory', /** Verify capture, reload, compactness and safe decoding. */ async()=>{
+  const f=fixture(),restoreDelta={classification:'folders',added:9,markdownAdded:9,foldersAdded:2,foldersRemoved:0,folderNames:['PRIVATE-FOLDER']};
+  f.setCache({restoreDelta});f.history.start();await tick();f.history.close();await tick();
+  const next=fixture(f.store);next.setCache({restoreDelta:{foldersAdded:0,foldersRemoved:0}});next.history.start();await tick();
+  const prior=next.history.snapshot().previousSessions[0].cache;
+  assert.deepEqual(prior.restoreDelta,{foldersAdded:2,foldersRemoved:0});assert(Object.isFrozen(prior.restoreDelta));
+  assert(!f.store.json.includes('PRIVATE-FOLDER'));assert.equal(decodeIndexingHistory(f.store.json).record.sessions[0].cache.restoreDelta,undefined);
+  const forged=JSON.parse(f.store.json);forged.sessions[1].cache.restoreDelta={foldersAdded:2,foldersRemoved:'PRIVATE-FOLDER'};
+  assert.equal(decodeIndexingHistory(JSON.stringify(forged)).record.sessions[1].cache.restoreDelta,undefined);
+  next.history.close();await tick();
+});
+
 test('older sessions stay unknown and a specific guard failure beats generic restore fallback', /** Preserve absent fields in schema-one rows. */ async()=>{
   const f=fixture();f.setCache({pending:false,writer:{outcome:'complete'}});f.history.start();await tick();f.history.close();await tick();
   const raw=JSON.parse(f.store.json);assert.equal(raw.formatVersion,1);
   const cache=raw.sessions[0].cache;
-  for(const name of ['restoreRoute','restoreRejection','buildTrigger','foldedSaves','cancellationsByPhase','cancellationsByKind'])assert(!(name in cache));
+  for(const name of ['restoreRoute','restoreRejection','restoreDelta','buildTrigger','foldedSaves','cancellationsByPhase','cancellationsByKind'])assert(!(name in cache));
   assert.deepEqual(decodeIndexingHistory(f.store.json).record.sessions[0].cache,cache);
   const saves=new host.sourceModules.SnapshotSaveDiagnostics();saves.recordRestore('hydration-incomplete');
   assert.equal(saves.snapshot('physical-identity-changed').restoreRejection,'physical-identity-changed');
@@ -199,6 +211,7 @@ test('bounded build grammar accepts local UTC identities and rejects private or 
 test('export pressure deterministically omits history without removing persisted rows or current failures', /** Fill all counters and force trimming. */ async t=>{
   const store=memory(),max=Number.MAX_SAFE_INTEGER;
   const full={restoreRejection:'checkpoint-evidence-storage-unavailable',restoreRoute:'source-vocabulary',buildTrigger:'startup:partial-restore-incomplete',foldedSaves:max,
+    restoreDelta:{foldersAdded:max,foldersRemoved:max},
     cancellationsByPhase:{none:max,open:max,pages:max,evidence:max,activate:max},cancellationsByKind:{none:max,physical:max,semantic:max,discovery:max,other:max}};
   for(let n=0;n<17;n++){const f=fixture(store,'0.4.'+n,'0.4.'+n);f.setCache(full);f.recorder.begin('full-build','global','manual');f.history.start();await tick();if(n<16){f.history.close();await tick();}}
   const f=fixture(store,'0.5.0','0.5.0');f.history.start();await tick();const prior=f.history.snapshot(),persisted=store.json;
@@ -212,6 +225,7 @@ test('export pressure deterministically omits history without removing persisted
   assert.equal(report.index.hydration.outcome,'failed');assert.equal(report.index.hydration.firstFailure.reason,'read-error');
   assert.equal(report.index.cache.persistence.foldedSaves,max);assert(Buffer.byteLength(store.json)<=BYTES);
   assert.equal(prior.previousSessions.length,16);assert.equal(prior.previousSessions[0].cache.foldedSaves,max);
+  assert.deepEqual(prior.previousSessions[0].cache.restoreDelta,full.restoreDelta);
   assert.deepEqual(report.indexingHistory.previousSessions[0],prior.previousSessions[0],'The latest historical recovery remains available');
   t.diagnostic(`History with 16 previous sessions uses ${Buffer.byteLength(persisted)} bytes. The wrapped export uses ${Buffer.byteLength(wrapDiagnosticJson(first))} bytes and omits ${report.truncation.historicalSessionsOmitted} sessions.`);
   assert.equal(store.json,persisted);assert.equal(decodeIndexingHistory(store.json).record.sessions.length,17);f.history.close();await tick();

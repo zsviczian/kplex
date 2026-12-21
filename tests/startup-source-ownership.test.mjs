@@ -1,7 +1,7 @@
 /**
  * Automatic rebuild ownership while source-backed startup is still adopting. Production interval,
  * rebuild and backlog methods are extracted intact; host effects/builders are counted capabilities.
- * A controlled clock verifies retry coalescing, progress resets and native event ownership.
+ * A controlled clock verifies retry coalescing, progress resets, bounded source waits and native event ownership.
  * This event-order regression is not a storage, native-interaction or CPU measurement.
  */
 import assert from 'node:assert/strict';
@@ -116,7 +116,8 @@ for(const newerReason of ['metadata:changed','vault:create'])test(`full publicat
 
 /** Source prerequisites can remain incomplete after an initial task retired. An explicitly active
  * initial task is tested separately; its real periodic handler must join it. */
-function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacked = true, complete = false, onDemand = false, published = false, activeInitialTask = false } = {}) {
+function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacked = true, complete = false,
+  onDemand = false, published = false, activeInitialTask = false, isIosApp = false } = {}) {
   let callback, period, pending, release, nextHandle = 2, now = 0;
   const scheduled = new Map();
   const timers = {
@@ -125,7 +126,7 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
     clearTimeout(handle) { scheduled.delete(handle); },
     setTimeout(work, delay) { const handle = nextHandle++; scheduled.set(handle, {work, due: now + delay}); return handle; },
   };
-  const Coordinator = load({ isIosApp: false }, HostFile, HostFolder, Notice, timers, () => now, {background:4}, 4000), p = new Coordinator();
+  const Coordinator = load({ isIosApp }, HostFile, HostFolder, Notice, timers, () => now, {background:4}, 4000), p = new Coordinator();
   const counts = { full: 0, local: 0 }, initial = new Promise(/** Hold source adoption independently of automatic graph rebuild. */ done => { release = done; });
   p.app = { vault: { /** Retain the genuine named dirty source. */ getFileByPath: path => path === 'A.md' ? { path, extension: 'md' } : null } };
   p.settings = { indexUpdateInterval: 120000 }; p.startupIndexPolicy = {device:'desktop',beforeView:false,mode:onDemand?'on-demand':'eager'}; p.layoutReady = true; p.indexPreparationAdmitted = true;
@@ -158,6 +159,8 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
   p.installInitialRebuildInterval();
   assert.equal(period, 120000, 'The production interval is unchanged');
   return { p, counts, initial: activeInitialTask ? initial : null,
+    /** A retired source observer must remove its own safety deadline. */
+    pendingTimers: () => scheduled.size,
     /** Fire the exact registered callback without advancing a watchdog or awaiting the held adopter. */
     async interval() { callback(); await pending; },
     async advance(ms) {
@@ -171,6 +174,76 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
     /** Release the independent startup prerequisite after assertions. */
     close() { release(); },
   };
+}
+
+for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'unload', 'manual', 'native', 'damaged', 'cold', 'idle', 'hidden']) {
+  test('structural preview fallback with ' + state + ' source work',
+    /** A held source task owns no compiler. Its completion only permits another live admission check. */ async () => {
+      const f = fixture({ reasons: [state === 'cold' ? 'startup:no-snapshot' : 'startup:stale-snapshot'],
+        sourceBacked: false, isIosApp: state === 'hidden' });
+      const { p } = f, builds = [];
+      let hydrated = false, active = state !== 'idle', reusable = false, joins = 0, finish, fail;
+      const source = new Promise(/** Drive the real observer without a host clock or storage. */
+        (resolve, reject) => { finish = resolve; fail = reject; });
+      p.metadataStabilized = true;
+      p.rebuildTimer = null;
+      Object.assign(p.index, {
+        size: state === 'cold' ? 0 : 1,
+        /** Neither preview nor source preparation certifies the complete graph. */
+        hasPhysicalBaseline: () => hydrated, isFullSnapshotHydrated: () => hydrated,
+        /** A real checkpoint owns different resumption semantics. */
+        hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+        /** A damaged cache cannot claim a usable preview after a structural rejection. */
+        hasRejectedStructuralPreview: () => state !== 'damaged' && state !== 'cold',
+        /** Native resolution can remain suspended independently of source work. */
+        isWaitingForNativeResolution: () => state === 'native',
+        /** Measure current availability independently of the observer's earlier result. */
+        hasActiveSourcePreparation: () => active, hasReusableSourceInventory: () => reusable && !active,
+        /** Count joins on the single held owner. */
+        flushSourceRepository: () => { joins++; return source; },
+        /** Only actual builder completion makes the fixture authoritative. */
+        rebuildProgressively: async () => { builds.push('progressive'); hydrated = true; return true; },
+        /** Separate a manual build from source reuse. */
+        rebuild: async options => {
+          builds.push(options.retainSourceInventory ? 'reuse' : options.diagnostics.trigger);
+          hydrated = true;
+          return true;
+        },
+      });
+      try {
+        // Enter at the builder decision after iOS's separate paint opportunity.
+        if (state === 'hidden') p.noteInterruptedHydration();
+        const startup = state === 'hidden' ? p.performRebuild(false, false, 'startup:initial-index', true) : p.ensureInitialIndex();
+        const bypass = ['native', 'damaged', 'cold', 'idle'].includes(state);
+        assert.equal(joins, bypass ? 0 : 1);
+        assert.deepEqual(builds, bypass ? ['progressive'] : []);
+        if (state === 'stalled') {
+          await f.advance(89_999);
+          assert.deepEqual(builds, [], 'Wait without admitting a competing writer');
+          await f.advance(1);
+        } else if (state === 'unload') {
+          p.unloading = true;
+          p.initialIndexSourceRelease();
+        } else if (state === 'manual') {
+          await p.performRebuild(true, true, 'explicit', false);
+        } else if (!bypass) {
+          if (state === 'hidden') p.hasVisibleKplexSurface = /** The last demand-driven iOS canvas closed. */ () => false;
+          active = false;
+          reusable = state === 'ready' || state === 'hidden';
+          if (state === 'failed') fail(new Error('Source connection lost'));
+          else finish(state !== 'incomplete');
+        }
+        await startup;
+        assert.equal(f.pendingTimers(), 0, 'No observer deadline after settlement');
+        finish(true);
+        await f.advance(100_000);
+        assert.equal(p.initialIndexSourceRelease, null, 'Release the observer on every exit');
+        const retired = state === 'unload' || state === 'hidden';
+        assert.equal(p.initialIndexComplete, !retired);
+        assert.deepEqual(builds, retired ? [] : [state === 'ready' ? 'reuse' : state === 'manual' ? 'manual' : 'progressive'],
+          'Late source completion cannot launch another builder');
+      } finally { finish(false); f.close(); }
+    });
 }
 
 for (const sourceRecovery of [true, false]) test(`interrupted preview retries once after current inputs settle (source audit: ${sourceRecovery})`, async () => {
