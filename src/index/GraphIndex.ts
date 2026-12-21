@@ -44,6 +44,8 @@
  * own no semantic incidence, source acquisition, negative inventory proof or write authority.
  * Optional presentation dispatch uses finite snapshots and nonrecursive coalescing. Settings-only
  * retries preserve coherent predecessors and yield host tasks under one finite retry window.
+ * A rejected startup preview may lend the unchanged native folder names for a single source-only
+ * create wave. The private builder remains revocable and graph coverage stays incomplete.
  * Complete fresh physical ownership can qualify one observed empty-folder create before insertion;
  * the short source-local witness never turns partial presentation into negative inventory authority.
  * Touched canonical physical facets retire their cached exact-pair facade before selected reads.
@@ -6936,6 +6938,7 @@ export class GraphIndex {
       return false;
     };
     this.beginSnapshotHydrationDiagnostics(run);
+    this.sourceAcquisition.retainStartupFolderNames(null);
     this.fullSnapshotHydrated = false;
     this.fullSnapshotFresh = false;
     this.fullSemanticPolicyRevision = 0;
@@ -7254,6 +7257,12 @@ export class GraphIndex {
         if (persistedSources && await this.restoreSourceBackedBaseline(isCurrent, run,
             () => reportPreview({ restored: true, fresh: true, createdAt, partial: true }), deferEagerVocabulary)) {
           return { restored: true, fresh: true, createdAt };
+        }
+        // The clipped preview cannot prove absence, but this run's separate native inventory
+        // still can if no structural notification intervened. Never lend the native file map.
+        if (isCurrent() && deferEagerVocabulary && this.restoredStructuralMismatch && this.previewSnapshotPublished
+          && !this.hasPhysicalBaseline() && physicalFoldersRevision === this.hostStructuralRevision) {
+          this.sourceAcquisition.retainStartupFolderNames(inventory.folderPaths);
         }
         return { restored: false, fresh: false, createdAt };
 } finally { releaseWork(); }
@@ -9206,6 +9215,7 @@ export class GraphIndex {
         if (this.fullBuildProgress) this.buildDiagnostics.progress(this.fullBuildProgress.processed, this.fullBuildProgress.total);
         this.buildDiagnostics.finish(outcome, failure, sourceRevision !== this.plugin.getIndexSourceRevision(), physicalFoldersRevision !== this.hostStructuralRevision);
         this.endIndexActivity(activity, outcome);
+        this.sourceAcquisition.retainStartupFolderNames(null);
         if (resumeInventory !== null) this.sourceAcquisition.resumeInventory(resumeInventory);
         this.fullBuildProgress = null;
         this.building = false;

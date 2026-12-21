@@ -21,7 +21,8 @@
  * During one restart header pass a bounded window identifies committed local coordinate changes
  * and native replacements with unchanged, authenticated dependency memberships. Only contiguous
  * intervals qualify for point reads. Single-use revision slots account for the comparison's
- * own coordinate repairs without consuming that window. A gap requires a fresh proof.
+ * own coordinate repairs without consuming that window. A single observed replacement can
+ * prompt a new lookup. Only a complete interval can renew proof, and gaps require a fresh pass.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
  * Selected family comparisons treat native link count maps as maps within a bounded digest
@@ -108,6 +109,7 @@ export type SourceCoordinateCommit = {readonly window: symbol; revision?: number
 export type SourceCoordinateWindow = Readonly<{
   active(): boolean;
   affected(after: number, through: number): ReadonlySet<string> | null;
+  replacement(sequence?: number): SourceRestartActivation | undefined;
   replacements(sequence: number, revision: number, through: Readonly<{sequence: number; revision: number}>): readonly SourceRestartActivation[] | null;
   close(): void;
 }>;
@@ -429,7 +431,7 @@ type LocalInventorySelection = Readonly<{sourceId: string; selected: LocalDepend
  */
 export class NeutralSourceRepository {
   private closed = false;
-  private coordinateWindow?: {writes: Map<number, string>; replacements: Map<number, SourceRestartActivation>;
+  private coordinateWindow?: {writes: Map<number, string>; replacements: Map<number, SourceRestartActivation>; latest: number;
     window?: symbol; bytes: number; connection?: IDBDatabase};
   private readonly localInventoryProjections = new WeakMap<SourceLocalInventoryProjection, { total: number; next: number; sequence: number; activations: number; current: () => boolean; selection?: LocalInventorySelection }>();
   private owner = "";
@@ -2714,9 +2716,12 @@ export class NeutralSourceRepository {
         capture.bytes += 384 + 2 * (activated.sourceId.length + activated.sourceRevision.length);
         if (capture.connection !== db || capture.writes.size + capture.replacements.size >= SOURCE_MAX_BATCH_RECORDS
           || capture.bytes > SOURCE_DECODE_BUDGET_BYTES || capture.replacements.has(activated.sequence)) this.coordinateWindow = undefined;
-        else capture.replacements.set(activated.sequence, {sourceId: activated.sourceId, sourceRevision: activated.sourceRevision,
-          sequence: activated.sequence, projectionRevision, nativeRevision: restartWriter.nativeRevision, digest: hostObservationDigest,
-          order: reuse.owner.order, markdownOrder: reuse.owner.markdownOrder});
+        else {
+          capture.replacements.set(activated.sequence, {sourceId: activated.sourceId, sourceRevision: activated.sourceRevision,
+            sequence: activated.sequence, projectionRevision, nativeRevision: restartWriter.nativeRevision, digest: hostObservationDigest,
+            order: reuse.owner.order, markdownOrder: reuse.owner.markdownOrder});
+          capture.latest = Math.max(capture.latest, activated.sequence);
+        }
       }
       this.runtime.localDependencyCheckpoint?.("after-local-activation");
       // Ordinary reuse owns reclaim before returning, just as ordinary replacement owns selected
@@ -3083,11 +3088,15 @@ export class NeutralSourceRepository {
    * active comparison. Unknown, mixed, foreign or over-budget intervals never qualify for
    * point repair. No durable read, new store or long-lived writer log is required. */
   observeCoordinateChanges(window?: symbol): SourceCoordinateWindow {
-    const capture = {writes: new Map<number, string>(), replacements: new Map<number, SourceRestartActivation>(), bytes: 0, window};
+    const capture = {writes: new Map<number, string>(), replacements: new Map<number, SourceRestartActivation>(), latest: 0, bytes: 0, window};
     this.coordinateWindow = capture;
     return {
       /** Reopening storage or overflowing this window retires even an otherwise quiet interval. */
       active: () => !this.closed && this.coordinateWindow === capture,
+      /** An exact or latest local save can supersede an in-flight read. This hint alone
+       * never certifies the root. The caller still verifies every intervening revision. */
+      replacement: (sequence = capture.latest) => !this.closed && window && this.coordinateWindow === capture
+        ? capture.replacements.get(sequence) : undefined,
       affected: (after, through) => {
         if (this.closed || this.coordinateWindow !== capture || !sourceCount(after) || !sourceCount(through)
           || through <= after || through - after > capture.writes.size) return null;

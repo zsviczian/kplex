@@ -39,6 +39,8 @@
  * Snapshot streams may join one existing connection-backoff interval before decoding. This does
  * not replay chunks, bypass caller guards or grant storage/source authority; close settles the
  * owned wait. Finite passive connection receipts retain failure attribution after recovery.
+ * A broad source inventory may separately wait for a lost live connection, outside transactions.
+ * Cold and foreground reads never join that wait. Only the original opener can lift backoff.
  */
 import { yieldToHostTask } from "../adapters/obsidian/yieldToHostTask";
 import {sanitizeCenterRecoveryDiagnostic, type CenterRecoveryDiagnostic} from "../core/contracts/centerRecovery";
@@ -551,9 +553,10 @@ export class KplexIndexedDbCache {
   readonly sources: NeutralSourceRepository;
   private closed = false;
   private connection: IDBDatabase | null = null;
+  private interrupted = false;
   private openEpoch = 0;
   private newerDatabase = false;
-  /** Only live pre-decode connection recovery waits; shutdown settles each promise through its owner. */
+  /** Shared timed waits only. Snapshot diagnostics remain specific to snapshot readers. */
   private readonly snapshotOpenWaiters = new Set<() => void>();
   private storageFailureCount = 0;
   private storageFailureReceipt: StorageFailureReceipt | null = null;
@@ -611,11 +614,16 @@ export class KplexIndexedDbCache {
     });
   }
 
-  /** Clear only the failed handle; never erase stores or neutral heads on a cache failure. */
+  /** True only after losing a live handle. Never turn cold storage absence into a retry loop. */
+  get sourceConnectionInterrupted(): boolean { return this.interrupted; }
+
+  /** Clear only the failed handle; never erase stores or neutral heads on a cache failure.
+   * Broad inventories can distinguish a lost warmed connection from a missing owner. */
   private storageFailed(db: IDBDatabase, cause: StorageFailureCause = "connection-close", error?: unknown): void {
     try { db.close(); } catch { /* already closed */ }
     if (this.connection !== db) return;
     this.recordStorageFailure(cause, error);
+    this.interrupted = true;
     this.connection = null;
     this.dbPromise = null;
     this.openEpoch += 1;
@@ -646,7 +654,8 @@ export class KplexIndexedDbCache {
     catch (error) { this.storageFailed(db, "transaction-open", error); throw error; }
   }
 
-  /** Lazily open v10 with bounded backoff and reject late, blocked or newer-version connections. */
+  /** Lazily open v10 with bounded backoff and reject late, blocked or newer-version connections.
+   * Only a successful current open ends a live connection interruption. */
   private open(): Promise<IDBDatabase | null> {
     if (this.closed || this.newerDatabase) return Promise.resolve(null);
     if (this.dbPromise) return this.dbPromise;
@@ -760,6 +769,7 @@ export class KplexIndexedDbCache {
           clearOpenTimeout();
           this.openFailureCount = 0;
           this.openRetryAfter = 0;
+          this.interrupted = false;
           this.connection = db;
           db.onversionchange = () => { this.storageFailed(db, "version-change"); };
           db.onclose = () => { this.storageFailed(db, "connection-close"); };
@@ -785,6 +795,40 @@ export class KplexIndexedDbCache {
     return pending;
   }
 
+  /** Join a single existing deadline. Retiring a source pass releases only its own timer. */
+  private waitForOpenRetry(delay: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>(/** Release ownership on cache close, cancellation or expiry. */ resolve => {
+      let timer: number | null = null;
+      /** Settle once through the same owner, including when close races the timer callback. */
+      const finish = (): void => {
+        if (!this.snapshotOpenWaiters.delete(finish)) return;
+        signal?.removeEventListener("abort", finish);
+        if (timer !== null) window.clearTimeout(timer);
+        resolve();
+      };
+      this.snapshotOpenWaiters.add(finish);
+      signal?.addEventListener("abort", finish, {once: true});
+      timer = window.setTimeout(finish, delay);
+    });
+  }
+
+  /** Let a broad pass join the short backoffs of a formerly healthy connection. Bound each
+   * interrupted pass to two normal open attempts, never the long persistent-failure interval.
+   * A reopened handle proves only availability. The caller must reselect the interrupted
+   * source and complete the original durable sequence and native input checks. */
+  async recoverInventoryConnection(current: () => boolean, signal: AbortSignal): Promise<boolean> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (this.closed || signal.aborted || this.newerDatabase || !current()) return false;
+      if (this.connection) return true;
+      const delay = Math.max(0, this.openRetryAfter - Date.now());
+      if (delay > 5000) return false;
+      if (delay > 0) await this.waitForOpenRetry(delay, signal);
+      if (this.closed || signal.aborted || !current()) return false;
+      if (await this.open()) return !this.closed && !signal.aborted && current();
+    }
+    return false;
+  }
+
   /**
    * A transient connection backoff is not a missing/corrupt snapshot. Join that existing timed
    * recovery once before decoding, then let the normal opener enforce blocked/newer/failure policy.
@@ -798,17 +842,7 @@ export class KplexIndexedDbCache {
     recovery.used = true;
     this.snapshotConnectionRetries++;
     const delay = Math.max(0, this.openRetryAfter - Date.now());
-    if (delay > 0) await new Promise<void>(/** Own one existing-backoff wait and release it on close or expiry. */ resolve => {
-      let timer: number | null = null;
-      /** Settle once through the same owner, including when close races the timer callback. */
-      const finish = (): void => {
-        if (!this.snapshotOpenWaiters.delete(finish)) return;
-        if (timer !== null) window.clearTimeout(timer);
-        resolve();
-      };
-      this.snapshotOpenWaiters.add(finish);
-      timer = window.setTimeout(finish, delay);
-    });
+    if (delay > 0) await this.waitForOpenRetry(delay);
     if (this.closed || !isCurrent("open")) return null;
     const recovered = await this.open();
     if (!isCurrent("open")) return null;

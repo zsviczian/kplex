@@ -1,6 +1,7 @@
 /** Folder-wave admission through the actual create callback, complete GraphIndex and real IDB.
  * These host fixtures model event order/tree identity; native timing and resource savings are
- * separate acceptance lanes. No test manufactures complete/fresh graph flags or receipt trust. */
+ * separate acceptance lanes. A rejected snapshot exercises a native folder burst while the
+ * structural builder is private. No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -65,6 +66,7 @@ const initialize=`(()=>{
     /** Native fixture mutation only: publishing the create event remains the actual host owner. */
     const folder=(path,parent=root)=>{const item=new TFolder();item.path=path;item.name=path.split('/').pop();item.parent=parent;parent.children.push(item);folders.set(path,item);return item;};
     const established=folder('Journal');
+    const expired=options.interrupted?folder('Expired'):null;
     const add=(path,text='',frontmatter={})=>{const file=f.add(path,text,frontmatter),slash=path.lastIndexOf('/'),parent=slash<0?root:folders.get(path.slice(0,slash));ok(parent,'Fixture parent exists');file.parent=parent;parent.children.push(file);return file;};
     const ref=add('Ref.md','Friends:: [[Journal/Date/Note]] [[Alias174]] [[Note]]'),old=add('Note.md',''),other=add('Other.md','Friends:: [[Unchanged]]');
     for(let n=0;n<(options.unrelated??3);n++)add('Unrelated-'+n+'.md','');
@@ -119,6 +121,24 @@ const initialize=`(()=>{
       ok(index.sourceBackedStartup&&index.sourceNodeVocabularyPublished,'Actual source-backed complete node catalog publishes');
       ok(!index.fullSnapshotHydrated&&!index.fullSnapshotFresh,'No manufactured complete semantic graph');
     }
+    if(expired){
+      index.cancelPendingPersistence();
+      ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Persist the current graph before the offline removal');
+      index.destroy();folders.delete(expired.path);root.children=root.children.filter(item=>item!==expired);index=makeIndex();
+      plugin.initialIndexComplete=false;
+      const build=M.GraphBuilder.prototype.buildStructuralNodeBaseline;
+      /** A real foreground notification retires the optional baseline after the saved tree was rejected. */
+      M.GraphBuilder.prototype.buildStructuralNodeBaseline=async function(...args){
+        const result=await build.apply(this,args);revision++;f.app.metadataCache.trigger('changed',ref);return result;
+      };
+      try{
+        const restored=await index.restorePersistedSnapshot(['Ref.md'],{deferEagerVocabulary:true,deferEagerUrlRestore:true});
+        ok(restored.partial&&!restored.fresh,'Stale preview available');
+        ok(!(await index.waitForSnapshotHydration()).restored,'Structural preview stays read only');
+        ok(index.hasRejectedStructuralPreview(),'No physical graph to qualify folder events');
+        ok(await index.flushSourceRepository(),'The independent restart proof closes');
+      }finally{M.GraphBuilder.prototype.buildStructuralNodeBaseline=build;}
+    }
     let heldHydration=null;
     if(options.heldHydration){
       ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Actual complete snapshot writer commits restart input');
@@ -169,6 +189,12 @@ const initialize=`(()=>{
       for(const item of delivered){revision++;f.app.vault.trigger('delete',item);}
       return entries;
     };
+    /** Deliver one observed native deletion with the original identity after removing it from lookup. */
+    const detach=item=>{
+      if(item instanceof TFolder)folders.delete(item.path);else{f.files.delete(item.path);f.metadata.delete(item.path);f.texts.delete(item.path);}
+      item.parent.children=item.parent.children.filter(child=>child!==item);
+      revision++;f.app.vault.trigger('delete',item);
+    };
     /** Publish each native folder while empty, then add the accepted portion of the import. */
     const createImportTree=()=>{
       const imported=folder('Journal/Date',established);createFolder(imported);
@@ -193,7 +219,7 @@ const initialize=`(()=>{
       if(lateChild)for(const {item,old} of changes.slice(1)){revision++;f.app.vault.trigger('rename',item,old);}
       return index.folderRenameTasks.get(tree.imported);
     };
-    return {f,index,plugin,root,folders,established,folder,add,ref,old,other,repo,work,target,createFolder,createFile,rename,renameNativeFolder,closeWave,settle,reset,heldHydration,tree,deleteTree,createImportTree,renameTree,rebuildRequests,
+    return {f,index,plugin,root,folders,established,folder,add,ref,old,other,repo,work,target,createFolder,createFile,rename,renameNativeFolder,closeWave,settle,reset,heldHydration,tree,deleteTree,createImportTree,renameTree,rebuildRequests,detach,
       get wholePasses(){return wholePasses;},get summary(){return {wholePasses,markdownEnumerations:f.work.markdownEnumerations,headPages:work.headPages,reads:[...f.reads],parses:parseCalls};},
       close(){f.app.vault.offref(mainRef);if(renameRef)f.app.vault.offref(renameRef);if(deleteRef)f.app.vault.offref(deleteRef);index.destroy();f.close();}};
   };
@@ -202,6 +228,91 @@ const initialize=`(()=>{
   window.installPinSaveFixture=p=>{const saved=[];p.persistSettingsSnapshot=async()=>{saved.push(structuredClone(p.settings));};p.refreshPeriodicPins=()=>{};p.savedSettingsPolicy=captureSettingsPolicy(p.settings);p.saveSettings=plugin_saveSettings;p.refreshSavedSettings=plugin_refreshSavedSettings;return saved;};
   return true;
 })()`;
+
+/** Keep the same stale graph and foreground edit across exact and ambiguous folder bursts. */
+test('startup folder activity preserves only proven source-local changes',async(t)=>{
+  const browser=await chromiumHarness(bundle);
+  try{
+    assert.equal(await browser.evaluate(contributorBrowserInitialize),true);assert.equal(await browser.evaluate(initialize),true);
+    await t.test('startup folder create and delete invalidate the active compiler without a global source inventory',async()=>{
+      assert.equal(await browser.evaluate(`(async()=>{
+        const f=await folderWaveFixture({interrupted:true,nativeDelete:true}),M=sourceModules;
+        const original=M.GraphBuilder.prototype.collectMarkdownSources;
+        let observed=false;
+        try{
+          M.GraphBuilder.prototype.collectMarkdownSources=/** Inject an exact native burst after private structure capture. */ async function(...args){
+            observed=true;
+            const root=f.folder('Journal/Transient',f.established);f.createFolder(root);
+            const file=f.add(root.path+'/Temp.md','Friends:: [[Other]]');f.createFile(file);
+            f.detach(file);f.detach(root);
+            equal(f.closeWave(),0,'The transient folder needs no wide resolver proof');
+            return original.apply(this,args);
+          };
+          const run=()=>f.index.rebuild({retainSourceInventory:true,startupChanges:{count:0,owners:new Map(),processed:0}});
+          ok(!await run()&&observed,'The structural revision still cancels the private candidate');
+          M.GraphBuilder.prototype.collectMarkdownSources=original;
+          ok(await f.settle(),'The transient subtree leaves no outstanding source work');
+          equal(f.wholePasses,0,'The interrupted writer does not globalize the observed burst');
+          ok(await run(),'A new full candidate may publish after the normal topology retry');
+          ok(!f.index.get('folder:Journal/Transient')&&!f.index.get('Journal/Transient/Temp.md'),'No obsolete membership');
+          equal(f.index.sourceAcquisition.startupFolderNames,null,'Publication releases the native names');
+          equal(f.wholePasses,0,'Fresh graph did not require a global source inventory');
+          return true;
+        }finally{M.GraphBuilder.prototype.collectMarkdownSources=original;f.close();}
+      })()`),true);
+    });
+    for(const mode of ['created','rapid','root-only','existing','replacement','unknown child','unrelated deletion','missing folder','expiry']){
+      await t.test('startup folder '+mode,async()=>{
+        assert.equal(await browser.evaluate(`(async()=>{
+          const mode=${JSON.stringify(mode)},f=await folderWaveFixture({interrupted:true,nativeDelete:true,unrelated:mode==='rapid'?30:3});
+          try{
+            const existing=mode==='existing',rootOnly=mode==='root-only'||mode==='expiry';
+            const a=f.index.sourceAcquisition;
+            ok(a.startupFolderNames?.has('Journal'),'Independent prior folder presence is available');
+            const root=existing?f.established:rootOnly?f.createImportTree().imported:f.folder('Journal/Date',f.established);
+            if(!existing&&!rootOnly){
+              f.createFolder(root);
+              const file=f.add(root.path+'/Temp.md','Friends:: [[Other]]');f.createFile(file);
+              if(mode!=='created')f.detach(file);
+            }
+            if(mode==='unknown child'){
+              const unseen=f.add(root.path+'/Unseen.svg','');
+              f.f.files.delete(unseen.path);
+            }
+            if(mode==='missing folder'){
+              const child=f.folder(root.path+'/Lost',root);f.createFolder(child);
+              root.children=root.children.filter(item=>item!==child);
+            }
+            if(rootOnly)f.deleteTree('folder-only');
+            else if(mode!=='created'&&mode!=='missing folder')f.detach(root);
+            if(mode==='replacement')f.folder(root.path,f.established);
+            if(mode==='unrelated deletion')f.detach(f.established);
+            if(mode==='expiry')await new Promise(/** Let the ordinary wave timer observe the detached tree. */ done=>window.setTimeout(done,80));
+            equal(a.startupFolderNames,null,'Structural change releases the borrowed set immediately');
+            f.f.texts.set(f.other.path,'Friends:: [[Ref]]');f.other.stat.mtime++;
+            f.f.app.vault.trigger('modify',f.other);f.f.app.metadataCache.trigger('changed',f.other);
+            const closed=f.closeWave(),local=['created','rapid','root-only','expiry'].includes(mode);
+            const ready=await f.settle();
+            const d=f.index.sourceAcquisition.getRecoveryDiagnostics();
+            // A root-only delete retires its unreported Markdown descendant exactly once at close.
+            equal([closed,f.wholePasses,d.invalidation.global],[local&&!rootOnly?0:1,local?0:1,!local],
+              'Conservative inventory only for unknown membership '+JSON.stringify({d,summary:f.summary}));
+            ok(ready,'Source work settles');
+            ok(!f.index.hasPhysicalBaseline()&&!f.index.completePhysicalFolderInventory,'Source proof cannot promote a clipped graph');
+            ok((await folderResolution(f,f.other.path)).some(row=>row.target==='Ref.md'),'Independent foreground edit remains current');
+            if(local){
+              equal(f.work.headPages,0,'No global source pages after the initial comparison');
+              equal(f.f.work.markdownEnumerations,0,'No Markdown enumeration');
+              ok(!f.work.inspections.some(path=>path.startsWith('Unrelated-')),'No unrelated source checks');
+              equal(f.closeWave(),1,'One proven wave cannot cover a later unscoped close');
+            }else equal(d.folderProofFailure,existing?'mutation-unqualified':'membership','Rejected folder close records the first missing proof');
+            return true;
+          }finally{f.close();}
+        })()`),true);
+      });
+    }
+  }finally{await browser.cleanup();}
+});
 
 /** A single real browser owns serial cases; resource counts are operation checks, not native CPU claims. */
 test('populated folder structural events retain bounded source authority',async(t)=>{
