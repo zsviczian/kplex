@@ -20,7 +20,8 @@
  * Coordinate repair rereads the exact head, owner and state together inside its write transaction.
  * During one restart header pass a bounded window identifies committed local coordinate changes
  * and native replacements with unchanged, authenticated dependency memberships. Only contiguous
- * intervals qualify for point reads. A gap requires a fresh proof.
+ * intervals qualify for point reads. Single-use revision slots account for the comparison's
+ * own coordinate repairs without consuming that window. A gap requires a fresh proof.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
  * Selected family comparisons treat native link count maps as maps within a bounded digest
@@ -99,9 +100,13 @@ type SourceHostObservationReceipt = SourceHostObservation & Readonly<{order: num
 export type SourceRestartActivation = SourceHostObservationReceipt & Readonly<{projectionRevision: number; nativeRevision: number}>;
 /** The native writer names the active comparison and the revision it actually acquired. */
 type RestartWriter = Readonly<{window: symbol; nativeRevision: number}>;
+/** Single-use slot for one restart repair. Only its committed coordinate CAS on the observed
+ * connection can fill it, even when cancellation is observed immediately after commit. */
+export type SourceCoordinateCommit = {readonly window: symbol; revision?: number};
 /** Only complete intervals of one kind can be retried. The reader must independently establish
  * the current owner headers, host inputs and closed root before accepting a new selection. */
 export type SourceCoordinateWindow = Readonly<{
+  active(): boolean;
   affected(after: number, through: number): ReadonlySet<string> | null;
   replacements(sequence: number, revision: number, through: Readonly<{sequence: number; revision: number}>): readonly SourceRestartActivation[] | null;
   close(): void;
@@ -3081,6 +3086,8 @@ export class NeutralSourceRepository {
     const capture = {writes: new Map<number, string>(), replacements: new Map<number, SourceRestartActivation>(), bytes: 0, window};
     this.coordinateWindow = capture;
     return {
+      /** Reopening storage or overflowing this window retires even an otherwise quiet interval. */
+      active: () => !this.closed && this.coordinateWindow === capture,
       affected: (after, through) => {
         if (this.closed || this.coordinateWindow !== capture || !sourceCount(after) || !sourceCount(through)
           || through <= after || through - after > capture.writes.size) return null;
@@ -3117,10 +3124,11 @@ export class NeutralSourceRepository {
    * Backfill or verify a durable dependency owner without changing its source head. Clean checks
    * share a readonly owner/head selection; exceptional heads/overlays use ordinary inspection.
    * Coordinate CAS overlaps independent rereads within its transaction. Repair and legacy upgrade
-   * retain all revision, sequence and cancellation fences.
+   * retain all revision, sequence and cancellation fences. Restart repairs can collect their
+   * own committed revisions one wave at a time without filling the foreground change window.
    */
   async ensureLocalDependencies(sourceId: string, order: number, markdownOrder: number, current: () => boolean = () => true,
-    projection?: SourceLocalInventoryProjection): Promise<SourceReason> {
+    projection?: SourceLocalInventoryProjection, restartCommit?: SourceCoordinateCommit): Promise<SourceReason> {
     if (!sourceCount(order) || !sourceCount(markdownOrder) || this.closed || !current()) return "cancelled";
     const pass = projection ? this.localInventoryProjections.get(projection) : undefined;
     const observed = pass?.selection;
@@ -3196,7 +3204,9 @@ export class NeutralSourceRepository {
         // Only a successful transaction completion establishes the revision. An awaited
         // cancellation may still leave a committed write visible to the restart reader.
         const capture = this.coordinateWindow;
-        if (capture) {
+        if (capture && restartCommit && capture.window === restartCommit.window && capture.connection === db) {
+          restartCommit.revision = coordinateRevision;
+        } else if (capture) {
           capture.bytes += 128 + 2 * sourceId.length;
           if (capture.connection !== db || capture.writes.size + capture.replacements.size >= SOURCE_MAX_BATCH_RECORDS || capture.bytes > SOURCE_DECODE_BUDGET_BYTES
             || capture.writes.has(coordinateRevision)) this.coordinateWindow = undefined;

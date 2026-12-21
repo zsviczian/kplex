@@ -30,8 +30,9 @@
  * A known-file event during restart headers reopens only that owner's comparison. A complete
  * interval of local order-only writes may renew the projection by rechecking every affected
  * owner. Source sequence, native scope and final exact revision still gate coordinate writes.
- * Restart coordinate repairs precede changed-owner work. A retired attempt retains only durable
- * coordinate progress and a fresh header pass must prove every native input before local handoff.
+ * Restart coordinate repairs precede changed-owner work. An interrupted wave can retain earlier
+ * comparisons only through a contiguous prefix of its own committed revisions and a fresh check
+ * of affected owners. True retirement still requires a complete new header pass.
  * Uncertain resolver comparisons authenticate resolution once under their selected reader; partial
  * inspection never permits a host-current shortcut without complete family validation.
  * Source-backed search retains only bounded changed-owner endpoint incidence until publication;
@@ -102,7 +103,7 @@ import {readHostLinkSignatureEntries} from "./hostLinkSourceCollector";
 import type { BodyCacheRequest, BodyCacheStamp, KplexIndexedDbCache } from "../../index/IndexedDbCache";
 import { SOURCE_BODY_PARSER_VERSION, SOURCE_CHUNK_TARGET_BYTES, SOURCE_DECODE_BUDGET_BYTES, SOURCE_FAMILIES, SOURCE_MAX_BATCH_RECORDS, SourceFactError, sourceFieldNames, sourceValueSteps, type SourceFamily, type SourceFamilyManifest,
   type SourceHead, type SourceObservation, type SourcePhysical, type SourceReason, type StoredMetadataFact, type StoredSourceFact } from "../../index/SourceFacts";
-import type { SourceFamilyProducer, SourceInspection, SourceRepositoryDiagnostics, SourceLocalInventoryProjection, SourceHeadExpectation, SourceHostObservation, SourceCoordinateWindow, SourceRestartActivation } from "../../index/SourceRepository";
+import type { SourceFamilyProducer, SourceInspection, SourceRepositoryDiagnostics, SourceLocalInventoryProjection, SourceHeadExpectation, SourceHostObservation, SourceCoordinateWindow, SourceCoordinateCommit, SourceRestartActivation } from "../../index/SourceRepository";
 import { sourceLocalDependencyKey, sourceLocalResolverDependencyKey, sourceLocalResolverPathDependencyKey } from "../../index/SourceLocalDependencies";
 import { createObsidianMetadataSourceHost, normalizedBodyUrl, ObsidianMetadataSourceCollector, type ObsidianMetadataSourceSettings } from "./metadataSourceCollector";
 import { entityFactForFile, entityFactForFolder, ObsidianStructuralPatchSourceCollector,
@@ -1212,7 +1213,7 @@ export class ObsidianSourceAcquisition {
       cache: CachedMetadata; mtime: number; ctime: number; size: number} | undefined>(markdown.length);
     const retry = new Set<TFile>();
     const examined = this.restartExamined ??= new WeakSet<TFile>();
-    let rechecks = 0, repairRounds = 0, pendingLiveOwner = false;
+    let rechecks = 0, repairRounds = 0, pendingLiveOwner = false, resumedCoordinates = false, creditedRenewals = 0;
     /** Only an attributed native event can reopen an owner's slot. Keep continuous churn bounded. */
     const revisit = (file: TFile): boolean => {
       if (!seal || !current() || !this.pendingKnownFiles.has(file) || files.get(file.path) !== file) return invalid();
@@ -1284,28 +1285,87 @@ export class ObsidianSourceAcquisition {
     const nativeCurrent = (): boolean => {
       if (!current() || daily !== JSON.stringify(this.metadataHost.dailyNotesSettings()) || this.environmentObservationChanged()) return false;
       const observed = this.app.vault.getMarkdownFiles();
+      // The structural collector and Markdown enumerator have independent native encounter
+      // orders. Re-prove both after a wave interruption before writing more ordinals or sealing.
+      const currentOrder = resumedCoordinates ? structuralMarkdownSourceOrder(this.app.vault) : undefined;
+      if (currentOrder && currentOrder.size !== structural.size) return false;
       // Quiet passes already checked cache identity at the last owner await. Only a proof
       // continuing across native events or coordinate changes repeats those host queries synchronously.
       const resumed = openingRevision !== observedRevision || renewals > 0 || activations > 0;
       return observed.length === markdown.length && observed.every(/** Reject unnoticed native replacements and stat drift. */(file, index) => {
-        if (file !== markdown[index] || files.get(file.path) !== file) return false;
+        if (file !== markdown[index] || files.get(file.path) !== file
+          || currentOrder && currentOrder.get(file.path) !== structural.get(file.path)) return false;
         const row = unchanged[index];
         return !row || this.states.get(file)?.revision === row.revision && file.stat.mtime === row.mtime
           && file.stat.ctime === row.ctime && file.stat.size === row.size && (!resumed || this.app.metadataCache.getFileCache(file) === row.cache);
       });
     };
-    let final;
+    /** A retired attempt may leave durable coordinates but never acknowledges pending owners. */
+    const retired = (): false => {
+      this.restartCoordinateRetirements = Math.min(Number.MAX_SAFE_INTEGER, this.restartCoordinateRetirements + 1);
+      return reject("coordinates-retired");
+    };
+    /** Keep the exact native revision on each CAS, even though its surrounding comparison
+     * can re-open an affected header. Settle the whole wave before examining committed slots.
+     * A cancelled request can already have committed. A ready no-op proves no revision. */
+    const repairCoordinates = async (owners: TFile[]): Promise<{start: number; verified: boolean} | false> => {
+      this.localDependenciesReady = false;
+      this.localInventoryCompletionPending = true;
+      this.startupDiagnostics?.phase("source", "dependency-completion", owners.length);
+      const start = projectedRevision, revision = observedRevision, writer = this.restartWriterWindow;
+      /** Only the completed wave may re-enter comparison. A running transaction stays fenced. */
+      const exact = (): boolean => current() && revision === this.inventoryRevision;
+      for (let offset = 0; offset < owners.length; offset += 16) {
+        if (!exact()) return retired();
+        const wave = owners.slice(offset, offset + 16);
+        const commits: SourceCoordinateCommit[] | undefined = writer && wave.map(() => ({window: writer}));
+        const results = await Promise.allSettled(wave.map(/** Keep independent native order and source comparisons per transaction. */
+          (file, i) => this.repository.ensureLocalDependencies(file.path, structural.get(file.path)!, markdownOrders.get(file.path)!,
+            exact, undefined, commits?.[i])));
+        if (!current()) return retired();
+        const interrupted = !exact(), revisions: number[] = [];
+        for (const [i, result] of results.entries()) {
+          if (result.status !== "fulfilled" || result.value !== "ready" && !(interrupted && result.value === "cancelled")) {
+            return interrupted ? retired() : reject("coordinates-failed");
+          }
+          const committed = commits?.[i].revision;
+          if (commits && committed === undefined) {
+            if (result.value === "ready") return {start, verified: false};
+            continue;
+          }
+          if (committed !== undefined) revisions.push(committed);
+          coordinateChanges.delete(wave[i]);
+          this.startupDiagnostics?.processed("source", wave[i].path);
+        }
+        // Transactions can settle out of order. Every intervening revision must belong to this
+        // wave, never a competing connection or an unrelated foreground coordinate change.
+        revisions.sort((a, b) => a - b);
+        for (const [i, value] of revisions.entries()) if (value !== projectedRevision + i + 1) return {start, verified: false};
+        projectedRevision += commits ? revisions.length : wave.length;
+        if (interrupted) break;
+      }
+      return {start, verified: true};
+    };
+    let repair: {start: number; verified: boolean} | false = false;
     for (;;) {
-      final = await this.repository.lookupLocalDependencyCounts([key], current, true);
-      if (!current()) return invalid();
+      const final = await this.repository.lookupLocalDependencyCounts([key], current, true);
+      if (!current()) return repair ? retired() : invalid();
       if (final.outcome !== "ready") {
         this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
         return invalid("root-changed");
       }
+      const interruptedRepair = repair && this.inventoryRevision !== observedRevision;
+      // Offline replacements and removals can retire aliases before their pending referrers
+      // are known. Keep their original fresh-pass rule. New paths have no old owner to retire.
+      if (repair && (interruptedRepair || final.value.fence.sequence !== sequence)) {
+        if (removed.length || [...changed].some(file => seen.has(file.path))) return retired();
+        resumedCoordinates = true;
+      }
+      if (resumedCoordinates && !coordinates?.active()) return retired();
       if (final.value.fence.sequence !== sequence) {
         this.restartRootSequenceChanges = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootSequenceChanges + 1);
-        const writes = seal && coordinates?.replacements(sequence, projectedRevision, final.value.fence);
-        if (!writes) return invalid("root-changed");
+        const writes = seal && (!repair || repair.verified) && coordinates?.replacements(sequence, projectedRevision, final.value.fence);
+        if (!writes) return interruptedRepair ? retired() : invalid("root-changed");
         // Every increment must be one actual native acquisition in this comparison. Multiple
         // saves of one owner require one point read of its last selected revision in this interval.
         for (const write of writes) {
@@ -1322,9 +1382,13 @@ export class ObsidianSourceAcquisition {
         sequence = final.value.fence.sequence;
         projectedRevision = final.value.fence.revision;
       }
-      if (final.value.fence.revision !== projectedRevision) {
+      if ((repair && !repair.verified) || final.value.fence.revision !== projectedRevision) {
         interrupted("root-changed");
         this.restartRootProjectionChanges = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootProjectionChanges + 1);
+        if (repair) {
+          if (observedRevision !== this.inventoryRevision) return retired();
+          return final.value.fence.revision > repair.start ? "superseded" : reject("coordinates-failed");
+        }
         // Only local, completed coordinate transactions can explain every intervening revision.
         // Never bridge another connection's writes or mix an already-reopened native comparison
         // with a second moving fence. The normal fresh pass handles both conservatively.
@@ -1340,7 +1404,24 @@ export class ObsidianSourceAcquisition {
         projectedRevision = final.value.fence.revision;
         renewals++;
       }
-      if (!seal || (observedRevision === this.inventoryRevision && !retry.size && !this.knownImpactTasks)) break;
+      repair = false;
+      if (!seal || (observedRevision === this.inventoryRevision && !retry.size && !this.knownImpactTasks)) {
+        if (!nativeCurrent()) {
+          if (resumedCoordinates) return retired();
+          return invalid(daily !== JSON.stringify(this.metadataHost.dailyNotesSettings())
+            || this.environmentObservationChanged() ? "environment" : "input-changed");
+        }
+        if (changed.size + removed.length > SOURCE_MAX_BATCH_RECORDS) return reject("too-many-changes");
+        // A later coordinate write may lose its own fence. Count each verified header renewal once.
+        this.restartRootProjectionReuses = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootProjectionReuses + (renewals - creditedRenewals));
+        creditedRenewals = renewals;
+        const owners = [...coordinateChanges].filter(file => !changed.has(file));
+        if (!owners.length) break;
+        repair = await repairCoordinates(owners);
+        if (!repair) return false;
+        // Close the durable projection before accepting any progress, including the final wave.
+        continue;
+      }
       if (this.inventoryRevision !== observedRevision) {
         interrupted("known-file", this.inventoryRevision - observedRevision);
         observedRevision = this.inventoryRevision;
@@ -1378,56 +1459,8 @@ export class ObsidianSourceAcquisition {
       }
     }
     // No yield between the closed root, complete physical checks and the exact revision handoff.
-    if (!nativeCurrent()) return invalid(daily !== JSON.stringify(this.metadataHost.dailyNotesSettings())
-      || this.environmentObservationChanged() ? "environment" : "input-changed");
-    if (changed.size + removed.length > SOURCE_MAX_BATCH_RECORDS) return reject("too-many-changes");
     if (seal && !seal(observedRevision)) return invalid();
     coordinates?.close();
-    // Count completed header renewals even if a later coordinate write loses its own fence.
-    this.restartRootProjectionReuses = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootProjectionReuses + renewals);
-    // Keep cancellation ahead of all pending-owner acknowledgement, fan-out and tombstones.
-    // An interrupted wave can leave committed coordinates. A new header pass compares every
-    // owner again and schedules only the still-different coordinates under its new closed root.
-    const coordinateFiles = [...coordinateChanges].filter(file => !changed.has(file));
-    if (coordinateFiles.length) {
-      this.localDependenciesReady = false;
-      this.localInventoryCompletionPending = true;
-      this.startupDiagnostics?.phase("source", "dependency-completion", coordinateFiles.length);
-      /** Count interrupted attempts once, independently of how many requests had already settled. */
-      const retired = (): false => {
-        this.restartCoordinateRetirements = Math.min(Number.MAX_SAFE_INTEGER, this.restartCoordinateRetirements + 1);
-        return reject("coordinates-retired");
-      };
-      // Each wave already suspends on the actual IndexedDB reads and writes. Charging its
-      // wall time to the CPU scheduler adds a full pacing rest to almost every wave.
-      for (let offset = 0; offset < coordinateFiles.length; offset += 16) {
-        if (!current()) return retired();
-        const wave = coordinateFiles.slice(offset, offset + 16);
-        const results = await Promise.allSettled(wave.map(/** Preserve each exact owner CAS and cancellation fence. */
-          file => this.repository.ensureLocalDependencies(file.path, structural.get(file.path)!, markdownOrders.get(file.path)!, current)));
-        if (!current()) return retired();
-        if (results.some(result => result.status !== "fulfilled" || result.value !== "ready")) return reject("coordinates-failed");
-        for (const file of wave) this.startupDiagnostics?.processed("source", file.path);
-      }
-      const closed = await this.repository.lookupLocalDependencyCounts([key], current, true);
-      if (!current()) return retired();
-      if (!nativeCurrent()) return reject("input-changed");
-      if (closed.outcome !== "ready") {
-        this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
-        return reject("root-changed");
-      }
-      if (closed.value.fence.sequence !== final.value.fence.sequence) {
-        this.restartRootSequenceChanges = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootSequenceChanges + 1);
-        return reject("root-changed");
-      }
-      // Each actual coordinate CAS advances the projection once. Additional coordinate-only
-      // changes require a fresh proof. A stationary failed update must never poll itself.
-      if (closed.value.fence.revision !== final.value.fence.revision + coordinateFiles.length) {
-        this.restartRootProjectionChanges = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootProjectionChanges + 1);
-        if (closed.value.fence.revision > final.value.fence.revision) return "superseded";
-        return reject("coordinates-failed");
-      }
-    }
     this.restartRootSequenceReuses = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootSequenceReuses + activations);
     // All captured native facts have now been compared under the closed root and exact event
     // lifetime. Repeated initial resolve notifications are not changed source inputs. Keep real
@@ -3376,7 +3409,7 @@ export class ObsidianSourceAcquisition {
     this.inventoryCaptureRevision = revision;
     const current = (): boolean => !this.closed && (broad || comparingHeaders
       ? scopeRevision === this.inventoryScopeRevision : revision === this.inventoryRevision);
-    /** End scoped comparisons synchronously before publishing any result or writing coordinates. */
+    /** End scoped comparisons synchronously before acknowledging pending files or publishing. */
     const seal = (observed: number): boolean => {
       if (!comparingHeaders || !current() || observed !== this.inventoryRevision) return false;
       this.inventoryCaptureRevision = revision = observed;

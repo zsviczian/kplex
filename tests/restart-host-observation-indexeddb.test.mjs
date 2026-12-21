@@ -1,7 +1,8 @@
 /** Restart host equality reuses exact source activations. Known-file changes during a header
  * comparison recheck the edited owners. Contiguous local coordinate-only changes repeat only
- * the affected comparisons and reclose the projection. Interrupted waves retain only committed
- * progress and require a fresh native proof. Family integrity remains checked on use. Native
+ * the affected comparisons and reclose the projection. Verified own CAS receipts can bridge a
+ * known interruption. Retired waves retain only durable progress and require a fresh proof.
+ * Family integrity remains checked on use. Native
  * count-map insertion order alone cannot invalidate otherwise identical source facts. Known
  * foreground replacements race real IndexedDB restart validation and must retain unrelated work. */
 import assert from 'node:assert/strict';
@@ -483,6 +484,170 @@ for(const cancel of [false,true])test('native enumeration coordinate updates use
    }finally{f.acquisition.backgroundCheckpoint=checkpoint;f.repository.ensureLocalDependencies=ensure;f.close();}
   })()`));
  }finally{await browser.cleanup();}
+});
+
+/** Reverse every saved dependency ordinal, interrupt actual coordinate transactions, and
+ * compare durable order and warm-start work. A point read can never stand in for source authority. */
+async function exerciseCoordinateInterruption(mode) {
+  const name = 'restart-wave-' + mode, count = mode === 'saves' ? 272 : 48;
+  const paths = Array.from({length: count}, (_, i) => 'Owner' + String(i).padStart(3, '0') + '.md');
+  const additions = mode === 'saves' ? Array.from({length: 9}, (_, i) => 'Imported' + i + '.md') : [];
+  const order = [...paths].reverse().concat(additions), edited = paths[3];
+  const seed = await fixture(name);
+  try {
+    for (const path of paths) seed.add(path);
+    await seed.acquire();
+    ok(await seed.acquisition.reconcile(), 'Closed native and durable seed');
+  } finally { seed.close(); }
+  const f = await fixture(name), a = f.acquisition, r = f.repository;
+  for (const path of order) f.add(path);
+  const file = f.files.get(edited), host = f.app.metadataCache;
+  const ensure = r.ensureLocalDependencies.bind(r), lookup = r.lookupLocalDependencyCounts.bind(r);
+  const headPage = r.headPage.bind(r), points = [], assigned = [];
+  let events = 0, peer, active = 0, peak = 0, attempts = 0, full = 0, ready = false, committedCancellation = false;
+  const reverseStructuralOrder = vault => {
+    const root = vault.getRoot;
+    vault.getRoot = () => {
+      const current = root();
+      current.children.reverse();
+      return current;
+    };
+  };
+  const interrupt = async () => {
+    events++;
+    ok(!a.hasSemanticDependencies(), 'No early readiness during coordinate work');
+    if (mode === 'saves' || mode === 'membership') {
+      const body = mode === 'membership' ? 'Parent:: [[Owner010]]' : 'Latest prose ' + events;
+      f.texts.set(edited, body);
+      file.stat.size = body.length;
+      file.stat.mtime++;
+      f.app.vault.trigger('modify', file);
+      host.trigger('changed', file);
+      host.trigger('resolved');
+      const parsed = await a.loadBody(file, () => true, true);
+      ok(parsed && (await a.acquire(file, parsed, () => true, true)).saved, 'Actual foreground acquisition');
+    } else {
+      if (mode === 'same-stat') {
+        f.texts.set(edited, 'Parents:: [[Fresh]]');
+        f.app.vault.trigger('modify', file);
+      }
+      host.trigger('changed', file);
+      if (mode === 'reopened') {
+        peer = new sourceModules.KplexIndexedDbCache(name);
+        const open = r.storage.open;
+        r.storage.open = () => { r.storage.open = open; return peer.open(); };
+      }
+      if (mode === 'structural') reverseStructuralOrder(f.app.vault);
+      if (mode === 'foreign') {
+        peer = new sourceModules.KplexIndexedDbCache(name);
+        equal(await peer.sources.ensureLocalDependencies(paths[0], 991, 992), 'ready', 'Competing coordinate committed');
+      }
+      if (mode === 'scope') f.app.vault.trigger('create', f.add('Later.md'));
+    }
+    ok(!a.hasSemanticDependencies(), 'A partial wave cannot publish authority');
+  };
+  r.headPage = async (...args) => {
+    const result = await headPage(...args);
+    if (args[2]?.hostObservations && args[2].sourceId) points.push(args[2].sourceId);
+    else if (args[2]?.hostObservations && args[0] === null) full++;
+    return result;
+  };
+  if (mode === 'committed') {
+    const transaction = r.transaction.bind(r);
+    r.transaction = async (...args) => {
+      const result = await transaction(...args);
+      // Interrupt only after native completion and before the caller can observe its result.
+      if (!events && args[2] === 'readwrite' && args[1].includes('sourceLocalDependencyOwners')) await interrupt();
+      return result;
+    };
+  }
+  r.ensureLocalDependencies = async (...args) => {
+    if (a.restartInventoryChecked) return ensure(...args);
+    peak = Math.max(peak, ++active);
+    try {
+      const result = await ensure(...args);
+      const cancelledAfterCommit = result === 'cancelled' && args[5]?.revision !== undefined;
+      committedCancellation ||= cancelledAfterCommit;
+      if (result === 'ready' || cancelledAfterCommit) {
+        assigned.push(args[0]);
+        if (mode === 'partial' && assigned.length === 1
+          || !['partial', 'late', 'reopened', 'committed'].includes(mode) && assigned.length === 16
+          || mode === 'reopened' && assigned.length === count
+          || mode === 'saves' && assigned.length === 256) await interrupt();
+      }
+      return result;
+    } finally { active--; }
+  };
+  r.lookupLocalDependencyCounts = async (...args) => {
+    const result = await lookup(...args);
+    if (args[2] && mode === 'late' && assigned.length === count && !events) await interrupt();
+    return result;
+  };
+  try {
+    a.beginGraphPublication();
+    while (!ready && attempts < 3) {
+      attempts++;
+      ready = await a.reconcile();
+      equal(active, 0, 'All coordinate requests settled');
+      if (!ready) ok(!a.hasSemanticDependencies(), 'Retired proof grants no authority');
+    }
+    const d = a.getRecoveryDiagnostics();
+    const summary = JSON.stringify({mode, attempts, full, points: points.length, examined: d.restartOwnersExamined,
+      repeated: d.restartOwnersRepeated, retirements: d.restartCoordinateRetirements, assigned: assigned.length});
+    ok(ready && a.hasSemanticDependencies() && peak > 1 && peak <= 16, 'Bounded current handoff ' + summary);
+    equal(events, mode === 'saves' ? 2 : 1, 'Required interruptions fired');
+    if (mode === 'committed') ok(committedCancellation, 'A cancelled call delivered its actual native commit');
+    if (['membership', 'foreign', 'scope', 'reopened', 'structural'].includes(mode)) {
+      ok(attempts > 1 && full > 1, 'Unproven drift requires a fresh proof ' + summary);
+      equal(d.restartRootSequenceReuses, 0, 'No false sequence renewal');
+    } else {
+      equal([attempts, full, d.restartCoordinateRetirements], [1, 1, 0], 'Only one full header comparison ' + summary);
+      equal(points, Array(events).fill(edited), 'Point reads only for the affected native owner');
+      equal([d.restartOwnersExamined, d.restartOwnersRepeated], [count + events, events], 'Unrelated headers retained');
+      equal(assigned.sort(), paths, 'Each original owner completes exactly once');
+      equal(d.inventories.recent, [], 'No all-source inventory');
+      const saves = mode === 'saves' ? 2 : 0;
+      equal([d.restartRootSequenceReuses, d.restartRootSequenceRechecks, d.restartRootSequenceUnproven],
+        [saves, saves, 0], 'Only authenticated foreground activations reclose');
+      const edits = mode === 'same-stat' ? 1 : saves;
+      equal(f.work.writes.sort(), [...Array(edits).fill(edited), ...additions].map(path => 'replace:' + path).sort(),
+        'No other source writes');
+      if (edits) ok(a.pendingGraphSources()?.has(edited), 'Header renewal preserves graph debt');
+      if (mode === 'same-stat') {
+        equal(f.reads, [edited], 'Read only the physically edited note');
+        const values = [];
+        equal(await r.visit(edited, 'values', batch => { values.push(...batch); return true; }), 'ready', 'Current facts');
+        ok(values.some(row => row.kind === 'reference-value' && row.fieldName === 'Parents'), 'Same-stat body change retained');
+      }
+    }
+    const db = await f.cache.open(), store = 'sourceLocalDependencyOwners';
+    const rows = await value(db.transaction(store).objectStore(store).getAll());
+    const native = [...f.files.keys()];
+    equal(rows.sort((a, b) => a.markdownOrder - b.markdownOrder).map(row => row.sourceId), native, 'Native Markdown order');
+    ok(rows.every((row, i) => row.markdownOrder === i && row.order === (mode === 'structural' ? rows.length - 1 - i : i)),
+      'Exact native ordinals');
+    ok(!r.coordinateWindow, 'Observation receipts released');
+    f.close();
+    const warm = await fixture(name);
+    try {
+      for (const path of native) Object.assign(warm.add(path, f.texts.get(path)).stat, f.files.get(path).stat);
+      if (mode === 'structural') reverseStructuralOrder(warm.app.vault);
+      ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart');
+      equal([warm.work.writes.length, warm.work.localEnsures, warm.reads.length, warm.parses.length], [0, 0, 0, 0],
+        'No recurring repairs on restart');
+    } finally { warm.close(); }
+    return summary;
+  } finally { peer?.close(); f.close(); }
+}
+
+test('restart coordinate waves retain only verified headers across native interruptions', {timeout: 60000}, async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    for (const mode of ['partial', 'committed', 'saves', 'late', 'same-stat', 'membership', 'foreign', 'scope', 'reopened', 'structural']) {
+      await t.test(mode, async sub => sub.diagnostic(await browser.evaluate(`(${exerciseCoordinateInterruption.toString()})('${mode}')`)));
+    }
+  } finally { await browser.cleanup(); }
 });
 
 for(const interruption of ['metadata','twice','same-stat-body','missing-header','after-comparison']){
