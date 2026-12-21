@@ -15,7 +15,9 @@
  * source readiness; the repository owns observer isolation and closed-lifetime fencing.
  * Identical neighbour rows within one page chunk share a structured clone. Signed Markdown point
  * records may locate that chunk for a physical-only stamp refresh. The active root and both page
- * copies advance in one transaction. Older records fall back to a normal generation write.
+ * copies advance in one transaction. A full generation can apply one final physical change to its
+ * unpublished copies in that same activation transaction, conditional on the original active root.
+ * Older records fall back to a normal generation write.
  * Snapshot decoding and mobile write batches release CPU slices through host event tasks; connection
  * opening, delayed body writes and failure recovery retain their actual timed waits.
  * Chunk readers accept a cheap private-record lifetime guard independently of full caller value
@@ -149,13 +151,17 @@ type StorageFailureReceipt = Readonly<{at: number; cause: StorageFailureCause;
 export type SnapshotWriteFailureReason = "storage-unavailable" | "cancelled" | "quota-exceeded" | "write-error";
 
 type PageRecord = { generation: string; path: string; value: PersistedPage; chunkIndex?: number };
-type SnapshotPageRefresh = Readonly<Pick<IndexedDbSnapshotMeta,
-  "generation" | "createdAt" | "vaultSignature" | "settingsSignature" | "urlAliasVersion"> & {
+type SnapshotRoot = Pick<IndexedDbSnapshotMeta,
+  "generation" | "createdAt" | "vaultSignature" | "settingsSignature" | "urlAliasVersion">;
+type SnapshotBaseline = SnapshotRoot | "missing" | "invalid";
+type SnapshotPageRefresh = Readonly<SnapshotRoot & {
   nextCreatedAt: number;
   nextVaultSignature: string;
   previousMtime: number;
   page: PersistedPage;
 }>;
+type SnapshotFoldDecision = false | null | Readonly<{page: PersistedPage; vaultSignature: string}>;
+type SnapshotActivation = Readonly<{staged: IndexedDbSnapshotMeta; previous: SnapshotBaseline; page?: PersistedPage}>;
 type EvidenceRecord = { generation: string; key: string; value: PersistedEvidenceDeclaration };
 /** An optional exact-input token binds this record to an observation instead of only path/mtime. */
 export type BodyCacheRequest = { path: string; mtime: number; inputToken?: string };
@@ -304,6 +310,33 @@ function sameSnapshotPage(value: unknown, page: PersistedPage, previousMtime: nu
   return true;
 }
 
+/** Recheck the locator and both detached copies before changing either. An already published
+ * page requires its known prior stamp. A staged page can have been serialized between autosaves,
+ * but its two stamps must still agree and both copies must match every live semantic facet. */
+async function updatedSnapshotCopies(tx: IDBTransaction, target: IndexedDbSnapshotMeta, point: unknown,
+  page: PersistedPage, previousMtime?: number): Promise<{point: Record<string, unknown>; chunk: Record<string, unknown>; changed: boolean} | null> {
+  const {generation} = target;
+  if (!isUnknownRecord(point) || point.generation !== generation || point.path !== page.path
+    || typeof point.chunkIndex !== "number" || !Number.isSafeInteger(point.chunkIndex)
+    || point.chunkIndex < 0 || point.chunkIndex >= (target.pageChunkCount ?? 0)
+    || !isUnknownRecord(point.value)) return null;
+  const stamp = previousMtime ?? point.value.mtime;
+  if (typeof stamp !== "number" || !Number.isFinite(stamp) || !sameSnapshotPage(point.value, page, stamp)) return null;
+  const chunk = await requestUnknownResult(tx.objectStore(SNAPSHOT_CHUNK_STORE).get([generation, "pages", point.chunkIndex]));
+  if (!isUnknownRecord(chunk) || chunk.generation !== generation || chunk.kind !== "pages"
+    || chunk.index !== point.chunkIndex || !Array.isArray(chunk.values)) return null;
+  let copy: PersistedPage | undefined;
+  for (const candidate of chunk.values) {
+    if (!isUnknownRecord(candidate) || typeof candidate.path !== "string") return null;
+    if (candidate.path !== page.path) continue;
+    if (copy || !sameSnapshotPage(candidate, page, stamp)) return null;
+    copy = candidate;
+  }
+  if (!copy) return null;
+  point.value.mtime = copy.mtime = page.mtime;
+  return {point, chunk, changed: stamp !== page.mtime};
+}
+
 /**
  * Structured cloning preserves object identity within a single put. Share equal rows for recurring
  * targets such as tags and folders without mutating caller-owned pages. Point reads still use
@@ -374,6 +407,22 @@ function isIndexedDbSnapshotMeta(value: unknown): value is IndexedDbSnapshotMeta
     if (Number(value.pageChunkCount) < 0 || Number(value.evidenceChunkCount) < 0) return false;
   }
   return true;
+}
+
+/** Retain only the identity fields during staging. A normal save can repair a malformed root
+ * only while no other writer has already replaced it with a valid one. */
+function snapshotRoot(value: unknown): SnapshotBaseline {
+  if (value === undefined) return "missing";
+  if (!isIndexedDbSnapshotMeta(value) || value.key !== "active") return "invalid";
+  const {generation, createdAt, vaultSignature, settingsSignature, urlAliasVersion} = value;
+  return {generation, createdAt, vaultSignature, settingsSignature, urlAliasVersion};
+}
+
+/** In-place refreshes have the same generation, so compare the entire authority receipt. */
+function sameSnapshotRoot(value: unknown, expected: SnapshotRoot): value is IndexedDbSnapshotMeta {
+  return isIndexedDbSnapshotMeta(value) && value.key === "active" && value.generation === expected.generation
+    && value.createdAt === expected.createdAt && value.vaultSignature === expected.vaultSignature
+    && value.settingsSignature === expected.settingsSignature && value.urlAliasVersion === expected.urlAliasVersion;
 }
 
 
@@ -1128,7 +1177,7 @@ export class KplexIndexedDbCache {
    * share one transaction, with no scheduler yields or unrelated work while it holds the stores. */
   async refreshSnapshotPage(input: SnapshotPageRefresh,
     isCurrent: () => boolean): Promise<"saved" | "unavailable" | "superseded"> {
-    const {generation, page, previousMtime} = input;
+    const {page, previousMtime} = input;
     /** A closed cache or a superseded graph cannot advance either stored copy. */
     const current = (): boolean => !this.closed && isCurrent();
     if (!current()) return "superseded";
@@ -1139,59 +1188,69 @@ export class KplexIndexedDbCache {
     const db = await this.open();
     if (!current()) return "superseded";
     if (!db) return "unavailable";
-    let writing: IDBTransaction | undefined;
     try {
-      const tx = this.openTransaction(db, [META_STORE, PAGE_STORE, SNAPSHOT_CHUNK_STORE], "readwrite");
-      const done = transactionDone(tx);
-      const meta = tx.objectStore(META_STORE), pages = tx.objectStore(PAGE_STORE), chunks = tx.objectStore(SNAPSHOT_CHUNK_STORE);
-      const [active, checkpoint, point] = await Promise.all([
-        requestUnknownResult(meta.get("active")), requestUnknownResult(meta.get("checkpoint")),
-        requestUnknownResult(pages.get([generation, page.path])),
-      ]);
-      if (!current() || !isIndexedDbSnapshotMeta(active) || active.key !== "active" || active.generation !== generation
-        || active.createdAt !== input.createdAt || active.vaultSignature !== input.vaultSignature
-        || active.settingsSignature !== input.settingsSignature || active.urlAliasVersion !== input.urlAliasVersion) return "superseded";
-      if (active.schema !== 3 || active.urlAliasVersion !== URL_ALIAS_FACET_VERSION || input.nextCreatedAt <= active.createdAt
-        || (isUnknownRecord(checkpoint) && checkpoint.generation === generation)
-        || !isUnknownRecord(point) || point.generation !== generation || point.path !== page.path
-        || typeof point.chunkIndex !== "number" || !Number.isSafeInteger(point.chunkIndex)
-        || point.chunkIndex < 0 || point.chunkIndex >= (active.pageChunkCount ?? 0)
-        || !sameSnapshotPage(point.value, page, previousMtime)) return "unavailable";
-      const chunk = await requestUnknownResult(chunks.get([generation, "pages", point.chunkIndex]));
-      if (!current()) return "superseded";
-      if (!isUnknownRecord(chunk) || chunk.generation !== generation || chunk.kind !== "pages"
-        || chunk.index !== point.chunkIndex || !Array.isArray(chunk.values)) return "unavailable";
-      let copy: PersistedPage | undefined;
-      for (const candidate of chunk.values) {
-        if (!isUnknownRecord(candidate) || typeof candidate.path !== "string") return "unavailable";
-        if (candidate.path !== page.path) continue;
-        if (copy || !sameSnapshotPage(candidate, page, previousMtime)) return "unavailable";
-        copy = candidate;
+      const result = await this.publishSnapshot(db, input, current);
+      if (result === "saved" && this.snapshotWriteReceipt === previousWriter && previousWriter.outcome !== "running") {
+        this.snapshotWriteReceipt = {phase: "activate", outcome: "complete", errorName: "none", pageChunks: 1,
+          evidenceChunks: 0, pageRefresh: true, startedAt, elapsedMs: Math.max(0, window.performance.now() - startedAtMonotonic)};
       }
-      if (!copy) return "unavailable";
-      // Mutate only the transaction's detached clones. Preserve shared neighbour rows and all
-      // other facets, including the independent evidence chunks and the checkpoint pointer.
-      point.value.mtime = copy.mtime = page.mtime;
-      active.vaultSignature = input.nextVaultSignature;
-      active.createdAt = input.nextCreatedAt;
-      writing = tx;
-      pages.put(point);
-      chunks.put(chunk);
-      await requestUnknownResult(meta.put(active));
+      return result;
+    } catch {
+      return current() ? "unavailable" : "superseded";
+    }
+  }
+
+  /** Commit the pointer and any late stamp together. A competing full save or a refresh of the
+   * prior root invalidates this comparison. Never hold the transaction across caller work. */
+  private async publishSnapshot(db: IDBDatabase, input: SnapshotPageRefresh | SnapshotActivation,
+    current: () => boolean): Promise<"saved" | "unavailable" | "superseded"> {
+    const {page} = input;
+    const generation = "staged" in input ? input.staged.generation : input.generation;
+    const tx = this.openTransaction(db, page ? [META_STORE, PAGE_STORE, SNAPSHOT_CHUNK_STORE] : META_STORE, "readwrite");
+    try {
+      const done = transactionDone(tx);
+      const meta = tx.objectStore(META_STORE);
+      const [active, checkpoint, point] = await Promise.all([
+        requestUnknownResult(meta.get("active")), page && requestUnknownResult(meta.get("checkpoint")),
+        page && requestUnknownResult(tx.objectStore(PAGE_STORE).get([generation, page.path])),
+      ]);
+      if (!current()) return "superseded";
+      let target: IndexedDbSnapshotMeta;
+      if ("staged" in input) {
+        const matched = typeof input.previous === "string" ? snapshotRoot(active) === input.previous : sameSnapshotRoot(active, input.previous);
+        if (!matched || (isUnknownRecord(active) && active.generation === generation)) return "superseded";
+        target = input.staged;
+      } else {
+        if (!sameSnapshotRoot(active, input)) return "superseded";
+        if (input.nextCreatedAt <= active.createdAt) return "unavailable";
+        target = active;
+        target.vaultSignature = input.nextVaultSignature;
+        target.createdAt = input.nextCreatedAt;
+      }
+      if (page) {
+        if (target.schema !== 3 || target.urlAliasVersion !== URL_ALIAS_FACET_VERSION
+          || (isUnknownRecord(checkpoint) && checkpoint.generation === generation)) return "unavailable";
+        const copies = await updatedSnapshotCopies(tx, target, point, page, "staged" in input ? undefined : input.previousMtime);
+        if (!current()) return "superseded";
+        if (!copies) return "unavailable";
+        // The last autosave may precede serialization or change only size. A matching staged
+        // pair still needs validation, but can activate without rewriting a high-degree chunk.
+        if (copies.changed || !("staged" in input)) {
+          tx.objectStore(PAGE_STORE).put(copies.point);
+          tx.objectStore(SNAPSHOT_CHUNK_STORE).put(copies.chunk);
+        }
+      }
+      await requestUnknownResult(meta.put(target));
       if (!current()) {
         tx.abort();
         return "superseded";
       }
       await done;
-      if (this.snapshotWriteReceipt === previousWriter && previousWriter.outcome !== "running") {
-        this.snapshotWriteReceipt = {phase: "activate", outcome: "complete", errorName: "none", pageChunks: 1,
-          evidenceChunks: 0, pageRefresh: true, startedAt, elapsedMs: Math.max(0, window.performance.now() - startedAtMonotonic)};
-      }
       return "saved";
-    } catch {
+    } catch (error) {
       // A synchronous put exception can leave earlier requests queued to commit on their own.
-      try { writing?.abort(); } catch { /* The failed transaction already finished. */ }
-      return current() ? "unavailable" : "superseded";
+      try { tx.abort(); } catch { /* The failed transaction already finished. */ }
+      throw error;
     }
   }
 
@@ -1199,7 +1258,10 @@ export class KplexIndexedDbCache {
    * Budget the full unshared payload even when repeated neighbours take less space in a chunk.
    * Cancellation leaves unreachable chunks for later orphan cleanup and preserves prior metadata.
    * The optional failure callback reports a fixed, path-free code for support diagnostics.
-   * A caller may supply normal-paced write checkpoints so admitted saves finish across focus loss. */
+   * A caller may supply normal-paced write checkpoints so admitted saves finish across focus loss.
+   * For active saves, fold seals admission once before activation. Its caller owns any pending
+   * host acknowledgment and cancellation. False cancels, null keeps the original stamps, and
+   * a verified page replaces only its physical stamp and vault signature. */
   async writeSnapshot(
     meta: Omit<IndexedDbSnapshotMeta, "key" | "schema" | "generation" | "pageChunkCount" | "evidenceChunkCount">,
     pages: Iterable<PersistedPage>,
@@ -1208,6 +1270,7 @@ export class KplexIndexedDbCache {
     key: "active" | "checkpoint" = "active",
     onFailure?: (reason: SnapshotWriteFailureReason) => void,
     writeCheckpoint?: () => Promise<void>,
+    fold?: () => SnapshotFoldDecision | Promise<SnapshotFoldDecision>,
   ): Promise<boolean> {
     const startedAtMonotonic = window.performance.now();
     this.snapshotWriteStartedAtMonotonic = startedAtMonotonic;
@@ -1230,6 +1293,7 @@ export class KplexIndexedDbCache {
     const evidenceFlushByteBudget = Platform.isIosApp ? 1_200_000 : Platform.isMobile ? 2_400_000 : 4_800_000;
     let pageChunkCount = 0;
     let evidenceChunkCount = 0;
+    let previous: SnapshotBaseline | undefined;
     const yieldBetweenBatches = async (): Promise<void> => {
       await (writeCheckpoint ?? this.backgroundCheckpoint)?.();
       // IndexedDB completion is asynchronous, but serialization/structured cloning happens on the
@@ -1266,7 +1330,10 @@ export class KplexIndexedDbCache {
       const flushPages = async (): Promise<boolean> => {
         if (!pageBatch.length && !pageChunks.length) return true;
         if (!isCurrent()) return false;
-        const tx = this.openTransaction(db, [PAGE_STORE, SNAPSHOT_CHUNK_STORE], "readwrite");
+        const sampleRoot = key === "active" && !!fold && previous === undefined;
+        const stores = [PAGE_STORE, SNAPSHOT_CHUNK_STORE];
+        if (sampleRoot) stores.push(META_STORE);
+        const tx = this.openTransaction(db, stores, "readwrite");
         const store = tx.objectStore(PAGE_STORE);
         const chunkStore = tx.objectStore(SNAPSHOT_CHUNK_STORE);
         for (const record of pageBatch) store.put(record);
@@ -1274,7 +1341,12 @@ export class KplexIndexedDbCache {
         pageBatch.length = 0;
         pageBatchBytes = 0;
         pageChunks.length = 0;
-        await transactionDone(tx);
+        const done = transactionDone(tx);
+        if (sampleRoot) {
+          // Reuse the first page transaction. No per-page history or extra round trip.
+          previous = snapshotRoot(await requestUnknownResult(tx.objectStore(META_STORE).get("active")));
+        }
+        await done;
         await yieldBetweenBatches();
         return isCurrent();
       };
@@ -1335,20 +1407,34 @@ export class KplexIndexedDbCache {
       finishEvidenceChunk();
       if (!(await flushEvidenceChunks()) || !isCurrent()) return await cancelAndCleanup();
 
-      if (!isCurrent()) return await cancelAndCleanup();
+      receipt.phase = "activate";
+      // A late host acknowledgment must never hold a transaction. Keep a ready decision
+      // synchronous so no later edit can slip between its guard and activation admission.
+      const decision = key === "active" ? fold?.() : null;
+      const update = decision && "then" in decision ? await decision : decision;
+      if (this.closed || !isCurrent() || update === false) return await cancelAndCleanup();
+      if (update && (previous === undefined || previous === "invalid" || !update.vaultSignature
+        || !canLocateSnapshotPage(update.page) || !Number.isFinite(update.page.mtime))) return await cancelAndCleanup();
       const active: IndexedDbSnapshotMeta = {
+        urlAliasVersion: URL_ALIAS_FACET_VERSION,
+        ...meta,
         key,
         schema: 3,
-        urlAliasVersion: URL_ALIAS_FACET_VERSION,
         generation,
         pageChunkCount,
         evidenceChunkCount,
-        ...meta,
       };
-      const tx = this.openTransaction(db, META_STORE, "readwrite");
-      receipt.phase = "activate";
-      tx.objectStore(META_STORE).put(active);
-      await transactionDone(tx);
+      if (previous !== undefined) {
+        if (update) active.vaultSignature = update.vaultSignature;
+        const result = await this.publishSnapshot(db, {staged: active, previous, page: update?.page},
+          /** Admission is sealed. A later edit or closed cache cancels before commit. */
+          () => !this.closed && isCurrent());
+        if (result !== "saved") return await cancelAndCleanup();
+      } else {
+        const tx = this.openTransaction(db, META_STORE, "readwrite");
+        tx.objectStore(META_STORE).put(active);
+        await transactionDone(tx);
+      }
       // Once the metadata transaction commits, the generation is activated. A later cancellation
       // cannot retract it; the next restore will validate its physical/file signatures.
       receipt.outcome = "complete";

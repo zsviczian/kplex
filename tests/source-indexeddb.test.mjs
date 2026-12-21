@@ -242,6 +242,147 @@ test('snapshot page refresh protects authority and both readers in one real tran
   } finally { await browser.cleanup(); }
 });
 
+/** Late autosaves can straddle the page and evidence waves. Inspect both real stores from
+ * another connection, including rollback of the unpublished rows after an attempted put. */
+async function exerciseSnapshotFold(mode) {
+  const name = 'snapshot-fold-' + mode, owner = await fresh(name), other = await fresh(name);
+  const path = 'A.md', page = {path, filePath: path, name: 'A', url: null, isFolder: false, isTag: false, mtime: 10,
+    aliases: ['a'], tags: [], noteType: null, primaryStyleTag: null, styleTags: [], maxLabelLength: 30,
+    semanticSignature: 'topology~provenance', relations: [{targetPath: 'B.md', direction: 1, isHidden: false, isParent: true,
+      parentType: 1, parentTypeDefinition: 'Parent', isChild: false, isLeftFriend: false, isRightFriend: false,
+      isNextFriend: false, isPreviousFriend: false}]};
+  const prior = {createdAt: 100, vaultSignature: 'old', settingsSignature: 'settings', discoveredFields: []};
+  const next = {...prior, createdAt: 110, vaultSignature: 'batch'};
+  const evidence = [{sourcePath: path, targetPath: 'B.md', line: 42, role: 'parent', relationType: 1, direction: 1}];
+  const originalPut = IDBObjectStore.prototype.put, originalGet = IDBObjectStore.prototype.get;
+  try {
+    let seals = 0, current = true, candidate, latest = {...page, mtime: 12};
+    const failures = [], writes = [], reads = [];
+    let pause, finished = false;
+    const waiting = mode.startsWith('wait-') && new Promise(resolve => {pause = resolve;});
+    const ordinary = ['ordinary', 'repair', 'repair-race', 'replace-ordinary'].includes(mode);
+    const staged = {...page, mtime: mode === 'size' ? 12 : 11};
+    // A nonzero chunk locator must work even when the owner row was captured mid-edit.
+    const prefix = mode === 'success' ? Array.from({length: 512}, (_, i) => ({...page, path: i + '.md', filePath: i + '.md'})) : [];
+    const neighbour = {...page, path: 'B.md', filePath: 'B.md'};
+    const seal = () => {
+      seals++;
+      if (mode === 'decline') return false;
+      if (ordinary) return null;
+      if (mode === 'semantic') latest = {...latest, semanticSignature: 'topology~different'};
+      if (mode === 'role') latest = {...latest, relations: [{...page.relations[0], parentTypeDefinition: 'Ancestor'}]};
+      const decision = {page: latest, vaultSignature: 'final'};
+      return waiting ? new Promise(resolve => pause(() => resolve(decision))) : decision;
+    };
+    ok(await owner.writeSnapshot({...prior, completedMarkdownPaths: [path]}, [page], [], () => true,
+      'checkpoint', undefined, undefined, seal), 'Independent checkpoint');
+    equal(seals, 0, 'Checkpoints never take ownership of an edit');
+    if (mode !== 'first') ok(await owner.writeSnapshot(prior, [page], []), 'Original active generation');
+    const db = await other.open();
+    let checkpoint = await other.readSnapshotMeta('checkpoint');
+    if (mode.startsWith('repair')) await edit(db, ['meta'], tx => tx.objectStore('meta').put({key: 'active', schema: 99}));
+    let expected = await other.readSnapshotMeta();
+    const row = (store, key) => requestValue(db.transaction(store).objectStore(store).get(key));
+    const chunkKey = () => [candidate.generation, 'pages', candidate.chunkIndex];
+    const between = async () => {
+      if (candidate) return;
+      const points = await requestValue(db.transaction('pages').objectStore('pages').getAll());
+      candidate = points.find(p => p.path === path && p.value.mtime === staged.mtime && p.generation !== checkpoint.generation);
+      equal(candidate.value, staged, 'First wave contains the intermediate stamp');
+      if (mode === 'inconsistent') await edit(db, ['snapshotChunks'], async tx => {
+        const store = tx.objectStore('snapshotChunks'), chunk = await requestValue(store.get(chunkKey()));
+        chunk.values[0].mtime = page.mtime;
+        store.put(chunk);
+      });
+      if (mode === 'compete') {
+        equal(await other.refreshSnapshotPage({...expected, previousMtime: page.mtime, page: latest,
+          nextCreatedAt: 105, nextVaultSignature: 'winner'}, () => true), 'saved', 'A competitor advanced the old root');
+        expected = await other.readSnapshotMeta();
+      }
+      if (['replace', 'replace-ordinary', 'repair-race'].includes(mode)) {
+        ok(await other.writeSnapshot({...next, vaultSignature: 'winner'}, [page], []), 'A competing generation activated');
+        expected = await other.readSnapshotMeta();
+      }
+      if (mode === 'alias') {
+        checkpoint = {...checkpoint, generation: candidate.generation};
+        await edit(db, ['meta'], tx => tx.objectStore('meta').put(checkpoint));
+      }
+    };
+    IDBObjectStore.prototype.get = function (id) {
+      if (seals && this.transaction.db !== db) reads.push([this.name, id]);
+      return originalGet.apply(this, arguments);
+    };
+    IDBObjectStore.prototype.put = function () {
+      if (!seals || this.transaction.db === db) return originalPut.apply(this, arguments);
+      writes.push(this.transaction);
+      if (mode === 'throw' && this.name === 'snapshotChunks') throw new DOMException('Fixture', 'DataCloneError');
+      const request = originalPut.apply(this, arguments);
+      if (mode === 'late' && this.name === 'meta') request.addEventListener('success', () => {current = false;});
+      return request;
+    };
+    const saving = owner.writeSnapshot(next, [...prefix, staged, neighbour], evidence,
+      () => current, 'active', reason => failures.push(reason), between, seal).finally(() => {finished = true;});
+    if (waiting) {
+      const resume = await Promise.race([waiting, saving]);
+      ok(typeof resume === 'function', 'Reached the pending host acknowledgment');
+      try {
+        equal(await other.readSnapshotMeta(), expected, 'Existing root remains readable during the wait');
+        equal(finished, false, 'No success or failure before host acknowledgment');
+        if (mode === 'wait-replace') {
+          ok(await other.writeSnapshot({...next, vaultSignature: 'winner'}, [page], []), 'Independent writer completes during wait');
+          expected = await other.readSnapshotMeta();
+        }
+        if (mode === 'wait-close') owner.close();
+        if (mode === 'wait-cancel') current = false;
+      } finally { resume(); }
+    }
+    const saved = await saving;
+    if (mode === 'wait-close' || mode === 'wait-cancel') equal(reads, [], 'Retirement prevented activation reads');
+    IDBObjectStore.prototype.get = originalGet;
+    IDBObjectStore.prototype.put = originalPut;
+    equal(seals, 1, 'One final decision after staging');
+    const active = await other.readSnapshotMeta();
+    const committed = ['success', 'first', 'size', 'ordinary', 'repair', 'wait-success'].includes(mode);
+    equal(saved, committed, 'Only coherent physical-only updates can publish');
+    equal(failures, committed ? [] : [mode === 'throw' ? 'write-error' : 'cancelled'], 'Bounded failure feedback');
+    equal(await other.readSnapshotMeta('checkpoint'), checkpoint, 'Checkpoint remains independent');
+    if (committed) {
+      equal([active.generation, active.vaultSignature], [candidate.generation, ordinary ? 'batch' : 'final'], 'Correct pointer');
+      equal(writes.length, ordinary || mode === 'size' ? 1 : 3, 'Only the pointer and any edited copies');
+      equal(new Set(writes).size, 1, 'One activation transaction');
+      equal(reads.filter(([store]) => store === 'snapshotChunks').map(([, id]) => id), ordinary ? [] : [chunkKey()], 'One located chunk');
+      const pages = [], declarations = [];
+      ok(await other.iterateSnapshotPages(active, item => {if ([path, neighbour.path].includes(item.path)) pages.push(item);}), 'Hydrate');
+      equal(pages, [ordinary ? staged : latest, neighbour], 'Adjacent rows survive unmodified');
+      ok(await other.iterateSnapshotEvidence(active, item => declarations.push(item)), 'Read evidence');
+      equal(declarations, evidence, 'Evidence untouched');
+    } else {
+      equal(active, expected, 'Keep the original or competing active root');
+      if (mode === 'late' || mode === 'throw') ok(writes.length >= 2, 'The edit actually reached the write phase');
+    }
+    const point = await row('pages', [candidate.generation, path]), chunk = await row('snapshotChunks', chunkKey());
+    equal(point.value, committed && !ordinary ? latest : staged, 'Point copy advances atomically');
+    equal(chunk.values[0], mode === 'inconsistent' ? page : point.value, 'Chunk copy advances atomically');
+    return true;
+  } finally {
+    IDBObjectStore.prototype.get = originalGet;
+    IDBObjectStore.prototype.put = originalPut;
+    owner.close(); other.close();
+  }
+}
+
+test('snapshot fold validates a late physical update before generation activation', {timeout: 60000}, async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(initialize);
+    for (const mode of ['success', 'first', 'size', 'ordinary', 'decline', 'semantic', 'role', 'inconsistent', 'compete',
+      'replace', 'replace-ordinary', 'alias', 'repair', 'repair-race', 'late', 'throw',
+      'wait-success', 'wait-replace', 'wait-cancel', 'wait-close']) {
+      await t.test(mode, async () => assert(await browser.evaluate(`(${exerciseSnapshotFold.toString()})('${mode}')`)));
+    }
+  } finally { await browser.cleanup(); }
+});
+
 test("real Chromium: URI parser/fact versions repair old cache families and reopen warm", {timeout: 60000}, async () => {
   const browser = await chromiumHarness(bundle);
   try {
