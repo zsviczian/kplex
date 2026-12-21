@@ -25,7 +25,7 @@ function cacheFixture(app,c){
    await f.wait(250);
   }
  };
- /** Read the actual immutable schema-3 generation, retaining owned owners/provenance only. */
+ /** Read the active schema-3 generation, retaining owned owners/provenance only. */
  const saved=async(paths)=>{
   const cache=f.p.index.indexedDb,meta=await cache.readSnapshotMeta(),owned=new Set(paths),pages=[],evidence=[];
   if(!meta)return{meta:null,pages,evidence};
@@ -164,6 +164,45 @@ async function pending(app,c){
  }catch(error){throw Error(String(error)+'; cache cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
 }
 
+/** Edit one warm owner twice. Wait for the ordinary five-minute deadline and verify both the
+ * refreshed physical marker and the unchanged ontology/evidence through two plugin reloads. */
+async function prose(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h;
+ try{
+  const {a,b,baseline}=await h.initialize(),paths=[a.path,b.path];
+  const reopen=async(phase,expected)=>{
+   await f.reload();await f.canvas(a);await f.ready();
+   await h.until(()=>h.coherent()&&h.pair(a.path,b.path),'Warm ontology after '+phase);
+   const state=h.capture(phase,paths),current=await h.saved(paths);
+   f.check(current.meta.generation===baseline.meta.generation&&current.meta.createdAt===expected.createdAt,'Reused active root');
+   f.check(!state.persistence.pending&&!state.persistence.active,'No repeated writer');
+   f.check(state.source.vaultReads===0&&state.source.parses===0,'No body reread or reparse');
+   for(const name of ['fullBuildStarts','sourceInventoryPasses','completeSnapshotSaves'])f.check(state.work[name]===0,'Unchanged restart repeated '+name);
+   f.check(f.p.index.get(a.path)?.mtime===a.stat.mtime,'Current physical stamp after '+phase);
+  };
+  await reopen('before-prose',baseline.meta);
+  for(const sentence of ['First line.','Second line.']){
+   await app.vault.append(a,'\n'+sentence);
+   await h.until(()=>h.coherent()&&h.pair(a.path,b.path)&&f.p.index.get(a.path)?.mtime===a.stat.mtime
+    &&f.p.index.getSnapshotPersistenceDiagnostics().pending,'Prose edit queued without losing the explicit pair');
+  }
+  h.capture('prose-pending',paths);
+  await h.until(async()=>{
+   const p=f.p.index.getSnapshotPersistenceDiagnostics();
+   return h.coherent()&&!p.pending&&!p.active&&(await f.p.index.indexedDb.readSnapshotMeta())?.createdAt>baseline.meta.createdAt;
+  },'Natural single-page activation',360000);
+  const saved=await h.saved(paths),state=h.capture('prose-activated',paths);
+  f.check(state.persistence.pageRefreshes===1&&state.persistence.writer.pageRefresh
+   &&state.persistence.writer.pageChunks===1&&state.persistence.writer.evidenceChunks===0,'One page chunk and zero evidence writes');
+  f.check(state.work.completeSnapshotSaves===0&&saved.meta.generation===baseline.meta.generation,'No full generation write');
+  f.check(saved.meta.vaultSignature!==baseline.meta.vaultSignature&&saved.pages.find(p=>p.path===a.path)?.mtime===a.stat.mtime,'Durable current file');
+  f.check(JSON.stringify(saved.evidence)===JSON.stringify(baseline.evidence),'Unchanged saved provenance');
+  cases.push({phase:'refreshed-physical-page',saved});
+  await reopen('after-prose-1',saved.meta);await reopen('after-prose-2',saved.meta);
+  return{cases};
+ }catch(error){throw Error(String(error)+'; prose cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
 /** One declared write-boundary failure must preserve the previous active pointer. A genuine later
  * document edit is the retry trigger; this lane does not assume automatic retry with no new event. */
 async function failureRetry(app,c){
@@ -278,7 +317,7 @@ async function mutations(app,c){
 
 if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit disposable Small required');
 const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
-const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet}[lane];
+const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose}[lane];
 if(!scenario)throw Error('Unknown authoring cache lane');
 const userDataPath=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(process.env.XDG_CONFIG_HOME??join(homedir(),'.config'),'obsidian'));
 const lock=acquireHostLock({userDataPath});

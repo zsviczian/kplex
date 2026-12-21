@@ -154,12 +154,14 @@ test('recovery blockers and writer error classes survive both exports without pr
  const api=await reportRuntime(),index=indexFacts();let getters=0;
  const source={dependenciesReady:false,localAuthorityReady:false,pendingKnown:2152,inventoryActive:true,
   restartRootUnavailable:1,restartRootSequenceChanges:2,restartRootProjectionChanges:5,restartRootProjectionReuses:4,
+  restartRootSequenceReuses:13,restartRootSequenceRechecks:1,restartRootSequenceUnproven:1,
   pass:{phase:'sources',outcome:'cancelled',elapsedMs:1000,visited:42,total:11988,scopeChanges:1,path:'PRIVATE-PATH'},
   inventories:{recent:[{startMs:4,elapsedMs:1000,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',phase:'sources',
    outcome:'cancelled',endCause:'build-paused',visited:42,total:11988,path:'PRIVATE-PATH'}]}};
  Object.defineProperty(source,'warmAuthority',{get(){getters++;throw Error('PRIVATE-ERROR')}});
  index.getSnapshotPersistenceDiagnostics=()=>({waitingForFocus:false,focusWaitMs:3456.7,focusWaits:2,focusSupersessions:1,
   scheduledReason:'PRIVATE-PATH',writerReason:'restore-repair',
+  admittedCancellations:8,deferredRetries:7,lastCancellationPhase:'evidence',lastCancellationKind:'physical',pageRefreshes:2,
   restoreDelta:{classification:'attachments',added:2,removed:1,markdownAdded:0,markdownRemoved:0,path:'PRIVATE-PATH'},
   writerPatch:{targets:1,changed:1,unchanged:0,semantic:1,discovery:0,physicalOnly:0,resolution:1,path:'PRIVATE-PATH'},
   lastRepair:{journal:3,extraReferrers:4,targets:7,changed:5,unchanged:2,semantic:3,discovery:1,physicalOnly:1,resolution:2,path:'PRIVATE-PATH'}});
@@ -176,6 +178,8 @@ test('recovery blockers and writer error classes survive both exports without pr
  for(const out of [parsed.index,report.index]){
   const s=out.recovery.source,p=out.cache.persistence;
   assert.deepEqual([s.restartRootUnavailable,s.restartRootSequenceChanges,s.restartRootProjectionChanges,s.restartRootProjectionReuses],[1,2,5,4]);
+  assert.deepEqual([s.restartRootSequenceReuses,s.restartRootSequenceRechecks,s.restartRootSequenceUnproven],[13,1,1]);
+  assert.deepEqual([p.admittedCancellations,p.deferredRetries,p.lastCancellationPhase,p.lastCancellationKind,p.pageRefreshes],[8,7,'evidence','physical',2]);
   assert.deepEqual([p.focusWaitMs,p.focusWaits,p.focusSupersessions],[3456,2,1]);
   assert.equal(p.writerReason,'restore-repair');
   assert.deepEqual(p.restoreDelta,{classification:'attachments',added:2,removed:1,markdownAdded:0,markdownRemoved:0});
@@ -188,6 +192,9 @@ test('recovery blockers and writer error classes survive both exports without pr
  assert.equal(parsed.index.cache.writer.errorName,'DataCloneError');assert.equal(parsed.index.recovery.waitingForSources,true);
  assert.equal(getters,0);assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
  assert(Buffer.byteLength(native)<=49152&&Buffer.byteLength(support)<=49152);
+ index.getSnapshotPersistenceDiagnostics=()=>({lastCancellationKind:'PRIVATE-NOTE',lastCancellationPhase:'PRIVATE-PATH'});
+ const sanitized=api.createIndexDiagnosticsReport(index,()=>({upToDate:true,phase:'ready',indexedFiles:3,totalFiles:3}),'1.2.3');
+ assert(!sanitized.includes('PRIVATE'));
 });
 
 test('fixed source failure and folder revalidation reasons survive the canonical projection',async()=>{

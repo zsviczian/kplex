@@ -32,6 +32,7 @@ export type SourceInventoryEndCause = typeof SOURCE_INVENTORY_END_CAUSES[number]
 /** Shared closed vocabulary for live and historical cache-writer receipts, excluding raw errors. */
 export function projectSnapshotWriteDiagnostics(snapshot: unknown) {
   return {phase: supportCode(supportField(snapshot, "phase"), ["idle", "open", "pages", "evidence", "activate"]),
+    ...(supportField(snapshot, "pageRefresh") === true ? { pageRefresh: true } : {}),
     outcome: supportCode(supportField(snapshot, "outcome"), ["idle", "running", "complete", "cancelled", "failed", "unavailable"]),
     errorName: supportCode(supportField(snapshot, "errorName"), ["none", "AbortError", "QuotaExceededError", "InvalidStateError", "DataCloneError", "TransactionInactiveError", "UnknownError", "Error", "unknown"]),
     elapsedMs: supportDuration(supportField(snapshot, "elapsedMs")),
@@ -53,7 +54,8 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
     waitingForSources: boolean(input, "waitingForSources"),
     source: {...counters(source, ["pendingKnown", "pendingResolution", "knownImpactTasks", "maintenanceRevision", "restartCoordinateRetirements",
       "restartOwnersExamined", "restartOwnersRepeated", "restartOwnersRetained", "restartHeaderInterruptions",
-      "restartRootUnavailable", "restartRootSequenceChanges", "restartRootProjectionChanges", "restartRootProjectionReuses"]),
+      "restartRootUnavailable", "restartRootSequenceChanges", "restartRootProjectionChanges", "restartRootProjectionReuses",
+      "restartRootSequenceReuses", "restartRootSequenceRechecks", "restartRootSequenceUnproven"]),
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
       restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
       invalidation: {kind: supportCode(supportField(invalidation, "kind"), ["none", "source", "topology", "resolution", "environment"]),

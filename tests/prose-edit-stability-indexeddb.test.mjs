@@ -127,6 +127,105 @@ test('warm resolution map order preserves the active source and graph while a ne
  }finally{await browser.cleanup();}
 });
 
+test('settled prose saves refresh one durable page, retain provenance and survive two unchanged restarts',async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(String.raw`(async()=>{
+   const M=sourceModules,f=await fixture('prose-page-refresh');let index,fullWrites=0;
+   try{
+    const owner=f.add('A.md','Parent:: [[B]]'),parent=f.add('B.md',''),other=f.add('C.md','');
+    f.app.vault.getName=()=> 'prose-page-refresh';
+    f.app.vault.getAbstractFileByPath=path=>f.files.get(path)??(path===''||path==='/'?f.app.vault.getRoot():null);
+    const settings={...(${centerGateSettings.toString()})({showFolderNodes:false}),indexingMode:'eager',
+     hierarchy:{hidden:[],parents:['Parent'],children:[],leftFriends:[],rightFriends:[],previous:[],next:[],exclusions:[]},
+     tagStyleList:[],showFullTagName:true,inferAllLinksAsFriends:false,inverseInfer:false,lastActivePath:'',pinnedNodes:[]};
+    const plugin={app:f.app,settings,getIndexSourceRevision:()=>0};
+    index=new M.GraphIndex(plugin,f.app);
+    ok(await index.rebuild(),'Full graph');await index.sourceAcquisition.flush();index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Complete generation');
+    const base=await index.indexedDb.readSnapshotMeta();
+    const reopen=async()=>{
+     index.destroy();index=new M.GraphIndex(plugin,f.app);
+     const write=index.indexedDb.writeSnapshot.bind(index.indexedDb);
+     index.indexedDb.writeSnapshot=(...args)=>{fullWrites++;return write(...args)};
+     ok((await index.restorePersistedSnapshot([owner.path],{deferEagerVocabulary:true})).restored,'Warm preview');
+     ok((await index.waitForSnapshotHydration()).fresh,'Fresh saved graph');
+     await index.sourceAcquisition.flush();index.acknowledgeHostPresentation();index.finishStartupSnapshot();
+     ok(index.startupSnapshotHandedOff,'Fully settled startup');
+     equal(index.get(owner.path).mtime,owner.stat.mtime,'Current page on restart');
+     ok(index.get(owner.path).neighbours.get(parent.path)?.isParent,'Current parent on restart');
+     equal(index.sourceAcquisition.getCounters().vaultReads,0,'No Markdown rereads');
+     equal(index.sourceAcquisition.getCounters().parses,0,'No body reparse');
+     ok(!index.getSnapshotPersistenceDiagnostics().pending,'No repeat save');
+    };
+    const edit=async(file,text,advance=true)=>{
+     f.texts.set(file.path,text);file.stat.size=text.length;if(advance)file.stat.mtime++;
+     f.app.vault.trigger('modify',file);f.app.metadataCache.trigger('changed',file);
+     equal((await index.patchMarkdownPaths([file.path],{useDurableCache:true})).outcome,'patched','Publish saved note');
+     await index.sourceAcquisition.flush();index.acknowledgeHostPresentation();
+    };
+    // Consume the normal edit deadline immediately, keeping the real writer, guards and transaction.
+    const activate=async(expected=true)=>{
+     ok(index.snapshotPersistTimer!==null,'An edit has durable work');
+     clearTimeout(index.snapshotPersistTimer);index.snapshotPersistTimer=null;
+     const persist=index.persistIndexedDbSnapshot.bind(index);let writing;
+     index.persistIndexedDbSnapshot=(...args)=>writing=persist(...args);
+     index.startSnapshotPersist(index.snapshotPersistGeneration);
+     equal(await writing,expected,'Snapshot activation result');index.persistIndexedDbSnapshot=persist;
+     const meta=await index.indexedDb.readSnapshotMeta();
+     if(expected)equal(meta.vaultSignature,M.computeVaultSignature(f.app),'Current physical signature');
+     return meta;
+    };
+    await reopen();
+    await edit(owner,'Parent:: [[B]]\nFirst');await edit(owner,'Parent:: [[B]]\nSecond');
+    equal((await activate()).generation,base.generation,'Coalesced saves reuse the active generation');
+    ok(index.getSnapshotPersistenceDiagnostics().writer.pageRefresh,'Page refresh is distinguishable');
+    await edit(owner,'Parent:: [[B]]\nSecond line',false);
+    equal((await activate()).generation,base.generation,'Equal mtime and changed size');
+    await reopen();await reopen();
+    equal(fullWrites,0,'Neither a full save nor a retry on unchanged restarts');
+    const beforeDrift=await index.indexedDb.readSnapshotMeta();
+    await edit(owner,'Parent:: [[B]]\nPending');
+    other.stat.mtime++;
+    equal((await activate(false)).createdAt,beforeDrift.createdAt,'Unobserved physical change cannot be stamped current');
+    f.app.vault.trigger('modify',other);f.app.metadataCache.trigger('changed',other);
+    equal((await index.patchMarkdownPaths([other.path],{useDurableCache:true})).outcome,'patched','Publish the other owner');
+    await index.sourceAcquisition.flush();index.acknowledgeHostPresentation();
+    const restored=await activate();
+    ok(restored.generation!==base.generation,'Recovery persists both changed owners');
+    await reopen();
+    const refresh=index.indexedDb.refreshSnapshotPage.bind(index.indexedDb);
+    index.indexedDb.refreshSnapshotPage=async()=>'superseded';
+    await edit(owner,'Parent:: [[B]]\nAnother edit');
+    equal((await activate(false)).generation,restored.generation,'Lost authority cannot fall through to a full save');
+    equal(fullWrites,1,'No fallback after losing authority');
+    index.indexedDb.refreshSnapshotPage=refresh;
+    await edit(owner,'Parent:: [[B]]\nNewer edit');
+    const renewed=await activate();
+    await reopen();
+    index.indexedDb.refreshSnapshotPage=async()=>'unavailable';
+    await edit(owner,'Parent:: [[B]]\nLegacy locator');
+    const migrated=await activate();
+    ok(migrated.generation!==renewed.generation,'A legacy page without a locator uses the ordinary full writer');
+    await reopen();
+    const old=f.texts.get(owner.path);
+    await edit(owner,'\n'+old.slice(0,-1),false);
+    await edit(owner,'\n'+old+' more');
+    const moved=await activate();
+    ok(moved.generation!==migrated.generation,'A moved source line is durable even with equal stats and subsequent prose');
+    await edit(owner,'Parent:: [[C]]');await edit(owner,'Parent:: [[C]]\nPlain text');
+    const changed=await activate();
+    ok(changed.generation!==moved.generation,'Later prose cannot hide unpaid topology changes');
+    ok(index.get(owner.path).neighbours.get(other.path)?.isParent,'New relationship published');
+    await edit(owner,'Parent:: [[C]]\nAgain');await edit(parent,'Second owner');
+    ok((await activate()).generation!==changed.generation,'Two owners use the complete writer');
+    equal(fullWrites,6,'Only broader changes and missing proofs use full generations');
+    return true;
+   }finally{index?.destroy();f.close()}
+  })()`));
+ }finally{await browser.cleanup()}
+});
+
 test('an unchanged metadata patch preserves the saved warm cache without scheduling another whole snapshot',async()=>{
   const browser=await chromiumHarness(bundle);
   try{

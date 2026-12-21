@@ -110,10 +110,14 @@ export type VaultInventory = {
   folderPaths: Set<string>;
 };
 
-/** Cheap deterministic marker that includes attachments and empty folders. The tree walk is
- * O(vault entries), performs no file reads, and is shared with the restore inventory pass. */
-function scanVault(app: App, retainInventory: boolean): VaultInventory {
+type PreviousStamp = Readonly<{ file: TFile; mtime: number; size: number }>;
+
+/** When saving a single physical edit, fork the running marker at that exact native file.
+ * The old marker must still cover every other file and folder. Share sorting, traversal and
+ * the entire unchanged prefix with the normal signature, without retaining another inventory. */
+function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp): VaultInventory & { previousSignature?: string } {
   let hash = 2166136261 >>> 0;
+  let prior: number | undefined;
   let count = 0;
   const filesByPath = new Map<string, TFile>();
   const folderPaths = new Set<string>();
@@ -124,7 +128,9 @@ function scanVault(app: App, retainInventory: boolean): VaultInventory {
     // Obsidian's real root reports "/" while some test/adapter roots report "". Folder graph
     // identity uses "folder:/" for both; retain that canonical inventory identity only here.
     if (retainInventory) folderPaths.add(folder === root ? "" : folder.path);
-    hash = hashText(hash, `D\0${folder.path}\0`);
+    const directory = `D\0${folder.path}\0`;
+    hash = hashText(hash, directory);
+    if (prior !== undefined) prior = hashText(prior, directory);
     count += 1;
     const children = [...folder.children].sort((a, b) => a.path.localeCompare(b.path));
     for (const child of children) {
@@ -134,11 +140,16 @@ function scanVault(app: App, retainInventory: boolean): VaultInventory {
       }
       if (!(child instanceof TFile)) continue;
       if (retainInventory) filesByPath.set(child.path, child);
-      hash = hashText(hash, `F\0${child.path}\0${child.stat.mtime}\0${child.stat.size}\0`);
+      const stamp = `F\0${child.path}\0${child.stat.mtime}\0${child.stat.size}\0`;
+      if (child === previous?.file) prior = hashText(hash, `F\0${child.path}\0${previous.mtime}\0${previous.size}\0`);
+      else if (prior !== undefined) prior = hashText(prior, stamp);
+      hash = hashText(hash, stamp);
       count += 1;
     }
   }
-  return { signature: `${count}:${hash.toString(16).padStart(8, "0")}`, filesByPath, folderPaths };
+  const marker = (value: number): string => `${count}:${value.toString(16).padStart(8, "0")}`;
+  return { signature: marker(hash), filesByPath, folderPaths,
+    ...(prior === undefined ? {} : { previousSignature: marker(prior) }) };
 }
 
 /** Capture the startup file inventory and signature in one vault-tree pass. */
@@ -148,6 +159,11 @@ export function captureVaultInventory(app: App): VaultInventory {
 
 export function computeVaultSignature(app: App): string {
   return scanVault(app, false).signature;
+}
+
+/** Reconstruct the durable and current physical markers in the same no-read pass. */
+export function compareVaultStamp(app: App, previous: PreviousStamp): { signature: string; previousSignature?: string } {
+  return scanVault(app, false, previous);
 }
 
 /** Format 2 separates semantic validity from the disposable schema-3 presentation fields. */

@@ -2,6 +2,8 @@
  * Inactive effort pauses or paces optional settled-session work without dropping private progress.
  * New snapshots await actual host focus before capture. The first coherent startup replacement
  * can use a focused Sidecar until activation. Admitted writes keep their normal pace.
+ * The first superseded save retries promptly. Repeated interruptions share one bounded
+ * quiet interval, independent of focus waits and ordinary edit persistence.
  * Short background rests use a main-window cancellable idle capability so hidden-renderer timer
  * clamping cannot multiply source-audit, snapshot-write and cache-reclamation pacing delays.
  * Snapshot hydration compares physical paths against the captured inventory and appends evidence
@@ -201,6 +203,7 @@ import {
   addPersistedEvidenceToState,
   addPersistedPageToState,
   captureVaultInventory,
+  compareVaultStamp,
   computeIndexSettingsSignature,
   computeVaultSignature,
   finalizeHydratedGraphStateCooperative,
@@ -364,6 +367,13 @@ type PreparedPhysicalAliases = Readonly<{ reason: "ready"; byPath: ReadonlyMap<s
 
 const captureFileRevision = (file: TFile): FileRevision => ({ mtime: file.stat.mtime, size: file.stat.size });
 type SnapshotFileToken = { file: TFile; revision: FileRevision; ctime: number };
+/** One confirmed saved root, optionally followed by edits to a single native Markdown file.
+ * Never retain the page's neighbours or discovery table while waiting for the edit deadline. */
+type PhysicalRefresh = Readonly<{
+  generation: string; createdAt: number; vaultSignature: string; settingsSignature: string;
+  urlAliasVersion: number; structuralRevision: number;
+  edit?: SnapshotFileToken & { previous: FileRevision; path: string; signature: string };
+}>;
 /** Current identities, proven absences and old referrers from one compatible active snapshot. */
 type RestoredAttachments = {
   additions: Map<string, SnapshotFileToken>;
@@ -410,6 +420,13 @@ function snapshotPatchCounts(targets: number) {
   return { targets, changed: 0, unchanged: 0, semantic: 0, discovery: 0, physicalOnly: 0, resolution: 0 };
 }
 type SnapshotPatchCounts = ReturnType<typeof snapshotPatchCounts>;
+/** Keep attribution local to an admitted writer so a late completion cannot read the
+ * phase or triggering edit of a newer generation. Never retain files or commit objects. */
+type AdmittedSnapshotRun = {
+  generation: number;
+  phase: "none" | "open" | "pages" | "evidence" | "activate";
+  kind: "none" | "physical" | "semantic" | "discovery" | "other";
+};
 const SNAPSHOT_MAINTENANCE_IDLE_MS = 5 * 60 * 1000;
 const SNAPSHOT_HYDRATION_STALL_MS = 90 * 1000;
 const SNAPSHOT_HYDRATION_WATCHDOG_POLL_MS = 5 * 1000;
@@ -806,8 +823,19 @@ export class GraphIndex {
   private lastRepair: Readonly<SnapshotPatchCounts & { journal: number; extraReferrers: number }> | null = null;
   private scheduledPatch: Readonly<SnapshotPatchCounts> | null = null;
   private writerPatch: Readonly<SnapshotPatchCounts> | null = null;
+  private physicalRefresh: PhysicalRefresh | null = null;
+  private pageRefreshes = 0;
   /** Preserve an already-requested cache deadline across intervening note-patch batches. */
   private snapshotPersistDueAt: number | null = null;
+  /** Only a complete writer past focus admission can trigger the bounded retry policy. */
+  private admittedSnapshotRun: AdmittedSnapshotRun | null = null;
+  private snapshotRetryCount = 0;
+  private snapshotRetryUntil: number | null = null;
+  private deferredPatchPersist = false;
+  private admittedCancellations = 0;
+  private deferredRetries = 0;
+  private lastCancellationPhase: AdmittedSnapshotRun["phase"] = "none";
+  private lastCancellationKind: AdmittedSnapshotRun["kind"] = "none";
   private orphanCleanupTimer: number | null = null;
   private snapshotPersistGeneration = 0;
   /** Event-driven waits stay outside transactions and retain the existing generation fences. */
@@ -4834,8 +4862,11 @@ export class GraphIndex {
     const waitingForFocus = this.cacheFocusWaiters.size > 0;
     const now = window.performance.now();
     const activeWait = this.cacheFocusWaitingSince === null ? 0 : Math.max(0, now - this.cacheFocusWaitingSince);
-    return {pending: this.snapshotPersistTimer !== null || waitingForFocus, waitingForFocus,
+    return {pending: this.snapshotPersistTimer !== null || waitingForFocus || this.deferredPatchPersist, waitingForFocus,
+      admittedCancellations: this.admittedCancellations, deferredRetries: this.deferredRetries,
+      lastCancellationPhase: this.lastCancellationPhase, lastCancellationKind: this.lastCancellationKind,
       scheduledReason: this.scheduledReason, writerReason: this.writerReason,
+      pageRefreshes: this.pageRefreshes,
       restoreDelta: this.restoreDelta, lastRepair: this.lastRepair, writerPatch: this.writerPatch,
       focusWaitMs: Math.min(Number.MAX_SAFE_INTEGER, Math.round(this.cacheFocusWaitMs + activeWait)),
       focusWaits: this.cacheFocusWaits, focusSupersessions: this.cacheFocusSupersessions,
@@ -5900,12 +5931,56 @@ export class GraphIndex {
     return task;
   }
 
-  /** Fence obsolete writers. A note patch may retain the earlier pending deadline so startup
-   * no-op/catch-up batches cannot postpone a completed rebuild's save by another five minutes. */
-  cancelPendingPersistence(preserveDeadline = false): void {
+  /**
+   * Retire a captured complete writer once, before advancing its generation. The original
+   * startup handoff and first retry stay immediate. After repeated interruptions, allow
+   * 5, 10, then 15 quiet seconds for a batch of real edits, with a fixed 30-second ceiling
+   * per interrupted writer. Timer changes and pre-admission focus waits earn no extra delay.
+   * A retirement during activation can still leave a committed, independently validated root.
+   */
+  private supersedeSnapshotWriter(preserveDeadline: boolean, commit?: PatchFileCommit): void {
+    const admitted = this.admittedSnapshotRun?.generation === this.snapshotPersistGeneration ? this.admittedSnapshotRun : null;
+    if (admitted) {
+      this.admittedSnapshotRun = null;
+      const phase = this.indexedDb.getSnapshotWriteDiagnostics().phase;
+      admitted.phase = phase === "open" || phase === "pages" || phase === "evidence" || phase === "activate"
+        ? phase : "none";
+      admitted.kind = commit?.semanticChanged ? "semantic" : commit?.discoveryChanged ? "discovery"
+        : commit?.unchangedSource && !commit.provenanceChanged ? "physical" : "other";
+    }
     if (!preserveDeadline) {
+      this.snapshotRetryCount = 0;
+      this.snapshotRetryUntil = null;
+      return;
+    }
+    if (!admitted && !(commit && this.snapshotRetryUntil !== null)) return;
+    const now = window.performance.now();
+    if (admitted) {
+      this.snapshotPersistDueAt ??= now;
+      this.snapshotRetryCount = Math.min(4, this.snapshotRetryCount + 1);
+      if (this.snapshotRetryCount > 1) {
+        this.snapshotRetryUntil = now + 30_000;
+        this.deferredRetries = Math.min(Number.MAX_SAFE_INTEGER, this.deferredRetries + 1);
+      }
+    }
+    if (this.snapshotRetryUntil !== null) {
+      this.snapshotPersistDueAt = Math.min(this.snapshotRetryUntil, now + 5_000 * (this.snapshotRetryCount - 1));
+    }
+  }
+
+  /** Fence obsolete writers. A changed owner retains the deadline even if a later owner
+   * interrupts this batch. The next settled patch may consume that debt without a new edit. */
+  cancelPendingPersistence(preserveDeadline = false, commit?: PatchFileCommit): void {
+    this.invalidatePhysicalRefresh();
+    const retain = preserveDeadline && !this.diagnosticsClosed;
+    this.supersedeSnapshotWriter(retain, commit);
+    if (!retain) {
       this.snapshotPersistDueAt = null;
-      if (this.startupSnapshotHandedOff) this.startupSnapshotRequested = false;
+      this.deferredPatchPersist = false;
+      if (this.startupSnapshotHandedOff || this.diagnosticsClosed) this.startupSnapshotRequested = false;
+    } else if (commit && this.fullSnapshotHydrated && !this.sourceBackedSemantics && !this.onDemandPartialState && !this.persistentCachePurged) {
+      this.deferredPatchPersist = true;
+      this.snapshotPersistDueAt ??= window.performance.now() + SNAPSHOT_EDIT_IDLE_MS;
     }
     if (this.snapshotPersistTimer !== null) {
       window.clearTimeout(this.snapshotPersistTimer);
@@ -5917,6 +5992,11 @@ export class GraphIndex {
     }
     this.snapshotPersistGeneration += 1;
     this.wakeCacheFocusWaiters();
+  }
+
+  /** A successful no-op follow-up closes an interrupted batch's already-applied changes. */
+  private resumeInterruptedPatchSave(): void {
+    if (this.deferredPatchPersist) this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS, "markdown-edit");
   }
 
   /** Resume retained owners and coalesced real metadata observations, without inventing source changes.
@@ -6033,11 +6113,8 @@ export class GraphIndex {
     this.bodyWarmGeneration += 1;
     this.cancelSnapshotHydration?.();
     this.snapshotHydrationRun += 1;
-    this.snapshotPersistGeneration += 1;
-    this.wakeCacheFocusWaiters();
+    this.cancelPendingPersistence();
     this.snapshotHydrationTask = null;
-    if (this.snapshotPersistTimer !== null) window.clearTimeout(this.snapshotPersistTimer);
-    if (this.orphanCleanupTimer !== null) window.clearTimeout(this.orphanCleanupTimer);
     this.invalidateSearchCatalog();
     this.searchEntryByPath.clear();
     // An unloaded plugin may remain reachable through a retiring view or cancelled continuation.
@@ -6758,6 +6835,8 @@ export class GraphIndex {
       this.restoredPatchNeedsSourceClosure = this.restoredPatchPlanAvailable && !currentSemantics;
       this.restoredAttachments = this.restoredPatchNeedsSourceClosure ? attachments : null;
       this.restoredVaultSignature = inventory.signature;
+      if (!isCheckpoint && authoritativeFresh && this.snapshotPersistTimer === null && this.snapshotPersistDueAt === null
+        && meta.vaultSignature === inventory.signature) this.rememberPhysicalRoot(meta);
       this.resumableCheckpointPaths = isCheckpoint ? new Set(meta.completedMarkdownPaths?.filter((path) =>
         inventory.filesByPath.has(path) && !modifiedMarkdownPaths.has(path))) : null;
       this.recordIndexDiagnostic("restore", !currentSemantics ? "startup-host-wave-cached-presentation" : isCheckpoint ? "checkpoint-restored" :
@@ -7511,7 +7590,7 @@ export class GraphIndex {
   private fileCommitChangesSnapshot(commit: PatchFileCommit, counts: SnapshotPatchCounts): boolean {
     const page = this.state.pages.get(commit.sourcePath);
     const physical = page && (this.patchedSnapshotFileRevisions.get(page) ?? this.snapshotFileRevisions.get(page));
-    const changed = !commit.unchangedSource || commit.semanticChanged || Boolean(commit.discoveryChanged) || !page?.file || !physical
+    const changed = !commit.unchangedSource || commit.semanticChanged || Boolean(commit.provenanceChanged || commit.discoveryChanged) || !page?.file || !physical
       || this.app.vault.getFileByPath(commit.sourcePath) !== page.file
       || page.mtime !== page.file.stat.mtime || !fileRevisionMatches(page.file, physical);
     if (commit.sourcePublication?.resolutionChanged) counts.resolution++;
@@ -7519,7 +7598,7 @@ export class GraphIndex {
       counts.changed++;
       if (commit.semanticChanged) counts.semantic++;
       if (commit.discoveryChanged) counts.discovery++;
-      if (commit.unchangedSource && !commit.semanticChanged && !commit.discoveryChanged) counts.physicalOnly++;
+      if (commit.unchangedSource && !commit.semanticChanged && !commit.provenanceChanged && !commit.discoveryChanged) counts.physicalOnly++;
     } else counts.unchanged++;
     return changed;
   }
@@ -7802,7 +7881,7 @@ export class GraphIndex {
       /** Both single-file and atomic attachment repairs publish through the same receipt. */
       const publishRepair: PatchFilePublisher = (commit, publish) => {
         if (this.fileCommitChangesSnapshot(commit, counts) && !attachments) {
-          this.cancelPendingPersistence(true);
+          this.cancelPendingPersistence(true, commit);
           snapshotChanged = true;
         }
         // Attachment owners share one notification after search, caches and authority agree.
@@ -7937,6 +8016,8 @@ export class GraphIndex {
     let committed = 0;
     let snapshotChanged = false;
     const counts = snapshotPatchCounts(files.length);
+    let refresh: PhysicalRefresh | null = null;
+    let refreshRun = -1;
     const committedPaths = new Set<string>();
     try {
       this.sourceAcquisition.start();
@@ -7951,7 +8032,13 @@ export class GraphIndex {
         sourceNodeBaseline: this.sourceBackedStartup,
         awaitBodyWrite: options.useDurableCache === true,
         publishFileCommit: (commit, publishPreparedState) => {
-          if (this.fileCommitChangesSnapshot(commit, counts)) { this.cancelPendingPersistence(true); snapshotChanged = true; }
+          if (this.fileCommitChangesSnapshot(commit, counts)) {
+            refresh = files.length === 1 && counts.physicalOnly === 1 && !counts.resolution
+              ? this.preparePhysicalRefresh(commit.sourcePath) : null;
+            this.cancelPendingPersistence(true, commit);
+            refreshRun = this.snapshotPersistGeneration;
+            snapshotChanged = true;
+          }
           this.publishIncrementalFile(commit, /** Retire source backlog at the synchronous graph/cache commit,
            * before derived-cache refresh and subscribers can deliver a later native observation. */ () => {
             publishPreparedState();
@@ -7969,7 +8056,11 @@ export class GraphIndex {
           pendingPaths: files.map((file) => file.path).filter((path) => !committedPaths.has(path)),
         };
       }
-      if (snapshotChanged) this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS, "markdown-edit", counts);
+      if (snapshotChanged) {
+        this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS, "markdown-edit", counts);
+        // A separate publication or a new observer during the synchronous handoff owns its debt.
+        if (refresh && this.snapshotPersistGeneration === refreshRun + 1) this.physicalRefresh = refresh;
+      } else this.resumeInterruptedPatchSave();
       this.deferOrphanCleanup();
       return { outcome: "patched", count: files.length };
     } finally {
@@ -8224,8 +8315,68 @@ export class GraphIndex {
     } catch { return null; }
   }
 
-  /** Write a complete generation or resumable checkpoint, returning true only when its pointer activated.
-   * Callers retain unsaved progress and retry after false; a partial generation is never authoritative. */
+  /** A pending full save, a patch interruption or a lifecycle change ends the proof. */
+  private invalidatePhysicalRefresh(): void {
+    this.physicalRefresh = null;
+  }
+
+  /** Only the verified active root can anchor a later, ordinary post-startup edit. */
+  private rememberPhysicalRoot(meta: IndexedDbSnapshotMeta): void {
+    const { generation, createdAt, vaultSignature, settingsSignature, urlAliasVersion } = meta;
+    this.physicalRefresh = meta.key === "active" && meta.schema === 3 && urlAliasVersion === URL_ALIAS_FACET_VERSION
+      ? { generation, createdAt, vaultSignature, settingsSignature, urlAliasVersion, structuralRevision: this.hostStructuralRevision }
+      : null;
+  }
+
+  /** Called before the file commit mutates mtime. Keep the original durable stamp through
+   * coalesced autosaves, never the second-to-last unsaved revision of the same file. */
+  private preparePhysicalRefresh(path: string): PhysicalRefresh | null {
+    const base = this.physicalRefresh;
+    if (!base || !this.startupSnapshotHandedOff || this.startupSnapshotRequested || this.snapshotHydrationTask
+      || this.sourceBackedSemantics || !this.fullSnapshotFresh || this.admittedSnapshotRun !== null
+      || this.snapshotRetryCount || base.structuralRevision !== this.hostStructuralRevision
+      || (base.edit ? this.snapshotPersistTimer === null : this.snapshotPersistDueAt !== null)) return null;
+    const page = this.state.pages.get(path);
+    const signature = this.semanticFingerprints.get(path);
+    if (!page?.file || page.transient || this.app.vault.getFileByPath(path) !== page.file
+      || !signature?.startsWith("v3:") || !signature.includes("~")) return null;
+    if (base.edit && (base.edit.path !== path || base.edit.file !== page.file
+      || base.edit.ctime !== page.file.stat.ctime || base.edit.signature !== signature)) return null;
+    const previous = base.edit?.previous ?? this.patchedSnapshotFileRevisions.get(page) ?? this.snapshotFileRevisions.get(page);
+    if (!previous || (!base.edit && previous.mtime !== page.mtime)) return null;
+    return { ...base, edit: { ...captureSnapshotFile(page.file), path, previous, signature } };
+  }
+
+  /** The page and chunk may advance together only while all the original closure fences hold.
+   * A lost CAS cannot fall through to a full write over somebody else's newer generation. */
+  private async refreshPhysicalPage(base: PhysicalRefresh, nextVaultSignature: string, nextCreatedAt: number,
+    current: () => boolean): Promise<"saved" | "unavailable" | "superseded"> {
+    const edit = base.edit;
+    if (!edit) return "unavailable";
+    const page = this.state.pages.get(edit.path);
+    const valid = (): boolean => current() && this.physicalRefresh === base && this.startupSnapshotCoherent()
+      && this.hostStructuralRevision === base.structuralRevision && this.urlAliasFacetVersion === base.urlAliasVersion
+      && this.state.pages.get(edit.path) === page && page?.file === edit.file && page.mtime === edit.revision.mtime
+      && this.app.vault.getFileByPath(edit.path) === edit.file && edit.file.stat.ctime === edit.ctime
+      && fileRevisionMatches(edit.file, edit.revision) && this.semanticFingerprints.get(edit.path) === edit.signature;
+    if (!page || !valid()) return "superseded";
+    const result = await this.indexedDb.refreshSnapshotPage({
+      generation: base.generation, createdAt: base.createdAt, settingsSignature: base.settingsSignature,
+      vaultSignature: base.vaultSignature, urlAliasVersion: base.urlAliasVersion, nextVaultSignature, nextCreatedAt,
+      previousMtime: edit.previous.mtime, page: persistedPageFromGraphPage(page, edit.signature),
+    }, valid);
+    if (!valid()) return "superseded";
+    if (result === "saved") {
+      this.physicalRefresh = { ...base, edit: undefined, createdAt: nextCreatedAt, vaultSignature: nextVaultSignature };
+      this.savedSnapshotSummary.active = { createdAt: nextCreatedAt, schema: 3 };
+      this.pageRefreshes = Math.min(Number.MAX_SAFE_INTEGER, this.pageRefreshes + 1);
+    }
+    return result;
+  }
+
+  /** After focus admission, attempt an eligible page refresh or a complete generation.
+   * Full-writer cancellation receipts belong to the exact admitted generation. A checkpoint
+   * or a superseded focus waiter cannot extend a retry interval or count as cancelled I/O. */
   private async persistIndexedDbSnapshot(
     run: number,
     completedMarkdownPaths?: Iterable<string>,
@@ -8254,8 +8405,11 @@ export class GraphIndex {
       const pages = pageRecords();
       const evidence = evidenceRecords();
 
-      const vaultSignature = knownVaultSignature ?? computeVaultSignature(this.app);
       const settingsSignature = computeIndexSettingsSignature(this.plugin.settings);
+      const base = !checkpoint && !knownVaultSignature && this.physicalRefresh?.edit
+        && this.physicalRefresh.settingsSignature === settingsSignature ? this.physicalRefresh : null;
+      const stamps = base?.edit && compareVaultStamp(this.app, { file: base.edit.file, ...base.edit.previous });
+      const vaultSignature = knownVaultSignature ?? stamps?.signature ?? computeVaultSignature(this.app);
       const snapshotCreatedAt = Date.now();
       const completedPaths = completedMarkdownPaths ? [...completedMarkdownPaths] : null;
       const completedMarkdownFiles = completedPaths?.length;
@@ -8263,6 +8417,22 @@ export class GraphIndex {
       // Separate a coalesced request from the writer that actually passed the focus/epoch gates.
       this.writerReason = checkpoint ? "checkpoint" : this.scheduledReason;
       this.writerPatch = checkpoint ? null : this.scheduledPatch;
+      if (base) {
+        // A second file may have changed before its native notification arrived. Neither
+        // writer may stamp that unobserved change fresh. The next publication owns recovery.
+        const outcome = stamps?.previousSignature !== base.vaultSignature ? "superseded"
+          : await this.refreshPhysicalPage(base, vaultSignature, Math.max(snapshotCreatedAt, base.createdAt + 1),
+            () => run === this.snapshotPersistGeneration && isCurrent());
+        if (outcome === "saved") return true;
+        if (outcome === "superseded" || run !== this.snapshotPersistGeneration || !isCurrent()) {
+          if (this.physicalRefresh === base) this.invalidatePhysicalRefresh();
+          this.recordIndexDiagnostic("persist", "snapshot-write-cancelled");
+          return false;
+        }
+      }
+      if (!checkpoint) this.invalidatePhysicalRefresh();
+      const admission: AdmittedSnapshotRun | null = checkpoint ? null : {generation: run, phase: "none", kind: "other"};
+      if (admission) this.admittedSnapshotRun = admission;
       const writing = this.indexedDb.writeSnapshot({
         createdAt: snapshotCreatedAt,
         vaultSignature,
@@ -8271,13 +8441,23 @@ export class GraphIndex {
         discoveredFields: [...this.state.discoveredFields.entries()],
         ...(completedPaths ? { completedMarkdownPaths: completedPaths } : {}),
       }, pages, evidence, () => run === this.snapshotPersistGeneration && isCurrent(), checkpoint ? "checkpoint" : "active",
-      (reason) => { failureReason = reason; },
+      /** A supersession during metadata activation may already have committed. Count only
+       * cancellations confirmed by storage, using the superseded writer's own receipt. */
+      (reason) => {
+        failureReason = reason;
+        if (reason === "cancelled" && admission) {
+          this.admittedCancellations = Math.min(Number.MAX_SAFE_INTEGER, this.admittedCancellations + 1);
+          this.lastCancellationPhase = admission.phase;
+          this.lastCancellationKind = admission.kind;
+        }
+      },
       /** Once admitted, finish the save at the selected normal pace even if tabs change or effort is zero. */
       () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background, true));
       // A deferred request was last reported as waiting. Publish the actual running writer now,
       // rather than leaving that old label visible until another unrelated graph event arrives.
       this.plugin.notifyStartupProgress?.(true);
       const persisted = await writing;
+      if (this.admittedSnapshotRun === admission) this.admittedSnapshotRun = null;
 
       if (!persisted || run !== this.snapshotPersistGeneration) {
         if (run === this.snapshotPersistGeneration && failureReason !== "cancelled") {
@@ -8289,7 +8469,14 @@ export class GraphIndex {
             `complete-${failureReason ?? "write-failed"}`, { completedMarkdownFiles, durationMs: Math.max(0, Date.now() - snapshotCreatedAt) });
         return false;
       }
-      if (!checkpoint && this.startupSnapshotHandedOff) this.startupSnapshotRequested = false;
+      if (!checkpoint) {
+        // The metadata pointer is durable. A new edit during asynchronous cleanup starts a
+        // separate idle interval and must not inherit the superseded startup retry budget.
+        this.snapshotRetryCount = 0;
+        this.snapshotRetryUntil = null;
+        this.snapshotPersistDueAt = null;
+        if (this.startupSnapshotHandedOff) this.startupSnapshotRequested = false;
+      }
       this.savedSnapshotSummary = {
         ...this.savedSnapshotSummary,
         storage: "available",
@@ -8304,6 +8491,10 @@ export class GraphIndex {
       await this.indexedDb.clearCheckpoint();
       this.savedSnapshotSummary.checkpoint = null;
       const latestMeta = await this.indexedDb.readSnapshotMeta();
+      if (run === this.snapshotPersistGeneration && latestMeta?.createdAt === snapshotCreatedAt
+        && latestMeta.vaultSignature === vaultSignature && latestMeta.settingsSignature === settingsSignature) {
+        this.rememberPhysicalRoot(latestMeta);
+      }
       if (latestMeta?.generation) this.scheduleOrphanCleanup(latestMeta.generation);
       // Clean legacy file-based snapshots only after IndexedDB has had a chance to become
       // authoritative. Failures are harmless; they are ignored on the next startup once IDB loads.
@@ -8315,7 +8506,10 @@ export class GraphIndex {
       }
       return true;
 
-} finally { releaseWork(); }
+    } finally {
+      if (completedMarkdownPaths === undefined && this.admittedSnapshotRun?.generation === run) this.admittedSnapshotRun = null;
+      releaseWork();
+    }
   }
 
   /** Recheck the same publication fences at the initial handoff and every Sidecar wake. */
@@ -8334,18 +8528,26 @@ export class GraphIndex {
    * Consume existing cache debt now; unchanged restored snapshots need no write. Later edits
    * retain ordinary coalescing, and partial/source-backed views cannot flush a complete cache. */
   finishStartupSnapshot(): void {
+    if (this.diagnosticsClosed) return;
     if (this.startupSnapshotHandedOff) {this.refreshStartupCacheFocus();return;}
     this.startupSnapshotRequested = true;
     if (!this.startupSnapshotCoherent()) return;
     this.startupSnapshotHandedOff = true;
-    if (this.snapshotPersistTimer === null) {
+    if (this.snapshotPersistTimer === null && !this.deferredPatchPersist) {
       // The timer may have fired during source closure. Give that same focus waiter the
       // handoff without starting a second writer or granting a future edit the privilege.
       this.startupSnapshotRequested = this.cacheFocusWaiters.size > 0;
       this.refreshStartupCacheFocus();
       return;
     }
-    window.clearTimeout(this.snapshotPersistTimer);
+    if (this.snapshotPersistTimer !== null) window.clearTimeout(this.snapshotPersistTimer);
+    // Independent source closure can settle an interrupted patch before another batch runs.
+    // The full coherence check above authorizes consuming its debt at the same handoff.
+    if (this.deferredPatchPersist) {
+      this.deferredPatchPersist = false;
+      this.scheduledReason = "markdown-edit";
+      this.scheduledPatch = null;
+    }
     this.snapshotPersistTimer = null;
     this.snapshotPersistDueAt = window.performance.now();
     this.startSnapshotPersist(++this.snapshotPersistGeneration);
@@ -8353,11 +8555,14 @@ export class GraphIndex {
 
   /** Start through one owner for both immediate startup and deferred edit persistence. */
   private startSnapshotPersist(run: number): void {
+    // The timer already served the quiet interval. Losing focus is not another interruption.
+    this.snapshotRetryUntil = null;
     const writing = this.persistIndexedDbSnapshot(run);
     this.plugin.notifyStartupProgress?.(true);
     void writing.catch(() => { /* persistence is an optimization only */ }).finally(() => {
       if (run === this.snapshotPersistGeneration && this.snapshotPersistTimer === null) {
         this.snapshotPersistDueAt = null;
+        this.snapshotRetryCount = 0;
         // A terminal failure must not grant Sidecar focus to an unrelated future edit.
         // Superseding generations retain the existing deadline and admission together.
         if (this.startupSnapshotHandedOff) this.startupSnapshotRequested = false;
@@ -8366,11 +8571,16 @@ export class GraphIndex {
     });
   }
 
+  /** Coalesce complete graph saves on the retained deadline. Replacing an admitted writer
+   * directly (for example after structural edits) observes the same bounded retry policy. */
   private scheduleSnapshotPersist(delayOverride?: number, reason: SnapshotSaveReason = "physical-edit",
     counts: Readonly<SnapshotPatchCounts> | null = null): void {
+    this.invalidatePhysicalRefresh();
     // A graph borrowed under another policy is not a complete generation of the current policy.
     // Neutral source heads own progress; do not serialize a mixed requested/baseline graph.
-    if (this.sourceBackedSemantics || this.onDemandPartialState || this.persistentCachePurged) return;
+    if (this.diagnosticsClosed || this.sourceBackedSemantics || this.onDemandPartialState || this.persistentCachePurged) return;
+    this.supersedeSnapshotWriter(true);
+    this.deferredPatchPersist = false;
     this.scheduledReason = reason;
     this.scheduledPatch = counts;
     if (this.snapshotPersistTimer !== null) {
@@ -8380,11 +8590,15 @@ export class GraphIndex {
     this.wakeCacheFocusWaiters();
     const delay = delayOverride ?? (Platform.isIosApp ? 12000 : Platform.isMobile ? 8000 : 5000);
     const now = window.performance.now();
-    this.snapshotPersistDueAt = Math.min(this.snapshotPersistDueAt ?? Infinity, now + delay);
-    this.snapshotPersistTimer = window.setTimeout(() => {
+    // During a bounded retry, the edit quiet interval already owns the deadline. A second
+    // timer request must neither shorten that interval nor restart it from notification time.
+    if (this.snapshotRetryUntil === null || this.snapshotPersistDueAt === null) {
+      this.snapshotPersistDueAt = Math.min(this.snapshotPersistDueAt ?? Infinity, now + delay);
+    }
+    this.snapshotPersistTimer = window.setTimeout(/** A cancelled task already queued by the host cannot consume another timer. */ () => {
+      if (run !== this.snapshotPersistGeneration) return;
       this.snapshotPersistTimer = null;
-      // Keep the consumed wait while this writer is running. A later file patch still fences
-      // obsolete output, but must not add another five-minute wait to its already-due retry.
+      // Retain the consumed deadline through focus admission and serialization.
       this.startSnapshotPersist(run);
     }, Math.max(0, this.snapshotPersistDueAt - now));
     this.plugin.notifyStartupProgress?.(true);

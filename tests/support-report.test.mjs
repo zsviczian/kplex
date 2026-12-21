@@ -278,6 +278,10 @@ test("bad injected clocks cannot break capture or move occurrence backwards", /*
 });
 test("maximum hostile-safe report truncates oldest events deterministically before startup rows", /** Bound final clipboard bytes after indented Markdown formatting, not only the raw ring JSON. */ () => {
   const input = inputFixture(), max = Number.MAX_SAFE_INTEGER;
+  input.indexReport.persistence = { admittedCancellations: max, deferredRetries: max, pageRefreshes: max,
+    lastCancellationKind: "discovery", lastCancellationPhase: "evidence" };
+  input.indexReport.recovery = { source: { restartRootSequenceChanges: max, restartRootSequenceReuses: max,
+    restartRootSequenceRechecks: max, restartRootSequenceUnproven: max }, snapshot: { pageRefresh: true } };
   input.startup.enabled = true;
   input.startup.phases = Array.from({ length: 32 }, /** Construct the largest allowed scalar phase fixtures. */ (_, index) => ({ lane: "hydration", phase: "dependency-final-validation", pass: max, processed: max, total: max,
     startedMs: max, endedMs: max, uniqueOwners: max, counters: { physicalRevisionComparisons: max, headPageOwners: max, inventoryFiles: max, inventoryFolders: max } }));
@@ -285,6 +289,9 @@ test("maximum hostile-safe report truncates oldest events deterministically befo
   input.session.events = Array.from({ length: 96 }, /** Arrange oldest-to-newest event identity for trimming assertions. */ (_, index) => ({ code: "semantic-preparation-failure", atMs: index, phase: "dependency-final-validation", category: "navigation", outcome: "superseded", durationMs: max, count: max }));
   const text = createSupportReport(input), report = payload(text); assert.equal(createSupportReport(input), text);
   assert(Buffer.byteLength(text) <= SUPPORT_REPORT_BYTE_LIMIT); assert(report.truncation.oldestEventsOmitted > 0);
+  assert.equal(report.index.cache.persistence.admittedCancellations, max);
+  assert.equal(report.index.cache.writer.pageRefresh, true);
+  assert.equal(report.index.recovery.source.restartRootSequenceUnproven, max);
   assert.equal(report.truncation.oldestStartupPhasesOmitted, 0); assert.equal(report.truncation.oldestStartupOverlapsOmitted, 0);
   assert.equal(report.session.events.length + report.truncation.oldestEventsOmitted, 96);
   if (report.session.events.length) { assert.equal(report.session.events[0].atMs, report.truncation.oldestEventsOmitted); assert.equal(report.session.events.at(-1).atMs, 95); }

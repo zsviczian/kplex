@@ -96,8 +96,9 @@ export type PatchFileCommit = Readonly<{
   sourcePath: string;
   touchedPagePaths: ReadonlySet<string>;
   semanticChanged: boolean;
-  /** Exact source fingerprint matched; unlike node-only repairs, no compiled incidence changed. */
+  /** Topology matched. A provenance-only recompile still changes durable evidence. */
   unchangedSource?: boolean;
+  provenanceChanged?: boolean;
   /** A semantic no-op can still introduce a field into the persisted discovery catalog. */
   discoveryChanged?: boolean;
   /** A later equal-stat edit or metadata observation cannot be acknowledged by this commit. */
@@ -1686,13 +1687,15 @@ export class GraphBuilder {
       const fileTouchedPagePaths = new Set<string>();
       let sourcePublication: SourceGraphPublication | undefined;
       this.patchTouchedPagePaths = fileTouchedPagePaths;
-      const publishFileCommit = (semanticChanged: boolean, publishPreparedState: () => void, discoveryChanged = false): void => {
+      const publishFileCommit = (semanticChanged: boolean, publishPreparedState: () => void, discoveryChanged = false,
+        provenanceChanged = false): void => {
         fileTouchedPagePaths.add(sourcePath);
         const commit: PatchFileCommit = {
           sourcePath,
           touchedPagePaths: new Set(fileTouchedPagePaths),
           semanticChanged,
           ...(!semanticChanged ? { unchangedSource: true } : {}),
+          ...(provenanceChanged ? { provenanceChanged: true } : {}),
           ...(discoveryChanged ? {discoveryChanged: true} : {}),
           ...(sourcePublication ? { sourcePublication } : {}),
         };
@@ -1944,7 +1947,7 @@ export class GraphBuilder {
         if (retiredEndpoints) this.sourceAcquisition?.acknowledgeNodeImpacts(sourcePath, retiredEndpoints);
         this.rememberFieldCache(sourcePath, { mtime: revision.mtime, body, inputToken: bodyToken, semanticSignature: signature });
         this.semanticFingerprints?.set(sourcePath, signature);
-      });
+      }, false, !topologyChanged);
       if (topologyChanged) semanticChanges += 1;
       else semanticNoops += 1;
       if (!(await this.yieldToHost())) return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
