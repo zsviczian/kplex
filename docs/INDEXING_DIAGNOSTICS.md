@@ -79,7 +79,30 @@ have an end cause without a missing proof. Optional positive counts distinguish 
 storage unavailability (`storageUnavailable`), attempts to wait for a live connection
 (`storageWaits`), successful reconnects (`storageRecoveries`) and in-memory repairs
 without a durable receipt (`unsavedRepairs`). A reconnect still requires validation.
+`resolverReuses` counts initial resolver notifications satisfied by the current
+owner's validated observation during that sweep, avoiding a second acquisition.
 These counts concern operations and may overlap. They do not measure unique notes.
+
+`index.recovery.source.waitingForMetadata` appears while a live Markdown file lacks
+the Obsidian metadata needed for validation. A matching event can release the wait.
+The existing 30-second poll can also detect silent recovery by checking that one file.
+No new inventory or database write is needed to check the wait. Dependency authority
+still requires the ordinary completion checks.
+
+Four optional session counters distinguish pauses from repeated work. `metadataWaits`
+counts entries into that wait. `staleOwnersRetired` counts queued references whose
+path lookup still returned the old file after verified removal from the Markdown
+catalog. `inventoryRetriesDeferred` counts requests deferred during an active scan,
+metadata wait or retry delay. `sameRevisionRetries` counts broad retries after
+an incomplete or failed pass on unchanged source input. Automatic retries for
+unchanged failures back off up to five minutes. These counters omit zeros and
+store no paths, note content or additional IndexedDB records.
+
+The `snapshot-structure-mismatch` decision means a complete save could not match
+its graph to the native tree. The old generation remains active. A
+`vault:snapshot-structure` build trigger identifies a coordinated repair.
+An `indexing` phase transition requires an admitted compiler. Count attempts and
+their outcomes from build receipts, since consecutive stages can share a label.
 
 `index.recovery.source.folderProofFailure` identifies the last failed folder check at
 resolver close. It distinguishes incomplete membership, missing source authority, and

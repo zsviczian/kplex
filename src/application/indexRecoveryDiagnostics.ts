@@ -160,6 +160,11 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       "restartRootSequenceReuses", "restartRootSequenceRechecks", "restartRootSequenceUnproven"]),
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
       restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
+      ...(boolean(source, "waitingForMetadata") ? {waitingForMetadata: true} : {}),
+      ...Object.fromEntries(["staleOwnersRetired", "metadataWaits", "inventoryRetriesDeferred", "sameRevisionRetries"].flatMap(key => {
+        const count = supportCount(supportField(source, key));
+        return count ? [[key, count]] : [];
+      })),
       ...(supportField(source, "restartFirstSequenceBlock") == null ? {} : {
         restartFirstSequenceBlock: supportCode(supportField(source, "restartFirstSequenceBlock"), RESTART_SEQUENCE_BLOCKS)}),
       ...(supportField(source, "folderProofFailure") == null ? {} : {

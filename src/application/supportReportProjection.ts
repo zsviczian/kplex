@@ -24,7 +24,7 @@ const SOURCE_REASONS = ["ready", "missing", "stale", "pending-metadata", "tombst
 const DECISION_REASONS = ["source-backed-physical-baseline", "source-node-incidence-recovery", "source-node-impact-pending", "presentation-inputs-pending",
   "presentation-settings-adapted", "url-cache-stalled", "startup-host-wave-cached-presentation", "checkpoint-restored", "complete-markdown-delta", "complete-modified-markdown", "complete-restored",
   "source-backed-policy-baseline", "compatible", "signature-format-changed", "retired-policy-reconcile", "retired-policy-no-affected-sources", "checkpoint-selected",
-  "complete-snapshot-fresh", "complete-snapshot-stale",
+  "complete-snapshot-fresh", "complete-snapshot-stale", "snapshot-structure-mismatch",
   "source-changed-during-reconcile", "per-file-reconcile-complete", "physical-folder-inventory-revalidated",
   "snapshot-write-cancelled", "checkpoint-saved", "complete-saved"] as const;
 const BUILD_PARTS = ["cold-progressive", "full-rebuild", "per-file-patch", "startup", "vault", "metadata", "kplex", "stale-snapshot", "no-snapshot",
@@ -161,7 +161,7 @@ function supportSourceInventory(row: unknown) {
     resolverCause: supportField(row, "resolverCause") == null ? null : supportCode(supportField(row, "resolverCause"), UNCOVERED_RESOLVER_CAUSES),
     endCause: supportField(row, "endCause") == null ? null : supportCode(supportField(row, "endCause"), SOURCE_INVENTORY_END_CAUSES),
     ...(firstProofMiss == null ? {} : {firstProofMiss: supportCode(firstProofMiss, SOURCE_INVENTORY_PROOF_MISSES)}),
-    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries"].flatMap(key => {
+    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses"].flatMap(key => {
       const count = supportCount(supportField(row, key));
       return count ? [[key, count]] : [];
     })),

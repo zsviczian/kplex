@@ -74,7 +74,7 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   builds.begin('progressive',{trigger:'startup:initial-index'},context);now+=3;
   const buildWindow=input.indexReport.graphBuilds=builds.snapshot();
   const receipt={startMs:45,elapsedMs:70,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',endCause:'build-paused',
-    firstProofMiss:privateText,storageWaits:0,storageUnavailable:privateText,unsavedRepairs:-1,
+    firstProofMiss:privateText,storageWaits:0,storageUnavailable:privateText,unsavedRepairs:-1,resolverReuses:privateText,
     phase:'sources',outcome:'cancelled',visited:4,total:73,scopeChanges:1,path:privateText,
     sourceSweepMs:{inspection:12.5,dependencies:21,acquisition:privateText,path:privateText},toJSON(){calls++;throw Error(privateText);}};
   Object.defineProperty(receipt,'hostChanges',{get(){calls++;throw Error(privateText);}});
@@ -82,7 +82,9 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   Object.defineProperty(buildWindow.active.phaseMs,'notes',{get(){calls++;throw Error(privateText);}});
   buildWindow.active.cancelledBy=privateText;
   buildWindow.active.retryReason=privateText;buildWindow.active.retryQuietMs=-3;
-  input.indexReport.recovery={source:{restartFirstSequenceBlock:privateText,folderProofFailure:privateText,inventories:{active:null,recent:[receipt]}}};
+  input.indexReport.recovery={source:{restartFirstSequenceBlock:privateText,folderProofFailure:privateText,inventories:{active:null,recent:[receipt]},
+    waitingForMetadata:privateText,staleOwnersRetired:0,metadataWaits:privateText,inventoryRetriesDeferred:-1,
+    get sameRevisionRetries(){calls++;throw Error(privateText);}}};
   const text=createSupportReport(input),work=payload(text).index.work;
   assert.equal(work.clock,'renderer-monotonic');assert.equal(work.graphBuilds.recent.length,6);assert.equal(work.graphBuilds.omitted,1);
   assert.deepEqual(work.graphBuilds.recent[0].phaseMs,{structure:4,notes:9,presentation:5});
@@ -96,7 +98,8 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   assert.deepEqual(work.sourceInventories.recent[0].sourceSweepMs,{inspection:12,dependencies:21});
   const source=payload(text).index.recovery.source, recent=work.sourceInventories.recent[0];
   assert.deepEqual([source.restartFirstSequenceBlock,source.folderProofFailure,recent.firstProofMiss],Array(3).fill('unavailable'));
-  for(const key of ['storageUnavailable','unsavedRepairs','storageWaits','storageRecoveries'])assert(!Object.hasOwn(recent,key));
+  for(const key of ['storageUnavailable','unsavedRepairs','storageWaits','storageRecoveries','resolverReuses'])assert(!Object.hasOwn(recent,key));
+  for(const key of ['waitingForMetadata','staleOwnersRetired','metadataWaits','inventoryRetriesDeferred','sameRevisionRetries'])assert(!Object.hasOwn(source,key));
   assert.equal(builds.snapshot().active.cancelledBy,null,'Export cannot mutate the live recorder');
   assert.equal(calls,0);assert(!text.includes(privateText));
 });
@@ -112,10 +115,11 @@ test('maximum environment/event/startup pressure preserves the shared activity c
   const build={startMs:max,elapsedMs:max,mode:'atomic',trigger:'startup:partial-restore-incomplete',backlog:GRAPH_BUILD_TRIGGERS,
     pendingMarkdown:max,totalNotes:max,processedNotes:max,phase:'presentation',phaseMs:Object.fromEntries(GRAPH_BUILD_PHASES.map(phase=>[phase,max])),outcome:'running'};
   const inventory={startMs:max,elapsedMs:max,trigger:'uncovered-non-file',resolverCause:'folder-membership-incomplete',outcome:'running',
-    firstProofMiss:'dependency-completion',storageUnavailable:max,unsavedRepairs:max,storageWaits:max,storageRecoveries:max,
+    firstProofMiss:'dependency-completion',storageUnavailable:max,unsavedRepairs:max,storageWaits:max,storageRecoveries:max,resolverReuses:max,
     visited:max,total:max,sourceChanges:max,scopeChanges:max,hostChanges:max};
   input.indexReport.graphBuilds={active:build,recent:Array.from({length:12},()=>({...build,outcome:'complete'}))};
-  input.indexReport.recovery={source:{inventories:{active:inventory,recent:Array.from({length:12},()=>({...inventory,outcome:'cancelled'}))}}};
+  input.indexReport.recovery={source:{waitingForMetadata:true,staleOwnersRetired:max,metadataWaits:max,inventoryRetriesDeferred:max,
+    sameRevisionRetries:max,inventories:{active:inventory,recent:Array.from({length:12},()=>({...inventory,outcome:'cancelled'}))}}};
   const text=createSupportReport(input,capture),report=payload(text);
   assert(Buffer.byteLength(text)<=SUPPORT_REPORT_BYTE_LIMIT);assert.deepEqual(report.indexingActivity,exportedActivity(capture));assert.equal(report.indexingActivity.lastGlobal[5],capture.lastGlobal[5]);assert.deepEqual(report.indexingActivity.totals,capture.totals);
   assert.equal(report.session.events.length,0);assert(report.truncation.activePluginsOmitted>0);assert(!/[^\u0000-\u007f]/.test(text));
@@ -319,9 +323,9 @@ test("large sparse arrays and dynamic counters are projected with fixed work and
   assert(!JSON.stringify(report).includes("secret")); assert(Buffer.byteLength(createSupportReport(input)) <= SUPPORT_REPORT_BYTE_LIMIT);
 });
 test("predeclared composed reasons remain useful, arbitrary ASCII strings do not", /** Preserve native index categories while refusing an apparently syntactically safe private token. */ () => {
-  const input = inputFixture(); const reasons = ["cold-progressive:startup:no-snapshot", "per-file-patch:metadata:changed|vault:create-markdown", "active-pages-missing-chunk", "checkpoint-quota-exceeded", "my-secret-api-token"];
+  const input = inputFixture(); const reasons = ["cold-progressive:startup:no-snapshot", "per-file-patch:metadata:changed|vault:create-markdown", "active-pages-missing-chunk", "checkpoint-quota-exceeded", "snapshot-structure-mismatch", "my-secret-api-token"];
   input.indexReport.decisions = reasons.map(/** Exercise native diagnostic variants without injecting executable owners. */ reason => ({ stage: "restore", reason, at: 10 }));
-  assert.deepEqual(payload(createSupportReport(input)).index.decisions.map(/** Compare only projected reason codes. */ row => row.reason), [...reasons.slice(0, 4), "unrecognized"]);
+  assert.deepEqual(payload(createSupportReport(input)).index.decisions.map(/** Compare only projected reason codes. */ row => row.reason), [...reasons.slice(0, -1), "unrecognized"]);
 });
 test("deterministic hostile scalar fuzz cannot leak through accepted DTO property names", /** Sweep every user-string boundary using realistic unique private payloads and Unicode escapes. */ () => {
   for (let index = 0; index < 256; index++) {

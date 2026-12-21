@@ -2,6 +2,7 @@
  * comparison recheck the edited owners. Contiguous local coordinate-only changes repeat only
  * the affected comparisons and reclose the projection. Verified own CAS receipts can bridge a
  * known interruption. Retired waves retain only durable progress and require a fresh proof.
+ * A broad fallback consumes proven resolver notifications while preserving later edits and retries.
  * Family integrity remains checked on use. Native
  * count-map insertion order alone cannot invalidate otherwise identical source facts. Known
  * foreground replacements race real IndexedDB restart validation and must retain unrelated work.
@@ -1140,6 +1141,99 @@ test('unchanged native caches restore source readiness without source-family rea
    }finally{second.close();}
   })()`));
  }finally{await browser.cleanup();}
+});
+
+/** Interrupt the last page of a real restart, then count canonical acquisitions per native owner
+ * during broad recovery and its final drain. Events can still land inside an owner's checkpoint. */
+async function exerciseResolverFallback(mode) {
+  const name = 'restart-resolver-fallback-' + mode, count = 32;
+  const queued = mode === 'none' ? 0 : mode === 'half' ? count / 2 : count;
+  const open = async () => {
+    const f = await fixture(name);
+    for (let i = 0; i < count; i++) f.add('N' + i + '.md');
+    return f;
+  };
+  const seed = await open();
+  try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Closed seed'); }
+  finally { seed.close(); }
+  const f = await open(), a = f.acquisition, host = f.app.metadataCache, r = f.repository;
+  const owners = [...f.files.values()], target = owners[0], calls = new Map();
+  const acquire = a.acquire.bind(a), digest = a.hostObservationDigest.bind(a);
+  let interrupted = false, injected = false, sweep, comparedAt = 0;
+  try {
+    a.enableInventory();
+    a.beginGraphPublication();
+    for (const file of owners.slice(0, queued)) host.trigger('resolve', file);
+    a.acquire = (file, ...args) => {
+      if (a.restartInventoryChecked && !sweep) {
+        sweep = a.activeSourceSweep();
+        comparedAt = sweep?.advancedAt;
+      }
+      calls.set(file, (calls.get(file) ?? 0) + 1);
+      return acquire(file, ...args);
+    };
+    a.hostObservationDigest = async (file, ...args) => {
+      if (!interrupted && a.getRecoveryDiagnostics().restartOwnersExamined === count - 1) {
+        interrupted = true;
+        const folder = new window.ContributorFolder();
+        folder.name = folder.path = 'Moved';
+        folder.parent = f.app.vault.getRoot();
+        f.app.vault.trigger('delete', folder);
+        host.trigger('resolved');
+      }
+      const result = await digest(file, ...args);
+      if (a.restartInventoryChecked && !injected && file === (mode === 'late-resolve' ? owners[1] : target)) {
+        injected = true;
+        if (mode === 'edit') {
+          f.texts.set(target.path, 'Parents:: [[Fresh]]');
+          f.app.vault.trigger('modify', target);
+          host.trigger('changed', target);
+        } else if (mode === 'late-resolve') {
+          host.trigger('resolve', target);
+        } else if (mode === 'retry') {
+          // A parallel graph acquisition can fail without advancing the native revision.
+          const inspect = r.inspect;
+          r.inspect = async () => { throw new Error('injected read failure'); };
+          try {
+            const failed = await acquire(file, window.sourceModules.parseBodyMetadata(''));
+            ok(failed.current && !failed.saved, 'Failed graph acquisition scheduled repair');
+          } finally { r.inspect = inspect; }
+        }
+      }
+      return result;
+    };
+    equal(await a.reconcile(), false, 'Retire incomplete header proof');
+    ok(interrupted && !a.hasSemanticDependencies(), 'No early readiness');
+    ok(await a.reconcile() && a.hasSemanticDependencies() && injected, 'One broad recovery closes');
+    const d = a.getRecoveryDiagnostics(), receipt = d.inventories.recent.at(-1);
+    ok(comparedAt > 0 && sweep?.advancedAt > comparedAt && !a.activeSourceSweep(),
+      'Comparison and acquisition share a progress signal that expires with the sweep');
+    const extra = ['edit', 'late-resolve', 'retry'].includes(mode);
+    const repeated = [...calls.entries()].filter(([, n]) => n > 1).map(([file, n]) => [file.path, n]);
+    equal([d.inventories.recent.length, receipt.visited, d.pendingKnown], [1, count, 0], 'Full sweep and final closure');
+    equal([calls.size, repeated], [count, extra ? [[target.path, 2]] : []], 'Only a new observation or retry repeats');
+    equal(receipt.resolverReuses ?? 0, queued - Number(mode === 'edit' || mode === 'retry'), 'Exact resolver work retired');
+    equal(f.reads, mode === 'edit' ? [target.path] : [], 'Only the same-stat edit reads Markdown');
+    equal(f.parses.length, Number(mode === 'edit'), 'Only that edit parses');
+    equal(f.work.writes, mode === 'edit' ? ['replace:' + target.path] : [], 'Only changed facts activate');
+    if (queued) ok(a.pendingGraphSources()?.has(target.path), 'Source reuse preserves graph catch-up');
+    if (mode === 'edit') {
+      const values = [];
+      equal(await r.visit(target.path, 'values', rows => { values.push(...rows); return true; }), 'ready', 'Current facts');
+      ok(values.some(row => row.kind === 'reference-value' && row.fieldName === 'Parents'), 'Edited parent persists');
+    }
+    return JSON.stringify({queued, checks: a.getCounters().checked, repeats: repeated.length, reused: receipt.resolverReuses ?? 0});
+  } finally { f.close(); }
+}
+
+test('restart resolver fallback checks each source once and drains only later work', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    for (const mode of ['none', 'half', 'all', 'edit', 'late-resolve', 'retry']) {
+      await t.test(mode, async sub => sub.diagnostic(await browser.evaluate(`(${exerciseResolverFallback.toString()})('${mode}')`)));
+    }
+  } finally { await browser.cleanup(); }
 });
 
 test('initial resolver notifications for unchanged inputs do not force a whole-vault source audit',async()=>{

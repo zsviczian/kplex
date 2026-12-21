@@ -1,7 +1,7 @@
 /**
- * Interrupt a broad source sweep at a real Chromium IndexedDB boundary. Production cache
- * backoff, native source comparison, body reads, projection closure and subsequent restarts
- * run without a substitute clock or transaction. The fixture owns the isolated browser profile.
+ * Exercise interrupted or queued source work in isolated Chromium profiles with real IndexedDB.
+ * Cache recovery keeps the production clock and transactions. Metadata scenarios invoke the
+ * existing maintenance callback while the corresponding native owner remains unresolved.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -174,3 +174,295 @@ for (const mode of ['transient', 'projection', 'ensure', 'last-ensure', 'body', 
       } finally { await browser.cleanup(); }
     });
 }
+
+/** Retain an obsolete file object in the path API only, unlike a pending live Markdown owner. */
+async function reconcileRemovedOwners(mode) {
+  const name = 'pending-proof-' + mode;
+  const open = async () => {
+    const f = await fixture(name);
+    for (let n = 0; n < 32; n++) f.add('N' + n + '.md', '');
+    return f;
+  };
+  const f = await open(), a = f.acquisition, v = f.app.vault, m = f.app.metadataCache;
+  const gone = [f.add('Gone-A.md'), f.add('Gone-B.md')];
+  try {
+    await f.acquire();
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Warm the current inventory');
+    const lookup = v.getFileByPath, abstract = v.getAbstractFileByPath;
+    const stale = new Map(gone.map(file => [file.path, file]));
+    for (const file of gone) m.trigger('changed', file);
+    /** Simulate a path cache lagging the membership and delete events. */
+    const retainLookup = () => {
+      v.getFileByPath = path => lookup(path) ?? stale.get(path) ?? null;
+      v.getAbstractFileByPath = path => abstract(path) ?? stale.get(path) ?? null;
+    };
+    if (mode === 'at-delete') retainLookup();
+    for (const file of gone) {
+      f.files.delete(file.path);
+      if (mode !== 'cached') f.metadata.delete(file.path);
+      v.trigger('delete', file);
+    }
+    if (mode !== 'clean' && mode !== 'at-delete') retainLookup();
+    const before = a.getRecoveryDiagnostics().inventories.recent.length;
+    m.trigger('resolved');
+    if (mode !== 'local') m.trigger('resolved');
+    // The local path has no broad retirement sweep. Join the repository's existing
+    // backpressure retry for two simultaneous deletes before asking it for authority.
+    if (mode === 'local') ok(await f.repository.flush(), 'Queued native deletes become durable');
+    f.work.reset();
+    f.reads.length = 0;
+    f.parses.length = 0;
+    const result = await a.reconcile();
+    const d = a.getRecoveryDiagnostics(), last = d.inventories.recent.at(-1);
+    const report = {result, phase: last?.phase, pending: d.pendingKnown, stalled: last?.firstProofMiss,
+      retired: d.staleOwnersRetired, visited: last?.visited, reads: f.reads.length, parses: f.parses.length};
+    ok(result && a.hasSemanticDependencies(), 'Deleted pending owners must close ' + JSON.stringify(report));
+    equal([d.pendingKnown, report.reads, report.parses], [0, 0, 0], 'No stranded or reacquired deleted file');
+    equal(d.inventories.recent.length - before, mode === 'local' ? 0 : 1, 'Only the requested global pass');
+    if (mode !== 'clean') equal(d.staleOwnersRetired, 2, 'Only obsolete queue entries counted');
+    const heads = (await f.repository.headPage()).heads;
+    for (const file of gone) {
+      equal(heads.find(head => head.sourceId === file.path)?.state, 'tombstone', 'Durable retirement remains required');
+    }
+    f.close();
+    for (let n = 0; n < 2; n++) {
+      const next = await open();
+      try {
+        ok(await next.acquisition.reconcile() && next.acquisition.hasSemanticDependencies(), 'Restart accepts retirement');
+        equal([next.reads, next.parses, next.work.writes, next.acquisition.getRecoveryDiagnostics().inventories.recent],
+          [[], [], [], []], 'No repeated repair on either unchanged restart');
+      } finally { next.close(); }
+    }
+    return report;
+  } finally { f.close(); }
+}
+
+/** Deliver the actual periodic callback deterministically, retaining normal work and debounce clocks. */
+async function reconcileMetadataWait(mode) {
+  const f = await fixture('metadata-wait-' + mode), a = f.acquisition, m = f.app.metadataCache;
+  const owner = f.add('Live.md', 'Live'), sibling = f.add('Sibling.md', 'Sibling');
+  const transitions = [];
+  a.inventoryProgress = changed => { if (changed) transitions.push(a.isWaitingForMetadata()); };
+  const nativeTimeout = window.setTimeout;
+  let callback;
+  const poll = () => {
+    ok(a.pollTimer !== null && callback, 'Periodic poll is live');
+    window.clearTimeout(a.pollTimer);
+    callback();
+  };
+  try {
+    await f.acquire();
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Warm source inventory');
+    window.setTimeout = function (fn, delay, ...args) {
+      if (delay === 30000) callback = fn;
+      return nativeTimeout.call(window, fn, delay, ...args);
+    };
+    a.enableInventory();
+    const meta = f.metadata.get(owner.path);
+    f.metadata.delete(owner.path);
+    m.trigger('changed', owner); m.trigger('resolved');
+    if (mode !== 'local') m.trigger('resolved');
+    let during, fired = false;
+    const projection = f.repository.beginLocalDependencyInventoryProjection.bind(f.repository);
+    f.repository.beginLocalDependencyInventoryProjection = (...args) => {
+      if (!fired) {
+        fired = true;
+        const request = a.requestInventory;
+        during = false;
+        a.requestInventory = () => { during = true; request.call(a); };
+        try { poll(); } finally { a.requestInventory = request; }
+      }
+      return projection(...args);
+    };
+    const before = a.getRecoveryDiagnostics().inventories.recent.length;
+    ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Missing metadata withholds authority');
+    if (mode !== 'local') equal(during, false, 'A poll must not queue another pass during the current scan');
+    const blocked = a.getRecoveryDiagnostics();
+    const broad = mode === 'local' ? 0 : 1;
+    equal(blocked.inventories.recent.length - before, broad, 'One attempt at the affected scope');
+    ok(a.isWaitingForMetadata() && a.hasPendingSourceAuthority(), 'Passive status exposes the live metadata wait');
+    f.work.reset();
+    for (let n = 0; n < 4; n++) {
+      poll();
+      a.requestInventory();
+      ok(a.timer === null, 'No unchanged automatic work while the same owner is pending');
+      ok(!await a.flush(), 'Explicit closure cannot grant incomplete authority');
+    }
+    equal([f.work.markdownEnumerations, f.work.headPages, f.work.writes], [0, 0, []], 'Wait probes only the pending identity');
+    equal(a.getRecoveryDiagnostics().inventories.recent.length - before, broad, 'No speculative broad retry');
+    equal(transitions, [true], 'The status indicator receives one notification on wait entry');
+    if (mode === 'close') {
+      a.close();
+      ok(!a.isWaitingForMetadata() && a.pollTimer === null && a.timer === null, 'Close releases the pending wait');
+      return true;
+    }
+    if (mode === 'pause') {
+      const enabled = a.pauseInventory();
+      ok(!a.isWaitingForMetadata() && a.pollTimer === null && a.timer === null, 'Pause releases the pending wait');
+      f.metadata.set(owner.path, meta);
+      a.resumeInventory(enabled);
+    } else if (mode === 'replacement') {
+      const replacement = f.add(owner.path, 'New incarnation');
+      replacement.stat.mtime++;
+      f.app.vault.trigger('create', replacement);
+    } else {
+      if (mode === 'local') {
+        sibling.stat.mtime++;
+        f.texts.set(sibling.path, 'Edited');
+        f.app.vault.trigger('modify', sibling);
+        ok(!await a.reconcile(), 'Sibling edit cannot satisfy the missing owner');
+        ok(f.work.writes.includes('replace:' + sibling.path), 'Sibling edit remains local and current');
+        ok(a.isWaitingForMetadata(), 'Retain the original metadata wait');
+      }
+      f.metadata.set(owner.path, meta);
+      if (mode === 'silent') poll();
+      else m.trigger('changed', owner);
+    }
+    const end = performance.now() + 10000;
+    while (!a.hasSemanticDependencies() && performance.now() < end) await new Promise(resolve => window.setTimeout(resolve, 25));
+    ok(a.hasSemanticDependencies() && !a.isWaitingForMetadata(), 'A real change or silent metadata arrival resumes authority');
+    equal(transitions.at(-1), false, 'The indicator receives a wait release');
+    const after = a.getRecoveryDiagnostics();
+    equal(after.pendingKnown, 0, 'No lost changes or retained owners');
+    equal(after.inventories.recent.length - before, broad * 2, 'Only one additional validation when work became possible');
+    ok(after.metadataWaits > 0 && after.inventoryRetriesDeferred > 0, 'Aggregate wait and suppression evidence');
+    if (mode === 'replacement') {
+      const saved = (await f.repository.inspect(owner.path)).head;
+      equal(saved.physical.mtime, f.files.get(owner.path).stat.mtime, 'The same-path successor was acquired');
+    }
+    return true;
+  } finally {
+    window.setTimeout = nativeTimeout;
+    f.close();
+  }
+}
+
+for (const mode of ['clean', 'stale', 'cached', 'local', 'at-delete']) {
+  test('retired Markdown pending metadata does not restart a whole inventory (' + mode + ')', async t => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      const result = await browser.evaluate('(' + reconcileRemovedOwners.toString() + ')(' + JSON.stringify(mode) + ')');
+      t.diagnostic('Retirement ' + JSON.stringify(result));
+      assert(result.result);
+    } finally { await browser.cleanup(); }
+  });
+}
+
+for (const mode of ['event', 'silent', 'local', 'replacement', 'pause', 'close']) {
+  test('missing live metadata waits without repeating unchanged work (' + mode + ')', async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate('(' + reconcileMetadataWait.toString() + ')(' + JSON.stringify(mode) + ')'));
+    } finally { await browser.cleanup(); }
+  });
+}
+
+/** An unchanged incomplete proof may retry with backoff. A new source observation or eventual
+ * expiration remains sufficient to resume work even without a metadata wait. */
+async function reconcileUnchangedFailure(mode) {
+  const f = await fixture('retry-backoff-' + mode), a = f.acquisition, m = f.app.metadataCache;
+  const owner = f.add('Note.md', 'Live');
+  const nativeTimeout = window.setTimeout, now = performance.now.bind(performance);
+  let callback, offset = 0;
+  /** Deliver only the existing 30-second opportunity to inspect work, leaving debounce real. */
+  const poll = () => {
+    ok(a.pollTimer !== null && callback, 'Periodic poll is live');
+    window.clearTimeout(a.pollTimer);
+    callback();
+  };
+  try {
+    await f.acquire();
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Warm the current inventory');
+    window.setTimeout = function (fn, delay, ...args) {
+      if (delay === 30000) callback = fn;
+      return nativeTimeout.call(window, fn, delay, ...args);
+    };
+    performance.now = () => now() + offset;
+    a.enableInventory();
+    const complete = f.repository.completeLocalDependencyInventory.bind(f.repository);
+    f.repository.completeLocalDependencyInventory = async (...args) => {
+      const result = await complete(...args);
+      ok(result === 'ready', 'Only fault a fully verified projection');
+      a.requestInventory();
+      return 'storage-unavailable';
+    };
+    m.trigger('resolved'); m.trigger('resolved');
+    for (let n = 0; n < 6; n++) {
+      ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'No dependency authority after a failed proof');
+      ok(!a.isWaitingForMetadata(), 'A storage failure must not report a metadata wait');
+      const d = a.getRecoveryDiagnostics();
+      equal(d.inventories.recent.at(-1).firstProofMiss, 'dependency-completion', 'Known failed closure');
+      equal(d.sameRevisionRetries ?? 0, n, 'Count only actual unchanged retries');
+      poll();
+      ok(a.timer === null, 'A request from the failed pass and the next early poll both defer');
+    }
+    f.work.reset();
+    f.repository.completeLocalDependencyInventory = complete;
+    offset = 270000;
+    poll();
+    ok(a.timer === null && f.work.markdownEnumerations === 0, 'Delay reaches five minutes without a new scan');
+    if (mode === 'change') {
+      m.trigger('changed', owner);
+    } else {
+      offset = 310000;
+      poll();
+    }
+    const end = now() + 10000;
+    while (!a.hasSemanticDependencies() && now() < end) await new Promise(resolve => window.setTimeout(resolve, 25));
+    ok(a.hasSemanticDependencies(), 'The changed owner or expired backoff resumed validation');
+    equal(a.getRecoveryDiagnostics().sameRevisionRetries, mode === 'change' ? 5 : 6, 'A new event is not a same-input retry');
+    return true;
+  } finally {
+    window.setTimeout = nativeTimeout;
+    delete performance.now;
+    f.close();
+  }
+}
+
+for (const mode of ['change', 'expiry']) {
+  test('unchanged broad validation failures avoid immediate retries (' + mode + ')', async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate('(' + reconcileUnchangedFailure.toString() + ')(' + JSON.stringify(mode) + ')'));
+    } finally { await browser.cleanup(); }
+  });
+}
+
+/** A live metadata event can arrive before the corresponding create event. An earlier catalog
+ * must not silently settle the new pending file as an obsolete path. */
+async function reconcileLateOwner() {
+  const f = await fixture('late-live-owner'), a = f.acquisition, m = f.app.metadataCache;
+  f.add('Note.md', 'Live');
+  try {
+    await f.acquire();
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Warm the current inventory');
+    let fresh;
+    const begin = f.repository.beginLocalDependencyInventoryProjection.bind(f.repository);
+    f.repository.beginLocalDependencyInventoryProjection = (...args) => {
+      if (!fresh) {
+        fresh = f.add('New.md', 'New owner');
+        m.trigger('changed', fresh);
+      }
+      return begin(...args);
+    };
+    m.trigger('resolved'); m.trigger('resolved');
+    const first = await a.reconcile();
+    const d = a.getRecoveryDiagnostics();
+    ok(fresh && !d.staleOwnersRetired, 'Catalog disagreement cannot prove retirement');
+    if (!first) ok(await a.reconcile(), 'Reacquire under the updated live catalog');
+    ok(a.hasSemanticDependencies(), 'Dependencies ready only after the new owner is current');
+    equal((await f.repository.inspect(fresh.path)).head?.state, 'complete', 'The live owner is durable');
+    return true;
+  } finally { f.close(); }
+}
+
+test('retired Markdown pending checks keep a late live owner', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    assert(await browser.evaluate('(' + reconcileLateOwner.toString() + ')()'));
+  } finally { await browser.cleanup(); }
+});

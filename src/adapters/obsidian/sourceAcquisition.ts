@@ -8,6 +8,9 @@
  * references have a different lifetime from host target resolution. This adapter uses the existing
  * parser/Date collector/host resolver, never semantic settings or custom path guessing. It owns its
  * event fence independently of graph no-op suppression, plus a single cooperative inventory task.
+ * A deleted file can outlive its catalog entry in path lookup. Reconcile only proven retirements;
+ * a live missing metadata owner keeps authority closed until a new event or a point probe succeeds.
+ * Periodic maintenance never queues another audit behind the active one.
  * Date-registry changes use the existing closed field-membership projection for affected owners;
  * Daily Notes interpretation drift and unprovable local scope retain ordinary broad recovery.
  * Complete eager graphs consume its coalesced affected-owner journal through exact publication receipts.
@@ -28,6 +31,9 @@
  * Restart host comparison shares a clean dependency/head observation, then independently pins
  * authenticated metadata under that exact head/sequence. Only small read-only comparisons overlap.
  * Exceptional owners retain serial repair, native checks and the same final inventory fences.
+ * A fallback sweep can settle an initial per-file resolve once, without acknowledging graph work
+ * or consuming a later edit, dependent lookup or unsaved acquisition. Completed owners advance
+ * the startup preview's inactivity deadline for the lifetime of that sweep only.
  * Matching Date/Daily Notes environments and compact observation inputs may share their exact
  * digest within one inventory only. Every owner still checks its native inputs.
  * A known-file event during restart headers reopens only that owner's comparison. A complete
@@ -125,7 +131,7 @@ type HostDigestMemo = {text: string; digest: string};
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
   endCause: SourceInventoryEndCause | null; phase: string; outcome: string; visited: number; total: number;
   firstProofMiss?: SourceInventoryProofMiss; storageUnavailable?: number; unsavedRepairs?: number;
-  storageWaits?: number; storageRecoveries?: number;
+  storageWaits?: number; storageRecoveries?: number; resolverReuses?: number;
   sourceChanges: number; scopeChanges: number; hostChanges: number;
   sourceSweepMs: {pacing: number; inspection: number; dependencies: number; hostObservations: number; acquisition: number}};
 type Capture = { physical: SourcePhysical; revision: number; hostRevision: number; state: FileObservation; file: TFile };
@@ -168,6 +174,8 @@ export type SourceAcquisitionResult = Readonly<{ current: boolean; saved: boolea
 const KNOWN_RESOLVER_WAVE_RETIRE_MS = 50;
 const EMPTY_FOLDER_CREATE_MAX_MEMBERS = 32;
 const SOURCE_INVENTORY_DELAY_MS = 350;
+const SOURCE_POLL_MS = 30000;
+const SOURCE_RETRY_MAX_MS = 5 * 60000;
 /** Keep coalescing finite when a close is missing or successive renames keep extending quiet time. */
 const STARTUP_FOLDER_RENAME_MAX_WAIT_MS = 4 * SOURCE_INVENTORY_DELAY_MS;
 /** Folder batches can span multiple resolver closes. Limit the wait on hosts without busy evidence. */
@@ -249,6 +257,14 @@ export class ObsidianSourceAcquisition {
   private initialResolverObservation = false;
   private timer: number | null = null;
   private pollTimer: number | null = null;
+  /** One blocking owner suffices. The periodic host poll probes only its current identity and metadata. */
+  private metadataWait: {file: TFile; path: string; revision: number; scope: number} | null = null;
+  /** Repeated incomplete audits share the periodic poll, never a new retry timer. */
+  private failedInventory: {revision: number; delay: number; next: number} | null = null;
+  private staleOwnersRetired = 0;
+  private metadataWaits = 0;
+  private inventoryRetriesDeferred = 0;
+  private sameRevisionRetries = 0;
   private inventory: Promise<boolean> | null = null;
   /** Exact source-event revision captured by the active pass; joiners must distinguish a retired pass. */
   private inventoryCaptureRevision: number | null = null;
@@ -352,6 +368,7 @@ export class ObsidianSourceAcquisition {
     visited: number; total: number; sourceRevision: number; scopeRevision: number; hostRevision: number;
     sourceChanges: number; scopeChanges: number; hostChanges: number} | null = null;
   private activeInventoryReceipt: SourceInventoryReceipt | null = null;
+  private sourceSweep: {scope: number; advancedAt: number} | null = null;
   private inventoryStorageWait: AbortController | null = null;
   private readonly recentInventoryReceipts: SourceInventoryReceipt[] = [];
   private inventoryReceiptsOmitted = 0;
@@ -402,7 +419,7 @@ export class ObsidianSourceAcquisition {
    */
   constructor(private readonly app: App, private readonly cache: KplexIndexedDbCache, private readonly parse: SourceBodyParser,
     private readonly inventoryReady?: () => void,
-    private readonly inventoryProgress?: () => void,
+    private readonly inventoryProgress?: (metadataWaitChanged?: boolean) => void,
     private readonly startupDiagnostics?: StartupDiagnostics,
     private readonly backgroundCheckpoint?: () => Promise<void>,
     private readonly runBackgroundWork?: (work: () => Promise<boolean>) => Promise<boolean>,
@@ -426,11 +443,17 @@ export class ObsidianSourceAcquisition {
   getDiagnostics(): SourceRepositoryDiagnostics { return this.repository.getDiagnostics(); }
   /** Passive readiness wait state for the existing index-status owner. */
   isWaitingForNativeResolution(): boolean { return this.cancelNativeResolutionWait !== null; }
+  /** One identity per broad source pass. Only successful owner checks update its monotonic clock. */
+  activeSourceSweep(): Readonly<{advancedAt: number}> | null {
+    return !this.closed && this.sourceSweep?.scope === this.inventoryScopeRevision ? this.sourceSweep : null;
+  }
+  /** Status reads must not touch the vault, request work or infer readiness from a wait. */
+  isWaitingForMetadata(): boolean { return this.enabled && !this.closed && !this.inventory && this.metadataWait !== null; }
   /** Keep readiness pending across follow-up validation of an established source inventory. */
   hasPendingSourceAuthority(): boolean {
     return this.enabled && (this.restartInventoryChecked || this.uncertainResolution || this.environmentMaintenancePending)
       && !this.hasSemanticDependencies()
-      && (this.requested || this.timer !== null || this.inventory !== null);
+      && (this.requested || this.timer !== null || this.inventory !== null || this.isWaitingForMetadata());
   }
   /** Explain unavailable dependency authority separately from the already-published graph. */
   getRecoveryDiagnostics() {
@@ -451,6 +474,11 @@ export class ObsidianSourceAcquisition {
       resolutionBackpressure: this.resolutionBackpressure, pendingKnown: this.pendingKnownFiles.size,
       pendingResolution: this.pendingResolutionKeys.size, knownImpactTasks: this.knownImpactTasks,
       inventoryActive: this.inventory !== null, maintenanceRevision: this.maintenanceRevision,
+      ...(this.isWaitingForMetadata() ? {waitingForMetadata: true} : {}),
+      ...(this.staleOwnersRetired ? {staleOwnersRetired: this.staleOwnersRetired} : {}),
+      ...(this.metadataWaits ? {metadataWaits: this.metadataWaits} : {}),
+      ...(this.inventoryRetriesDeferred ? {inventoryRetriesDeferred: this.inventoryRetriesDeferred} : {}),
+      ...(this.sameRevisionRetries ? {sameRevisionRetries: this.sameRevisionRetries} : {}),
       invalidation: {...this.recoveryInvalidation},
       environmentChange: this.environmentChange ? {...this.environmentChange} : null,
       metadataComparison: this.metadataComparison ? {...this.metadataComparison} : null,
@@ -680,7 +708,23 @@ export class ObsidianSourceAcquisition {
     const state = this.state(file);
     const prerequisites = Promise.all([state.impact, this.knownFanoutTasks.get(file)]).then(() => undefined);
     this.knownImpactTasks += 1;
-    const tombstone = this.repository.tombstone(path, () => !this.closed && !this.app.vault.getAbstractFileByPath(path), retainFamilies,
+    // A native delete can vanish from lookup, then be returned there again during the
+    // transaction. Only that exact deleted incarnation can use a catalog absence proof.
+    let absentScope: number | undefined;
+    const absent = (): boolean => {
+      if (this.closed) return false;
+      const owner = this.app.vault.getAbstractFileByPath(path);
+      const lookup = this.app.vault.getFileByPath(path);
+      if (!owner && !lookup) return true;
+      if (retainFamilies || owner && owner !== file || lookup && lookup !== file || file.path !== path || file.extension !== "md"
+        || this.retiredNativePaths.get(file) !== path) return false;
+      if (absentScope !== this.inventoryScopeRevision) {
+        if (this.app.vault.getMarkdownFiles().some(item => item.path === path)) return false;
+        absentScope = this.inventoryScopeRevision;
+      }
+      return true;
+    };
+    const tombstone = this.repository.tombstone(path, absent, retainFamilies,
       prerequisites, this.nodeImpactTracking ? (reader, reason) => this.captureRetirementNodeImpacts(file, path, reader, reason) : undefined)
       .then(() => undefined).finally(() => {
         this.knownImpactTasks = Math.max(0, this.knownImpactTasks - 1);
@@ -1114,6 +1158,7 @@ export class ObsidianSourceAcquisition {
   /** Cancel every continuation and release event/timer ownership; unload does not await persistence. */
   close(): void {
     this.closed = true; this.inventoryRevision += 1; this.inventoryScopeRevision += 1;
+    this.metadataWait = null; this.failedInventory = null;
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
     this.restartExamined = undefined;
@@ -1246,7 +1291,7 @@ export class ObsidianSourceAcquisition {
   private hasNativeMarkdownPath(path: string): boolean {
     const file = this.app.vault.getFileByPath(path);
     return file instanceof TFile && file.extension === "md" && file.path === path
-      && this.app.vault.getMarkdownFiles().includes(file);
+      && this.app.vault.getMarkdownFiles().some(item => item.path === path);
   }
   /** Checksum only Obsidian's cached inputs using the existing bounded canonical value walker.
    * Empty or similarly tagged notes in the same folder can share the last identical checksum
@@ -1744,7 +1789,7 @@ export class ObsidianSourceAcquisition {
           this.repository.cancelSource(sourceId);
           if (!state.graphInputCurrent?.()) this.noteGraphSourceChange(sourceId);
         }
-        this.pendingKnownFiles.add(file);
+        this.queueSourceRepair(file, state);
         if (++marked % SOURCE_MAX_BATCH_RECORDS === 0) {
           await yieldToHostTask();
           if (!current()) return "cancelled";
@@ -1965,6 +2010,9 @@ export class ObsidianSourceAcquisition {
         for (const key of this.resolutionImpactKeys(file.path, durable.facts)) keys.add(key);
         for (const key of this.resolutionImpactKeys(file.path, now)) keys.add(key);
       }
+      // The broad comparison can itself outlast the preview budget. Retries and unavailable
+      // metadata cannot refresh it. The eventual source/dependency sweep retains the same owner.
+      if (this.sourceSweep && durable.reason === "ready") this.sourceSweep.advancedAt = performance.now();
       this.startupDiagnostics?.processed("source", file.path);
       this.inventoryProgress?.();
       return "compared";
@@ -2199,7 +2247,8 @@ export class ObsidianSourceAcquisition {
    * A foreground checkpoint borrows only the authenticated warm projection and leaves both broad
    * readiness flags untouched; body misses keep the caller's lane instead of joining paused P4.
    */
-  private async reconcileKnownImpacts(current: () => boolean, publishReady = true, foregroundCheckpoint?: () => Promise<void>): Promise<boolean> {
+  private async reconcileKnownImpacts(current: () => boolean, publishReady = true, foregroundCheckpoint?: () => Promise<void>,
+    validatedCatalog?: ReadonlyMap<string, number>): Promise<boolean> {
     let complete = true;
     /** Urgent warm repair borrows its own proof without changing the broad audit's readiness. */
     const authorityCurrent = (): boolean => this.localDependencyAuthorityReady
@@ -2221,6 +2270,23 @@ export class ObsidianSourceAcquisition {
           if (currentFile?.extension !== "md") this.sourceCoordinates.delete(file.path);
           continue;
         }
+        // A stale native reference can survive a durable delete, even with cached metadata.
+        // Require independent retirement evidence before dropping it. An in-place recreation
+        // or a new file at the same path must pass normal acquisition and final validation.
+        if (validatedCatalog ? !validatedCatalog.has(file.path) : this.retiredNativePaths.get(file) === file.path) {
+          // A metadata-only observation can precede its create event without retiring the
+          // broader scope. A live path missing from that scope requires a fresh projection.
+          const live = this.app.vault.getMarkdownFiles().find(owner => owner.path === file.path);
+          if (!live) {
+            this.sourceCoordinates.delete(file.path);
+            this.staleOwnersRetired++;
+            continue;
+          }
+          if (validatedCatalog || live !== file) {
+            this.pendingKnownFiles.add(file);
+            return false;
+          }
+        }
         if (this.environmentObservationChanged()) {
           this.markContributorHostChange("environment");
           return false;
@@ -2229,6 +2295,7 @@ export class ObsidianSourceAcquisition {
         if (!hostCache) {
           this.counters.pendingMetadata += 1;
           this.pendingKnownFiles.add(file);
+          if (!foregroundCheckpoint) this.observeMissingMetadata(file);
           retryPendingMetadata = true;
           complete = false;
           continue;
@@ -2292,7 +2359,15 @@ export class ObsidianSourceAcquisition {
     return ready;
   }
 
-  /** Repair referrers discovered only after a deferred local lookup without rescanning unrelated sources. */
+  /** A dependent lookup or parallel acquisition can queue repair without changing an already dirty
+   * native revision. Once restart comparison is over, that work supersedes any resolver-only entry. */
+  private queueSourceRepair(file: TFile, state: FileObservation): void {
+    if (this.restartInventoryChecked) state.initialResolutionRevision = undefined;
+    this.pendingKnownFiles.add(file);
+  }
+
+  /** Repair unqueued resolver work. The following known-file drain owns queued referrers and edits,
+   * including any new observations of the same owner that arrive during its acquisition. */
   private async repairResolutionDirtySources(markdown: readonly TFile[], structuralOrder: ReadonlyMap<string, number>,
     current: () => boolean): Promise<boolean> {
     let complete = true;
@@ -2301,7 +2376,7 @@ export class ObsidianSourceAcquisition {
       this.startupDiagnostics?.processed("source", file.path);
       if (!current()) return false;
       const state = this.state(file);
-      if (!state.resolutionDirty) continue;
+      if (!state.resolutionDirty || this.pendingKnownFiles.has(file)) continue;
       const order = structuralOrder.get(file.path);
       if (order === undefined) return false;
       const body = await this.loadBody(file, current, false, true);
@@ -3412,7 +3487,7 @@ export class ObsidianSourceAcquisition {
       if (live && !saved && !optionalAliasesOnly) {
         // GraphBuilder can acquire beside inventory. A late unsaved result must retain a source-
         // local retry owner even if the earlier inventory already consumed this file's event.
-        this.pendingKnownFiles.add(file); this.localDependenciesReady = false;
+        this.queueSourceRepair(file, state); this.localDependenciesReady = false;
         if (!this.inventory) this.requestInventory();
       }
       return { current: live, saved, reason: result.reason };
@@ -3420,7 +3495,7 @@ export class ObsidianSourceAcquisition {
       this.counters.failures += 1;
       const live = current();
       if (live && !optionalAliasesOnly) {
-        this.pendingKnownFiles.add(file); this.localDependenciesReady = false;
+        this.queueSourceRepair(file, state); this.localDependenciesReady = false;
         if (!this.inventory) this.requestInventory();
       }
       return { current: live, saved: false, reason: "write-error" };
@@ -3443,20 +3518,50 @@ export class ObsidianSourceAcquisition {
       || this.pendingResolutionKeys.size > 0 || this.localInventoryCompletionPending || this.uncertainResolution || this.environmentMaintenancePending)) this.requestInventory();
     this.schedulePoll();
   }
-  /** Periodic host drift check is observation-only unless a token actually changes. */
+  /** One witness is sufficient to block closure. A pass never retains a second pending-file list. */
+  private observeMissingMetadata(file: TFile): void {
+    this.metadataWait ??= {file, path: file.path, revision: this.inventoryRevision, scope: this.inventoryScopeRevision};
+  }
+  /** A topology change, replacement or usable metadata can unblock the proof. Established local
+   * authority can also repair a different edited owner while this one remains unavailable. */
+  private metadataStillMissing(): boolean {
+    const wait = this.metadataWait;
+    return !!wait && wait.scope === this.inventoryScopeRevision
+      && (!this.localDependencyAuthorityReady || wait.revision === this.inventoryRevision)
+      && wait.file.path === wait.path && this.app.vault.getFileByPath(wait.path) === wait.file
+      && !this.app.metadataCache.getFileCache(wait.file);
+  }
+  /** Probe only the missing owner. A timer or caller alone cannot make the cached input usable. */
+  private deferMetadataRetry(): boolean {
+    if (!this.metadataWait) return false;
+    if (this.metadataStillMissing()) {
+      this.metadataWait.revision = this.inventoryRevision;
+      this.inventoryRetriesDeferred++;
+      return true;
+    }
+    this.metadataWait = null;
+    this.failedInventory = null;
+    this.inventoryProgress?.(true);
+    return false;
+  }
+  /** Never enqueue another pass behind the one we observed. Back off repeated broad failures
+   * on unchanged input; genuine metadata arrival and changed revisions bypass this delay. */
   private schedulePoll(): void {
     if (this.pollTimer !== null || this.closed || !this.enabled) return;
     this.pollTimer = window.setTimeout(() => {
       this.pollTimer = null;
       if (this.closed || !this.enabled) return;
-      if (!this.resolutionBackpressure && (!this.localDependencyAuthorityReady || this.pendingKnownFiles.size > 0
-        || this.pendingResolutionKeys.size > 0 || this.localInventoryCompletionPending || this.knownImpactTasks > 0)) this.requestInventory();
-      else if (this.localDependencyAuthorityReady && this.environmentObservationChanged()) {
+      if (this.localDependencyAuthorityReady && this.environmentObservationChanged()) {
         this.markContributorHostChange("environment");
         this.requestInventory();
+      } else if (!this.resolutionBackpressure && (!this.localDependencyAuthorityReady || this.metadataWait
+        || this.pendingKnownFiles.size > 0 || this.pendingResolutionKeys.size > 0
+        || this.localInventoryCompletionPending || this.knownImpactTasks > 0)) {
+        if (this.inventory || this.inventoryAdmission?.wait) this.inventoryRetriesDeferred++;
+        else this.requestInventory();
       }
       this.schedulePoll();
-    }, 30000);
+    }, SOURCE_POLL_MS);
   }
   /** Yield storage bandwidth to a complete graph rebuild. Release any waiting inventory opener
    * while preserving the pending inventory request. */
@@ -3471,14 +3576,16 @@ export class ObsidianSourceAcquisition {
       this.nativeFolderMutationWave.clear();
       this.noteResolverWaveCause(false, "retired-folder-proof");
     }
-    const wasEnabled = this.enabled;
+    const wasEnabled = this.enabled, wasWaiting = this.isWaitingForMetadata();
     this.enabled = false;
+    this.metadataWait = null; this.failedInventory = null;
     this.inventoryRevision += 1; this.inventoryScopeRevision += 1;
     this.cancelInventoryAdmission();
     this.requested = true;
     if (this.timer !== null) { window.clearTimeout(this.timer); this.timer = null; }
     if (this.pollTimer !== null) { window.clearTimeout(this.pollTimer); this.pollTimer = null; }
     if (this.deferredResolutionRetryTimer !== null) { window.clearTimeout(this.deferredResolutionRetryTimer); this.deferredResolutionRetryTimer = null; }
+    if (wasWaiting) this.inventoryProgress?.(true);
     return wasEnabled;
   }
   /** Continue a previously enabled inventory after graph publication or cancellation. */
@@ -3489,7 +3596,17 @@ export class ObsidianSourceAcquisition {
   requestInventory(): void {
     this.requested = true;
     // The existing graph owner can admit urgent local work without joining this broad task.
-    if (this.canPrepareWarmMaintenance() && this.pendingKnownFiles.size) this.inventoryProgress?.();
+    if (this.canPrepareWarmMaintenance() && this.pendingKnownFiles.size
+      && this.metadataWait?.revision !== this.inventoryRevision) this.inventoryProgress?.();
+    if (this.enabled && !this.closed && !this.inventory) {
+      if (this.deferMetadataRetry()) return;
+      // Collapse identical requests raised inside an incomplete scan as well as periodic polls.
+      // Explicit closure may still retry immediately, e.g. after durable storage recovery.
+      if (this.failedInventory?.revision === this.inventoryRevision && performance.now() < this.failedInventory.next) {
+        this.inventoryRetriesDeferred++;
+        return;
+      }
+    }
     const admission = this.inventoryAdmission;
     if (!this.enabled || this.closed || this.inventory || this.timer !== null || admission?.wait
       || admission && (this.deferAutomaticTopologyInventory?.() || admission.nativeBusy && this.nativeResolutionPending())) return;
@@ -3508,6 +3625,8 @@ export class ObsidianSourceAcquisition {
    * its capture retain their existing ownership and follow-up scheduling.
    * Broad work may retain its inventory scope across exact known-source events, but per-owner
    * captures still reject stale work. Local repair drains those events before exact final closure.
+   * A saved owner with current dependencies can consume its matching initial resolver notification.
+   * This does not close either inventory projection or acknowledge the graph change journal.
    * Only a broad sweep can join the backoff for a previously live connection. It reselects an
    * interrupted owner and the full projection must still close under the captured sequence.
    * A successful current readiness notification runs after releasing the awaited inventory owner.
@@ -3516,6 +3635,7 @@ export class ObsidianSourceAcquisition {
     this.start();
     if (this.inventory) return this.inventory;
     if (this.closed) return false;
+    if (this.deferMetadataRetry()) return false;
     // This new pass already owns the queued request. Leaving its timer armed can start an empty
     // second pass after quick completion and emit another unchanged inventory-ready callback.
     // A genuinely newer event sets requested again; the existing finally schedules that follow-up.
@@ -3549,6 +3669,11 @@ export class ObsidianSourceAcquisition {
       recovery.hostChanges = Math.max(0, this.hostRevision - recovery.hostRevision);
       const receipt = this.activeInventoryReceipt;
       if (!receipt) return;
+      if (!this.closed && !recovery.sourceChanges && (outcome === "failed" || outcome === "incomplete")) {
+        const delay = this.failedInventory?.revision === recovery.sourceRevision
+          ? Math.min(this.failedInventory.delay * 2, SOURCE_RETRY_MAX_MS) : SOURCE_POLL_MS;
+        this.failedInventory = {revision: recovery.sourceRevision, delay, next: performance.now() + delay};
+      } else this.failedInventory = null;
       const endCause = outcome === "failed" ? "exception" : outcome === "cancelled"
         ? receipt.endCause ?? (this.closed ? "closed" : "scope-changed") : outcome === "incomplete" ? "proof-incomplete" : null;
       Object.assign(receipt, {outcome, endCause, phase: recovery.phase, elapsedMs: Math.max(0, performance.now() - receipt.startMs),
@@ -3627,6 +3752,7 @@ export class ObsidianSourceAcquisition {
           return ready;
         }
         broad = true;
+        if (this.failedInventory?.revision === this.inventoryRevision) this.sameRevisionRetries++;
         const trigger = this.activityGlobalReason ?? (this.restartInventoryChecked ? "local-authority-unavailable" : "startup-offline");
         const sourceSweepMs = {pacing: 0, inspection: 0, dependencies: 0, hostObservations: 0, acquisition: 0};
         const receipt: SourceInventoryReceipt = {startMs: performance.now(), elapsedMs: 0, trigger, sourceSweepMs,
@@ -3692,6 +3818,7 @@ export class ObsidianSourceAcquisition {
         }
         this.environmentFields.clear();
         this.dailyNotesObservation = JSON.stringify(this.metadataHost.dailyNotesSettings());
+        const sweep = this.sourceSweep = {scope: this.inventoryScopeRevision, advancedAt: 0};
         if (!(await this.reconcileRestartHostInventory(markdown, structuralOrder, current))) return false;
         recovery.phase = "sources";
         this.startupDiagnostics?.phase("source", "source-reconciliation", markdown.length);
@@ -3735,6 +3862,18 @@ export class ObsidianSourceAcquisition {
             || !await recoverStorage(valid, "dependency-ensure")) return local;
           return this.repository.ensureLocalDependencies(file.path, order, ordinal, valid, projection);
         };
+        /** Only completed owners in a viable sweep can extend a preview wait. A separate repair
+         * may have replaced the resolver entry even at the same native revision. */
+        const completeOwner = (capture: Capture, ownerCurrent: () => boolean): void => {
+          if (!ownerCurrent()) return;
+          if (complete) sweep.advancedAt = performance.now();
+          const {file, state, revision} = capture;
+          if (state.initialResolutionRevision !== revision || state.dirty || state.resolutionDirty
+            || state.bodyDirty || state.created || state.oldPath || this.replayRepairRevisions.has(file)
+            || !this.pendingKnownFiles.delete(file)) return;
+          state.initialResolutionRevision = undefined;
+          receipt.resolverReuses = (receipt.resolverReuses ?? 0) + 1;
+        };
         for (const [markdownOrder, file] of markdown.entries()) {
           recovery.visited += 1;
           let stepStarted = performance.now();
@@ -3746,7 +3885,13 @@ export class ObsidianSourceAcquisition {
           const capture = this.capture(file);
           if (capture.state.oldPath) movedPaths.add(capture.state.oldPath);
           const hostCache = this.app.metadataCache.getFileCache(file);
-          if (!hostCache) { this.counters.pendingMetadata += 1; complete = miss("metadata"); this.startupDiagnostics?.processed("source", file.path); continue; }
+          if (!hostCache) {
+            this.counters.pendingMetadata += 1;
+            this.observeMissingMetadata(file);
+            complete = miss("metadata");
+            this.startupDiagnostics?.processed("source", file.path);
+            continue;
+          }
           const environmentText = this.environment(hostCache);
           /** Preserve exact native/cache/environment validity within the broader inventory lifetime. */
           const ownerCurrent = (): boolean => this.current(capture, current)
@@ -3807,6 +3952,7 @@ export class ObsidianSourceAcquisition {
             stepStarted = performance.now();
             await checkpointHostObservation(inspection, file, hostCache, ownerCurrent);
             sourceSweepMs.hostObservations += performance.now() - stepStarted;
+            if (selected.dependencyReason === "ready" && local === "ready") completeOwner(capture, ownerCurrent);
             this.startupDiagnostics?.processed("source", file.path);
             this.inventoryProgress?.();
             stepStarted = performance.now();
@@ -3841,6 +3987,7 @@ export class ObsidianSourceAcquisition {
             stepStarted = performance.now();
             await checkpointHostObservation(inspection, file, hostCache, ownerCurrent);
             sourceSweepMs.hostObservations += performance.now() - stepStarted;
+            if (local === "ready") completeOwner(capture, ownerCurrent);
             const state = this.state(file);
             if (state.oldPath) {
               const oldPath = state.oldPath;
@@ -3907,7 +4054,7 @@ export class ObsidianSourceAcquisition {
                 await this.backgroundCheckpoint?.();
                 await new Promise<void>(resolve => window.setTimeout(resolve, 0));
               }
-              ready = current() && await this.reconcileKnownImpacts(current, false);
+              ready = current() && await this.reconcileKnownImpacts(current, false, undefined, structuralOrder);
               if (!ready) miss("local-maintenance");
             }
             if (ready) {
@@ -3972,7 +4119,23 @@ export class ObsidianSourceAcquisition {
       throw error;
     }
     finally {
-      this.inventory = null; this.inventoryCaptureRevision = null;
+      this.inventory = null; this.inventoryCaptureRevision = null; this.sourceSweep = null;
+      if (this.metadataWait) {
+        if (!this.enabled || readyNotification || !current()) this.metadataWait = null;
+        else if (this.metadataStillMissing()) {
+          this.metadataWaits++;
+          this.inventoryProgress?.(true);
+        } else {
+          // A silent arrival can race closure. A conflicting lookup alone must not trigger
+          // repeated immediate scans of the same inconsistent catalog.
+          const {file, path} = this.metadataWait;
+          this.metadataWait = null;
+          if (this.app.vault.getFileByPath(path) === file && this.app.metadataCache.getFileCache(file)) {
+            this.failedInventory = null;
+            this.requested = true;
+          }
+        }
+      }
       if (this.restartInventoryChecked || this.closed) this.restartExamined = undefined;
       if (this.requested) this.requestInventory();
       if (readyNotification && current() && this.hasSemanticDependencies()) this.inventoryReady?.();
