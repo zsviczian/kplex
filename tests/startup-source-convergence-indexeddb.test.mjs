@@ -946,3 +946,86 @@ test('closed source inventory chooses batched startup after graph recovery falls
   })()`),true);
  }finally{await browser.cleanup();}
 });
+
+/** A deleted saved center cannot bootstrap its own semantics. The coordinator can recover only by
+ * completing its already planned Eager compilation, while other active failures remain blocking. */
+test('source-only startup with a missing saved note keeps live demand and compiler authority separate',async t=>{
+  const browser=await chromiumHarness(bundle);
+  try{
+    assert.equal(await browser.evaluate(contributorBrowserInitialize),true);
+    for(const mode of ['deleted','uppercase','hidden','other','present','virtual','budget','unrelated','existing','placeholder','policy']){
+      await t.test(mode,async()=>{
+        assert.equal(await browser.evaluate(`(async()=>{
+          const M=sourceModules,mode=${JSON.stringify(mode)},f=await fixture('missing-saved-'+mode);
+          const centerGateSettings=${centerGateSettings.toString()};
+          const active=mode!=='hidden'&&mode!=='policy',missing=!['present','policy','unrelated','existing'].includes(mode);
+          let index,release,p;
+          try{
+            f.app.vault.getName=()=> 'missing-saved-'+mode;
+            f.add('A.md',mode==='placeholder'?'Friends:: [[Gone.md]]':'Friends:: [[B]]');f.add('B.md','');f.add('Gone.md','');
+            if(mode==='placeholder')f.app.metadataCache.unresolvedLinks['A.md']={'Gone.md':1};
+            await f.acquire();ok(await f.acquisition.reconcile(),'Durable neutral inventory');
+            f.acquisition.close();
+            // The plugin was closed. There is no active snapshot and no live deletion event.
+            f.files.delete('Gone.md');f.metadata.delete('Gone.md');f.texts.delete('Gone.md');
+            const saved=mode==='uppercase'?'Gone.MD':mode==='virtual'?'tag:Unresolved.md':missing?'Gone.md':'A.md';
+            const settings={indexingMode:'eager',...centerGateSettings({showFolderNodes:false}),lastActivePath:saved,pinnedNodes:[],maxLabelLength:30,tagStyleList:[],showFullTagName:true,
+              hierarchy:{hidden:[],parents:[],children:[],leftFriends:['Friends'],rightFriends:[],previous:[],next:[]},inferAllLinksAsFriends:false,inverseInfer:false};
+            p=new M.StartupSourceCoordinator();
+            Object.assign(p,{app:f.app,settings,layoutReady:true,metadataStabilized:true,startupIndexPolicy:{device:'desktop',beforeView:true,mode:'eager'},
+              supportEvents:{record(){}},notifyIndexStatus(){},hasVisibleKplexSurface:()=>active,refreshBookmarkedEntryPoints:async()=>{},
+              startupGraphSeedPaths:()=>[settings.lastActivePath,'A.md'],registerReactiveIndexListeners(){}});
+            p.startupDiagnostics=new M.StartupDiagnostics();p.startupDiagnostics.begin(false);
+            index=new M.GraphIndex(p,f.app);p.index=index;index.scheduleOrphanCleanup=()=>{};
+            const prepare=index.sourceAcquisition.prepareRequestedNeighborhood;
+            if(mode==='budget'||mode==='existing')index.sourceAcquisition.prepareRequestedNeighborhood=function(request,...args){
+              if(request.center.id==='A.md')return Promise.resolve({outcome:'pending',reason:mode==='budget'?'decode-budget':'missing-center'});
+              return prepare.call(this,request,...args);
+            };
+            let builds=0;
+            const rebuild=index.rebuild;
+            /** Observe authority before the actual compiler, never substituting a synthetic result. */
+            index.rebuild=function(...args){
+              builds++;
+              if(mode==='deleted'||mode==='uppercase')ok(index.hasPendingSemanticPreparation(),'Live demand stays pending through handoff');
+              return rebuild.apply(this,args);
+            };
+            if(active)release=index.acquireSemanticDemand(mode==='unrelated'?'Other.md':mode==='other'||mode==='budget'?'A.md':saved);
+            await p.startIndexPreparation();
+            ok(index.sourceAcquisition.hasSemanticDependencies(),'Real current source authority');
+            if(['budget','unrelated','existing','virtual'].includes(mode)){
+              ok(!p.initialIndexComplete&&index.hasPendingSemanticPreparation(),'Reject a live failure unrelated to an absent saved center');
+              equal(index.getSemanticPreparationFailure(),mode==='budget'?'decode-budget':'missing-center','Keep the actual current failure');
+              equal(builds,0,'No recovery compiler for unrelated failures');
+            }else{
+              ok(p.initialIndexComplete&&index.isFullSnapshotHydrated(),'Complete the ordinary Eager startup');
+              equal(builds,1,'One planned source adoption build');
+              ok(!index.hasPendingSemanticPreparation(),'Complete graph settles');
+              ok(index.publicApiCoverage().complete,'Global coverage comes from the real compilation');
+              if(mode==='placeholder')ok(index.get('Gone.md')?.neighbours.has('A.md'),'Retain incoming evidence on the placeholder');
+              else ok(index.get('A.md')?.neighbours.get('B.md')?.isLeftFriend,'Keep surviving authored relationships');
+              if(mode==='policy'){
+                settings.lastActivePath='Gone.md';settings.hierarchy.rightFriends=['Changed'];
+                index.invalidateSemanticPolicy();await index.refreshSemanticSettings();
+                ok(!index.hasPendingSemanticPreparation()&&!index.getSemanticPreparationFailure(),'An absent inactive memory does not block the new policy');
+                ok(!index.publicApiCoverage().complete,'A policy refresh never stamps the global graph current');
+                release=index.acquireSemanticDemand('Gone.md');await index.refreshSemanticSettings();
+                ok(index.hasPendingSemanticPreparation(),'A new explicit demand remains blocking');
+                equal(index.getSemanticPreparationFailure(),'missing-center','Current failure is visible for live demand');
+                release();release=null;await index.refreshSemanticSettings();
+                ok(!index.hasPendingSemanticPreparation(),'No stale live lease');
+                f.add('Gone.md','');
+                ok(index.hasPendingSemanticPreparation(),'A replacement cannot inherit the absence proof');
+              }
+            }
+            const started=builds,requests=index.getSemanticPreparationDiagnostics().requested;
+            await new Promise(done=>setTimeout(done,150));
+            equal([builds,index.getSemanticPreparationDiagnostics().requested],[started,requests],'No self-triggered compiler or local retry');
+            ok(!p.rebuildTimer,'No deferred automatic rebuild');
+            return true;
+          }finally{release?.();if(p)p.unloading=true;index?.destroy();f.close();}
+        })()`),true);
+      });
+    }
+  }finally{await browser.cleanup();}
+});

@@ -2818,7 +2818,7 @@ export class GraphIndex {
    */
   private notifyInitialSourceRecovery(): void {
     if (this.diagnosticsClosed || !this.sourceBackedStartup || this.isOnDemandMode()
-      || !this.sourceAcquisition.hasSemanticDependencies() || this.hasPendingSemanticPreparation()) return;
+      || !this.sourceAcquisition.hasSemanticDependencies() || this.hasBlockingSemanticPreparation(true)) return;
     const run = this.snapshotHydrationRun, generation = this.generation, publication = this.publicationRevision;
     const policy = this.semanticPolicyRevision, presentation = this.presentationRevision;
     const aliases = this.aliasVocabularyPresentationRevision;
@@ -2829,7 +2829,7 @@ export class GraphIndex {
       && policy === this.semanticPolicyRevision && presentation === this.presentationRevision
       && aliases === this.aliasVocabularyPresentationRevision
       && source === this.plugin.getIndexSourceRevision() && maintenance === this.sourceAcquisition.getMaintenanceRevision()
-      && this.sourceAcquisition.hasSemanticDependencies() && !this.hasPendingSemanticPreparation();
+      && this.sourceAcquisition.hasSemanticDependencies() && !this.hasBlockingSemanticPreparation(true);
     if (!current()) return;
     const key = [run, generation, publication, policy, presentation, aliases, source, maintenance, this.semanticRevision].join(':');
     if (key === this.initialSourceRecoveryKey) return;
@@ -2853,8 +2853,9 @@ export class GraphIndex {
         && !this.hasPendingSemanticPreparation()) return true;
       if (!(await this.sourceAcquisition.flush()) || this.diagnosticsClosed) return false;
       await this.refreshSemanticSettings();
-      if (!this.sourceAcquisition.hasSemanticDependencies() || this.hasPendingSemanticPreparation()) return false;
-      if (options.deferVocabulary && !this.isOnDemandMode()) return true;
+      const compiling = options.deferVocabulary === true && !this.isOnDemandMode();
+      if (!this.sourceAcquisition.hasSemanticDependencies() || this.hasBlockingSemanticPreparation(compiling)) return false;
+      if (compiling) return true;
       // A fully decoded trusted cache already supplies complete vocabulary. Source maintenance and
       // demanded scopes update it incrementally; replaying every owner would discard its incidence.
       if (this.sourceNodeVocabularyPublished) return true;
@@ -3144,7 +3145,27 @@ export class GraphIndex {
   private semanticCoverageSignature(): string { return JSON.stringify(this.semanticVisibilitySettings()); }
 
   /** True while the requested semantic policy has no coherent prepared publication for active demand. */
-  hasPendingSemanticPreparation(): boolean {
+  hasPendingSemanticPreparation(): boolean { return this.hasBlockingSemanticPreparation(false); }
+
+  /** A remembered Markdown path may have disappeared offline. Require both the completed
+   * native inventory and a current failed lookup. Preserve canonical ghosts, replacements,
+   * incoming links and every failure that concerns an existing owner. */
+  private canSkipMissingSavedCenter(path: string, compiling: boolean): boolean {
+    if (path !== this.plugin.settings.lastActivePath || this.semanticPreparationFailures.get(path)?.reason !== "missing-center") return false;
+    if (compiling ? !this.sourceBackedStartup : this.sourceBackedStartup || !this.fullSnapshotHydrated
+      || this.fullSemanticPolicyRevision === this.semanticPolicyRevision || this.semanticDemandCounts.has(path)) return false;
+    if (!/^[^:#?]+\.md$/i.test(path) || !this.completePhysicalFolderInventory || this.hasPendingStructuralMaintenance()
+      || !this.sourceAcquisition.hasSemanticDependencies() || this.currentSemanticPreparationFailure(path) !== "missing-center"
+      || this.app.vault.getAbstractFileByPath(path) || this.app.vault.getFileByPath(path) || getGraphPage(this.state, path)) return false;
+    // Status reads use only direct lookups. The compiler also checks borrowed preview evidence.
+    if (!compiling) return !this.semanticScopes.has(path) && !this.hostPreviewScopes.get(path)?.pages.has(path);
+    const preview = this.get(path);
+    return !preview || !preview.file && !preview.url && !preview.isFolder && !preview.isTag && !preview.neighbours.size;
+  }
+
+  /** Missing live demand remains pending for all readers. Only the planned Eager compiler
+   * can proceed past a missing saved center to recover its real identity or fallback. */
+  private hasBlockingSemanticPreparation(compiling: boolean): boolean {
     if (this.usesLocalForeground()) return this.onDemandBaselineTask !== null || this.onDemandTasks.size > 0 || this.onDemandPreviewTasks.size > 0
       || this.onDemandGateTasks.size > 0 || this.onDemandBuildWaiters.size > 0;
     if (this.pendingStructuralTasks > 0) return true;
@@ -3156,12 +3177,13 @@ export class GraphIndex {
     const coverageSignature = this.semanticCoverageSignature();
     for (const [path, count] of this.semanticDemandCounts) {
       if (count <= 0) continue;
+      if (compiling && this.canSkipMissingSavedCenter(path, true)) continue;
       const scope = this.semanticScopes.get(path);
       if (!scope || scope.coverageSignature !== coverageSignature || scope.policyRevision !== this.semanticPolicyRevision || scope.maintenanceRevision !== maintenanceRevision
         || scope.sourceRevision !== this.plugin.getIndexSourceRevision() || !this.sourceAcquisition.hasSemanticDependencies()) return true;
     }
     const active = this.plugin.settings.lastActivePath;
-    if (!active) return false;
+    if (!active || this.semanticDemandCounts.has(active) || this.canSkipMissingSavedCenter(active, compiling)) return false;
     const scope = this.semanticScopes.get(active);
     return !scope || scope.coverageSignature !== coverageSignature || scope.policyRevision !== this.semanticPolicyRevision || scope.maintenanceRevision !== maintenanceRevision
       || scope.sourceRevision !== this.plugin.getIndexSourceRevision() || !this.sourceAcquisition.hasSemanticDependencies();
@@ -3269,7 +3291,7 @@ export class GraphIndex {
     if (this.plugin.settings.lastActivePath) paths.add(this.plugin.settings.lastActivePath);
     for (const path of paths) {
       const reason = this.currentSemanticPreparationFailure(path);
-      if (reason) return reason;
+      if (reason && !this.canSkipMissingSavedCenter(path, false)) return reason;
     }
     return null;
   }
