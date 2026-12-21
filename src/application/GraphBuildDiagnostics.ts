@@ -11,7 +11,7 @@ export const GRAPH_BUILD_TRIGGERS = ["direct", "manual", "user-request", "settin
   "startup:post-initial-backlog", "startup:source-adoption", "unknown"] as const;
 export const GRAPH_BUILD_PHASES = ["structure", "host-links", "foreground-preview", "body-prewarm", "notes", "verify-structure",
   "relationships", "bind-graph", "presentation", "publication"] as const;
-export const GRAPH_BUILD_FAILURES = ["compiler-incomplete", "presentation-incomplete", "presentation-changed", "semantic-policy-changed", "exception"] as const;
+export const GRAPH_BUILD_FAILURES = ["compiler-incomplete", "body-input-changed", "body-unavailable", "presentation-incomplete", "presentation-changed", "semantic-policy-changed", "exception"] as const;
 export const GRAPH_BUILD_CANCELLATIONS = ["folder-create", "attachment-create", "folder-delete", "folder-rename", "view-closed", "view-hidden",
   "semantic-policy-changed", "cache-purge", "placeholder-materialized", "unload", "unspecified"] as const;
 

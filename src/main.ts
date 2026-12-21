@@ -19,8 +19,8 @@
  * destinations remain bookmark entries and never acquire sources merely for reordering.
  * Eager startup admits optional URL replay only after primary graph completion, so its higher
  * per-owner preparation cannot starve saved-graph hydration or initial source compilation.
- * Full publication retires only its captured creation backlog; a later metadata save stays a
- * per-file update, while a genuinely newer structural creation retains its own revision.
+ * Full publication retires captured creates and proven startup renames. A later metadata save
+ * stays a per-file update, while newer native topology retains its own revision.
  * Pending relationship repair shows an active source audit's measured progress; a settled
  * unavailable scope retains the existing incomplete state instead of hiding ongoing validation.
  * Saved native centers/history are primed before asynchronous startup. Partial graph absence
@@ -424,7 +424,7 @@ export default class KplexPlugin extends Plugin {
   private indexDirtyRevision = 0;
   private rebuildTask: Promise<void> | null = null;
   private incompleteAutomaticBuild: Readonly<{ index: GraphIndex; revision: number; sourceReady: boolean; startupTopology: number | null;
-    quietMs?: number; processed?: number }> | null = null;
+    warmTopology?: number; policyRevision?: number; quietMs?: number; processed?: number }> | null = null;
   private initialIndexMarkdownChanges: StartupMarkdownChanges | null = null;
   private initialIndexQuietMs = 0;
   private startupGraphQuietUntil = 0;
@@ -2078,12 +2078,17 @@ export default class KplexPlugin extends Plugin {
 
   /** One startup writer borrows the native event journal. Keep the public source revision
    * unchanged by this bookkeeping. Only the private compiler may discount an accounted edit.
+   * A complete publication can also cover earlier native moves at the same structural revision.
    * Genuine repeated interruptions with no additional note progress back off to eight quiet
    * windows. Fresh topology, newly reusable sources and progress each restart at one window. */
   private async initialIndexBuild(index: GraphIndex, mode: "progressive" | "reuse" | "atomic", request: GraphBuildRequest): Promise<boolean> {
     if (this.initialIndexMarkdownChanges) return false;
     const revision = this.indexDirtyRevision;
     const startupTopology = this.isInterruptedGraphStartup() || !index.isFullSnapshotHydrated() ? index.getHostStructuralRevision() : null;
+    const pendingRenames = ["vault:rename", "vault:rename-folder"].filter(
+      /** Only pre-restore and startup move notifications, never failed local repairs. */ reason => this.indexBacklogReasons.has(reason));
+    const renameTopology = pendingRenames.length ? startupTopology ?? index.getHostStructuralRevision() : null;
+    const policyRevision = index.getSemanticPolicyRevision?.();
     const sourceReady = startupTopology !== null && index.hasReusableSourceInventory();
     const previous = this.incompleteAutomaticBuild;
     const retry = previous?.index === index && previous.startupTopology != null && startupTopology !== null ? previous : null;
@@ -2110,13 +2115,21 @@ export default class KplexPlugin extends Plugin {
     } finally {
       if (this.initialIndexMarkdownChanges === startupChanges) this.initialIndexMarkdownChanges = null;
     }
+    // A rename during hydration cannot use the live move path. The full compiler reconstructs
+    // those paths from the native tree. Require its inventory proof and fence a later move even
+    // when it reuses the same backlog key. Unrelated Markdown work keeps its own receipts.
+    if (published && renameTopology !== null && !this.unloading && this.index === index
+      && renameTopology === index.getHostStructuralRevision() && index.isFullSnapshotHydrated()
+      && !index.hasSourceBackedStartup() && index.canApplyLocalPhysicalCreate() && !index.hasPendingStructuralMaintenance()) {
+      for (const reason of pendingRenames) this.indexBacklogReasons.delete(reason);
+    }
     if (startupTopology !== null && !this.unloading && this.index === index) {
       const {processed} = startupChanges;
       const repeated = retry && retryReason === "source-change" && retry.sourceReady === sourceReady
         && processed <= (retry.processed ?? 0) && startupTopology === index.getHostStructuralRevision();
       const quietMs = repeated ? Math.min((retry.quietMs ?? 1100) * 2, 8800) : 1100;
       this.incompleteAutomaticBuild = published || !this.hasIndexMaintenanceDemand() ? null
-        : {index, revision, sourceReady, startupTopology, quietMs, processed};
+        : {index, revision, sourceReady, startupTopology, policyRevision, quietMs, processed};
       this.initialIndexQuietMs = !published && revision !== this.indexDirtyRevision ? quietMs : 0;
       this.startupGraphQuietUntil = this.initialIndexQuietMs ? perfNow() + this.initialIndexQuietMs : 0;
     }
@@ -2136,7 +2149,12 @@ export default class KplexPlugin extends Plugin {
     const previous = this.incompleteAutomaticBuild;
     if (!previous || previous.index !== index) return false;
     const startup = previous.startupTopology !== null;
-    const sameInput = previous.revision === this.indexDirtyRevision && (!startup || previous.startupTopology === index.getHostStructuralRevision());
+    // A native move or ontology save may cancel a compiler without a Markdown event. Capture
+    // those inputs at admission. Resuming the same view or reading status supplies no new proof.
+    const topology = previous.startupTopology ?? previous.warmTopology;
+    const sameInput = previous.revision === this.indexDirtyRevision
+      && (topology === undefined || topology === index.getHostStructuralRevision())
+      && (previous.policyRevision === undefined || previous.policyRevision === index.getSemanticPolicyRevision());
     return index.hasActiveSourcePreparation() || startup && index.hasPendingSourceAuthority()
       || sameInput && (previous.sourceReady || !index.hasReusableSourceInventory());
   }
@@ -2436,6 +2454,8 @@ export default class KplexPlugin extends Plugin {
       const sourceReady = (automaticWarmFullBuild || startupRecovery) && rebuiltIndex.hasReusableSourceInventory();
       const buildRevision = this.indexDirtyRevision;
       const startupTopology = startupRecovery ? rebuiltIndex.getHostStructuralRevision() : null;
+      const warmTopology = automaticWarmFullBuild && !startupRecovery ? rebuiltIndex.getHostStructuralRevision?.() : undefined;
+      const policyRevision = rebuiltIndex.getSemanticPolicyRevision?.();
       const reuseStartupSources = allowClosed && !showNotice && !force && !this.initialIndexComplete
         && this.index.hasReusableSourceInventory();
       const progressiveStartup = allowClosed && !showNotice && !force && !this.initialIndexComplete
@@ -2454,8 +2474,8 @@ export default class KplexPlugin extends Plugin {
       if (this.unloading || this.index !== rebuiltIndex) return;
       if (!published) {
         if (automaticWarmFullBuild) {
-          this.incompleteAutomaticBuild = startupRecovery && !this.hasIndexMaintenanceDemand() ? null
-            : {index: rebuiltIndex, revision: buildRevision, sourceReady, startupTopology};
+          this.incompleteAutomaticBuild = !this.hasIndexMaintenanceDemand() ? null
+            : {index: rebuiltIndex, revision: buildRevision, sourceReady, startupTopology, warmTopology, policyRevision};
         }
         this.indexDirty = true;
         if (reason !== "view-open" && reason !== "view-visible") this.indexBacklogReasons.add(reason);
@@ -5044,18 +5064,25 @@ export default class KplexPlugin extends Plugin {
     const loadingCache = this.index.hasPendingSnapshotHydration();
     const compiling = Boolean(this.index.getActiveGraphBuildPhase?.());
     const waitingMetadata = this.index.isWaitingForMetadata?.();
+    const pendingSources = this.index.hasPendingSourceAuthority?.();
+    const sourceIncomplete = this.index.isSourceValidationIncomplete?.();
     const semanticPreparing = this.index.hasPendingSemanticPreparation();
     const startupIncomplete = !this.initialIndexComplete && this.initialSourceIndexIncomplete;
+    const interrupted = this.indexDirty && this.incompleteAutomaticBuild?.index === this.index
+      && !this.rebuildTask && this.rebuildTimer === null && !pendingSources && !waitingMetadata && !compiling
+      && !this.index.hasActiveSourcePreparation?.() && !this.index.hasActiveSemanticPreparation?.()
+      && this.isAutomaticBuildRetryBlocked(this.index);
     const semanticIncomplete = semanticPreparing && !this.index.hasActiveSemanticPreparation?.() && !this.index.hasActiveSourcePreparation?.()
       || Boolean(this.index.getSearchVocabularyFailure?.()) || Boolean(this.index.hasUnavailableLocalCounts?.()) || startupIncomplete;
     const upToDate = (this.initialIndexComplete || this.index.isOnDemandMode() && this.index.hasLocalBaseline())
       && !this.indexDirty
       && this.rebuildTask === null
-      && this.rebuildTimer === null
+      // The interval or a visible writer can settle a queued edit first. A debounce without
+      // dirty work is inert and its later no-op callback does not publish another status.
       && !loadingCache
       && !compiling
       && !waitingMetadata
-      && !this.index.hasPendingSourceAuthority?.()
+      && !pendingSources && !sourceIncomplete
       && !semanticPreparing
       && !semanticIncomplete
       && !this.index.hasPendingSearchVocabulary();
@@ -5072,7 +5099,7 @@ export default class KplexPlugin extends Plugin {
           ? "saving-cache"
         : compiling
           ? "indexing"
-          : semanticIncomplete && !waitingMetadata && this.rebuildTimer === null && (startupIncomplete || !this.indexDirty)
+          : interrupted || sourceIncomplete || semanticIncomplete && !waitingMetadata && !pendingSources && this.rebuildTimer === null && (startupIncomplete || !this.indexDirty)
             ? "incomplete"
           : !this.initialIndexComplete && this.index.size > 0 && this.index.hasIncrementalRestorePatch()
             ? "checking-cache"
@@ -5093,6 +5120,8 @@ export default class KplexPlugin extends Plugin {
   getIndexStatus(): {
     upToDate: boolean;
     activeWork: boolean;
+    /** A terminal failure may affect optional work independently of graph readiness. */
+    hasIssue?: boolean;
     cacheSavePending: boolean;
     effortPercent: number;
     /** Percentage for the first labelled activity only, never a whole-startup estimate. */
@@ -5116,6 +5145,7 @@ export default class KplexPlugin extends Plugin {
     const buildStage = phase === "indexing" ? this.index.getActiveGraphBuildPhase?.() : null;
     const sourceActive = this.index.hasActiveSourcePreparation?.();
     const waitingMetadata = phase !== "deferred" && this.index.isWaitingForMetadata?.();
+    const patching = phase === "updating" && this.index.isBuilding?.();
     // A previous graph can remain visible during a rebuild. Its file count says nothing about
     // the new compiler's structural pass. Once notes start, keep that pass's own denominator.
     const buildTotal = buildProgress?.total ?? totalFiles;
@@ -5141,7 +5171,10 @@ export default class KplexPlugin extends Plugin {
         ? this.translator("indexing.urlsIncomplete")
         : null;
     const label = phase === "deferred" ? this.translator("indexing.deferred")
-      : phase === "incomplete" && !failure && !this.initialIndexComplete && this.initialSourceIndexIncomplete
+      : phase === "incomplete" && this.indexDirty && this.incompleteAutomaticBuild?.index === this.index
+      ? this.translator("index.buildInterrupted")
+      : phase === "incomplete" && (this.index.isSourceValidationIncomplete?.()
+        || !failure && !this.initialIndexComplete && this.initialSourceIndexIncomplete)
       ? this.translator("index.statusStartupIncomplete")
       : this.index.isOnDemandMode() && ["ready", "preparing", "updating", "indexing", "incomplete"].includes(phase)
       ? this.translator(phase === "ready" ? "indexing.localReady" : phase === "incomplete" ? "indexing.localUnavailable" : "indexing.localPreparing")
@@ -5169,6 +5202,14 @@ export default class KplexPlugin extends Plugin {
                 : this.translator("index.statusIndexingProgress", { indexed: indexedFiles, total: totalFiles }))
               : phase === "saving-cache"
                 ? this.translator("index.statusSavingCache")
+              : patching || this.index.hasActiveSemanticPreparation?.()
+                ? this.translator("index.applyingChanges")
+              : this.indexDirty && !this.rebuildTask
+                ? this.translator("index.changesQueued")
+              : this.index.hasPendingSourceAuthority?.()
+                ? this.translator("index.waitingValidation")
+              : this.index.hasPendingSearchVocabulary?.()
+                ? this.translator("index.statusUpdatingSearchVocabulary")
               : this.translator("index.statusUpdating");
     const hydration = this.index.getSnapshotHydrationDiagnostics?.();
     const sourceProgress = phase !== "deferred" && !waitingMetadata && !this.index.isOnDemandMode() && sourceActive
@@ -5216,15 +5257,18 @@ export default class KplexPlugin extends Plugin {
     if (urlLabel && phase !== "deferred") labels.push(urlLabel);
     const persistence = this.index.getSnapshotPersistenceDiagnostics?.();
     const cacheSavePending = phase !== "deferred" && Boolean(persistence?.pending);
+    const saveFailed = !cacheSavePending && !persistence?.active
+      && (persistence?.writer?.outcome === "failed" || persistence?.writer?.outcome === "unavailable");
     if (persistence?.waitingForFocus) labels.push(this.translator("index.cacheWaitingForFocus"));
     else if (persistence?.active) labels.push(this.translator("index.statusSavingCache"));
     else if (cacheSavePending) labels.push(this.translator("index.statusCacheSavePending"));
+    else if (saveFailed) labels.push(this.translator("index.cacheSaveFailed"));
     const activeWork = phase !== "deferred" && Boolean(phase === "loading-cache" || phase === "indexing" || phase === "saving-cache"
-      || this.index.hasActiveSemanticPreparation?.() || sourceActive || aliasProgress
+      || patching || this.index.hasActiveSemanticPreparation?.() || sourceActive || aliasProgress
       || urlProgress.active || persistence?.active);
     // Read authority is independent of background completion. Describe the remaining work here;
     // an unqualified ready line beside loading/saving makes the indicator contradict itself.
-    if (phase === "ready" && showGraph && (activeWork || urlLabel)) {
+    if (phase === "ready" && showGraph && (activeWork || urlLabel || saveFailed)) {
       labels.shift();
       if (!labels.length) labels.push(this.translator("index.statusUpdating"));
     }
@@ -5233,7 +5277,9 @@ export default class KplexPlugin extends Plugin {
     if (activeWork && effortPercent < 100) {
       labels.push(this.translator(effortPercent === 0 ? "indexing.backgroundPausedStatus" : "indexing.backgroundReducedStatus"));
     }
+    const hasIssue = saveFailed || urlProgress.failed && !urlProgress.active;
     return { ...facts, activeWork, cacheSavePending, effortPercent, label: [...new Set(labels)].join("\n"), totalFiles,
+      ...(hasIssue ? {hasIssue: true} : {}),
       ...(progressPercent !== undefined ? {progressPercent} : {}) };
   }
 
@@ -5260,7 +5306,7 @@ export default class KplexPlugin extends Plugin {
     const now = window.performance.now();
     if (!settled && now - this.lastStartupProgressNotification < 250) return;
     this.lastStartupProgressNotification = now;
-    this.notifyIndexStatus();
+    this.notifyIndexStatus(settled);
   }
 
   subscribeIndexStatus(listener: () => void): () => void {
@@ -5269,14 +5315,17 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Reuse the existing status read and retain only phase transitions, never per-file progress chatter. */
-  private notifyIndexStatus(): void {
+  private notifyIndexStatus(settled = false): void {
     const status = this.getIndexStatus();
     if (status.phase !== this.lastSupportIndexPhase) {
       this.lastSupportIndexPhase = status.phase;
       this.supportEvents.record("index-phase-change", { category: "index", phase: status.phase });
     }
-    const key = `${status.upToDate ? "1" : "0"}:${status.activeWork ? "1" : "0"}:${status.cacheSavePending ? "1" : "0"}:${status.effortPercent}:${status.phase}:${status.indexedFiles}:${status.totalFiles}:${status.progressPercent ?? ""}:${status.label}`;
-    if (key === this.lastIndexStatusKey) return;
+    const key = `${status.upToDate ? "1" : "0"}:${status.activeWork ? "1" : "0"}:${status.hasIssue ? "1" : "0"}:${status.cacheSavePending ? "1" : "0"}:${status.effortPercent}:${status.phase}:${status.indexedFiles}:${status.totalFiles}:${status.progressPercent ?? ""}:${status.label}`;
+    // A view can observe transient work via graph or presentation events between throttled
+    // coordinator ticks. Reconcile its final state even when both ticks saw the same result.
+    const terminal = settled && !status.activeWork && (status.upToDate || status.phase === "incomplete");
+    if (key === this.lastIndexStatusKey && !terminal) return;
     this.lastIndexStatusKey = key;
     for (const listener of this.indexStatusListeners) listener();
   }

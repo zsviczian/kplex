@@ -382,6 +382,8 @@ async function reconcileUnchangedFailure(mode) {
     performance.now = () => now() + offset;
     a.enableInventory();
     const complete = f.repository.completeLocalDependencyInventory.bind(f.repository);
+    let failuresReported = 0;
+    a.inventoryProgress = terminal => { if (terminal && !a.inventory) failuresReported++; };
     f.repository.completeLocalDependencyInventory = async (...args) => {
       const result = await complete(...args);
       ok(result === 'ready', 'Only fault a fully verified projection');
@@ -392,6 +394,8 @@ async function reconcileUnchangedFailure(mode) {
     for (let n = 0; n < 6; n++) {
       ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'No dependency authority after a failed proof');
       ok(!a.isWaitingForMetadata(), 'A storage failure must not report a metadata wait');
+      equal(failuresReported, n + 1, 'Notify the visible status once after releasing the failed pass');
+      ok(a.isSourceValidationIncomplete(), 'A failed proof stays distinguishable from active or settled work');
       const d = a.getRecoveryDiagnostics();
       equal(d.inventories.recent.at(-1).firstProofMiss, 'dependency-completion', 'Known failed closure');
       equal(d.sameRevisionRetries ?? 0, n, 'Count only actual unchanged retries');
@@ -412,6 +416,7 @@ async function reconcileUnchangedFailure(mode) {
     const end = now() + 10000;
     while (!a.hasSemanticDependencies() && now() < end) await new Promise(resolve => window.setTimeout(resolve, 25));
     ok(a.hasSemanticDependencies(), 'The changed owner or expired backoff resumed validation');
+    ok(!a.isSourceValidationIncomplete(), 'The next verified projection clears the failure');
     equal(a.getRecoveryDiagnostics().sameRevisionRetries, mode === 'change' ? 5 : 6, 'A new event is not a same-input retry');
     return true;
   } finally {

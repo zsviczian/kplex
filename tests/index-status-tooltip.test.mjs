@@ -14,10 +14,10 @@ const statusHook=source.statements.find(node=>ts.isFunctionDeclaration(node)&&no
 assert(statusHook,'Actual status subscription hook required');
 const main=ts.createSourceFile('main.ts',readFileSync('src/main.ts','utf8'),ts.ScriptTarget.Latest,true);
 const plugin=main.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='KplexPlugin');
-const statusMethods=['computeIndexStatusFacts','getIndexStatus','notifyIndexStatus'].map(name=>{
+const statusMethods=['computeIndexStatusFacts','getIndexStatus','notifyIndexStatus','notifyStartupProgress','isAutomaticBuildRetryBlocked'].map(name=>{
  const method=plugin.members.find(node=>ts.isMethodDeclaration(node)&&node.name?.getText(main)===name);assert(method,name);return method.getText(main);
 });
-const StatusProbe=new Function(ts.transpileModule('class StatusProbe {'+statusMethods.join('\n')+'}',{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText+';return StatusProbe;')();
+const StatusProbe=new Function('window',ts.transpileModule('class StatusProbe {'+statusMethods.join('\n')+'}',{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText+';return StatusProbe;')({performance});
 const stylesheet=readFileSync('styles.css','utf8');
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React,{useRef,useState,useEffect,useId} from 'react';
@@ -41,6 +41,7 @@ window.mountSubscribedStatus=()=>{
  const listeners=new Set(),subscribe=listener=>{const registration=()=>listener();listeners.add(registration);return()=>listeners.delete(registration)};
  const plugin={leaf:{},getIndexStatus:()=>current,isKplexLeafVisible:()=>visible,subscribeIndexStatus:subscribe,subscribeKplexVisibility:subscribe,index:{subscribe,subscribePresentation:subscribe}};
  document.body.innerHTML='<div id="fixture"></div>';window.statusRoot=createRoot(document.getElementById('fixture'));flushSync(()=>statusRoot.render(<SubscribedFixture plugin={plugin}/>));
+ window.interruptHiddenStatus=()=>{visible=false;current={...current,upToDate:false,activeWork:false,phase:'incomplete',label:'Interrupted'};flushSync(()=>{for(const listener of listeners)listener()})};
  window.updateSubscribedStatus=(active,pending,hidden,effortPercent=100)=>{visible=!hidden;current={...current,activeWork:active,cacheSavePending:pending,effortPercent,label:active?'Loading cached web links':pending?'Index ready; cache save pending':'Index ready'};flushSync(()=>{for(const listener of listeners)listener()})};window.statusListenerCount=()=>listeners.size;
 };
 `},write:false,bundle:true,format:'iife',globalName:'sourceModules',platform:'browser'});
@@ -58,6 +59,73 @@ function statusOwner() {
    getUrlIndexProgress:()=>({active:false}),getSnapshotPersistenceDiagnostics:()=>({})}});
  return {owner,transitions};
 }
+
+test('a retired change cannot strand a current index behind a leftover debounce',()=>{
+ const {owner,transitions}=statusOwner();
+ Object.assign(owner,{initialIndexComplete:true,rebuildTimer:42});
+ owner.notifyIndexStatus();
+ assert.equal(owner.getIndexStatus().label,'index.changesQueued');
+ owner.indexDirty=false;
+ owner.notifyIndexStatus();
+ assert.equal(owner.getIndexStatus().upToDate,true);
+ owner.rebuildTimer=null;
+ owner.notifyIndexStatus();
+ assert.deepEqual(transitions,['updating','ready']);
+ owner.index.hasPendingSourceAuthority=()=>true;
+ assert.equal(owner.getIndexStatus().upToDate,false);
+ assert.equal(owner.getIndexStatus().label,'index.waitingValidation');
+});
+
+test('settlement clears a direct presentation update even if throttling hid the intermediate coordinator event',()=>{
+ const {owner,transitions}=statusOwner();
+ Object.assign(owner,{initialIndexComplete:true,indexDirty:false});
+ let pending=false,shown;
+ owner.index.hasPendingSourceAuthority=()=>pending;
+ const refresh=()=>{shown=owner.getIndexStatus().label};
+ owner.indexStatusListeners.add(refresh);
+ owner.notifyStartupProgress(true);
+ const ready=shown;
+ pending=true;
+ refresh(); // useIndexStatus also listens directly to graph and presentation events.
+ assert.equal(shown,'index.waitingValidation');
+ owner.notifyStartupProgress();
+ pending=false;
+ owner.notifyStartupProgress(true);
+ assert.equal(shown,ready);
+ assert.deepEqual(transitions,['ready'],'No artificial phase churn');
+});
+
+test('a stopped full build names the interruption and can resume only for a changed input',()=>{
+ const {owner}=statusOwner();
+ Object.assign(owner,{initialIndexComplete:true,indexDirtyRevision:5});
+ let topology=2,policy=1,active=false;
+ Object.assign(owner.index,{getHostStructuralRevision:()=>topology,getSemanticPolicyRevision:()=>policy,
+  hasReusableSourceInventory:()=>true,hasActiveSourcePreparation:()=>active});
+ owner.incompleteAutomaticBuild={index:owner.index,revision:5,sourceReady:true,startupTopology:null,warmTopology:2,policyRevision:1};
+ const blocked=()=>owner.isAutomaticBuildRetryBlocked(owner.index);
+ assert(blocked());
+ const status=owner.getIndexStatus();
+ assert.equal(status.phase,'incomplete');
+ assert.equal(status.label,'index.buildInterrupted');
+ assert(!status.upToDate&&!status.activeWork);
+ owner.index.isWaitingForMetadata=()=>true;
+ assert.equal(owner.getIndexStatus().label,'index.waitingMetadata');
+ owner.index.isWaitingForMetadata=()=>false;
+ policy++;
+ assert(!blocked(),'a new ontology invalidated the previous attempt');
+ assert.equal(owner.getIndexStatus().phase,'updating');
+ owner.incompleteAutomaticBuild={...owner.incompleteAutomaticBuild,policyRevision:policy};
+ assert(blocked(),'the same policy permits only one attempt');
+ topology++;
+ active=true;
+ assert(blocked(),'a source pass still owns recovery');
+ active=false;
+ assert(!blocked(),'a later native topology can resume a warm build without a synthetic edit');
+ owner.incompleteAutomaticBuild={...owner.incompleteAutomaticBuild,warmTopology:topology};
+ assert(blocked());
+ owner.indexDirtyRevision++;
+ assert(!blocked());
+});
 
 test('deferred checks never advertise a graph rebuild or reset source progress',()=>{
  const {owner,transitions}=statusOwner();
@@ -149,25 +217,66 @@ test('passive status publishes live effort changes without source work and exemp
  saving=false;assert.equal(owner.getIndexStatus().effortPercent,0,'Optional work returns to its live pause after saving');
 });
 
-test('indicator frequency scales with live effort, pauses solid red and respects reduced motion in both toolbar locations',async()=>{
+test('a failed source proof awaiting retry does not look active or ready',()=>{
+ const {owner}=statusOwner();
+ Object.assign(owner,{initialIndexComplete:true,indexDirty:false});
+ owner.index.isSourceValidationIncomplete=()=>true;
+ for(const pending of [true,false]){
+  owner.index.hasPendingSourceAuthority=()=>pending;
+  const status=owner.getIndexStatus();
+  assert.equal(status.phase,'incomplete');
+  assert.equal(status.label,'index.statusStartupIncomplete');
+  assert(!status.activeWork&&!status.upToDate);
+ }
+ owner.index.isSourceValidationIncomplete=()=>false;
+ assert(owner.getIndexStatus().upToDate);
+});
+
+test('a failed optional save or URL pass stays distinct from a healthy graph with a scheduled save',()=>{
+ const {owner}=statusOwner();
+ Object.assign(owner,{initialIndexComplete:true,indexDirty:false});
+ let outcome='failed',pending=false;
+ owner.index.getSnapshotPersistenceDiagnostics=()=>({writer:{outcome},pending});
+ assert.equal(owner.getIndexStatus().label,'index.cacheSaveFailed');
+ assert.equal(owner.getIndexStatus().hasIssue,true);
+ outcome='unavailable';
+ assert.equal(owner.getIndexStatus().hasIssue,true);
+ outcome='cancelled';pending=true;
+ assert.equal(owner.getIndexStatus().hasIssue,undefined);
+ assert(owner.getIndexStatus().upToDate);
+ owner.index.getUrlIndexProgress=()=>({active:false,failed:true});
+ assert.equal(owner.getIndexStatus().hasIssue,true);
+ assert.match(owner.getIndexStatus().label,/indexing.urlsIncomplete/);
+});
+
+test('indicator pulses amber with live effort, reserves red for problems and respects reduced motion in both locations',async()=>{
  const host=await chromiumHarness(bundle.outputFiles[0].text);try{
-  await host.evaluate(`(()=>{const style=document.createElement('style');style.textContent=${JSON.stringify(stylesheet)}+' :root {--color-red:rgb(190,20,30);--color-green:rgb(20,180,30)}';document.head.append(style);mountSubscribedStatus();return true})()`);
+  await host.evaluate(`(()=>{const style=document.createElement('style');style.textContent=${JSON.stringify(stylesheet)}+' :root {--color-red:rgb(190,20,30);--color-yellow:rgb(255,195,0);--color-green:rgb(20,180,30)}';document.head.append(style);mountSubscribedStatus();return true})()`);
   for(const toolbar of [false,true]){
    await host.evaluate(`document.getElementById('fixture').className=${JSON.stringify(toolbar?'kplex-topbar':'kplex-index-status-empty')}`);
    for(const [effort,period]of [[100,1],[50,2],[25,4],[10,10],[1,100],[0,null],[50,2],[100,1]]){
-    const actual=await host.evaluate(`(()=>{updateSubscribedStatus(true,false,false,${effort});const button=document.querySelector('button'),style=getComputedStyle(button);return{duration:style.animationName==='none'?null:parseFloat(style.animationDuration),red:style.backgroundColor==='rgb(190, 20, 30)',paused:button.classList.contains('is-paused'),animations:button.getAnimations().length}})()`);
-    assert.deepEqual(actual,{duration:period,red:true,paused:effort===0,animations:effort===0?0:1},'Live effort '+effort+' in '+(toolbar?'toolbar':'empty canvas'));
+    const actual=await host.evaluate(`(()=>{updateSubscribedStatus(true,false,false,${effort});const button=document.querySelector('button'),style=getComputedStyle(button);return{duration:style.animationName==='none'?null:parseFloat(style.animationDuration),amber:style.backgroundColor==='rgb(255, 195, 0)',paused:button.classList.contains('is-paused'),animations:button.getAnimations().length}})()`);
+    assert.deepEqual(actual,{duration:period,amber:true,paused:effort===0,animations:effort===0?0:1},'Live effort '+effort+' in '+(toolbar?'toolbar':'empty canvas'));
    }
   }
   await host.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   assert.equal(await host.evaluate(`getComputedStyle(document.querySelector('button')).animationName`),'none','Reduced motion overrides toolbar specificity');
   await host.evaluate(`updateSubscribedStatus(false,false,false,0)`);
   assert.equal(await host.evaluate(`getComputedStyle(document.querySelector('button')).backgroundColor`),'rgb(20, 180, 30)','Settled work remains green even at zero effort');
+  for(const failure of [{phase:'incomplete',upToDate:false},{phase:'ready',upToDate:true,hasIssue:true}]){
+   assert.equal(await host.evaluate(`(()=>{renderDetails({... ${JSON.stringify(failure)},label:'Interrupted',effortPercent:100,activeWork:false});return getComputedStyle(document.querySelector('button')).backgroundColor})()`),'rgb(190, 20, 30)');
+  }
   await host.evaluate('statusRoot.unmount()');assert.equal(await host.evaluate('statusListenerCount()'),0);
  }finally{await host.cleanup();}
 });
 
-test('a terminal status notification clears red without navigation even when native geometry is hidden',async()=>{
+test('a terminal interruption replaces the last active status even while native geometry is hidden',async()=>{
+ const host=await chromiumHarness(bundle.outputFiles[0].text);try{
+  assert(await host.evaluate(`(()=>{mountSubscribedStatus();interruptHiddenStatus();const changed=document.querySelector('button').classList.contains('is-incomplete');statusRoot.unmount();return changed})()`));
+ }finally{await host.cleanup();}
+});
+
+test('a terminal status notification clears amber without navigation even when native geometry is hidden',async()=>{
  const host=await chromiumHarness(bundle.outputFiles[0].text);try{
   assert.deepEqual(await host.evaluate(`(async()=>{mountSubscribedStatus();await new Promise(done=>setTimeout(done,30));const button=document.querySelector('button'),read=()=>({green:button.classList.contains('is-ready'),blinking:button.classList.contains('is-updating'),label:document.getElementById(button.getAttribute('aria-labelledby')).textContent});const active=read(),listeners=statusListenerCount();updateSubscribedStatus(false,true,true);const pending=read();updateSubscribedStatus(false,false,true);const saved=read();statusRoot.unmount();return{active,pending,saved,listeners,remaining:statusListenerCount()}})()`),
    {active:{green:false,blinking:true,label:'Loading cached web links'},pending:{green:true,blinking:false,label:'Index ready; cache save pending'},saved:{green:true,blinking:false,label:'Index ready'},listeners:4,remaining:0});

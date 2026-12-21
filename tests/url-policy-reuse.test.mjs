@@ -20,6 +20,41 @@ test('web-link completion notifies status even when no URL publication is pendin
  }finally{release();await task;f.close();}
 });
 
+test('foreground URL failure, recovery and deletion report settlement after the final owner releases',async()=>{
+ const f=urlPublicationFixture(bundle),i=f.index,notifications=[];
+ const {file,body}=f.add('Owner.md',target),path=file.path;
+ i.plugin.notifyStartupProgress=terminal=>{
+  const {active,failed}=i.getUrlIndexProgress();
+  notifications.push({terminal,active,failed});
+ };
+ try{
+  i.app.vault.cachedRead=async()=>{throw new Error('unavailable')};
+  await i.refreshUrlOwner(path,false);
+  assert.deepEqual(notifications,[{terminal:true,active:false,failed:true}]);
+  await i.refreshUrlOwner(path,false,body);
+  assert.deepEqual(notifications.at(-1),{terminal:true,active:false,failed:false});
+  f.files.delete(path);
+  await i.retireUrlOwner(path);
+  assert.deepEqual(notifications.at(-1),{terminal:true,active:false,failed:false});
+  assert.equal(notifications.length,3,'A nested publication cannot settle its owning refresh');
+ }finally{f.close();}
+});
+
+test('a URL sweep notifies completion once across multiple owner batches',async()=>{
+ const f=urlPublicationFixture(bundle),i=f.index,notifications=[],bodies=new Map();
+ for(let n=0;n<12;n++){
+  const {file,body}=f.add('Owner'+n+'.md',target);
+  bodies.set(file.path,body);
+ }
+ i.restoreUrlIndex=async()=>true;
+ i.indexedDb.getBodies=async()=>bodies;
+ i.plugin.notifyStartupProgress=terminal=>notifications.push({terminal,active:i.getUrlIndexProgress().active});
+ try{
+  assert.equal(await i.startBackgroundUrlIndex(),true);
+  assert.deepEqual(notifications,[{terminal:true,active:false}]);
+ }finally{f.close();}
+});
+
 for(const dispose of [false,true])test(`web-link startup duration includes held cached restoration (dispose ${dispose})`,async()=>{
  const f=urlPublicationFixture(bundle),i=f.index,marks=[];let now=7,enter,release,task;
  const entered=new Promise(resolve=>enter=resolve),gate=new Promise(resolve=>release=resolve);
@@ -45,7 +80,10 @@ test('many URL owners share one normalized policy, and a new policy reclassifies
   for(let n=0;n<12;n++){const row=f.add('Owner'+n+'.md','',{Resource:'[Owner '+n+']('+target+')'});await i.publishUrlOwner(row.file,row.body,0,undefined,true);}
   assert.equal(i.getUrlPublicationDiagnostics().policyPreparations,1,'One immutable policy serves all owners');
   for(const file of f.files.values())assert.equal(i.urlState.pages.get(file.path).neighbours.get(target).isParent,true);
+  const notifications=[];
+  i.plugin.notifyStartupProgress=terminal=>notifications.push({terminal,active:i.getUrlIndexProgress().active});
   i.plugin.settings.hierarchy={...hierarchy,parents:parents.slice(1),children:['Resource']};i.invalidateSemanticPolicy();await i.urlPublicationLane;
+  assert.deepEqual(notifications,[{terminal:true,active:false}],'The last policy replay clears the status after writer release');
   assert.equal(i.getUrlPublicationDiagnostics().policyPreparations,2,'Semantic invalidation captures the new policy exactly once');
   for(const file of f.files.values()){
    const relation=i.urlState.pages.get(file.path).neighbours.get(target);assert.equal(relation.isParent,false);assert.equal(relation.isChild,true);

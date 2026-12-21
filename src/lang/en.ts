@@ -2411,6 +2411,11 @@ export const englishCatalog = {
     context: "Actual startup activity; no estimated percentage is implied.",
     params: [],
   },
+  "index.buildInterrupted": {message: "Index update interrupted. Run “Rebuild index” to retry.", context: "No automatic retry remains for the current inputs. Names the Rebuild index command.", params: []},
+  "index.changesQueued": {message: "Changes queued for indexing", context: "A real change is awaiting a quiet interval or foreground work.", params: []},
+  "index.waitingValidation": {message: "Waiting for note validation", context: "Source authority remains pending between validation passes.", params: []},
+  "index.applyingChanges": {message: "Applying note changes", context: "An incremental update or requested relationship refresh is running.", params: []},
+  "index.cacheSaveFailed": {message: "Couldn’t save the index for the next startup.", context: "The graph may be usable, but the latest durable snapshot failed.", params: []},
   "index.waitingMetadata": {
     message: "Waiting for Obsidian note metadata",
     context: "A current note is missing native metadata. Waiting does not imply active indexing.",

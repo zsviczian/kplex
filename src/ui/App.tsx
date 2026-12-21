@@ -146,12 +146,13 @@ function useIndexStatus(plugin: KplexPlugin, hostLeaf: WorkspaceLeaf): IndexStat
       // Terminal readiness must clear a stale indicator even if native leaf geometry has not
       // settled yet. Skip intermediate hidden-view progress to avoid background render churn.
       const visible = plugin.isKplexLeafVisible(hostLeaf);
-      if (!visible && (!next.upToDate || next.activeWork
+      if (!visible && next.phase !== "incomplete" && next.hasIssue === lastStatusRef.current.hasIssue && (!next.upToDate || next.activeWork
         || lastStatusRef.current.upToDate && !lastStatusRef.current.activeWork
           && lastStatusRef.current.cacheSavePending === next.cacheSavePending)) return;
       const previous = lastStatusRef.current;
       if (previous.upToDate === next.upToDate
         && previous.activeWork === next.activeWork
+        && previous.hasIssue === next.hasIssue
         && previous.cacheSavePending === next.cacheSavePending
         && previous.effortPercent === next.effortPercent
         && previous.progressPercent === next.progressPercent
@@ -196,7 +197,7 @@ function IndexStatusDetails({status, available, checkpoint}: {
   </div>;
 }
 
-/** Scale the CSS halo with live effort, keeping paused work red without UI timers.
+/** Scale the amber activity halo with live effort. Reserve solid red for a reported problem.
  * Show one status callout on hover/long press; double-tap and keyboard open the vault summary. */
 function IndexStatusIndicator({
   status,
@@ -227,8 +228,8 @@ function IndexStatusIndicator({
     control.addEventListener(KPLEX_CONTROL_LONG_PRESS_EVENT, onHoverStart);
     return () => control.removeEventListener(KPLEX_CONTROL_LONG_PRESS_EVENT, onHoverStart);
   }, [controlRef, onHoverStart]);
-  const state = status.upToDate && !status.activeWork ? "is-ready"
-    : status.phase === "incomplete" ? "is-incomplete" : status.activeWork ? "is-updating" : "is-waiting";
+  const state = status.hasIssue || status.phase === "incomplete" ? "is-incomplete"
+    : status.activeWork ? "is-updating" : status.upToDate ? "is-ready" : "is-waiting";
   return <>
     <span id={nameId} className="kplex-accessible-name">{available && available + "\n"}{status.label}</span>
     <button

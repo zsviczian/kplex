@@ -419,7 +419,7 @@ export class ObsidianSourceAcquisition {
    */
   constructor(private readonly app: App, private readonly cache: KplexIndexedDbCache, private readonly parse: SourceBodyParser,
     private readonly inventoryReady?: () => void,
-    private readonly inventoryProgress?: (metadataWaitChanged?: boolean) => void,
+    private readonly inventoryProgress?: (statusOnly?: boolean) => void,
     private readonly startupDiagnostics?: StartupDiagnostics,
     private readonly backgroundCheckpoint?: () => Promise<void>,
     private readonly runBackgroundWork?: (work: () => Promise<boolean>) => Promise<boolean>,
@@ -449,6 +449,11 @@ export class ObsidianSourceAcquisition {
   }
   /** Status reads must not touch the vault, request work or infer readiness from a wait. */
   isWaitingForMetadata(): boolean { return this.enabled && !this.closed && !this.inventory && this.metadataWait !== null; }
+  /** Expose a failed proof only for its current input while the existing poll owns recovery. */
+  isSourceValidationIncomplete(): boolean {
+    return this.enabled && !this.closed && this.failedInventory?.revision === this.inventoryRevision
+      && !this.inventory && this.timer === null && !this.metadataWait && !this.hasSemanticDependencies();
+  }
   /** Keep readiness pending across follow-up validation of an established source inventory. */
   hasPendingSourceAuthority(): boolean {
     return this.enabled && (this.restartInventoryChecked || this.uncertainResolution || this.environmentMaintenancePending)
@@ -4124,7 +4129,6 @@ export class ObsidianSourceAcquisition {
         if (!this.enabled || readyNotification || !current()) this.metadataWait = null;
         else if (this.metadataStillMissing()) {
           this.metadataWaits++;
-          this.inventoryProgress?.(true);
         } else {
           // A silent arrival can race closure. A conflicting lookup alone must not trigger
           // repeated immediate scans of the same inconsistent catalog.
@@ -4139,6 +4143,9 @@ export class ObsidianSourceAcquisition {
       if (this.restartInventoryChecked || this.closed) this.restartExamined = undefined;
       if (this.requested) this.requestInventory();
       if (readyNotification && current() && this.hasSemanticDependencies()) this.inventoryReady?.();
+      // An unsuccessful sweep may be the last event until the next poll. Stop showing it
+      // as active without admitting a retry or granting dependency authority.
+      else if (this.enabled && !this.closed) this.inventoryProgress?.(true);
     }
   }
   /**

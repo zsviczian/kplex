@@ -303,17 +303,20 @@ A synthetic replay of 2,500 owners, 20,000 URLs and 427 paired ontology fields m
 4,805 ms before reuse and 2,630 ms afterward, with one captured policy. This isolates CPU
 work with fixture data and pacing disabled; it does not measure production startup or I/O.
 
-Graph usability and the activity indicator are separate. A usable graph may still
-have metadata validation, URL restoration or cache persistence running. The
-indicator retains its updating appearance for that active work and turns green
-after settlement and cache-save completion. A delayed complete-cache save has a
-steady orange indicator and an explicit pending-save line. This distinguishes
-usable relationships from durable restart data without shortening the normal
-write-coalescing interval or blocking navigation.
-The scheduled-save line explains its five-minute upper bound. Scheduling, writer start and
-writer completion notify the existing status subscribers, so an idle canvas cannot retain a
-stale pending label. While URL/source/cache work remains, the tooltip shows those activities
-without an additional unqualified ready line. The green ready state follows complete settlement.
+Graph usability and the activity indicator are separate. Green means the index is
+current and idle. An inert debounce or a scheduled cache save alone leaves it green.
+The tooltip gives the pending save's five-minute upper bound. Amber marks queued work
+or a prerequisite wait. Active work such as metadata validation, URL restoration or
+cache writing pulses amber when motion is enabled and work is unpaused. A hollow
+center during activity means the graph is already usable. Red marks incomplete work
+or a reported failure. A failed optional save or URL pass can leave the graph readable.
+
+An interrupted automatic build waits for changed input, such as a new ontology
+revision, a native move or newly reusable sources. Repeated visibility events alone
+cannot restart the same failed work. The build diagnostics distinguish a superseded
+body input (`body-input-changed`) from an unavailable selection (`body-unavailable`).
+These reasons carry no note data. The indicator reconciles terminal notifications
+even if a direct graph update fell between two throttled coordinator ticks.
 
 Parsed native metadata is not proof that Obsidian's aggregate link maps have
 finished loading. Where the guarded native `isCacheClean()` capability is

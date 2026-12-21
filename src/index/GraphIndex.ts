@@ -1004,9 +1004,9 @@ export class GraphIndex {
         // reuse an already-authoritative graph and therefore emit no publication of their own.
         this.plugin.notifyStartupProgress?.(true);
       },
-      /** Metadata wait transitions change the indicator without advancing progress or the watchdog. */
-      (metadataWaitChanged) => {
-        if (metadataWaitChanged) {
+      /** Waiting or releasing a pass updates the indicator without advancing the watchdog. */
+      (statusOnly) => {
+        if (statusOnly) {
           this.plugin.notifyStartupProgress?.(true);
           return;
         }
@@ -2794,6 +2794,9 @@ export class GraphIndex {
   /** Exact native topology observation for startup graph retry admission. */
   getHostStructuralRevision(): number { return this.hostStructuralRevision; }
 
+  /** A saved ontology change is a new compiler input even without a native file event. */
+  getSemanticPolicyRevision(): number { return this.semanticPolicyRevision; }
+
   /** Physical create admission follows the native inventory certificate, not startup's semantic
    * completion flag. A cached source owner can retain this proof while its relationships recover;
    * partial hydration, private builders and uncertain topology cannot lend it. */
@@ -3198,6 +3201,8 @@ export class GraphIndex {
   activeSourceSweep(): Readonly<{advancedAt: number}> | null { return this.sourceAcquisition.activeSourceSweep(); }
   /** Pending required source work can outlive a published graph and its apparent readiness. */
   hasPendingSourceAuthority(): boolean { return !this.isOnDemandMode() && this.sourceAcquisition.hasPendingSourceAuthority(); }
+  /** A failed required proof between broad attempts is distinct from an active source scan. */
+  isSourceValidationIncomplete(): boolean { return !this.isOnDemandMode() && this.sourceAcquisition.isSourceValidationIncomplete(); }
   /** Waiting on native links is active startup work, independently of a usable cached graph. */
   isWaitingForNativeResolution(): boolean { return this.sourceAcquisition.isWaitingForNativeResolution(); }
   /** A missing host record can outlive an inventory. Reading status must never retry it. */
@@ -3487,6 +3492,7 @@ export class GraphIndex {
     await Promise.all([...paths].map(/** Current visible owners refresh independently of complete contributor discovery. */
       path => Promise.all([this.ensureSemanticScope(path), this.ensureVisibleSemanticRecovery(path)])));
     this.notifyInitialSourceRecovery();
+    this.plugin.resumeAutomaticRebuildAfterSourceRecovery?.(this);
   }
 
   /** Create a bounded runtime with the actual caller's lane: requested center P1, visible facets
@@ -5340,6 +5346,13 @@ export class GraphIndex {
       failed: this.urlOwnerFailures.size > 0, restored: this.urlRestoredOwners, reads: this.urlReadOwners, checked: this.urlCheckedOwners, cacheAvailable: this.urlCacheAvailable, cacheWritesFailed: this.urlCacheWritesFailed };
   }
 
+  /** A graph event can precede writer release or be absent on failure. Only the last URL
+   * owner reconciles status, including a policy replay that has no enclosing file refresh. */
+  private notifyUrlSettlement(): void {
+    if (!this.urlDiscoveryRunning && !this.urlOwnerTasks.size && !this.urlPendingPublications
+      && !this.diagnosticsClosed && !this.persistentCachePurged) this.plugin.notifyStartupProgress?.(true);
+  }
+
   /**
    * Restore compact URL owners under one shared inactivity/cancellation lifetime. Completed pages,
    * owners and cooperative publication slices keep healthy work alive. Retiring an optional cache
@@ -5411,6 +5424,7 @@ export class GraphIndex {
     this.urlRestoreTask = Promise.race([reading, stopped.then(() => false)]).finally(() => {
       stop();
       if (this.cancelUrlRestore === stop) this.cancelUrlRestore = null;
+      this.notifyUrlSettlement();
     });
     return this.urlRestoreTask;
   }
@@ -5593,7 +5607,10 @@ export class GraphIndex {
         }
       } finally { releaseWork(); }
     });
-    const task = (restore ? Promise.race([work, restore.stopped]) : work).finally(() => { this.urlPendingPublications--; });
+    const task = (restore ? Promise.race([work, restore.stopped]) : work).finally(() => {
+      this.urlPendingPublications--;
+      if (!restore) this.notifyUrlSettlement();
+    });
     this.urlPublicationLane = task;
     return task;
   }
@@ -5778,9 +5795,7 @@ export class GraphIndex {
     }).finally(() => {
       this.urlDiscoveryRunning = false;
       this.flushUrlPublication();
-      // An empty final sweep publishes no graph event. Clear its busy indicator immediately,
-      // through the status owner, rather than waiting for an unrelated edit or navigation.
-      if (!this.diagnosticsClosed) this.plugin.notifyStartupProgress?.(true);
+      this.notifyUrlSettlement();
     });
     this.urlBackgroundTask = task;
     return task;
@@ -5958,6 +5973,7 @@ export class GraphIndex {
       if (!current() && !this.diagnosticsClosed && !this.persistentCachePurged) void this.refreshUrlOwner(path, false, undefined, undefined,
         background && !this.foregroundUrlOwners.has(path));
       else this.foregroundUrlOwners.delete(path);
+      this.notifyUrlSettlement();
     });
     this.urlOwnerTasks.set(path, task);
     return task;
@@ -5989,6 +6005,7 @@ export class GraphIndex {
             && owner.size === file.stat.size && owner.event === (this.urlOwnerEvents.get(file.path) ?? 0); });
       }
       this.flushUrlPublication(true);
+      this.notifyUrlSettlement();
     });
     this.urlPublicationLane = task;
     return task;
@@ -9234,6 +9251,7 @@ export class GraphIndex {
             this.plugin.notifyStartupProgress?.(stageChanged);
           } });
         if (!next || !current()) {
+          failure = builder.bodyBatchFailure ?? failure;
           return false;
         }
 

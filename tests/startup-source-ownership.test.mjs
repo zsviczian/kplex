@@ -2,6 +2,7 @@
  * Automatic rebuild ownership while source-backed startup is still adopting. Production interval,
  * rebuild and backlog methods are extracted intact; host effects/builders are counted capabilities.
  * A controlled clock verifies retry coalescing, progress resets, bounded source waits and native event ownership.
+ * Source adoption must consume a covered move without dropping later topology or Markdown work.
  * This event-order regression is not a storage, native-interaction or CPU measurement.
  */
 import assert from 'node:assert/strict';
@@ -479,6 +480,37 @@ for (const newerInput of [false, true]) test(`an incomplete warm full build wait
   } finally { f.close(); }
 });
 
+for (const changed of ['topology', 'policy']) test('warm recovery admits each new ' + changed + ' revision exactly once',
+  /** A native move or ontology save can invalidate a writer without a Markdown notification. */
+  async () => {
+    const f = fixture({complete: true, sourceBacked: false, reasons: ['vault:delete']});
+    const {p} = f, revision = p.indexDirtyRevision, inputs = {topology: 0, policy: 0};
+    try {
+      p.rebuildTimer = null;
+      p.index.getHostStructuralRevision = () => inputs.topology;
+      p.index.getSemanticPolicyRevision = () => inputs.policy;
+      p.index.rebuild = /** Cancel the first writer with a new input and the second on stable inputs. */ async () => {
+        f.counts.full++;
+        if (f.counts.full === 1) inputs[changed]++;
+        return f.counts.full === 3;
+      };
+      await p.performRebuild(false, false, 'view-visible', false);
+      assert.equal(f.pendingTimers(), 1, 'The change during compilation permits a quiet retry');
+      await f.advance(1099);
+      assert.equal(f.counts.full, 1);
+      await f.advance(1);
+      assert.equal(f.counts.full, 2);
+      assert.equal(f.pendingTimers(), 0, 'Identical inputs cannot schedule another attempt');
+      await f.interval();
+      assert.equal(f.counts.full, 2, 'The periodic check respects the same hold');
+      inputs[changed]++;
+      await f.interval();
+      assert.equal(f.counts.full, 3, 'A change after the failure admits the next attempt');
+      assert.equal(p.indexDirtyRevision, revision, 'No synthetic dirty revision was needed');
+      assert(!p.indexDirty);
+    } finally { f.close(); }
+  });
+
 test('a complete warm graph retains strict full-build guards even before initial readiness', async () => {
   const f = fixture({sourceBacked: false, reasons: ['vault:delete']});
   const {p} = f;
@@ -570,6 +602,8 @@ function eventFixture(options = {}) {
     deleted() { files.delete(file.path); vaultListeners.get('delete')(file); },
     /** Startup has no complete physical graph, so a new folder remains structural work. */
     folderCreated() { vaultListeners.get('create')(new HostFolder('New folder')); },
+    /** A root-only rename while the initial compiler owns the graph cannot use the live rename path. */
+    folderRenamed(from, to) { vaultListeners.get('rename')(new HostFolder(to), from); },
   };
 }
 
@@ -871,6 +905,74 @@ for (const reason of ['coalesced-backlog', 'interval', 'view-visible', 'view-ope
       assert.deepEqual([...f.p.indexBacklogReasons], ['startup:stale-snapshot', reason, 'metadata:changed']);
     } finally { f.close(); }
   });
+}
+
+for (const event of ['covered', 'pre-restore', 'edit-during', 'edit-after', 'rename', 'failed', 'partial',
+  'no-inventory', 'pending-structure', 'other-reason']) {
+  test('source adoption retains only uncovered folder rename work: ' + event,
+    /** Deliver native observations before and after the writer captures the exact folder tree. */ async () => {
+      const f = eventFixture(), { p } = f;
+      let topology = 0, published = false, release, enter;
+      const ready = new Promise(/** The compiler has acquired the first structural epoch. */ done => enter = done);
+      const hold = new Promise(/** A newer event must remain pending when this publication returns. */ done => release = done);
+      p.rebuildTimer = null;
+      Object.assign(p.index, {
+        /** Deliver the original move, without an already applied local delta. */
+        hasAppliedNativeFolderMove: () => false,
+        /** Only native topology notifications advance this revision. */
+        invalidateHostStructure: () => topology++,
+        getHostStructuralRevision: () => topology,
+        getRestoreInventorySourceRevision: () => 0,
+        hasPendingStructuralMaintenance: () => event === 'pending-structure',
+        /** A successful complete compiler retires source startup and certifies the current tree. */
+        hasSourceBackedStartup: () => !published,
+        isFullSnapshotHydrated: () => published,
+        canApplyLocalPhysicalCreate: () => published && event !== 'no-inventory',
+        adoptStartupSources: async () => true,
+        /** Return the older receipt even if another event arrived after its graph was prepared. */
+        async rebuild() {
+          f.counts.full++;
+          enter();
+          await hold;
+          published = event !== 'failed' && event !== 'partial';
+          return event !== 'failed';
+        },
+      });
+      const reason = event === 'pre-restore' ? 'vault:rename' : 'vault:rename-folder';
+      if (event === 'pre-restore') {
+        p.preRestoreReasons.set(reason, 1);
+        p.classifyPreRestoreChanges(false);
+      } else f.folderRenamed('Before', 'After');
+      if (event === 'other-reason') p.scheduleRebuild('vault:rename-folder-failed');
+      const flight = p.adoptInitialSourceIndex();
+      try {
+        await ready;
+        assert(p.indexBacklogReasons.has(reason), 'The first move remains owed during compilation');
+        if (event === 'rename') f.folderRenamed('After', 'Later');
+        if (event === 'edit-during') f.changed();
+        release();
+        await flight;
+        const covered = ['covered', 'pre-restore', 'edit-during', 'edit-after', 'other-reason'].includes(event);
+        assert.equal(p.indexBacklogReasons.has(reason), !covered, 'Only the certified topology can retire its move');
+        assert.equal(p.indexDirty, !covered || event === 'edit-during' || event === 'other-reason');
+        if (event === 'other-reason') assert(p.indexBacklogReasons.has('vault:rename-folder-failed'), 'Independent failures keep their own recovery');
+        if (event === 'edit-after') f.changed();
+        if (event === 'edit-during' || event === 'edit-after') {
+          assert.deepEqual([...p.dirtyMarkdownPaths], ['A.md']);
+          let patches = 0;
+          p.index.patchMarkdownPaths = /** The old rename cannot force this edit into a new compiler. */ async (paths, options) => {
+            assert.deepEqual(paths, ['A.md']);
+            patches++;
+            options.onCommitted('A.md');
+            return {outcome: 'patched', count: 1};
+          };
+          await f.advance(5000);
+          assert.equal(patches, 1);
+          assert(!p.indexDirty);
+        }
+        assert.equal(f.counts.full, 1);
+      } finally { release(); await flight; f.close(); }
+    });
 }
 
 test('view catch-up during source-backed restart does not leave a second full build', async () => {
