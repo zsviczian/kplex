@@ -121,7 +121,8 @@ function hostFixture(backgroundCheckpoint, runBackgroundWork, onPresentationInpu
     close() { acquisition.close(); repository.close(); assert.equal(vault.count(), 0); assert.equal(app.metadataCache.count(), 0); assert.equal(timers.size, 0); } };
 }
 
-for (const reason of ['origin-missing', 'origin-empty', 'origin-moved', 'parent', 'destination', 'duplicate', 'child']) {
+for (const reason of ['origin-missing', 'origin-empty', 'origin-moved', 'parent', 'destination', 'duplicate',
+  'child-type', 'child-name', 'child-parent', 'child-path']) {
   test('startup folder rejection identifies ' + reason + ' without persisting the coordinate',
     /** A root-only rename lacking any one of these proofs still requires the ordinary resolver audit. */ () => {
       const f = hostFixture(), vault = f.app.vault, a = f.acquisition;
@@ -141,7 +142,10 @@ for (const reason of ['origin-missing', 'origin-empty', 'origin-moved', 'parent'
           folders.get(folder).children = 2;
           folder.children.push(child);
         }
-        if (reason === 'child') child.parent = parent;
+        if (reason === 'child-parent') child.parent = parent;
+        if (reason === 'child-name') child.name = '';
+        if (reason === 'child-type') folder.children = [{}];
+        if (reason === 'child-path') child.path = 'PrivateOther/Nested';
         a.start();
         a.borrowHydratingFolders({filesByPath: f.files, folderPaths}, folders);
         vault.trigger('rename', folder, 'PrivateOld');

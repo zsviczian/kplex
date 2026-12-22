@@ -221,6 +221,48 @@ test('storage cannot erase intervening CPU checkpoints or relax an inactive effo
  f.fire();await inactive;s.close();
 });
 
+test('native read waits cover part of the next rest once, without increasing the work allowance',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint();
+ f.advance(3);f.advance(8);assert.equal(s.completedStorageWait(3,true),8);
+ f.advance(2);assert.equal(s.completedStorageWait(11,true),2);
+ assert.equal(s.completedStorageWait(4,true),0,'Overlapping reads never earn another rest');
+ f.advance(3);
+ const elapsed={priorityMs:0,pacingMs:0,restCreditMs:0};
+ const first=s.checkpoint(P.background,false,elapsed),joined=s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[14],'Six ms of work plus ten ms of native waiting leaves fourteen ms of rest');
+ assert.equal(elapsed.restCreditMs,10);
+ f.advance(14);f.fire();await Promise.all([first,joined]);
+ f.advance(6);const next=s.checkpoint();
+ assert.deepEqual(f.delays,[14,24],'A previous read cannot accelerate a later CPU-only slice');
+ f.advance(24);f.fire();await next;
+ const start=s.pacing.now();f.advance(100);s.completedStorageWait(start,true);f.advance(6);
+ const last=s.checkpoint();assert.equal(f.delays.at(-1),4,'Always leave at least the shortest scheduled host rest');
+ f.fire();await last;s.close();
+});
+
+test('partial rest never crosses a priority change, a paused owner or a reduced-effort host',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint();f.advance(10);s.completedStorageWait(0,true);
+ const release=s.begin(P.currentNode);release();f.advance(6);
+ const resumed=s.checkpoint();assert.deepEqual(f.delays,[24]);f.fire();await resumed;
+ f.setForeground(false);s.pacing.backgroundEffort=()=>10;
+ const now=s.pacing.now();f.advance(32);assert.equal(s.completedStorageWait(now,true),0);
+ const inactive=s.checkpoint();assert.equal(f.delays.at(-1),s.diagnostics().restMs);f.fire();await inactive;
+ s.close();
+});
+
+test('foreground native requests cannot pay for an inventory rest during or across their lease',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint();
+ const close=s.begin(P.visibleNeighborhood),nested=s.begin(P.currentNode);
+ f.advance(10);nested();f.advance(10);
+ assert.equal(s.completedStorageWait(10,true),0,'The visible owner remains active');
+ f.advance(2);close();f.advance(5);
+ assert.equal(s.completedStorageWait(20,true),0,'A pending read crossed foreground release');
+ const pending=s.checkpoint();assert.deepEqual(f.delays,[24]);f.fire();await pending;s.close();
+});
+
 test('background pacing creates shared host idle windows while foreground checkpoints stay immediate',async()=>{
  const f=pacedScheduler(),scheduler=f.scheduler;
  await scheduler.checkpoint(P.background);f.advance(6);

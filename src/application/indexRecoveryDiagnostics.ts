@@ -26,8 +26,13 @@ export const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-
   "mutation-unqualified", "mutation-invalidated", "startup-missing", "startup-retired", "startup-sweep",
   "startup-busy", "startup-capacity", "startup-path", "startup-membership", "startup-identity",
   "startup-origin-missing", "startup-origin-empty", "startup-origin-moved", "startup-parent",
-  "startup-destination", "startup-duplicate", "startup-child"] as const;
+  "startup-destination", "startup-duplicate", "startup-child", "startup-child-type",
+  "startup-child-parent", "startup-child-name", "startup-child-path"] as const;
 export type FolderProofFailure = typeof FOLDER_PROOF_FAILURES[number];
+/** The last decision to start a structural baseline while a saved graph was being decoded. */
+const WARM_PREVIEW_BLOCKS = ["none", "window", "edits", "publication", "structure", "source", "demand",
+  "saved-center", "local-center", "pending-body", "certificate", "endpoint", "incidence", "role", "budget", "refresh"] as const;
+export type WarmPreviewBlock = typeof WARM_PREVIEW_BLOCKS[number];
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
   "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;
 export type SnapshotRepairBlock = typeof SNAPSHOT_REPAIR_BLOCKS[number];
@@ -157,7 +162,12 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   };
   const counters = (object: unknown, keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, supportCount(supportField(object, key))]));
   const deletion = supportField(input, "deletion");
+  const warm = supportField(input, "warmPreview");
   return {version: 1,
+    ...(warm == null ? {} : {warmPreview: {
+      ...counters(warm, ["checks", "matches", "refreshes", "contributorChecks", "contributorMatches", "baselines"]),
+      lastBlock: supportCode(supportField(warm, "lastBlock"), WARM_PREVIEW_BLOCKS),
+    }}),
     ...(deletion == null ? {} : { deletion: {
       ...counters(deletion, ["fileEvents", "folderEvents", "earlyEvents", "replacedEvents", "previewFolders", "retiredPairs", "evidenceMismatches", "maxPublicationMs"]),
       ...(supportField(deletion, "maxRedirectMs") == null ? {} : counters(deletion,
@@ -172,7 +182,8 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
       restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
       ...(boolean(source, "waitingForMetadata") ? {waitingForMetadata: true} : {}),
-      ...Object.fromEntries(["staleOwnersRetired", "metadataWaits", "inventoryRetriesDeferred", "sameRevisionRetries"].flatMap(key => {
+      ...Object.fromEntries(["staleOwnersRetired", "metadataWaits", "inventoryRetriesDeferred", "sameRevisionRetries",
+        "folderRechecks", "folderRecheckSuccesses"].flatMap(key => {
         const count = supportCount(supportField(source, key));
         return count ? [[key, count]] : [];
       })),

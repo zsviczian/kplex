@@ -59,7 +59,7 @@ function supportNavigationTiming(input: unknown) {
     if (row == null) continue;
     const timing = supportCounters(row, ["reads"]);
     for (const key of ["elapsedMs", "priorityMs", "pacingMs", "yieldMs", "readMs"]) timing[key] = supportDuration(supportField(row, key));
-    for (const key of ["firstReadAfterMs", "mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs", "pacingLateMs", "readCreditMs"]) {
+    for (const key of ["firstReadAfterMs", "mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs", "pacingLateMs", "readCreditMs", "restCreditMs"]) {
       const duration = supportField(row, key);
       if (duration != null) timing[key] = supportDuration(duration);
     }
@@ -195,7 +195,7 @@ function supportSourceInventory(row: unknown) {
     })),
     ...(sweep == null ? {} : {sourceSweepMs: Object.fromEntries(["pacing", "inspection", "dependencies", "hostObservations", "acquisition",
       "fingerprint", "fingerprintCheckpoint", "fingerprintIdle", "observationWrites", "storagePending", "storageCredited",
-      "storageUncredited", "validationPending", "validationCredited", "validationUncredited", "inventoryIdle"].flatMap(key => {
+      "storageUncredited", "validationPending", "validationCredited", "validationUncredited", "inventoryIdle", "inventoryRestCredit"].flatMap(key => {
       const elapsed = supportDuration(supportField(sweep, key));
       return elapsed === null ? [] : [[key, elapsed]];
     }))}),

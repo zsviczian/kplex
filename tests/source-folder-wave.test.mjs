@@ -214,17 +214,18 @@ const initialize=`(()=>{
       f.app.metadataCache.unresolvedLinks[ref.path]={'Journal/Date/Note':1};
       tree={imported,nested,note};return tree;
     };
-    /** Move the same native tree in lookup before delivering real root and optional late child events. */
-    const renameTree=(destination,lateChild)=>{
+    /** Move the same native tree with the root event either before or after descendant lookup changes. */
+    const renameTree=(destination,lateChild,afterRoot)=>{
       const previous=tree.imported.path,pending=[tree.imported],changes=[];
       while(pending.length){const item=pending.pop(),old=item.path,path=destination+old.slice(previous.length);changes.push({item,old});
         if(item instanceof TFolder){folders.delete(old);folders.set(path,item);pending.push(...item.children);}
         else{const text=f.texts.get(old),metadata=f.metadata.get(old);f.files.delete(old);f.metadata.delete(old);f.texts.delete(old);
           f.files.set(path,item);f.metadata.set(path,metadata);f.texts.set(path,text);}
         item.path=path;item.name=path.split('/').pop();
+        if(afterRoot&&item===tree.imported){revision++;f.app.vault.trigger('rename',item,previous);afterRoot();}
       }
       aliases.set('Alias174',tree.note.path);f.app.metadataCache.resolvedLinks[ref.path]={'Note.md':1,[tree.note.path]:1};
-      revision++;f.app.vault.trigger('rename',tree.imported,previous);
+      if(!afterRoot){revision++;f.app.vault.trigger('rename',tree.imported,previous);}
       if(lateChild)for(const {item,old} of changes.slice(1)){revision++;f.app.vault.trigger('rename',item,old);}
       return index.folderRenameTasks.get(tree.imported);
     };
@@ -489,6 +490,81 @@ test('complete snapshots require exact native structure',async t=>{
       })()`),true);
     });
   }finally{await browser.cleanup();}
+});
+
+/** A root-first observation may wait for descendant coordinates once, never for a replacement
+ * or a later resolver wave. The tree includes multiple folders, a note and an attachment. */
+async function rootFirstFolderMove(mode) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {metadataCache: host}, files, work} = f.f;
+  const {imported, nested, note, attachment} = f.tree;
+  try {
+    f.index.destroy();
+    source.start();
+    if (mode === 'exact') {
+      source.enableInventory();
+      ok(await source.admitWarmMaintenance(new Map(files), () => true) && source.canPrepareWarmMaintenance(),
+        'The original durable owners support a concurrent warm repair');
+    }
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    const release = source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    const prior = note.path, target = 'Journal/NewBranchName';
+    const lateEvents = mode === 'children';
+    work.reset();
+    f.renameTree(target, lateEvents, /** Trigger only after the actual root event, before any child moves. */ () => {
+      ok(source.pendingHydratingMove && !source.hasSemanticDependencies(), 'Fence earlier authority immediately');
+      ok(!source.canPrepareWarmMaintenance(), 'A concurrent source repair cannot consume stale folder membership');
+      ok(!folders.get(imported).movedTo && !source.pendingKnownFiles.size, 'Defer the entire subtree');
+      if (mode === 'unresolved') host.trigger('resolved');
+    });
+    if (mode === 'replaced') {
+      const replacement = Object.assign(new window.ContributorFile(note.path), {parent: nested});
+      nested.children[nested.children.indexOf(note)] = replacement;
+      files.set(note.path, replacement);
+    }
+    if (mode === 'reused') files.set(prior, new window.ContributorFile(prior));
+    if (mode === 'removed') nested.children.splice(nested.children.indexOf(attachment), 1);
+    if (mode === 'superseded') release();
+    if (mode === 'disposed') {
+      source.close();
+      host.trigger('resolved');
+      ok(!source.pendingHydratingMove && !folders.get(imported).movedTo, 'Disposal cannot acknowledge the private move');
+      return true;
+    }
+    if (mode !== 'unresolved') host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics(), accepted = mode === 'exact' || lateEvents;
+    equal([d.folderRechecks,d.folderRecheckSuccesses,d.resolutionUncertain],[1,accepted ? 1 : 0,!accepted],
+      'Exactly one recheck. An unknown subtree still requires a broad audit');
+    equal(work.writes, [], 'No pending child or replaced old path was tombstoned');
+    ok(!source.pendingHydratingMove, 'A resolver close releases all staged member identities');
+    if (accepted) {
+      equal([folders.get(imported).movedTo,folders.get(nested).movedTo],[target,nested.path], 'All nested coordinates applied');
+      ok(source.pendingKnownFiles.has(note) && source.pendingKnownFiles.has(attachment), 'Apply both source kinds');
+      equal(source.getFileRevision(note), 1, 'A late per-child callback cannot duplicate the move');
+    } else {
+      equal(d.folderProofFailure, mode === 'unresolved' ? 'startup-child-path' : 'mutation-invalidated',
+        'Resolver records the failed check without leaking a private name');
+      ok(!folders.get(imported).movedTo && !source.pendingKnownFiles.size, 'Do not partially apply a rejected tree');
+    }
+    host.trigger('resolved');
+    const second = source.getRecoveryDiagnostics();
+    ok(second.resolutionUncertain && second.folderRechecks === 1, 'A later unscoped close cannot reuse this receipt');
+    return true;
+  } finally { f.close(); }
+}
+
+test('root-first folder moves recheck exact membership once at resolver close', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact','children','unresolved','replaced','reused','removed','superseded','disposed']) {
+      await t.test(mode, /** Exercise one startup lifetime in isolation. */ async () => {
+        assert(await browser.evaluate(`(${rootFirstFolderMove.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
 });
 
 /** Keep the same stale graph and foreground edit across exact and ambiguous folder bursts. */

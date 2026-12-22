@@ -1045,12 +1045,16 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     branch.path = to;
     branch.name = to.split('/').pop();
     folders.set(to, branch);
+    // Obsidian may deliver the actual parent event before the child paths and lookup
+    // reflect its new prefix. No independent child callback is needed to finish the move.
+    const rootFirst = mode === 'reported-root-first';
+    if (rootFirst) vault.trigger('rename', branch, from);
     remap(moved, to + '/' + moved.name);
     if (mode === 'replacement' && from === 'Old') {
       branch.children = [];
       moved = add('Target.md', 'Parent:: [[A]]', branch);
     }
-    vault.trigger('rename', branch, from);
+    if (!rootFirst) vault.trigger('rename', branch, from);
     // An inconsistent child list at resolver close still has the expected size and path lookup.
     if (mode === 'unconfirmed' && from === 'Old') branch.children = [Object.assign(new window.ContributorFile(moved.path), {parent: branch})];
     host.trigger('resolved');
@@ -1317,6 +1321,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     equal(p.startupDiagnostics.sourceRetry(), null, 'The retry label ends at source closure');
     if (!expected.length) equal([recovery.restartOutcome, recovery.restartHeaderInterruptions, work.sourceInventoryPasses],
       ['accepted', afterPages || interruptedBuild ? 0 : 1, 0], 'Only a change during the header comparison interrupts it');
+    if (mode === 'reported-root-first') equal([recovery.folderRechecks, recovery.folderRecheckSuccesses], [2, 2],
+      'One final membership check per delayed rename covers both the initial move and the later move of the renamed child');
     if (reported) {
       const counters = index.getSourceAcquisitionCounters();
       if (afterPages) equal([counters.vaultReads, counters.parses, counters.failures], [3, 3, 0],
@@ -1346,7 +1352,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   } finally { close(); f.close(); }
 }
 
-for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-structural',
+for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-root-first', 'reported-structural',
   'split-deletion', 'split-late-folders']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {
     const browser = await chromiumHarness(bundle);
@@ -1356,7 +1362,7 @@ for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-i
     } finally { await browser.cleanup(); }
   });
 
-for (const mode of ['reported-outside', 'reported-inside', 'reported-queued', 'reported-shutdown', 'reported-policy']) test('folder changes after superseded page hydration: ' + mode,
+for (const mode of ['reported-outside', 'reported-inside', 'reported-root-first', 'reported-queued', 'reported-shutdown', 'reported-policy']) test('folder changes after superseded page hydration: ' + mode,
   /** Interrupt ordinary retirements or their durable drain, including explicit unload before graph takeover. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {

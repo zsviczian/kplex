@@ -18,6 +18,7 @@ export type NavigationPhaseTiming = {
   pacingMs: number;
   /** Portion of pacingMs observed after the shared rest was due to finish. */
   pacingLateMs: number;
+  restCreditMs: number;
   readMs: number;
   /** Native storage time already excluded from the scheduler's work allowance. */
   readCreditMs: number;
@@ -48,7 +49,7 @@ export class SnapshotNavigationDiagnostics {
     this.active = phase;
     this.started = this.now();
     return this.totals[phase] ??= {elapsedMs: 0, priorityMs: 0, mutationMs: 0, currentNodeMs: 0, visibleNeighborhoodMs: 0,
-      urlInventoryMs: 0, pacingMs: 0, pacingLateMs: 0, readMs: 0, readCreditMs: 0, reads: 0, yieldMs: 0};
+      urlInventoryMs: 0, pacingMs: 0, pacingLateMs: 0, restCreditMs: 0, readMs: 0, readCreditMs: 0, reads: 0, yieldMs: 0};
   }
 
   /** Detach the finished row so a timed-out read or wait cannot rewrite the terminal receipt. */

@@ -9,7 +9,8 @@
  * Superseding a selected owner or its closing count lookup cannot skip exact current validation.
  * Broad retries may avoid decoding already-compared metadata, with a fresh owner selection
  * and ordinary final source validation on every successful retry. Native folder moves retain
- * only checksum work that can be matched against the complete current host fingerprint. */
+ * only checksum work that can be matched against the complete current host fingerprint,
+ * including through resolver progress and fallback to a full inventory. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -167,7 +168,7 @@ test('broad startup retries share only verified metadata comparisons across scop
 
 /** Interrupt two real catalog passes with root-only native moves. Every owner has a distinct
  * alias, so a last-input digest memo alone cannot share any asynchronous checksums. */
-async function retryFolderHeaders() {
+async function retryFolderHeaders(mode) {
   const paths = Array.from({length: 32}, /** Keep the catalog order deterministic. */ (_, i) => 'Header' + String(i).padStart(2, '0') + '.md');
   /** Recreate fresh host objects over the same Chromium database. */
   const open = async (folder, edited = false) => {
@@ -189,19 +190,38 @@ async function retryFolderHeaders() {
   finally { seed.close(); }
   const f = await open('Original'), a = f.acquisition, host = f.app.metadataCache, r = f.repository;
   const {root, parent, child} = f;
-  let moves = 0, checksums = 0;
+  const fallback = mode === 'fallback' || mode === 'bounded';
+  let moves = 0, checksums = 0, sweepChecksums = 0;
+  let retainedBytes = 0, digestBytes = 0;
   try {
     a.start();
+    if (mode === 'bounded') {
+      equal(a.restartRetryLimit, 2 * 1024 * 1024, 'Desktop retry budget in bytes');
+      a.restartRetryLimit = 8192;
+      a.inventoryProgress = /** Force both maps to fill in this small real inventory. */ () => {
+        digestBytes = Math.max(digestBytes, a.restartDigests?.used ?? 0);
+        retainedBytes = Math.max(retainedBytes, (a.restartDigests?.used ?? 0) + (a.restartMetadata?.used ?? 0));
+      };
+    }
     const release = a.borrowHydratingFolders({filesByPath: f.files, folderPaths: new Set(['', parent.path, child.path])},
       new Map([root, parent, child].map(/** Capture native membership before the first move. */ folder =>
         [folder, {path: folder.path, children: folder.children.length}])));
     const digest = r.observationDigest.bind(r), observe = a.hostObservationDigest.bind(a);
     r.observationDigest = /** Count actual host checksum requests separately from the adapter counters. */ input => {
-      if (!a.restartInventoryChecked && input.startsWith('[1,[')) checksums++;
+      if (input.startsWith('[1,[')) {
+        if (a.restartInventoryChecked) sweepChecksums++;
+        else checksums++;
+      }
       return digest(input);
     };
     a.hostObservationDigest = /** Fire after an initial prefix, then after a longer overlapping prefix. */ (file, ...args) => {
       if (file.path === paths[[12, 22][moves]]) {
+        if (mode === 'resolve') {
+          // A fresh resolver wave bumps every native revision even though the input may agree.
+          for (const path of paths.slice(0, paths.indexOf(file.path))) host.trigger('resolve', f.files.get(path));
+        }
+        // Force actual uncovered membership. A digest hit cannot restore header authority.
+        if (fallback && moves === 1) release();
         const oldPath = parent.path;
         parent.path = parent.name = ++moves === 1 ? 'Middle' : 'Final';
         child.path = parent.path + '/Nested';
@@ -219,11 +239,26 @@ async function retryFolderHeaders() {
     ok(await a.reconcile() && a.hasSemanticDependencies(), 'Fresh native scope closes');
     release();
     const d = a.getRecoveryDiagnostics();
-    equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.inventories.recent.length], [68, 36, 0],
-      'Every selected owner and interrupted owner is still checked');
-    equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
+    if (fallback) {
+      equal(d.inventories.recent.map(row => [row.trigger, row.metadataCompared, row.visited]),
+        [['uncovered-non-file', 32, 32]], 'Only the current broad sweep can restore authority after membership was lost');
+      equal([d.restartOwnersExamined, d.restartOwnersRepeated], [36, 13], 'Both interrupted prefixes were rechecked');
+      if (mode === 'bounded') {
+        ok(digestBytes > 0 && digestBytes <= 6144, 'Reserve room for broad metadata comparisons');
+        ok(retainedBytes > digestBytes && retainedBytes <= 8192, 'Both weak maps share one admission limit');
+        equal(checksums + sweepChecksums + d.restartDigestReuses, 67, 'Capacity only changes digest dispatch');
+        ok(d.restartDigestReuses > 0 && d.restartDigestReuses < 31, 'Unretained owners fall back to ordinary hashing');
+      } else {
+        equal([checksums, sweepChecksums, d.restartDigestReuses], [23, 13, 31],
+          'Each exact prefix checksum is reusable in the ordinary sweep, except changed and superseded owners');
+      }
+    } else {
+      equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.inventories.recent.length], [68, 36, 0],
+        'Every selected owner and interrupted owner is still checked');
+      equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
+    }
     equal([f.reads, f.parses, f.work.writes], [[], [], ['replace:' + paths[3]]], 'The silent alias edit survives without body reads');
-    ok(!a.restartDigests, 'No retained memo after header handoff');
+    ok(!a.restartDigests && !a.restartMetadata, 'No retained memo after header or inventory handoff');
   } finally { f.close(); }
   for (let i = 0; i < 2; i++) {
     const warm = await open('Final', true);
@@ -235,12 +270,12 @@ async function retryFolderHeaders() {
   return true;
 }
 
-test('folder moves reuse verified header digests only for current inputs',
+for (const mode of ['ordinary', 'resolve', 'fallback', 'bounded']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
   /** Exercise real storage and the native folder event owner through two supersessions. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);
-      assert(await browser.evaluate(`(${retryFolderHeaders})()`));
+      assert(await browser.evaluate(`(${retryFolderHeaders})('${mode}')`));
     } finally { await browser.cleanup(); }
   });
 

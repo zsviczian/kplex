@@ -22,6 +22,10 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const built=await build({entryPoints:[join(root,'src/application/indexRecoveryDiagnostics.ts')],bundle:true,write:false,platform:'node',format:'cjs'});
   const module={exports:{}};new Function('module','exports',built.outputFiles[0].text)(module,module.exports);
   const project=module.exports.projectIndexRecoveryDiagnostics;
+  const warm={checks:4,matches:2,refreshes:1,contributorChecks:1,contributorMatches:1,baselines:1,lastBlock:'role'};
+  assert.deepEqual(project({warmPreview:{...warm,path:'PRIVATE.md'}}).warmPreview,warm);
+  assert.equal(project({warmPreview:{...warm,lastBlock:'PRIVATE.md'}}).warmPreview.lastBlock,'unavailable');
+  assert.equal(project({get warmPreview(){throw Error('Never run a getter');}}).warmPreview,undefined);
   const deletion=project({deletion:{fileEvents:1,folderEvents:2,previewFolders:1,earlyEvents:1,replacedEvents:0,
     retiredPairs:3,evidenceMismatches:2,maxPublicationMs:17,path:'PRIVATE.md'}}).deletion;
   assert.deepEqual(deletion,{fileEvents:1,folderEvents:2,previewFolders:1,earlyEvents:1,replacedEvents:0,
@@ -32,11 +36,15 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
     target:"PRIVATE.md",get redirectPath(){throw Error("Read private path");}}}).deletion,
     {...deletion,history:1,root:2,pendingPreview:3,superseded:4,maxRedirectMs:5});
   for (const folderProofFailure of ["startup-origin-missing","startup-origin-empty","startup-origin-moved","startup-parent",
-    "startup-destination","startup-duplicate","startup-child"]) {
-    const source = project({source:{folderProofFailure,restartDigestReuses:31}}).source;
+    "startup-destination","startup-duplicate","startup-child","startup-child-type","startup-child-parent",
+    "startup-child-name","startup-child-path"]) {
+    const source = project({source:{folderProofFailure,restartDigestReuses:31,folderRechecks:2,folderRecheckSuccesses:1}}).source;
     assert.equal(source.folderProofFailure,folderProofFailure);
     assert.equal(source.restartDigestReuses,31);
+    assert.deepEqual([source.folderRechecks,source.folderRecheckSuccesses],[2,1]);
   }
+  assert.equal(project({source:{folderRechecks:0}}).source.folderRechecks,undefined);
+  assert.equal(project({source:{folderRecheckSuccesses:'PRIVATE.md'}}).source.folderRecheckSuccesses,undefined);
   for(const restartOutcome of ['coordinates-retired','accepted','resumed']){
     const receipt=project({source:{restartOutcome,restartCoordinateRetirements:3}}).source;
     assert.equal(receipt.restartOutcome,restartOutcome);
@@ -162,7 +170,7 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   const pages={elapsedMs:101.75,priorityMs:53.4,pacingMs:21.3,readMs:12.3,yieldMs:4,reads:7,firstReadAfterMs:55.5,file:'PRIVATE'};
   const navigation={pages,relations:{...pages,readMs:NaN,priorityMs:-4,pacingLateMs:-5,get readCreditMs(){reads++;throw Error("PRIVATE");}},
     facets:{...pages,get reads(){reads++;throw Error('PRIVATE');}},search:{...pages,mutationMs:1,currentNodeMs:30.2,
-      visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2.9,readCreditMs:10},
+      visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2.9,readCreditMs:10,restCreditMs:6},
     physicalChecks:2,physicalCheckMs:2.4,publishMs:1.75,owner:'PRIVATE',custom:pages};
   index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation});
   const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
@@ -172,7 +180,7 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   assert.deepEqual(raw.pages,{elapsedMs:101,priorityMs:53,pacingMs:21,readMs:12,yieldMs:4,reads:7,firstReadAfterMs:55});
   assert.equal(raw.relations.readMs,null);assert.equal(raw.relations.priorityMs,null);
   assert.equal(raw.relations.pacingLateMs,null);assert.equal(raw.relations.readCreditMs,undefined);
-  assert.deepEqual(raw.search,{...raw.pages,mutationMs:1,currentNodeMs:30,visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2,readCreditMs:10});
+  assert.deepEqual(raw.search,{...raw.pages,mutationMs:1,currentNodeMs:30,visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2,readCreditMs:10,restCreditMs:6});
   assert.equal(raw.facets.reads,null);assert.equal(reads,0);
   assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
   assert.equal(raw.custom,undefined);
@@ -222,7 +230,7 @@ test('recovery blockers and writer error classes survive both exports without pr
  const source={dependenciesReady:false,localAuthorityReady:false,pendingKnown:2152,inventoryActive:true,
   restartRootUnavailable:1,restartRootSequenceChanges:2,restartRootProjectionChanges:5,restartRootProjectionReuses:4,
   restartRootSequenceReuses:13,restartRootSequenceRechecks:1,restartRootSequenceUnproven:1,
-  restartFirstSequenceBlock:'point-mismatch',folderProofFailure:'membership',
+  restartFirstSequenceBlock:'point-mismatch',folderProofFailure:'membership',folderRechecks:3,folderRecheckSuccesses:2,
   waitingForMetadata:true,staleOwnersRetired:2,metadataWaits:1,inventoryRetriesDeferred:12,sameRevisionRetries:3,
   pass:{phase:'sources',outcome:'cancelled',elapsedMs:1000,visited:42,total:11988,scopeChanges:1,path:'PRIVATE-PATH'},
   inventories:{recent:[{startMs:4,elapsedMs:1000,trigger:'uncovered-non-file',resolverCause:'incomplete-folder-proof',phase:'sources',
@@ -253,6 +261,7 @@ test('recovery blockers and writer error classes survive both exports without pr
   assert.deepEqual([s.restartRootUnavailable,s.restartRootSequenceChanges,s.restartRootProjectionChanges,s.restartRootProjectionReuses],[1,2,5,4]);
   assert.deepEqual([s.restartRootSequenceReuses,s.restartRootSequenceRechecks,s.restartRootSequenceUnproven],[13,1,1]);
   assert.deepEqual([s.restartFirstSequenceBlock,s.folderProofFailure],['point-mismatch','membership']);
+  assert.deepEqual([s.folderRechecks,s.folderRecheckSuccesses],[3,2]);
   const pass=out.work.sourceInventories.recent[0];
   assert.equal(pass.folderProofFailure,'startup-membership');
   assert.deepEqual([s.waitingForMetadata,s.staleOwnersRetired,s.metadataWaits,s.inventoryRetriesDeferred,s.sameRevisionRetries,pass.resolverReuses],

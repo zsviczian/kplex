@@ -26,7 +26,7 @@ export type IndexWorkPriority = typeof INDEX_WORK_PRIORITY[keyof typeof INDEX_WO
 /** P4 cannot block another lane. Charge overlapping blockers to the highest one only. */
 const BLOCKING_LANES = ["mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs"] as const;
 /** Optional caller-owned totals. Shared waits count only the time this caller was suspended. */
-export type IndexWorkDelay = {priorityMs: number; pacingMs: number; pacingLateMs?: number}
+export type IndexWorkDelay = {priorityMs: number; pacingMs: number; pacingLateMs?: number; restCreditMs?: number}
   & Partial<Record<typeof BLOCKING_LANES[number], number>>;
 
 /** Persisted scheduling preference; this never changes relationship or cache compatibility. */
@@ -78,6 +78,8 @@ export class ForegroundWorkScheduler {
   private idleStarted = 0;
   private idleDeadline = 0;
   private idleElapsed = 0;
+  private nativeRestMs = 0;
+  private restCredit = 0;
   private cancelIdle: (() => void) | undefined;
   private idleWait: Promise<void> | undefined;
   private releaseIdle: (() => void) | undefined;
@@ -89,14 +91,18 @@ export class ForegroundWorkScheduler {
 
   /** Count shared idle windows once, including early cancellation and delayed host callbacks. */
   get completedIdleMs(): number { return this.idleElapsed; }
+  /** Shared time removed from scheduled rests, charged once when the owner opens a window. */
+  get creditedRestMs(): number { return this.restCredit; }
 
   /** A successful native request has already yielded to the renderer. Exclude only an
    * uninterrupted wait from the current work slice. Parallel requests, other lanes' checkpoints
    * and prior slices cannot refund time twice or erase CPU charged before the request.
-   * Inactive reduced-effort policies deliberately pace wall time, including storage.
+   * Only explicitly reported native I/O gives the host time to service input toward the
+   * upcoming rest. Validation and reduced-effort background work cannot shorten that rest.
    * @returns The monotonic wait credited to this work slice, or zero when disallowed. */
-  completedStorageWait(startedAt: number): number {
-    if (!this.pacing || this.closed || this.idleWait || this.sliceStarted === undefined) return 0;
+  completedStorageWait(startedAt: number, nativeIo = false): number {
+    if (!this.pacing || this.closed || this.idleWait || this.sliceStarted === undefined
+      || this.active[0] || this.active[1] || this.active[2]) return 0;
     const now = this.pacing.now();
     const boundary = this.lastBoundary;
     this.lastBoundary = now;
@@ -104,6 +110,7 @@ export class ForegroundWorkScheduler {
     if (this.pacing.isForeground?.() === false && (!this.pacing.backgroundEffort
       || sanitizeBackgroundIndexingEffort(this.pacing.backgroundEffort()) < 100)) return 0;
     this.sliceStarted += now - startedAt;
+    if (nativeIo) this.nativeRestMs += now - startedAt;
     return now - startedAt;
   }
 
@@ -119,6 +126,9 @@ export class ForegroundWorkScheduler {
       if (released) return;
       released = true;
       this.active[priority]--;
+      // The inventory observer also sees foreground storage. A request begun in that
+      // lane cannot pay for a later rest, even if it completes after the lane releases.
+      if (priority < INDEX_WORK_PRIORITY.urlInventory && this.pacing) this.lastBoundary = this.pacing.now();
       for (const wake of this.waiters) wake();
     };
   }
@@ -224,16 +234,24 @@ export class ForegroundWorkScheduler {
     if (!this.idleWait && now - this.sliceStarted < policy.work) return Promise.resolve();
     if (!this.idleWait) {
       this.idleWindows++;
+      // The work allowance is unchanged. Deduct only confirmed native turns in this slice.
+      // Even after a long read, keep a real host rest after the final CPU burst. An admitted
+      // save or reduced inactive effort always opens a full scheduling window.
+      const credit = admittedSave || this.pacesInactiveView() ? 0
+        : Math.min(this.nativeRestMs, policy.idle - PACING_WINDOWS.faster.idle);
+      const idleMs = policy.idle - credit;
+      this.restCredit += credit;
+      if (delay?.restCreditMs !== undefined) delay.restCreditMs += credit;
       this.idleStarted = now;
-      this.idleDeadline = now + policy.idle;
+      this.idleDeadline = now + idleMs;
       this.idleWait = new Promise<void>(/** Retain only the shared idle completion until resume or close. */
         resolve => { this.releaseIdle = resolve; });
       const idle = this.idleWait;
       /** A retired wait can never settle a newer idle window through a queued host callback. */
       const complete = (): void => {if (this.idleWait === idle) this.finishIdle();};
-      if (this.pacing.scheduleIdle) this.cancelIdle = this.pacing.scheduleIdle(complete, policy.idle);
+      if (this.pacing.scheduleIdle) this.cancelIdle = this.pacing.scheduleIdle(complete, idleMs);
       else {
-        const timer = this.pacing.setTimeout(complete, policy.idle);
+        const timer = this.pacing.setTimeout(complete, idleMs);
         this.cancelIdle = () => this.pacing?.clearTimeout(timer);
       }
     }
@@ -254,6 +272,7 @@ export class ForegroundWorkScheduler {
     this.cancelIdle = undefined;
     cancel?.();
     this.sliceStarted = this.pacing?.now();
+    this.nativeRestMs = 0;
     this.lastBoundary = this.sliceStarted ?? 0;
     if (this.idleWait) this.idleElapsed += Math.max(0, this.lastBoundary - this.idleStarted);
     const release = this.releaseIdle;
