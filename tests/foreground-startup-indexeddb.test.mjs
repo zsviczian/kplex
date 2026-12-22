@@ -1191,10 +1191,11 @@ for(const scenario of ['quiet','early-resolve','resolve','late-resolve','attachm
  * A resolver wave makes the saved view read-only, even for an otherwise identical warm restart. */
 async function warmPreviewAuthority(scenario) {
   const M = sourceModules, multiPage = scenario === 'stationary';
+  const matchingPreview = scenario === 'unchanged' || scenario === 'changed-role';
   const {f, settings} = await startupSeed('early-center-' + scenario, 'active', {
-    ...(scenario === 'unchanged' ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
+    ...(matchingPreview ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
       : {incomingBody: 'Parent:: [[A]]'}),
-    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : scenario === 'unchanged' ? 3 : 0,
+    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : matchingPreview ? 3 : 0,
   });
   const navigate = scenario === 'navigate';
   let index, observer, releasePages, releaseAudit, releaseDemand, restore;
@@ -1242,7 +1243,7 @@ async function warmPreviewAuthority(scenario) {
     else host.trigger('resolve', f.files.get('C.md'));
     equal(source.isInventoryEnabled(), !navigate, 'Only a live or restored center admits the earlier audit');
     releaseDemand = index.acquireSemanticDemand('A.md');
-    if (scenario === 'unchanged' || multiPage) {
+    if (matchingPreview || multiPage) {
       await deadline(Promise.all([...index.onDemandTasks.values()]), 'Local center preparation during native resolution');
       ok(index.onDemandHostScopes.has('A.md'), 'A finite local center was prepared');
       const local = index.getNeighborhood('A.md');
@@ -1262,10 +1263,26 @@ async function warmPreviewAuthority(scenario) {
           'Global source verification is still held');
         ok(!index.hasLocalBaseline(), 'Unrelated resolver progress must not bootstrap the entire vault ahead of the warm graph');
         ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'Skipping duplicate startup work never grants write authority');
-        ok(index.warmPreviewCoversLocalCenter('A.md'), 'Every unrelated host epoch is accounted for');
+        equal(index.warmPreviewCoverage('A.md'), 'current', 'Every unrelated host epoch is accounted for');
         index.hostPreview.refreshSource('Background-0.md');
         host.trigger('resolve', f.files.get('Background-1.md'));
-        ok(!index.warmPreviewCoversLocalCenter('A.md'), 'A single unattributed host change breaks the scheduling shortcut');
+        equal(index.warmPreviewCoverage('A.md'), 'refresh', 'A single unattributed host change breaks the scheduling shortcut');
+        const before = index.onDemandHostScopes.get('A.md');
+        if (scenario === 'changed-role') {
+          // A missed native observation may leave the exact same endpoints with a different role.
+          const fields = f.metadata.get('A.md').frontmatter;
+          delete fields.Parent;
+          fields.Child = '[[B]]';
+        }
+        await deadline(index.ensureOnDemandCenter('A.md'), 'Local check after an unobserved resolver wave');
+        if (scenario === 'changed-role') {
+          ok(index.hasLocalBaseline(), 'A changed role still requires the structural baseline');
+          ok(index.getNeighborhood('A.md').children.some(row => row.page.path === 'B.md'), 'The changed role is visible');
+          return {changedRole: true};
+        }
+        ok(!index.hasLocalBaseline(), 'A fresh matching preview avoids rebuilding the vault after a host epoch gap');
+        ok(index.onDemandHostScopes.get('A.md') !== before, 'Rebuild the local view instead of extending a stale certificate');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'The refreshed preview remains read-only');
       }
     }
     if (navigate) {
@@ -1331,7 +1348,7 @@ async function warmPreviewAuthority(scenario) {
   }
 }
 
-for (const scenario of ['unchanged', 'stationary', 'navigate', 'released', 'disposed']) {
+for (const scenario of ['unchanged', 'changed-role', 'stationary', 'navigate', 'released', 'disposed']) {
   test('a demanded Eager center regains source authority during the warm page decode after a resolver wave (' + scenario + ')', async t => {
     const browser = await chromiumHarness(bundle);
     try {
@@ -1339,6 +1356,7 @@ for (const scenario of ['unchanged', 'stationary', 'navigate', 'released', 'disp
       await browser.evaluate(initialize);
       const result = await browser.evaluate(`(${warmPreviewAuthority.toString()})('${scenario}')`);
       if (scenario === 'disposed' || scenario === 'released') assert.equal(result.retired, true);
+      else if (scenario === 'changed-role') assert.equal(result.changedRole, true);
       else t.diagnostic(result.files + ' files, ' + result.elapsedMs + ' ms from native observation to proven current center with full pages held');
     } finally { await browser.cleanup(); }
   });

@@ -1548,7 +1548,16 @@ export class GraphIndex {
       if (!current()) return;
       if (this.eagerPreviewArbitration) await this.eagerPreviewArbitration.task;
       if (!current() || this.hasCurrentOnDemandCachedScope(centerPath)) return;
-      if (this.warmPreviewCoversLocalCenter(centerPath)) return;
+      const coverage = this.warmPreviewCoverage(centerPath);
+      if (coverage === "current") return;
+      if (coverage === "refresh") {
+        // A resolver batch can land between the first P1 preview and the saved publication.
+        // Rebuild just the requested preview once. Never infer freshness across a gap, and
+        // keep the normal baseline path if the replacement fails or changes any role.
+        await this.ensureOnDemandCenterPreview(centerPath, true);
+        if (!current() || this.hasCurrentOnDemandCachedScope(centerPath)
+          || this.warmPreviewCoverage(centerPath) === "current") return;
+      }
       if (!(await this.initializeOnDemandBaseline()) || !current()) return;
       if (/^(?:https?|obsidian):\/\//i.test(centerPath)) {
         this.ensureUrlTarget(centerPath); void this.startBackgroundUrlIndex(); return;
@@ -1656,36 +1665,36 @@ export class GraphIndex {
    * all-vault structural build at P2 ahead of both. No cached read or write proof is renewed.
    * An edit, clipped neighborhood or missing incoming body role still takes the ordinary path.
    */
-  private warmPreviewCoversLocalCenter(path: string): boolean {
+  private warmPreviewCoverage(path: string): "current" | "refresh" | undefined {
     const candidate = this.snapshotForegroundWindow;
     if (!candidate?.edits || candidate.deferred || candidate.editCount || candidate.publication !== this.publicationRevision
       || candidate.structure !== this.hostStructuralRevision || this.restoreInventorySourceRevision !== this.plugin.getIndexSourceRevision()
-      || this.onDemandBaselineReady || this.onDemandBaselineTask || !this.semanticDemandCounts.has(path)) return false;
+      || this.onDemandBaselineReady || this.onDemandBaselineTask || !this.semanticDemandCounts.has(path)) return;
     const saved = this.state.pages.get(path), scope = this.ordinaryHostScope(path), local = scope?.pages.get(path);
     if (!saved || !this.cachedSnapshotPages.has(saved) || saved.file?.extension !== "md"
       || !scope || !local || local.file !== saved.file || saved.neighbours.size !== local.neighbours.size
-      || this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return false;
+      || this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return;
     const proof = this.localScopeCertificates.get(scope);
     if (!proof || proof.policyRevision !== this.semanticPolicyRevision
-      || (this.unrelatedWarmResolves.get(scope) ?? proof.hostRevision) !== this.hostPreview.observationRevision()
       || proof.sourceRevision !== this.restoreInventorySourceRevision || proof.demandRevision !== this.semanticDemandRevision.get(path)
-      || !this.scopeFilesCurrent(proof.files)) return false;
+      || !this.scopeFilesCurrent(proof.files)) return;
     for (const [target, relation] of saved.neighbours) {
       const current = local.neighbours.get(target);
       if (!current || relation.target.file !== current.target.file
-        || current.target.file && this.sourceAcquisition.needsBodyRead(current.target.file)) return false;
+        || current.target.file && this.sourceAcquisition.needsBodyRead(current.target.file)) return;
       // Optional role fields can be absent or explicitly undefined after snapshot decoding.
       const left: Readonly<Record<string, unknown>> = relation, right: Readonly<Record<string, unknown>> = current;
-      for (const key of Object.keys(left)) if (key !== "target" && left[key] !== right[key]) return false;
-      for (const key of Object.keys(right)) if (key !== "target" && left[key] !== right[key]) return false;
+      for (const key of Object.keys(left)) if (key !== "target" && left[key] !== right[key]) return;
+      for (const key of Object.keys(right)) if (key !== "target" && left[key] !== right[key]) return;
     }
-    return true;
+    return (this.unrelatedWarmResolves.get(scope) ?? proof.hostRevision) === this.hostPreview.observationRevision()
+      ? "current" : "refresh";
   }
 
   /** Coalesce the current center's finite P1 presentation phase, independently of global baseline
    * and saved-cache waits in its canonical task. Only actual demand/policy/host observations can
    * readmit private work; unchanged guarded input and already-current cover never self-poll. */
-  private ensureOnDemandCenterPreview(centerPath: string): Promise<void> {
+  private ensureOnDemandCenterPreview(centerPath: string, refreshHost = false): Promise<void> {
     const existing = this.onDemandPreviewTasks.get(centerPath);
     if (existing) {
       this.recoveryObservationWakeups.get(centerPath)?.();
@@ -1700,7 +1709,7 @@ export class GraphIndex {
     // A previous display may remain readable across an autosave. It cannot satisfy the new
     // body's request while a background writer prevents ordinary per-file publication.
     if (this.hasCurrentCanonicalCenter(centerPath) || this.hasCurrentOnDemandCachedScope(centerPath)
-      || scope && !this.pendingBodyReadOwnerIsPresent(scope)
+      || !refreshHost && scope && !this.pendingBodyReadOwnerIsPresent(scope)
         && this.semanticPage(centerPath) === scope.pages.get(centerPath)) return Promise.resolve();
     /** A ready baseline retains its ordinary per-file/progressive owners unless background work blocks it. */
     const live = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged
