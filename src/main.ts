@@ -2087,9 +2087,9 @@ export default class KplexPlugin extends Plugin {
     if (this.initialIndexMarkdownChanges) return false;
     const revision = this.indexDirtyRevision;
     const startupTopology = this.isInterruptedGraphStartup() || !index.isFullSnapshotHydrated() ? index.getHostStructuralRevision() : null;
-    const pendingRenames = ["vault:rename", "vault:rename-folder"].filter(
-      /** Only pre-restore and startup move notifications, never failed local repairs. */ reason => this.indexBacklogReasons.has(reason));
-    const renameTopology = pendingRenames.length ? startupTopology ?? index.getHostStructuralRevision() : null;
+    const pendingStructure = ["vault:rename", "vault:rename-folder", "vault:delete"].filter(
+      /** Only structural notifications already present at admission, never failed local repairs. */ reason => this.indexBacklogReasons.has(reason));
+    const capturedTopology = pendingStructure.length ? startupTopology ?? index.getHostStructuralRevision() : null;
     const policyRevision = index.getSemanticPolicyRevision?.();
     const sourceReady = startupTopology !== null && index.hasReusableSourceInventory();
     const previous = this.incompleteAutomaticBuild;
@@ -2117,13 +2117,13 @@ export default class KplexPlugin extends Plugin {
     } finally {
       if (this.initialIndexMarkdownChanges === startupChanges) this.initialIndexMarkdownChanges = null;
     }
-    // A rename during hydration cannot use the live move path. The full compiler reconstructs
-    // those paths from the native tree. Require its inventory proof and fence a later move even
+    // A move or deletion during hydration can predate the local update path. The full compiler
+    // reconstructs the native tree. Require its inventory proof and fence a later event even
     // when it reuses the same backlog key. Unrelated Markdown work keeps its own receipts.
-    if (published && renameTopology !== null && !this.unloading && this.index === index
-      && renameTopology === index.getHostStructuralRevision() && index.isFullSnapshotHydrated()
+    if (published && capturedTopology !== null && !this.unloading && this.index === index
+      && capturedTopology === index.getHostStructuralRevision() && index.isFullSnapshotHydrated()
       && !index.hasSourceBackedStartup() && index.canApplyLocalPhysicalCreate() && !index.hasPendingStructuralMaintenance()) {
-      for (const reason of pendingRenames) this.indexBacklogReasons.delete(reason);
+      for (const reason of pendingStructure) this.indexBacklogReasons.delete(reason);
     }
     if (startupTopology !== null && !this.unloading && this.index === index) {
       const {processed} = startupChanges;

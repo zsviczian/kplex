@@ -908,8 +908,8 @@ for (const reason of ['coalesced-backlog', 'interval', 'view-visible', 'view-ope
 }
 
 for (const event of ['covered', 'pre-restore', 'edit-during', 'edit-after', 'rename', 'failed', 'partial',
-  'no-inventory', 'pending-structure', 'other-reason']) {
-  test('source adoption retains only uncovered folder rename work: ' + event,
+  'no-inventory', 'pending-structure', 'other-reason', 'delete', 'newer-delete']) {
+  test('source adoption retains only uncovered folder changes: ' + event,
     /** Deliver native observations before and after the writer captures the exact folder tree. */ async () => {
       const f = eventFixture(), { p } = f;
       let topology = 0, published = false, release, enter;
@@ -938,8 +938,9 @@ for (const event of ['covered', 'pre-restore', 'edit-during', 'edit-after', 'ren
           return event !== 'failed';
         },
       });
-      const reason = event === 'pre-restore' ? 'vault:rename' : 'vault:rename-folder';
-      if (event === 'pre-restore') {
+      const deletion = event === 'delete' || event === 'newer-delete';
+      const reason = deletion ? 'vault:delete' : event === 'pre-restore' ? 'vault:rename' : 'vault:rename-folder';
+      if (event === 'pre-restore' || deletion) {
         p.preRestoreReasons.set(reason, 1);
         p.classifyPreRestoreChanges(false);
       } else f.folderRenamed('Before', 'After');
@@ -947,13 +948,14 @@ for (const event of ['covered', 'pre-restore', 'edit-during', 'edit-after', 'ren
       const flight = p.adoptInitialSourceIndex();
       try {
         await ready;
-        assert(p.indexBacklogReasons.has(reason), 'The first move remains owed during compilation');
+        assert(p.indexBacklogReasons.has(reason), 'The first structural change remains owed during compilation');
         if (event === 'rename') f.folderRenamed('After', 'Later');
+        if (event === 'newer-delete') { p.index.invalidateHostStructure(); p.scheduleRebuild('vault:delete'); }
         if (event === 'edit-during') f.changed();
         release();
         await flight;
-        const covered = ['covered', 'pre-restore', 'edit-during', 'edit-after', 'other-reason'].includes(event);
-        assert.equal(p.indexBacklogReasons.has(reason), !covered, 'Only the certified topology can retire its move');
+        const covered = ['covered', 'pre-restore', 'delete', 'edit-during', 'edit-after', 'other-reason'].includes(event);
+        assert.equal(p.indexBacklogReasons.has(reason), !covered, 'Only the certified topology can retire its events');
         assert.equal(p.indexDirty, !covered || event === 'edit-during' || event === 'other-reason');
         if (event === 'other-reason') assert(p.indexBacklogReasons.has('vault:rename-folder-failed'), 'Independent failures keep their own recovery');
         if (event === 'edit-after') f.changed();

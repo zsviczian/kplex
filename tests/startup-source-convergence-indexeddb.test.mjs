@@ -1198,6 +1198,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
         const start = performance.now();
         while (!p.initialIndexComplete && performance.now() - start < 3000) await new Promise(done => setTimeout(done, 20));
         ok(p.initialIndexComplete && index.isFullSnapshotHydrated(), 'Both canvases settle without the periodic timer');
+        ok(!p.indexBacklogReasons.has('vault:delete') && !p.indexDirty && !p.rebuildTimer,
+          'The full tree already covers the deletion without scheduling another writer');
         equal(p.startupDiagnostics.snapshot().sessionWork.fullBuildStarts, 1, 'Only the planned compiler');
         ok(!index.get('B.md')?.neighbours.has(moved.path) && index.get('A.md')?.neighbours.has('B.md'), 'Only surviving declarations');
         return true;
