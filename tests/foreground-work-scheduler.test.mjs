@@ -299,7 +299,27 @@ test('native selection uses the selected Plex owning document, including sidepan
  assert.equal(calls,8,'One native selection read per hint, without enumerating leaves or reading geometry');
 });
 
-test('only an attached, focused Markdown Sidecar with a visible owner can admit a required startup snapshot',()=>{
+test('full background effort admits a required startup snapshot independently of native focus and regular saves',()=>{
+ const {Probe}=hostPacingProbe(),probe=new Probe();
+ let active=null;
+ Object.assign(probe,{
+  app:{workspace:{getActiveViewOfType:()=>active}},settings:{backgroundIndexingEffort:100},initialIndexComplete:true,
+ });
+ for (const view of [null, {getViewType:()=> 'plex',containerEl:{ownerDocument:{visibilityState:'visible',hasFocus:()=>false}}},
+  {getViewType:()=> 'sidepanel',containerEl:{ownerDocument:{visibilityState:'hidden',hasFocus:()=>true}}}]) {
+  active=view;
+  for (const effort of [100,99,10,0,100]) {
+   probe.settings.backgroundIndexingEffort=effort;
+   assert.equal(probe.cacheHint(true),effort===100,'Only full background effort admits startup without focus');
+   assert(!probe.cacheHint(false),'Regular saves still wait for focus');
+   assert(!probe.pacingHint(),'Saving does not claim that a native Plex has focus');
+  }
+ }
+ probe.unloading=true;
+ assert(!probe.cacheHint(true),'An unloading owner cannot admit a new startup save');
+});
+
+test('at reduced effort only an attached, focused Markdown Sidecar with a visible owner can admit a required startup snapshot alongside the Plex',()=>{
  const {Probe}=hostPacingProbe(),probe=new Probe();
  const doc={visibilityState:'visible',hasFocus:()=>true};
  const leaf=type=>{

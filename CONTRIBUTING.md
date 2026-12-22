@@ -51,9 +51,12 @@ Obsidian CPU or large-vault latency acceptance. Run it separately from the hidde
 Inactive effort is a live 0–100 preference (default 10), separate from restart-applied preparation
 and Eager/On-demand strategy. Cover zero-effort timer-free pause/resume, the full foreground endpoint,
 focus loss to another application and owning-window migration. Initial preparation remains exempt.
-Complete cache saves wait for actual K-Plex focus before starting; once started they must finish
-after switching away, including at zero effort. Verify preserved prior metadata while waiting,
-edit/unload supersession, actual replacement activation and subsequent unchanged warm reuse.
+Ordinary cache saves wait for actual K-Plex focus before starting. A coherent, completed startup
+graph may also start its required save with focus in an attached, visible Sidecar at positive
+effort, or without focus at 100% effort. Test the live transition to full effort and verify that
+later edits still wait for focus. Once admitted, a save must finish after switching away, even if
+effort drops to zero. Verify preserved prior metadata while waiting, edit/unload supersession,
+actual replacement activation and subsequent unchanged warm reuse.
 The inactive brand mark is 0.5 opacity; inspect it alongside the waiting-for-focus cache status.
 For native prose/idle continuity, set `KPLEX_PROSE_PAUSED=true` when running
 `verify:obsidian:prose-scene`; repeat with `KPLEX_PROSE_INCOMING=true`. The lane includes folder

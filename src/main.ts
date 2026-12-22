@@ -637,8 +637,10 @@ export default class KplexPlugin extends Plugin {
     this.index = new GraphIndex(this, this.app, true, this.startupIndexPolicy.mode,
       /** Keep startup/cache hydration at its original rate; focus only paces settled-session work. */
       () => !this.initialIndexComplete || this.isKplexIndexingForeground() || this.publishModal?.indexPreparationFocused() === true,
-      /** Only an outstanding, coherent startup generation may also use its owner's Sidecar focus. */
-      startup => this.isKplexIndexingForeground(startup));
+      /** A coherent initial graph can use full background effort without waiting for focus.
+       * This exception concerns only the required save and never changes the native focus hint. */
+      startup => !this.unloading && (startup && this.settings.backgroundIndexingEffort === 100
+        || this.isKplexIndexingForeground(startup)));
     // Observe completed ownership and visibility changes through their existing subscriptions.
     // Fold routing and native leaf management must stay independent of the graph.
     const wakeStartupSave = (): void => this.index.refreshStartupCacheFocus();

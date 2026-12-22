@@ -6262,12 +6262,16 @@ export class GraphIndex {
     if (this.startupSnapshotHandedOff && this.startupSnapshotRequested && this.cacheFocusWaiters.size) this.wakeCacheFocusWaiters();
   }
 
-  /** Await actual K-Plex focus before snapshot capture, without timers, transactions or invalidation.
+  /** Only a coherent outstanding startup save can use full background effort or Sidecar focus. */
+  private cacheSaveAllowed(checkpoint: boolean): boolean {
+    return this.isCacheSaveForeground?.(!checkpoint && this.startupSnapshotRequested
+      && this.startupSnapshotHandedOff && this.startupSnapshotCoherent()) !== false;
+  }
+
+  /** Await eligibility before snapshot capture, without timers, transactions or invalidation.
    * Count each blocked request only once, even across spurious wakes, and never time admitted I/O. */
-  private async waitForCacheFocus(isCurrent: () => boolean, checkpoint = false): Promise<void> {
-    let waited = false;
-    while (!this.diagnosticsClosed && isCurrent() && this.isCacheSaveForeground?.(!checkpoint
-      && this.startupSnapshotRequested && this.startupSnapshotHandedOff && this.startupSnapshotCoherent()) === false) {
+  private async waitForCacheFocus(isCurrent: () => boolean, checkpoint = false, waited = false): Promise<boolean> {
+    while (!this.diagnosticsClosed && isCurrent() && !this.cacheSaveAllowed(checkpoint)) {
       this.cacheFocusWaitingSince ??= window.performance.now();
       await new Promise<void>(/** Each wait owns exactly one removable event receipt. */ resolve => {
         /** Remove the receipt before the save resumes or retires through its generation fence. */
@@ -6288,6 +6292,7 @@ export class GraphIndex {
       });
     }
     if (waited && !this.diagnosticsClosed && !isCurrent()) this.cacheFocusSupersessions = Math.min(Number.MAX_SAFE_INTEGER, this.cacheFocusSupersessions + 1);
+    return waited;
   }
 
   /**
@@ -8777,10 +8782,15 @@ export class GraphIndex {
       const checkpoint = completedMarkdownPaths !== undefined;
       if (this.onDemandPartialState || this.persistentCachePurged) return false;
       if (run !== this.snapshotPersistGeneration || (!checkpoint && !this.fullSnapshotHydrated) || this.state.pages.size === 0) return false;
-      await this.waitForCacheFocus(/** Superseded or retired saves never keep awaiting host focus. */ () => run === this.snapshotPersistGeneration && isCurrent(), checkpoint);
-      // Focus can return after edits or lifecycle retirement. Recheck before capturing any graph data.
-      if (this.onDemandPartialState || this.persistentCachePurged || !isCurrent()) return false;
-      if (run !== this.snapshotPersistGeneration || (!checkpoint && !this.fullSnapshotHydrated) || this.state.pages.size === 0) return false;
+      const currentRequest = (): boolean => !this.diagnosticsClosed && run === this.snapshotPersistGeneration && isCurrent();
+      // Even an immediately resolved focus check yields. An intervening effort, policy or source
+      // change must not let an unfocused save capture a graph that lost startup authority.
+      let waited = false;
+      do {
+        waited = await this.waitForCacheFocus(currentRequest, checkpoint, waited);
+        if (!currentRequest() || this.onDemandPartialState || this.persistentCachePurged
+          || (!checkpoint && !this.fullSnapshotHydrated) || this.state.pages.size === 0) return false;
+      } while (!this.cacheSaveAllowed(checkpoint));
       const state = this.state;
       const semanticFingerprints = this.semanticFingerprints;
       const structuralRevision = this.hostStructuralRevision;
@@ -8972,7 +8982,7 @@ export class GraphIndex {
     }
   }
 
-  /** Recheck the same publication fences at the initial handoff and every Sidecar wake. */
+  /** Recheck the same publication fences at initial handoff and every startup save wake. */
   private startupSnapshotCoherent(): boolean {
     return this.fullSnapshotHydrated && this.fullSnapshotFresh && !this.building
       && !this.snapshotHydrationTask && !this.onDemandPartialState && !this.sourceBackedSemantics

@@ -16,11 +16,12 @@ function visit(node){
 }
 visit(plugin);assert(focusHint&&cacheHint,'Production GraphIndex receives separate pacing and cache hints');
 export const indexPacingHintSource=focusHint.getText(source);
+export const cacheSaveHintSource=cacheHint.getText(source);
 
 /** Execute the production focus reader and constructor capability with a narrow native-view double. */
 export function hostPacingProbe(){
  const member=plugin.members.find(node=>node.name?.getText(source)==='isKplexIndexingForeground');assert(member);
- const compiled=ts.transpileModule('class FocusProbe {'+member.getText(source)+'\npacingHint(){return ('+indexPacingHintSource+')();}\ncacheHint(startup){return ('+cacheHint.getText(source)+')(startup);}}',
+ const compiled=ts.transpileModule('class FocusProbe {'+member.getText(source)+'\npacingHint(){return ('+indexPacingHintSource+')();}\ncacheHint(startup){return ('+cacheSaveHintSource+')(startup);}}',
   {compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText;
  class ItemView{}
  const Probe=new Function('ItemView','KPLEX_VIEW_TYPE','KPLEX_SIDEPANEL_VIEW_TYPE',compiled+';return FocusProbe;')(ItemView,'plex','sidepanel');

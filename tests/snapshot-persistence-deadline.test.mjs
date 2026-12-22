@@ -31,7 +31,7 @@ function fixture(){let now=0,serial=0;const timers=new Map(),writes=[];
     plugin:{getIndexSourceRevision:()=>0,notifyStartupProgress(){notifications.push(index.snapshotPersistTimer===null?'writer':'scheduled');}},
     async persistIndexedDbSnapshot(run){writes.push(run);return true;}};
   for(const name of ['scheduleSnapshotPersist','cancelPendingPersistence','startSnapshotPersist','wakeCacheFocusWaiters','getSnapshotPersistenceDiagnostics',
-    'startupSnapshotCoherent','refreshStartupCacheFocus','supersedeSnapshotWriter','resumeInterruptedPatchSave']){
+    'startupSnapshotCoherent','cacheSaveAllowed','refreshStartupCacheFocus','supersedeSnapshotWriter','resumeInterruptedPatchSave']){
     index[name]=load('src/index/GraphIndex.ts',name,{window,Platform:{isMobile:false,isIosApp:false},SNAPSHOT_EDIT_IDLE_MS:300000});
   }
   return{index,timers,writes,notifications,setNow:value=>{now=value},fire:()=>{const entry=[...timers.values()][0];assert(entry);now=entry.at;timers.clear();entry.callback();},window};}
@@ -249,6 +249,47 @@ test('busy startup saves retain one prompt retry then wait for a bounded quiet i
   assert.equal(i.getSnapshotPersistenceDiagnostics().pending, false);
   assert.equal(i.startupSnapshotRequested, false);
   assert.equal(f.edit(40000), 340000, 'Successful activation restores ordinary idle scheduling');
+});
+
+test('a startup admission rechecks current effort and graph ownership after the focus gate resolves', async () => {
+  const f = admittedWriter(), i = f.index;
+  let fullEffort = true;
+  i.isCacheSaveForeground = startup => startup && fullEffort;
+  i.scheduleSnapshotPersist(5000, 'graph-build');
+  i.finishStartupSnapshot();
+  fullEffort = false;
+  await settled();
+  assert.equal(f.attempts.length, 0, 'A pause before serialization keeps the writer waiting');
+  assert.equal(i.cacheFocusWaiters.size, 1);
+  fullEffort = true;
+  i.refreshStartupCacheFocus();
+  await Promise.resolve();
+  i.fullSemanticPolicyRevision = -1;
+  await settled();
+  assert.equal(f.attempts.length, 0, 'A mixed policy cannot enter the writer after a wake');
+  assert.equal(i.cacheFocusWaiters.size, 1);
+  assert.equal(i.getSnapshotPersistenceDiagnostics().focusWaits, 1, 'Both waits belong to the same writer');
+  assert.equal(f.timers.size, 0);
+  i.fullSemanticPolicyRevision = i.semanticPolicyRevision;
+  i.refreshStartupCacheFocus();
+  await settled();
+  assert.equal(f.attempts.length, 1);
+  f.attempts[0].finish();
+  await settled();
+  assert.deepEqual(f.decisions, ['complete-saved']);
+});
+
+test('startup admission does not authorize an unfocused partial checkpoint', async () => {
+  const f = admittedWriter(), i = f.index;
+  i.startupSnapshotRequested = i.startupSnapshotHandedOff = true;
+  i.isCacheSaveForeground = startup => startup;
+  const pending = i.persistIndexedDbSnapshot(++i.snapshotPersistGeneration, ['A.md']);
+  await settled();
+  assert.equal(i.cacheFocusWaiters.size, 1);
+  assert.equal(f.attempts.length, 0);
+  i.cancelPendingPersistence();
+  assert.equal(await pending, false);
+  assert.equal(i.cacheFocusWaiters.size, 0);
 });
 
 test('focus-only supersession never starts or extends retry throttling', async () => {

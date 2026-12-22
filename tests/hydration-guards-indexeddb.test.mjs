@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromiumHarness } from './support/browserTypeScript.mjs';
 import { hydrationWorkBundle, contributorBrowserInitialize, initializeHydrationWork } from './support/hydrationWorkFixture.mjs';
-import {indexPacingHintSource} from './support/indexPacingHost.mjs';
+import {cacheSaveHintSource,indexPacingHintSource} from './support/indexPacingHost.mjs';
 import {probeEvidenceAppends} from './support/evidenceAppendProbe.mjs';
 
 const bundle = await hydrationWorkBundle({}, ['src/index/SectionExpansion.ts', 'src/ui/plexViews/sections.ts', 'src/core/plex/views/sections.ts']);
@@ -260,6 +260,70 @@ test('warm publication retires only an equivalent compiled pair with absent opti
           'Equivalent compiler and snapshot values release the pair and its memory budget');
       } finally { q.close(); }
     })()`);
+  } finally { await browser.cleanup(); }
+});
+
+for (const effort of [100, 99]) test('unfocused startup save at full effort activates once and survives restart from effort '+effort, async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    assert(await browser.evaluate(`(async () => {
+      const q = await hydrationWorkFixture('startup-save-effort-${effort}', 28, 0, 'eager', true);
+      const {index, plugin, settings, file} = q;
+      let restored;
+      try {
+        q.releaseSources();
+        ok(await index.rebuild(), 'Coherent startup graph');
+        ok(await index.flushSourceRepository(), 'Startup source closure');
+        await index.eagerGraphMaintenanceTask;
+        const previous = await index.indexedDb.readSnapshotMeta();
+        index.cancelPendingPersistence();
+        settings.backgroundIndexingEffort = ${effort};
+        const host = {settings, isKplexIndexingForeground: () => false};
+        index.isCacheSaveForeground = new Function('return (' + ${JSON.stringify(cacheSaveHintSource)} + ');').call(host);
+        index.workScheduler.pacing.isForeground = () => false;
+        const save = index.indexedDb.writeSnapshot.bind(index.indexedDb), persist = index.persistIndexedDbSnapshot.bind(index);
+        let writing, admissions = 0;
+        index.persistIndexedDbSnapshot = (...args) => writing = persist(...args);
+        index.indexedDb.writeSnapshot = (...args) => {
+          admissions++;
+          settings.backgroundIndexingEffort = 0;
+          index.refreshHostActivity();
+          return save(...args);
+        };
+        index.scheduleSnapshotPersist(5000, 'graph-build');
+        index.finishStartupSnapshot();
+        equal(index.getSnapshotPersistenceDiagnostics().waitingForFocus, ${effort} !== 100, 'Immediate admission only at full effort');
+        if (${effort} !== 100) {
+          equal((await index.indexedDb.readSnapshotMeta()).generation, previous.generation, 'Held request preserves prior metadata');
+          settings.backgroundIndexingEffort = 100;
+          index.refreshHostActivity();
+        }
+        let timer;
+        try {
+          ok(await Promise.race([writing, new Promise((_, reject) => timer = setTimeout(() => reject(Error('Held startup save')), 3000))]),
+            'The required writer completes even if background effort drops after admission');
+        } finally { clearTimeout(timer); }
+        const active = await index.indexedDb.readSnapshotMeta();
+        ok(active.generation !== previous.generation, 'The replacement generation activated');
+        equal(index.getSnapshotPersistenceDiagnostics().focusWaits, ${effort} === 100 ? 0 : 1, 'No phantom focus waits');
+        settings.backgroundIndexingEffort = 100;
+        index.refreshHostActivity();
+        const edit = index.persistIndexedDbSnapshot(++index.snapshotPersistGeneration);
+        ok(index.getSnapshotPersistenceDiagnostics().waitingForFocus, 'Unfocused ordinary saves remain deferred even at full effort');
+        index.cancelPendingPersistence();
+        ok(!await edit, 'An unadmitted edit can still be cancelled');
+        equal(admissions, 1, 'Exactly one generation was written');
+        index.destroy();
+        restored = new sourceModules.GraphIndex(plugin, plugin.app);
+        restored.scheduleOrphanCleanup = () => {};
+        ok((await restored.restorePersistedSnapshot([file.path], {deferEagerVocabulary: true})).restored, 'Restored preview');
+        ok((await restored.waitForSnapshotHydration()).fresh, 'Warm restart accepts the new complete graph');
+        equal((await restored.indexedDb.readSnapshotMeta()).generation, active.generation, 'No replacement on restart');
+        return true;
+      } finally { restored?.destroy(); q.close(); }
+    })()`));
   } finally { await browser.cleanup(); }
 });
 
