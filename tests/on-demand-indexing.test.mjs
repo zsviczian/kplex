@@ -1,5 +1,6 @@
 /** On-demand lifecycle and semantics through production owners and real Chromium IndexedDB.
- * Stationary neighbor counts cover every notification during prose and relationship edits. */
+ * Stationary neighbor counts and Classic cross-links cover every notification during prose
+ * and relationship edits, including hydrated Eager graphs with center-only demand. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -72,6 +73,127 @@ for(const mode of ['on-demand','eager']) test('focused crosslinks use actual pub
     equal([f.reads.length,o.parses.length,index.publicationRevision,index.semanticPolicyRevision],before,'No read/parse/revision work');equal(notifications,0,'No semantic notifications');return true;
   }finally{for(const release of releases)release();o.close();}
 })()`));
+
+/** Use the actual Classic projection and the exact pages returned by a single displayed center.
+ * The two peers have no independent semantic demand, so a sparse local cover cannot hide lost
+ * adjacency by borrowing a fully prepared peer scope. */
+async function eagerCrossLinkAutosave(delayedMetadata) {
+  const o = await onDemandFixture('eager-cross-link-autosave', {indexingMode: 'eager', showCrossLinks: true,
+    lastActivePath: 'Center.md', baseLinkStyle: {}, hierarchyLinkStyles: {Child: {strokeWidth: 3, showLabel: true}}});
+  const {f, index, settings} = o, host = f.app.metadataCache;
+  const release = [];
+  let unblock;
+  try {
+    const center = f.add('Center.md', '', {Child: ['[[B]]', '[[C]]']});
+    const peer = f.add('B.md', 'Child:: [[C]]');
+    f.add('C.md', '');
+    host.resolvedLinks = {'Center.md': {'B.md': 1, 'C.md': 1}, 'B.md': {'C.md': 1}};
+    delete index.sourceAcquisition.enableInventory;
+    index.plugin.startupDiagnostics.processed = () => {};
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'A real complete Eager graph is current');
+    ok(index.isFullSnapshotHydrated(), 'Full canonical adjacency is available');
+    release.push(index.acquireSemanticDemand(center.path));
+    await settleDemand(index);
+    /** Rebind every displayed endpoint on each observation, as a rerender of the stationary scene does. */
+    const nodes = () => {
+      const {center, children} = index.getNeighborhood('Center.md');
+      return [{page: center}, ...children.map(/** Actual peer identities, not independent path lookups. */ row => ({page: row.page}))];
+    };
+    release.push(index.acquirePresentationDemand(nodes().map(/** Demand facets only. */ node => node.page), [center.path]));
+    /** Capture orientation, role and styling, including a transiently missing connection. */
+    const projection = () => {
+      const edges = [];
+      sourceModules.appendVisibleCrossLinks(nodes(), edges, index, settings, center.path);
+      return edges.map(/** Stable keys matter even when the undirected pair still exists. */ edge =>
+        [edge.id, edge.relationType, edge.typeDefinition, edge.direction, edge.style.strokeWidth]);
+    };
+    const before = projection();
+    equal(before.map(/** Independent expectation for the body-defined relation. */ edge => edge[0]),
+      ['cross:B.md:C.md:child'], 'Both displayed peers are linked');
+    let phase = 'ready';
+    const losses = [];
+    /** Sample both kinds of invalidation even if an intermediate graph is immediately replaced. */
+    const observe = () => {
+      if (phase === 'remove') return;
+      const value = projection();
+      if (JSON.stringify(value) !== JSON.stringify(before) && losses.length < 10) losses.push({phase, value});
+    };
+    release.push(index.subscribe(observe), index.subscribePresentation(observe));
+    const parse = index.metadataParser.parse.bind(index.metadataParser);
+    /** A delayed metadata event can arrive after acquisition has cleared the dirty-body flag.
+     * Exercise both orders without sleeping or manufacturing source revisions or graph scopes. */
+    const edit = async (owner, remove = false) => {
+      let arrive;
+      const entered = new Promise(/** Signal actual parser admission. */ done => arrive = done);
+      const hold = new Promise(/** Keep the candidate private across native notifications. */ done => unblock = done);
+      index.metadataParser.parse = /** Hold only replacement parsing, never fake its output. */ async (...args) => {
+        arrive();
+        await hold;
+        return parse(...args);
+      };
+      const previous = index.plugin.getIndexSourceRevision();
+      f.texts.set(owner.path, remove ? 'Declaration removed.' : f.texts.get(owner.path) + '\nOnly prose.');
+      owner.stat.mtime++;
+      owner.stat.size = f.texts.get(owner.path).length;
+      phase = remove ? 'remove' : owner.path + ' modify';
+      f.app.vault.trigger('modify', owner);
+      index.observeSnapshotMarkdownEdit(owner);
+      observe();
+      if (remove) {
+        host.resolvedLinks[owner.path] = {};
+        unblock();
+      } else if (delayedMetadata) {
+        const acquired = index.flushSourceRepository();
+        await entered;
+        observe();
+        unblock();
+        ok(await acquired, 'The saved body reached storage before the metadata event');
+        observe();
+      }
+      if (!remove) phase = owner.path + ' changed';
+      host.trigger('changed', owner);
+      o.bump();
+      void index.refreshVisiblePresentation(owner.path);
+      index.refreshVisibleHostMetadataPreviews(owner.path, previous);
+      if (delayedMetadata) await Promise.all([...index.hostPreviewTasks.values()]
+        .map(/** Observe a real preview publication before the following resolver event. */ task => task.task));
+      observe();
+      if (!remove) phase = owner.path + ' resolve';
+      host.trigger('resolve', owner);
+      index.refreshVisibleHostMetadataPreviews(owner.path);
+      host.trigger('resolved');
+      observe();
+      if (!remove) ok(!index.isSemanticWriteReady(center.path, peer.path), 'Continuity cannot renew relationship write proof');
+      const refresh = index.refreshVisibleMarkdownPath(owner.path);
+      if (!remove && !delayedMetadata) {
+        await entered;
+        observe();
+        unblock();
+      }
+      if (!remove) phase = owner.path + ' publishing';
+      await refresh;
+      observe();
+      ok(await index.flushSourceRepository(), 'Real source work settles');
+      index.acknowledgeHostPresentation();
+      await settleDemand(index);
+      observe();
+    };
+    await edit(center);
+    await edit(peer);
+    await edit(peer, true);
+    equal(nodes().length, 3, 'A cut leaves both displayed endpoints in place');
+    equal(projection(), [], 'A genuine removal retires the displayed connection');
+    equal(losses, [], 'Prose saves preserve the exact visible cross-link throughout');
+    return true;
+  } finally {
+    unblock?.();
+    for (const stop of release.reverse()) stop();
+    o.close();
+  }
+}
+
+for (const delayed of [false, true]) test('hydrated Eager Classic cross-links stay visible during center and peer autosaves (delayed metadata=' + delayed + ')',
+  /** Run with production IndexedDB and a synthetic native metadata stream. */ () => scenario(`(${eagerCrossLinkAutosave})(${delayed})`));
 
 for (const mode of ['on-demand','eager']) test('native rename synchronously remaps separately published center incidence before source repair ('+mode+')', async()=>scenario(`(async()=>{
   const mode=${JSON.stringify(mode)};const o=await onDemandFixture('v2-rename-read-scope-'+mode,{renderAlias:false,indexingMode:mode});const {f,index}=o;let release;
@@ -743,7 +865,8 @@ for(const mode of ['on-demand','eager']) test('displayed neighbor counts use its
 
 /** Exercise first save while a real finite saved preview or navigable relation graph is still on screen. */
 const startupSaves=['center','incoming','url-center','complete-peer','reverse-center','reverse-incoming','rename','policy','release'];
-for (const stage of ['pages','evidence']) for (const variant of stage==='pages'?startupSaves:['center','incoming','late-center','late-incoming','late-equal-center'])
+for (const stage of ['pages','evidence']) for (const variant of ['cross-center','cross-incoming',
+  ...(stage==='pages'?startupSaves:['center','incoming','late-center','late-incoming','late-equal-center'])])
 test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant+')',async()=>scenario(`(async()=>{
   const o=await onDemandFixture('saved-autosave-${stage}-${variant}',{indexingMode:'eager',showInferredNodes:true,showURLNodes:true});
   const {f,index:seed}=o,variant=${JSON.stringify(variant)},incoming=variant.endsWith('incoming')||variant==='rename',M=sourceModules;
@@ -760,6 +883,14 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
     const url=variant==='url-center'?'https://peer.example/link':'';
     f.add('B.md','Parent:: [[Outside]]'+(url?'\\n'+url:''));f.add('Outside.md','');
     f.app.metadataCache.resolvedLinks={'A.md':{'B.md':1},'C.md':{'A.md':1},'B.md':{'Outside.md':1}};
+    const cross=variant.startsWith('cross-');
+    if(cross){
+      Object.assign(o.settings,{baseLinkStyle:{},hierarchyLinkStyles:{Parent:{strokeWidth:3,showLabel:true}}});
+      const peer=f.files.get('B.md');
+      f.texts.set(peer.path,f.texts.get(peer.path)+'\\n'+(incoming?'[[C]]':'Parent:: [[C]]'));
+      peer.stat.size=f.texts.get(peer.path).length;
+      f.app.metadataCache.resolvedLinks[peer.path]['C.md']=1;
+    }
     if(variant==='complete-peer'){
       f.add('X.md','Parent:: [[B]]');f.app.metadataCache.resolvedLinks['X.md']={'B.md':1};
     }
@@ -778,10 +909,10 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
       await index.refreshUrlOwner('B.md',false);
       ok(index.publishedUrlState.pages.get('B.md')?.neighbours.has(url),'The URL owner is published before reading clipped peer gates');
     }
-    if(late){
-      release=index.acquireSemanticDemand(center.path);
+    if(late)release=index.acquireSemanticDemand(center.path);
+    if(late||cross){
       releaseVisible=index.acquirePresentationDemand(['A.md','B.md','C.md'].map(path=>index.get(path)),[center.path]);
-      await index.ensureSemanticScope(center.path);
+      if(late)await index.ensureSemanticScope(center.path);
     }
     await settleDemand(index);
     const owner=incoming?outer:center;
@@ -824,6 +955,12 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
     const observe=()=>{
       const graph=scene();if(JSON.stringify(graph)!==JSON.stringify(before)&&losses.length<10)
         losses.push({phase,graph,baseline:index.hasLocalBaseline(),local:index.onDemandHostScopes.has(center.path),cached:index.onDemandCachedScopes.has(center.path)});
+      if(cross){
+        const {parents,children}=index.getNeighborhood(center.path),edges=[];
+        M.appendVisibleCrossLinks([...parents,...children],edges,index,o.settings,center.path);
+        const expected=incoming?'cross:B.md:C.md:child':'cross:B.md:C.md:parent';
+        if((edges.length!==1||edges[0].id!==expected)&&losses.length<10)losses.push({phase,edges:edges.map(edge=>edge.id)});
+      }
       const {top,bottom}=index.gateStats(index.get('B.md'));
       const pair=[top.visibleCount,bottom.visibleCount];
       if(JSON.stringify(gates.at(-1))!==JSON.stringify(pair))gates.push(pair);
@@ -880,8 +1017,8 @@ test('Eager saved preview autosave keeps the visible edges ('+stage+', '+variant
     ok(index.hasPendingSnapshotHydration()&&!index.isFullSnapshotHydrated(),'Saved generation still held');
     equal(losses,[],'Every observed frame kept the two explicit body edges');
     ok(!f.reads.slice(reads).includes('Outside.md'),'Neighbor counts never expand demand to a second-hop body');
-    const children=url?2:1;
-    if(!reverse)equal(gates,heldMethod==='iterateSnapshotPages'?[[0,children],[1,children]]:[[1,children]],'The first-hop lower bound can fill in without misclassifying the outer body declaration');
+    const children=url||cross&&incoming?2:1,parents=cross&&!incoming?1:0;
+    if(!reverse)equal(gates,heldMethod==='iterateSnapshotPages'?[[parents,children],[parents+1,children]]:[[parents+1,children]],'The first-hop lower bound can fill in without misclassifying the outer body declaration');
     return true;
   }finally{off?.();offPresentation?.();allowRead?.();releaseVisible?.();release?.();index?.destroy();unlock?.();await restore;o.close();}
 })()`));

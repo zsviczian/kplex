@@ -1,6 +1,7 @@
 /** Native Sidecar autosaves must retain identities, geometry, gate totals and visibility until a real
  * edit. Optional Eager startup holds the first active page or evidence read through repeated writes,
- * then observes the same scene through ordinary source recovery and global settlement. */
+ * then observes the same scene through ordinary source recovery and global settlement.
+ * The opt-in Classic triangle keeps both peers visible during a genuine cross-link edit. */
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
@@ -22,18 +23,26 @@ async function scenario(app,c){
   // can keep the edge mounted but still blink its neighbor's count during revalidation.
   const outside=await f.note('Outside');
   const extra=field+':: [['+outside.basename+']]\n';
-  const body=field+':: [['+target.basename+']]\n\nOrdinary prose.';
+  // In the triangle the existing Parent → Outside declaration is a visible peer edge.
+  // Only the center owns demand. Demanding the peers separately would mask clipped reads.
+  const peer=c.crossLinks?extra:'';
+  const body=field+':: [['+target.basename+']]\n'+peer+'\nOrdinary prose.';
   // A second-hop owner reverses the default inferred direction. Its body need not be hot.
   const assetPath=f.folder+'/Offline asset.svg';
   const other=c.stale?await f.note('Other child',body+'\n![['+assetPath+']]'):null;
+  // Keep the triangle on one side of Center. Inbound links come from the two peers,
+  // with Parent as the actual edited owner of the cross-link.
+  const inboundPeers=c.crossLinks&&c.incoming;
   const source=await f.note('Center',c.incoming?'':body),edited=c.incoming?target:source;
   if(!c.incoming)await app.vault.modify(target,extra);
-  let editedBody=c.incoming?extra+field+':: [['+source.basename+']]\n\nOrdinary prose.':body;
+  const toCenter=field+':: [['+source.basename+']]\n';
+  let editedBody=c.incoming?extra+toCenter+'\nOrdinary prose.':body;
   if(c.dense)for(let peer=0;peer<24;peer++){
    const note=await f.note('Neighbor '+peer,c.incoming?field+':: [['+source.basename+']]':'');
    if(!c.incoming)editedBody+='\n'+field+':: [['+note.basename+']]';
   }
   const role=c.incoming?'children':'parents';
+  if(inboundPeers)await app.vault.modify(outside,toCenter);
   if(c.incoming||c.dense)await app.vault.modify(edited,editedBody);
   // The real coordinator first prepares a persisted topology. A separate reload owns the
   // measured edits, either during its first active snapshot read or after convergence.
@@ -52,7 +61,9 @@ async function scenario(app,c){
    const current=p.index.isOnDemandMode()?token?.file===edited&&(!token.dirty||detached)&&token.mtime===edited.stat.mtime&&token.size===edited.stat.size:!s.pendingKnown;
    return current&&!p.indexDirty&&!p.rebuildTask&&p.rebuildTimer===null&&!p.index.hasActiveSemanticPreparation()&&!p.index.hasPendingSemanticPreparation()&&!s.sourceActive&&!s.knownImpactTasks&&!s.repoWrites&&!p.index.onDemandTasks.size;
   };
-  for(const mode of c.startup?['eager']:['eager','on-demand']){
+  for(const mode of c.startup||c.crossLinks?['eager']:['eager','on-demand']){
+   if(c.crossLinks)Object.assign(p.settings,{showCrossLinks:true,crossLinkOpacity:85,groupRelations:false,applyPowerFilter:false,
+    maxItemCount:12,parentMaxHeight:420,childMaxHeight:420,parentColumns:1,childColumns:1});
    Object.assign(p.settings,{...(c.dense?{maxItemCount:60,parentMaxHeight:220,childMaxHeight:220,parentColumns:2,childColumns:2}:{}),indexingModeDesktop:mode,backgroundIndexingEffort:100,showNeighborCount:true,showFolderNodes:!!c.paused,showTagNodes:false,renderSiblings:false,sidecarMarkdownMode:'source',animationSpeed:200});await p.saveSettings(false,false);
    // Prepare a genuine persisted warm graph outside the measured edit, then retire its owner.
    let generation;
@@ -93,14 +104,38 @@ async function scenario(app,c){
     }finally{win.restore();await f.focus(doc);}
    }
    if(c.control)f.check(startup.held()&&linked(),'Control lost the original hydration run or local relationship');
-   await p.openSidecar(leaf,p.index.get(edited.path));const editor=p.sidecarLeaves.get(leaf)?.view.containerEl;
+   if(inboundPeers){
+    // Ordinary Open pins document follow. The native inspect action opens an off-center
+    // Markdown peer without navigating the graph when the editor first takes focus.
+    await p.openMarkdownInSidecar(leaf,edited,0,true);
+    f.workspace.setActiveLeaf(p.sidecarLeaves.get(leaf),{focus:true});
+   }else await p.openSidecar(leaf,p.index.get(edited.path));
+   const editor=p.sidecarLeaves.get(leaf)?.view.containerEl;
    await f.until(()=>editor?.querySelector('.cm-content')&&(startup?startup.held():settled()),'Sidecar source editor ready',startup?10000:60000);await f.wait(750);
    const session=p.documentSession(leaf);
    const parse=p.index.metadataParser.parse,parser=p.index.metadataParser;
    let editedParses=0;
    parser.parse=async function(text,...args){if(text.includes('Plain prose')){editedParses++;await f.wait(250);}return parse.call(this,text,...args);};
    f.restores.push(()=>{parser.parse=parse;});
-   for(const view of startup?['classic']:['classic','mindmap','wuxing']){
+   /** Classic chooses the first visible endpoint. Keep its exact directed identity after mounting. */
+   const peerHits=()=>[...root.querySelectorAll('.is-cross-link .kplex-edge-hit[data-kplex-edge-id]')];
+   const peerIds=['cross:'+target.path+':'+outside.path+':parent','cross:'+outside.path+':'+target.path+':child'];
+   /** Compare actual painted opacity, including a replayed arrival on any ancestor. */
+   const paintOpacity=path=>{
+    if(!path?.isConnected)return 0;
+    let opacity=1;
+    for(let element=path;element&&element!==root;element=element.parentElement){
+     const style=doc.defaultView.getComputedStyle(element);
+     if(style.display==='none'||style.visibility!=='visible')return 0;
+     if(element===path){
+      if(style.stroke==='none'||!(parseFloat(style.strokeWidth)>0))return 0;
+      opacity*=Number(style.strokeOpacity);
+     }
+     opacity*=Number(style.opacity);
+    }
+    return opacity;
+   };
+   for(const view of startup||c.crossLinks?['classic']:['classic','mindmap','wuxing']){
     f.check(await session.plexView.requestSelection(view),'Selected native view '+view);
     if(startup){
      if(c.stale)f.workspace.setActiveLeaf(p.sidecarLeaves.get(leaf),{focus:true});
@@ -108,6 +143,11 @@ async function scenario(app,c){
      await f.until(()=>editor.contains(doc.activeElement)&&p.sidecarLeaves.get(leaf)?.view.file===edited&&linked()&&startup.held(),
       'Pre-ready native Sidecar identity and selected relationship',10000);
     }else await f.ready();
+    if(c.crossLinks){
+     await f.focus(doc);editor.querySelector('.cm-content').focus();
+     await f.until(()=>editor.contains(doc.activeElement)&&p.sidecarLeaves.get(leaf)?.view.file===edited
+      &&settled()&&linked()&&peerHits().length===1,'Visible Classic peer link with the Sidecar focused',15000);
+    }
     await f.wait(750);
     const nodes=()=>[...root.querySelectorAll('.kplex-thought[data-kplex-path]')];
     const foreground=new Map();
@@ -130,6 +170,20 @@ async function scenario(app,c){
     const baseline=nodes().map(element=>({element,path:element.dataset.kplexPath,rect:element.getBoundingClientRect().toJSON()}));
     f.check(baseline.some(row=>row.path===target.path),'Parent node visible in '+view);
     const edges=[...root.querySelectorAll('[data-kplex-edge-id]')].map(element=>({element,id:element.dataset.kplexEdgeId,d:element.getAttribute('d')}));
+    let cross;
+    if(c.crossLinks){
+     const [hit]=peerHits(),paint=hit?.closest('.kplex-edge-paint'),path=paint?.querySelector('.kplex-edge-visible');
+     const id=hit?.dataset.kplexEdgeId,d=path?.getAttribute('d'),opacity=paintOpacity(path);
+     const peerRole=c.incoming?'child':'parent';
+     for(const file of [source,target,outside]){
+      const expected=file===source?'center':peerRole;
+      f.check(baseline.some(row=>row.path===file.path&&row.element.classList.contains('kplex-role-'+expected)),
+       'Expected '+file.basename+' to be a displayed '+expected);
+     }
+     f.check(peerHits().length===1&&peerIds.includes(id),'One directed Parent/Outside cross-link');
+     f.check(d&&d===hit.getAttribute('d')&&opacity>0&&path.getTotalLength()>0,'Positive painted cross-link between the two displayed peers');
+     cross={hit,paint,path,id,d,opacity};
+    }
     if(startup)f.check(edges.length&&startup.held()&&baseline.some(row=>row.path===source.path),'Mounted pre-ready center and connector');
     const gates=[...root.querySelectorAll('.kplex-gate-wrap')].map(element=>({element,text:element.textContent,empty:element.classList.contains('is-empty')}));
     if(startup&&!c.dense){
@@ -175,6 +229,13 @@ async function scenario(app,c){
       }
      }
      const currentEdges=[...root.querySelectorAll('[data-kplex-edge-id]')];
+     if(cross){
+      const hits=peerHits();
+      if(hits.length!==1||hits[0]!==cross.hit||cross.hit.dataset.kplexEdgeId!==cross.id
+        ||cross.hit.closest('.kplex-edge-paint')!==cross.paint||cross.paint.querySelector('.kplex-edge-visible')!==cross.path)reason??='cross-link-identity';
+      else if(cross.path.getAttribute('d')!==cross.d||cross.hit.getAttribute('d')!==cross.d)reason??='cross-link-geometry';
+      else if(!(paintOpacity(cross.path)>=cross.opacity-.01))reason??='cross-link-paint';
+     }
      if(currentEdges.length!==edges.length||edges.some(row=>!row.element.isConnected||!currentEdges.includes(row.element)||row.element.getAttribute('d')!==row.d))reason??='edge-identity-or-geometry';
      for(const row of edges){const paint=row.element.closest('.kplex-edge-paint');if(paint?.isConnected&&doc.defaultView.getComputedStyle(paint).opacity!==''&&Number(doc.defaultView.getComputedStyle(paint).opacity)<.99)reason??='edge-arrival-replayed';}
      if(reason&&++failures[stage]<=32){
@@ -187,10 +248,13 @@ async function scenario(app,c){
      }
     };
     frameWindow=doc.defaultView;const tick=()=>{frames++;inspect();frame=frameWindow.requestAnimationFrame(tick);};frame=frameWindow.requestAnimationFrame(tick);
-    observer=new frameWindow.MutationObserver(/** Observe real canvas mutations between frames. */ ()=>{mutations++;inspect();});observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['style','class','d']});
+    const attributes=['style','class','d'];
+    if(cross)attributes.push('data-kplex-edge-id','opacity','stroke','stroke-width','stroke-opacity','visibility','display');
+    observer=new frameWindow.MutationObserver(/** Observe real canvas mutations between frames. */ ()=>{mutations++;inspect();});observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:attributes});
     try{
      const beforeStartup=startup?.capture('before-sidecar');
      for(let edit=0;edit<3;edit++){
+      const priorFrames=frames;
       input=edit+1;
       const observed=startup?.before(),marker='Plain prose '+view+' '+edit+'.';
       const revision=p.getIndexSourceRevision(),content=editor.querySelector('.cm-content'),native=await f.focus(doc);content.focus();
@@ -208,6 +272,7 @@ async function scenario(app,c){
        if(event)metadataToSettledMs.push(performance.now()-changedAt);
       }finally{if(event)app.metadataCache.offref(event);}
       await f.wait(c.paused?2200:startup?650:300);inspect();
+      if(cross)f.check(frames>priorFrames,'Each autosave must have live native frame samples');
      }
      let recovery;
      if(startup){
@@ -277,6 +342,7 @@ async function scenario(app,c){
      f.check(fullBuilds===0,'Plain Markdown autosaves admitted a full graph rebuild');
      f.check(observed.vaultReads-sourceBefore.vaultReads<=3&&observed.parses-sourceBefore.parses<=3,'Prose-only autosaves repeated body acquisition');
      results.push({mode,view,control:c.control||null,incomingContributor:!!c.incoming,stale:!!c.stale,paused:!!c.paused,backgroundEffort:p.settings.backgroundIndexingEffort,
+      ...(cross?{crossLink:{id:cross.id,opacity:cross.opacity,frames,mutations}}:{}),
       saves:3,samples,metadataToSettledMs,nodeCount:baseline.length,edgeCount:edges.length,gates:gates.length,presentations,semanticEvents,sceneStable:true,globalInventories,fullBuilds,
       concurrentStatus,recovery,editWork:{reads:observed.vaultReads-sourceBefore.vaultReads,parses:observed.parses-sourceBefore.parses,
        parserCalls:editedParses-parsesBefore,urlReads:p.index.getUrlIndexProgress().reads-urlReadsBefore}});
@@ -306,7 +372,28 @@ async function scenario(app,c){
      &&(!startup||startup.ready()&&[...root.querySelectorAll('.kplex-thought[data-kplex-path]')].some(element=>element.dataset.kplexPath===target.path)===add),
      add?'Real parent restoration':'Real parent removal');
    };
-   await change('The relationship was removed.',false);await change(editedBody,true);
+   if(c.crossLinks){
+    // Change only the peer declaration. Losing a primary neighbor must not satisfy this control.
+    const original=await app.vault.read(target),removed=original.replace(extra.trimEnd(),'Peer relationship removed.');
+    f.check(removed!==original,'The edited peer still contains the original declaration');
+    const report=results.at(-1).crossLink;
+    for(const present of [false,true]){
+     const text=present?original:removed;
+     if(c.incoming){
+      const sidecar=p.sidecarLeaves.get(leaf)?.view;
+      f.check(sidecar?.file===target&&sidecar.editor,'Sidecar owns the cross-link source');
+      sidecar.editor.setValue(text);
+     }else await app.vault.modify(target,text);
+     await f.until(()=>{
+      if(!settled()||!linked()||!p.index.getNeighborhood(source.path)?.[role].some(row=>row.page.path===outside.path))return false;
+      if(p.index.state.pages.get(target.path)?.neighbours.has(outside.path)!==present)return false;
+      const hits=peerHits();
+      return present?hits.length===1&&hits[0].dataset.kplexEdgeId===report.id&&paintOpacity(hits[0].closest('.kplex-edge-paint')?.querySelector('.kplex-edge-visible'))>0:hits.length===0;
+     },present?'Restore the visible peer relationship':'Remove only the peer relationship');
+     f.check(await app.vault.read(target)===text,'Genuine cross-link edit reached disk');
+    }
+    report.removedAndRestored=true;
+   }else{await change('The relationship was removed.',false);await change(editedBody,true);}
    if(startup)f.check(p.index.getSemanticPreparationDiagnostics().fullBuilds===0,'Post-recovery link edit admitted a full build');
    await p.closeSidecar(leaf,false);leaf.detach();
   }
@@ -323,6 +410,9 @@ const requested=process.env.KPLEX_PROSE_STARTUP;
 const startup=requested==='true'?'evidence':requested==='false'?'':requested??'';
 const stale=process.env.KPLEX_PROSE_STALE==='true';
 const control=process.env.KPLEX_PROSE_CONTROL??'';
+const crossLinks=process.env.KPLEX_PROSE_CROSS_LINKS==='true';
+if(crossLinks&&(startup||stale||control||process.env.KPLEX_PROSE_DENSE==='true'||process.env.KPLEX_PROSE_PAUSED==='true'))
+ throw Error('Cross-link continuity uses the settled Classic triangle. Select only the optional incoming direction.');
 if(control&&(!stale||!['navigate','background'].includes(control)))throw Error('Use navigate or background with stale startup');
 if(stale&&(!startup||process.env.KPLEX_PROSE_DENSE==='true'))throw Error('Stale parent counts require the two-node startup scene');
 if(startup&&(!['pages','evidence'].includes(startup)||process.env.KPLEX_PROSE_PAUSED==='true'))throw Error('Use pages or evidence with active background indexing for startup');
@@ -331,5 +421,5 @@ const lock=acquireHostLock({userDataPath:userData});
 try{
  const definitions='c.incoming='+JSON.stringify(process.env.KPLEX_PROSE_INCOMING==='true')+';c.paused='+JSON.stringify(process.env.KPLEX_PROSE_PAUSED==='true')+';c.dense='+JSON.stringify(process.env.KPLEX_PROSE_DENSE==='true')+';c.fixturePrefix="__kplex_prose_scene_";c.sessions='+nativeDocumentSessions.toString()+';c.fixture='+nativeBatch270.toString()+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
  const startupDefinition=startup?'c.startup='+JSON.stringify(startup)+';c.stale='+JSON.stringify(stale)+';c.control='+JSON.stringify(control)+';c.holdStartup='+holdProseStartup.toString()+';c.advanceStartupGate='+advanceStartupGate.toString()+';':'';
- await runControlledProbe('prose-scene-stability',scenario,definitions+startupDefinition,['src/main.ts','src/ui/PlexGraph.tsx','src/ui/ThoughtNode.tsx'],{maximumMs:420000});
+ await runControlledProbe('prose-scene-stability',scenario,definitions+startupDefinition+'c.crossLinks='+JSON.stringify(crossLinks)+';',['src/main.ts','src/ui/PlexGraph.tsx','src/ui/ThoughtNode.tsx'],{maximumMs:420000});
 }finally{lock.release();}

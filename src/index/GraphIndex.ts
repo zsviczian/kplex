@@ -1029,11 +1029,23 @@ export class GraphIndex {
     void this.indexedDb.clearLegacyLocalStorage(app);
   }
 
-  /** During compatible Eager decoding, retain only the last native save per owner. The receipt
-   * can downgrade a candidate to read-only repair, never validate a cached body or grant writes. */
+  /** Capture visible native edits before metadata catches up. During Eager decoding, retain
+   * only the last save per owner. Neither kind of receipt grants freshness or write proof. */
   observeSnapshotMarkdownEdit(file: TFile): void {
+    if (this.diagnosticsClosed || file.extension !== "md" || !this.semanticDemandCounts.size && !this.snapshotForegroundWindow?.edits
+      || this.app.vault.getFileByPath(file.path) !== file) return;
+    // Source acquisition can finish before MetadataCache sends changed/resolve. Pin the
+    // displayed Eager read at modify, while the relationship patch is still outstanding.
+    // This is the existing read-only handover, retired at full graph acknowledgement.
+    if (this.canRetainFullEditRead() && this.state.pages.get(file.path)?.file === file) {
+      for (const center of this.semanticDemandCounts.keys()) {
+        if (center !== file.path && !this.state.pages.get(center)?.neighbours.has(file.path)) continue;
+        this.retainPendingBodyRead(this.state, file);
+        break;
+      }
+    }
     const window = this.snapshotForegroundWindow;
-    if (!window?.edits || file.extension !== "md" || this.app.vault.getFileByPath(file.path) !== file) return;
+    if (!window?.edits) return;
     if (!window.edits.has(file.path) && window.edits.size >= SOURCE_MAX_BATCH_RECORDS) return;
     window.edits.set(file.path, captureSnapshotFile(file));
     window.editCount++;
@@ -4137,11 +4149,16 @@ export class GraphIndex {
     return true;
   }
 
+  /** Only a fully hydrated Eager graph under the current policy can bridge a live edit. */
+  private canRetainFullEditRead(): boolean {
+    return this.fullSnapshotHydrated && !this.onDemandPartialState && !this.isOnDemandMode() && !this.sourceBackedSemantics
+      && this.fullSemanticPolicyRevision === this.semanticPolicyRevision;
+  }
+
   /** An active Eager center can keep its canonical read while a visible owner is assessed.
    * Never use this presentation decision as a freshness, scope or write certificate. */
   private retainsFullEditRead(path: string): boolean {
-    if (!this.fullSnapshotHydrated || this.onDemandPartialState || this.isOnDemandMode() || this.sourceBackedSemantics
-      || this.fullSemanticPolicyRevision !== this.semanticPolicyRevision || !this.semanticDemandCounts.has(path)) return false;
+    if (!this.canRetainFullEditRead() || !this.semanticDemandCounts.has(path)) return false;
     const pending = this.pendingBodyReadOwners.get(this.state), page = this.state.pages.get(path);
     if (!pending || page?.file?.extension !== "md" || this.app.vault.getFileByPath(path) !== page.file
       || !this.pendingBodyReadOwnerIsPresent(this.state)) return false;
@@ -11160,18 +11177,15 @@ export class GraphIndex {
    * During restore the host-only cover can infer the opposite role until body assessment.
    * A clipped peer still owns only its known lower bound, never a new proof or body request. */
   private startupPeerGateView(page: GraphPage): CachedRelationView | undefined {
-    const preview = !this.onDemandBaselineReady && this.onDemandCachedScopes.size > 0
-      && this.onDemandCachedSourceRevision === this.plugin.getIndexSourceRevision();
     const recovering = this.sourceBackedSemantics && !this.isOnDemandMode() && this.onDemandBaselineReady
       && this.semanticDemandCounts.size > 0 && this.usesLocalForeground();
-    if ((!this.pendingSavedCenters.size && !preview && !recovering) || !page.file || page.transient
-      || this.semanticDemandCounts.has(page.path) || this.app.vault.getFileByPath(page.path) !== page.file) return;
+    if (!this.isStartupPeer(page, recovering)) return;
     if (this.preparedPageInfo.get(page)?.completeRelations) return this.relationView(page);
     if (this.hasCurrentCanonicalCenter(page.path)) return;
     // A structural baseline and a later saved graph share the same local scheduler. Its
     // host-only recount cannot improve a restored peer's already resolved incoming roles.
     // Until those roles arrive, an aggregate link can still be reversed by a body declaration.
-    if (recovering && page.file.extension === "md" && this.state.pages.get(page.path)?.file === page.file) {
+    if (recovering && page.file?.extension === "md" && this.state.pages.get(page.path)?.file === page.file) {
       const restored = this.restoredPeerGates.get(this.state);
       if (restored?.policy === this.semanticPolicyRevision && restored.structure === this.hostStructuralRevision) {
         return this.relationView(page);
@@ -11180,6 +11194,28 @@ export class GraphIndex {
         return this.relationView(page, undefined, true);
       }
     }
+    const saved = this.savedPeerRead(page);
+    return saved && this.relationView(page, saved);
+  }
+
+  /** A finite preview can supply a peer only while it belongs to the displayed generation. */
+  private hasSavedPeerPreview(): boolean {
+    return !this.onDemandBaselineReady && this.onDemandCachedScopes.size > 0
+      && this.onDemandCachedSourceRevision === this.plugin.getIndexSourceRevision();
+  }
+
+  /** Independently demanded pages and obsolete native identities never borrow a center's read. */
+  private isStartupPeer(page: GraphPage, recovering = false): boolean {
+    return Boolean((recovering || this.pendingSavedCenters.size || this.hasSavedPeerPreview())
+      && page.file && !page.transient && !this.semanticDemandCounts.has(page.path)
+      && this.app.vault.getFileByPath(page.path) === page.file);
+  }
+
+  /** Read an already bound first-hop peer for both gates and visible connectors. Looking up
+   * the path independently can select a center-only stub or a provisional inverse role. */
+  private savedPeerRead(page: GraphPage): Readonly<{ page: GraphPage; settings: GraphCompilerSettings }> | undefined {
+    if (!page.file) return;
+    const preview = this.hasSavedPeerPreview();
     for (const path of this.semanticDemandCounts.keys()) {
       const pending = this.pendingSavedCenters.get(path);
       const center = pending ?? (preview && this.onDemandCachedScopes.get(path) === this.state
@@ -11194,10 +11230,10 @@ export class GraphIndex {
         const target = this.snapshotFileRevisions.get(peer);
         if (!this.cachedSnapshotPages.has(center) || !target || !fileRevisionMatches(page.file, target)) continue;
       }
-      return this.relationView(peer, {
+      return {
         page: this.composeRelationshipPairs(this.composeUrlRelations(peer)),
         settings: this.preparedPageInfo.get(peer)?.settings ?? this.fullSemanticSettings,
-      });
+      };
     }
     return;
   }
@@ -11704,7 +11740,9 @@ export class GraphIndex {
    * degree rather than with every possible pair of visible nodes. An optional admission predicate
    * lets publication discover directly related web targets during the same certified traversal. */
   visibleRelationshipsWithin(source: GraphPage, targetPaths: ReadonlySet<string>, admit?: (target: GraphPage) => boolean): Neighbour[] {
-    const semantic = this.semanticRelationSource(source);
+    const saved = this.isStartupPeer(source) && !this.preparedPageInfo.get(source)?.completeRelations && !this.hasCurrentCanonicalCenter(source.path)
+      ? this.savedPeerRead(source) : undefined;
+    const semantic = saved ?? this.semanticRelationSource(source);
     const settings = this.plugin.settings;
     const result: Neighbour[] = [];
     const definitionFor = (relation: Relation, role: Exclude<Role, "sibling">): string | undefined => {
