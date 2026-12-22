@@ -18,6 +18,7 @@ function fixture(){let now=0,serial=0;const timers=new Map(),writes=[];
   const window={performance:{now:()=>now},setTimeout:(callback,delay)=>{timers.set(++serial,{callback,at:now+delay});return serial;},clearTimeout:id=>timers.delete(id)};
   const notifications=[];
   const index={snapshotPersistTimer:null,snapshotPersistDueAt:null,snapshotPersistGeneration:0,orphanCleanupTimer:null,
+    deletedStartupCenters:new Set(),
     invalidatePhysicalRefresh(){},
     snapshotHydrationDiagnostics:{route:'none'},buildDiagnostics:{},
     snapshotSaveDiagnostics:{snapshot:()=>({}),recordCancellation(){}},
@@ -65,7 +66,9 @@ test('an idle status subscriber observes cache scheduling, writer start and comp
 
 test('startup completion consumes its pending save immediately; later edits keep their throttle',async()=>{
   const f=fixture();f.index.finishStartupSnapshot=load('src/index/GraphIndex.ts','finishStartupSnapshot',{window:f.window});
+  f.index.deletedStartupCenters.add('Removed.md');
   f.index.scheduleSnapshotPersist(300000);f.setNow(1000);f.index.finishStartupSnapshot();
+  assert.equal(f.index.deletedStartupCenters.size,0,'Startup handoff releases the deleted center record');
   assert.equal(f.timers.size,0,'No scheduled wait after completed startup');assert.equal(f.writes.length,1,'Writer starts in the completion call');
   await new Promise(setImmediate);f.setNow(2000);f.index.scheduleSnapshotPersist(300000);f.index.finishStartupSnapshot();
   assert.equal(f.writes.length,1,'The startup handoff happens once');assert.equal([...f.timers.values()][0].at,302000,'Ordinary later edits remain throttled');
