@@ -951,6 +951,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const interruptedBuild = mode === 'reported-structural';
+  const split = mode === 'split-deletion';
   const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete';
   const settings = {...view, indexingMode: 'eager', hierarchy: {hidden: [], parents: ['Parent'], children: [],
     leftFriends: [], rightFriends: [], previous: [], next: [], exclusions: []}, inferAllLinksAsFriends: false,
@@ -980,7 +981,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   };
   if (!reported) addBranch();
   add('Target.md', '', other);
-  add('A.md', 'Parent:: [[Target]]');
+  add('A.md', split ? 'Parent:: [[B]]' : 'Parent:: [[Target]]');
   add('B.md');
   const late = add('Late.md', 'Parent:: [[B]]');
   const trash = reported ? null : add('Trash.md'), attachment = reported ? null : add('Removed.png');
@@ -1135,11 +1136,53 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   try {
     open();
     ok(await index.rebuild() && await index.flushSourceRepository(), 'Seed complete graph and durable sources');
-    ok(index.get('A.md')?.neighbours.get(reported ? 'Other/Target.md' : 'Old/Target.md')?.isParent, 'Original ambiguous target');
+    const original = split ? 'B.md' : reported ? 'Other/Target.md' : 'Old/Target.md';
+    ok(index.get('A.md')?.neighbours.get(original)?.isParent, 'Original authored target');
     index.cancelPendingPersistence();
     ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration), 'Seed generation active');
     const before = await f.cache.readSnapshotMeta();
     close();
+    if (split) {
+      // One mounted canvas keeps its deleted center while the user navigates a second.
+      // No periodic catch-up runs in this harness. Source closure itself must wake the compiler.
+      open();
+      p.registerReactiveIndexListeners();
+      settings.lastActivePath = moved.path;
+      const cache = index.indexedDb, read = cache.iterateSnapshotEvidence;
+      let resume, entered, release, releasePeer;
+      const gate = new Promise(resolve => { resume = resolve; });
+      const held = new Promise(resolve => { entered = resolve; });
+      cache.iterateSnapshotEvidence = /** Pause only the real active reader after navigation becomes available. */ async function(...args) {
+        entered();
+        await gate;
+        return read.apply(this, args);
+      };
+      try {
+        const warm = await index.restorePersistedSnapshot([moved.path], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+        ok(warm.partial, 'Preview available before evidence');
+        await Promise.race([held, index.waitForSnapshotHydration().then(() => { throw Error('Expected evidence hold'); })]);
+        release = index.acquireSemanticDemand(moved.path);
+        const ready = p.ensureInitialIndex();
+        await index.prepareRelationshipPair(moved.path, 'B.md');
+        ok(index.get(moved.path)?.neighbours.has('B.md'), 'Displayed active ontology');
+        remove(moved);
+        folders.delete(branch.path);
+        remove(branch);
+        host.trigger('resolved');
+        settings.lastActivePath = 'B.md';
+        releasePeer = index.acquireSemanticDemand('B.md');
+        ok(!index.get('B.md')?.neighbours.has(moved.path), 'No obsolete reverse connection');
+        ok(!index.isSemanticWriteReady(moved.path, 'B.md'), 'No authority for the deleted owner');
+        resume();
+        await ready;
+        const start = performance.now();
+        while (!p.initialIndexComplete && performance.now() - start < 3000) await new Promise(done => setTimeout(done, 20));
+        ok(p.initialIndexComplete && index.isFullSnapshotHydrated(), 'Both canvases settle without the periodic timer');
+        equal(p.startupDiagnostics.snapshot().sessionWork.fullBuildStarts, 1, 'Only the planned compiler');
+        ok(!index.get('B.md')?.neighbours.has(moved.path) && index.get('A.md')?.neighbours.has('B.md'), 'Only surviving declarations');
+        return true;
+      } finally { resume(); release?.(); releasePeer?.(); }
+    }
     if (reported) addBranch();
     else add('Added.md', 'Parent:: [[B]]');
     open();
@@ -1281,7 +1324,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   } finally { close(); f.close(); }
 }
 
-for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-structural']) test('mixed folder changes during relation hydration: ' + mode,
+for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-structural', 'split-deletion']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {

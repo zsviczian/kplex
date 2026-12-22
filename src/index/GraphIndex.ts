@@ -748,6 +748,8 @@ export class GraphIndex {
   private fullSemanticSettings: GraphCompilerSettings;
   private semanticDemandRevision = new Map<string, number>();
   private semanticDemandCounts = new Map<string, number>();
+  /** Only mounted centers that actually lost their file during startup, bounded by live demand. */
+  private deletedStartupCenters = new Set<string>();
   private folderRenameTasks = new WeakMap<TFolder, Promise<void>>();
   private folderDeleteCheck: Promise<void> | null = null;
   private deferredFolderDeletes: Array<{
@@ -3223,11 +3225,13 @@ export class GraphIndex {
   /** True while the requested semantic policy has no coherent prepared publication for active demand. */
   hasPendingSemanticPreparation(): boolean { return this.hasBlockingSemanticPreparation(false); }
 
-  /** A remembered Markdown path may have disappeared offline. Require both the completed
-   * native inventory and a current failed lookup. Preserve canonical ghosts, replacements,
-   * incoming links and every failure that concerns an existing owner. */
-  private canSkipMissingSavedCenter(path: string, compiling: boolean): boolean {
-    if (path !== this.plugin.settings.lastActivePath || this.semanticPreparationFailures.get(path)?.reason !== "missing-center") return false;
+  /** A remembered Markdown path may have disappeared offline. A different mounted center can
+   * lose its file during restore and stay open when another canvas becomes active. Only the
+   * planned Eager compiler may pass that specific live failure. Both cases require a completed
+   * native inventory, current absence and no remaining canonical or incoming evidence. */
+  private canSkipMissingCenter(path: string, compiling: boolean): boolean {
+    if (path !== this.plugin.settings.lastActivePath && !(compiling && this.deletedStartupCenters.has(path))) return false;
+    if (this.semanticPreparationFailures.get(path)?.reason !== "missing-center") return false;
     if (compiling ? !this.sourceBackedStartup : this.sourceBackedStartup || !this.fullSnapshotHydrated
       || this.fullSemanticPolicyRevision === this.semanticPolicyRevision || this.semanticDemandCounts.has(path)) return false;
     if (!/^[^:#?]+\.md$/i.test(path) || !this.completePhysicalFolderInventory || this.hasPendingStructuralMaintenance()
@@ -3240,7 +3244,7 @@ export class GraphIndex {
   }
 
   /** Missing live demand remains pending for all readers. Only the planned Eager compiler
-   * can proceed past a missing saved center to recover its real identity or fallback. */
+   * can proceed past a proven missing center to recover its real identity or fallback. */
   private hasBlockingSemanticPreparation(compiling: boolean): boolean {
     if (this.usesLocalForeground()) return this.onDemandBaselineTask !== null || this.onDemandTasks.size > 0 || this.onDemandPreviewTasks.size > 0
       || this.onDemandGateTasks.size > 0 || this.onDemandBuildWaiters.size > 0;
@@ -3253,13 +3257,13 @@ export class GraphIndex {
     const coverageSignature = this.semanticCoverageSignature();
     for (const [path, count] of this.semanticDemandCounts) {
       if (count <= 0) continue;
-      if (compiling && this.canSkipMissingSavedCenter(path, true)) continue;
+      if (compiling && this.canSkipMissingCenter(path, true)) continue;
       const scope = this.semanticScopes.get(path);
       if (!scope || scope.coverageSignature !== coverageSignature || scope.policyRevision !== this.semanticPolicyRevision || scope.maintenanceRevision !== maintenanceRevision
         || scope.sourceRevision !== this.plugin.getIndexSourceRevision() || !this.sourceAcquisition.hasSemanticDependencies()) return true;
     }
     const active = this.plugin.settings.lastActivePath;
-    if (!active || this.semanticDemandCounts.has(active) || this.canSkipMissingSavedCenter(active, compiling)) return false;
+    if (!active || this.semanticDemandCounts.has(active) || this.canSkipMissingCenter(active, compiling)) return false;
     const scope = this.semanticScopes.get(active);
     return !scope || scope.coverageSignature !== coverageSignature || scope.policyRevision !== this.semanticPolicyRevision || scope.maintenanceRevision !== maintenanceRevision
       || scope.sourceRevision !== this.plugin.getIndexSourceRevision() || !this.sourceAcquisition.hasSemanticDependencies();
@@ -3369,7 +3373,7 @@ export class GraphIndex {
     if (this.plugin.settings.lastActivePath) paths.add(this.plugin.settings.lastActivePath);
     for (const path of paths) {
       const reason = this.currentSemanticPreparationFailure(path);
-      if (reason && !this.canSkipMissingSavedCenter(path, false)) return reason;
+      if (reason && !this.canSkipMissingCenter(path, false)) return reason;
     }
     return null;
   }
@@ -3492,6 +3496,7 @@ export class GraphIndex {
       const count = Math.max(0, (this.semanticDemandCounts.get(path) ?? 1) - 1);
       if (count === 0) {
         this.semanticDemandCounts.delete(path);
+        this.deletedStartupCenters.delete(path);
         this.pendingSavedCenters.delete(path);
         if (!this.semanticDemandCounts.size) this.pendingBodyReadOwners = new WeakMap();
         this.onDemandBuildWaiters.delete(path);
@@ -6269,6 +6274,7 @@ export class GraphIndex {
     this.semanticPolicyRevision += 1;
     this.semanticDemandRevision.clear();
     this.semanticDemandCounts.clear();
+    this.deletedStartupCenters.clear();
     this.semanticScopes.clear();
     this.releasedSemanticScopePaths.clear();
     this.hostPreviewScopes.clear();
@@ -8924,6 +8930,7 @@ export class GraphIndex {
     if (this.startupSnapshotHandedOff) {this.refreshStartupCacheFocus();return;}
     this.startupSnapshotRequested = true;
     if (!this.startupSnapshotCoherent()) return;
+    this.deletedStartupCenters.clear();
     this.startupSnapshotHandedOff = true;
     if (this.snapshotPersistTimer === null && !this.deferredPatchPersist) {
       // The timer may have fired during source closure. Give that same focus waiter the
@@ -9941,6 +9948,7 @@ export class GraphIndex {
   /** Reflect one startup file event in Find and preview owners. The pre-restore listener
    * can be the only observer of a selected file disappearing before reactive registration. */
   updateHostFileAvailability(previousPath: string, replacement?: TFile): void {
+    if (replacement) this.deletedStartupCenters.delete(replacement.path);
     if (!replacement && !this.hasPhysicalBaseline() && !this.app.vault.getAbstractFileByPath(previousPath)
       && (this.semanticDemandCounts.has(previousPath) || this.visiblePresentation.has(previousPath)
         || [...this.relationshipPairs.values()].some(/** Match the selected physical owner, never a placeholder. */
@@ -10795,6 +10803,8 @@ export class GraphIndex {
   private dematerializePublishedFile(state: Readonly<{pages: ReadonlyMap<string, GraphPage>; evidence: RelationEvidenceStore}>, path: string, affected: Set<string>): void {
     const page = state.pages.get(path);
     if (!page || page.isFolder || page.isTag || page.url) return;
+    if (page.file && !this.fullSnapshotHydrated && this.semanticDemandCounts.has(path) && !this.isOnDemandMode()
+      && page.file.path === path && !this.app.vault.getAbstractFileByPath(path)) this.deletedStartupCenters.add(path);
     const touched = new Set<string>([path]);
     // Navigable pages can precede evidence hydration. Retire both directions of those
     // published links too, then let surviving evidence reconstruct the genuine references.
