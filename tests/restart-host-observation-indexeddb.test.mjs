@@ -11,7 +11,75 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
 import {chromiumHarness} from './support/browserTypeScript.mjs';
-const bundle=await contributorBrowserBundle();
+const bundle=await contributorBrowserBundle(['src/index/ForegroundWorkScheduler.ts','src/adapters/obsidian/startupDiagnostics.ts']);
+
+/** Force an unrelated resolver invalidation after a successful metadata comparison, before
+ * the first body selection. A subsequent unrelated pass must have a fresh attempt count. */
+async function exerciseInterruptedComparison() {
+  const M = window.sourceModules, name = 'inventory-comparison-interruption', count = 24;
+  const open = async () => {
+    const f = await fixture(name);
+    for (let i = 0; i < count; ++i) f.add('Note' + i + '.md', 'Parents:: [[Note0]]');
+    return f;
+  };
+  const seed = await open();
+  try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Warm the database'); }
+  finally { seed.close(); }
+  const f = await open(), a = f.acquisition, host = f.app.metadataCache;
+  const scheduler = new M.ForegroundWorkScheduler({now: () => performance.now(), throttle: () => 'responsive',
+    setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: id => window.clearTimeout(id)});
+  const startup = new M.StartupDiagnostics();
+  startup.begin(false);
+  let interrupted = false, retry, navigation = false;
+  try {
+    a.inventoryPacing = scheduler;
+    a.backgroundCheckpoint = () => scheduler.checkpoint();
+    a.startupDiagnostics = startup;
+    a.enableInventory();
+    a.beginGraphPublication();
+    a.inventoryProgress = () => {
+      const active = a.getRecoveryDiagnostics().inventories.active;
+      if (!active || active.phase !== 'host-metadata-comparison' || active.metadataCompared < 1) return;
+      if (!interrupted) {
+        interrupted = true;
+        host.trigger('resolved');
+      } else if (!retry && active.attempt === 2) {
+        retry = startup.sourceRetry();
+        const release = scheduler.begin(M.INDEX_WORK_PRIORITY.currentNode);
+        window.setTimeout(() => { navigation = true; release(); }, 0);
+      }
+    };
+    host.trigger('resolved');
+    ok(!await a.reconcile() && interrupted && !a.hasSemanticDependencies(), 'No early authority');
+    const first = a.getRecoveryDiagnostics().inventories.recent.at(-1);
+    equal([first.attempt, first.phase, first.metadataCompared, first.visited, first.endCause],
+      [1, 'host-metadata-comparison', 1, 0, 'scope-changed'], 'Record real progress before the source sweep');
+    ok(await a.reconcile() && a.hasSemanticDependencies() && navigation, 'One current replacement passes navigation');
+    equal([retry?.pass, retry?.reason, startup.sourceRetry()], [2, 'scope-changed', null], 'Only the live replacement explains its restart');
+    const inventory = a.getRecoveryDiagnostics().inventories;
+    equal(inventory.recent[0], first, 'A retired observer can never update its old counters');
+    const second = inventory.recent[1], ms = second.sourceSweepMs;
+    equal([inventory.active, inventory.recent.length, second.attempt, second.metadataCompared, second.visited],
+      [null, 2, 2, count, count], 'Comparison and verification counts stay distinct');
+    ok(second.readTransactions > 0 && second.writeTransactions > 0 && second.familyVisits > 0 && second.familyComparisons > 0,
+      'Collect completed repository operations during the admitted interval');
+    ok(ms.storagePending > 0 && ms.observationWrites > 0 && ms.fingerprint >= ms.fingerprintCheckpoint
+      && ms.fingerprintCheckpoint >= ms.fingerprintIdle && ms.inventoryIdle >= ms.fingerprintIdle, 'Nested timing subsets');
+    host.trigger('resolved');
+    ok(await a.reconcile(), 'New independent check');
+    equal(a.getRecoveryDiagnostics().inventories.recent.at(-1).attempt, 1, 'Success ends the interruption sequence');
+    equal([f.reads, f.parses, f.work.writes], [[], [], []], 'No reads, parses or replacement heads');
+    return true;
+  } finally { scheduler.close(); f.close(); }
+}
+
+test('interrupted comparisons retain bounded progress and release their storage and status observers', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    assert(await browser.evaluate(`(${exerciseInterruptedComparison.toString()})()`));
+  } finally { await browser.cleanup(); }
+});
 
 test('known file bursts during restart headers revisit only edited owners and close under current coordinates',
  /** Inject several native events before, during and after their owners' checks and during the final root read. */async()=>{

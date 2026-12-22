@@ -13,6 +13,8 @@
  * A compatible stale graph can bind attachments alongside a bounded extension of the
  * folder tree and Markdown files. The added endpoints and affected owners publish
  * together after source closure. A preview never establishes the missing folder coverage.
+ * During eager hydration only, the native inventory can attest to bounded folder moves
+ * for restart comparison. Cancellation or release ends access to the captured file map.
  * Cold builders can inspect the startup coordinator's Markdown journal without advancing the
  * captured publication revision. Affected readers still require an exact current commit.
  * Warm eager views can compile finite visible owners through the same local compiler at P1,
@@ -1019,7 +1021,7 @@ export class GraphIndex {
       work => this.workScheduler.run(INDEX_WORK_PRIORITY.background, work),
       path => { void this.refreshVisiblePresentation(path); },
       () => this.snapshotHydrationTask !== null && this.snapshotHydrationDiagnostics.outcome === "running"
-        && this.snapshotHydrationDiagnostics.phase !== "source-authority");
+        && this.snapshotHydrationDiagnostics.phase !== "source-authority", this.workScheduler);
     this.hostPreview = new HostMetadataPreview(app, () => plugin.settings,
       this.semanticPreparationRuntime(() => !this.diagnosticsClosed, INDEX_WORK_PRIORITY.currentNode));
     // Remove the old parsed-body localStorage payload. IndexedDB is now the only durable index
@@ -6974,10 +6976,13 @@ export class GraphIndex {
     const semanticPolicy = computeIndexSettingsSignature(this.plugin.settings);
     const policyRevision = this.semanticPolicyRevision;
     let cancelled = false;
+    let releaseStartupFolders: (() => void) | undefined;
     const restoreWorkReleases = new Set<() => void>();
     /** Retire priority ownership even when an external cache read cannot be aborted. */
     const cancelRestoreWork = (): void => {
       cancelled = true;
+      releaseStartupFolders?.();
+      releaseStartupFolders = undefined;
       if (this.snapshotForegroundWindow?.run === run) this.snapshotForegroundWindow = null;
       for (const release of [...restoreWorkReleases]) release();
     };
@@ -7047,7 +7052,18 @@ export class GraphIndex {
         this.plugin.startupDiagnostics?.mark("snapshot-catalog-read");
         this.plugin.startupDiagnostics?.mark("host-inventory-start");
         let physicalFoldersRevision = this.hostStructuralRevision;
-        let inventory = captureVaultInventory(this.app);
+        // Use this pass's exact file identities and at most one small folder table. A partial
+        // table cannot certify a subtree. Never repeat a vault traversal from an event callback.
+        const folders = deferEagerVocabulary && active?.schema === 3 && !this.isOnDemandMode()
+          ? new Map<TFolder, {path: string; children: number}>() : null;
+        let inventory = captureVaultInventory(this.app, folders ? /** Keep the original coordinates of mutable native folders. */ folder => {
+          if (folders.size < SOURCE_DECODE_BUDGET_BYTES / (4 * 128)) {
+            folders.set(folder, {path: folder.path, children: folder.children.length});
+          }
+        } : undefined);
+        if (folders && folders.size === inventory.folderPaths.size) {
+          releaseStartupFolders = this.sourceAcquisition.borrowHydratingFolders(inventory, folders);
+        }
         this.plugin.startupDiagnostics?.mark("host-inventory-end");
         this.plugin.startupDiagnostics?.count("hydration", "inventoryFiles", inventory.filesByPath.size);
         this.plugin.startupDiagnostics?.count("hydration", "inventoryFolders", inventory.folderPaths.size);
@@ -7323,13 +7339,17 @@ export class GraphIndex {
           return { restored: true, fresh: true, createdAt };
         }
         // The clipped preview cannot prove absence, but this run's separate native inventory
-        // still can if no structural notification intervened. Never lend the native file map.
+        // still can if no structural notification intervened. No file map survives this restore.
         if (isCurrent() && deferEagerVocabulary && this.restoredStructuralMismatch && this.previewSnapshotPublished
           && !this.hasPhysicalBaseline() && physicalFoldersRevision === this.hostStructuralRevision) {
           this.sourceAcquisition.retainStartupFolderNames(inventory.folderPaths);
         }
         return { restored: false, fresh: false, createdAt };
-} finally { releaseWork(); }
+      } finally {
+        releaseStartupFolders?.();
+        releaseStartupFolders = undefined;
+        releaseWork();
+      }
     })().then((result) => {
       if (!result.restored) {
         this.finishSnapshotHydrationDiagnostics(run, "failed");

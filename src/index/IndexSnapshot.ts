@@ -4,7 +4,8 @@
  * reuse their retained evidence through cooperative resolution. Optional row fields are sparse
  * because IndexedDB clones even undefined own properties. Readers accept both representations,
  * reuse exact page paths and create independent sparse runtime objects even for shared stored rows.
- * Callers own storage, hydration and publication lifetimes.
+ * A startup observer may record folder identities during this same traversal. The observer
+ * changes neither persisted fields nor the signature. Callers own storage and publication.
  */
 import { TFile, TFolder, type App } from "obsidian";
 import { encodeIndexSettingsSignature } from "../core/graph/settingsPolicy";
@@ -117,7 +118,7 @@ type SnapshotStamp = Readonly<{ signature: string; previousSignature?: string; p
  * The old marker must still cover every other file and folder. Share sorting, traversal and
  * the entire unchanged prefix with the normal signature, without retaining another inventory. */
 function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp,
-  pages?: ReadonlyMap<string, GraphPage>): VaultInventory & SnapshotStamp {
+  pages?: ReadonlyMap<string, GraphPage>, observeFolder?: (folder: TFolder) => void): VaultInventory & SnapshotStamp {
   let hash = 2166136261 >>> 0;
   let prior: number | undefined;
   let count = 0;
@@ -131,6 +132,7 @@ function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp,
     // Obsidian's real root reports "/" while some test/adapter roots report "". Folder graph
     // identity uses "folder:/" for both; retain that canonical inventory identity only here.
     if (retainInventory) folderPaths.add(folder === root ? "" : folder.path);
+    observeFolder?.(folder);
     if (pages && matches) {
       const path = folder === root ? "folder:/" : `folder:${folder.path}`;
       const page = pages.get(path);
@@ -165,8 +167,8 @@ function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp,
 }
 
 /** Capture the startup file inventory and signature in one vault-tree pass. */
-export function captureVaultInventory(app: App): VaultInventory {
-  return scanVault(app, true);
+export function captureVaultInventory(app: App, observeFolder?: (folder: TFolder) => void): VaultInventory {
+  return scanVault(app, true, undefined, undefined, observeFolder);
 }
 
 export function computeVaultSignature(app: App): string {

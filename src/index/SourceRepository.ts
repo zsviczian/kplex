@@ -6,7 +6,9 @@
  * cancellation/domain rollback rejects without poisoning healthy storage; genuine faults retain
  * the shared cache owner’s existing failure/backoff policy. This repository
  * never reads a Vault, selects a relationship policy, or serializes a graph. An optional aggregate
- * completed-work observer reports bounded validated/staged progress without changing source
+ * inventory observer counts completed storage transactions and component work, and identifies
+ * successful asynchronous storage turns for background pacing. Separate completed-work
+ * observation reports bounded validated/staged progress without changing source
  * authority, scheduling or transaction boundaries; cancellation/close and observer errors are isolated.
  * The additive SI4b1 catalog uses this same transaction owner. v7 retains its original summary/root proof in a durable
  * repair journal before mutation, with a separate non-queryable impact certificate and root leases.
@@ -27,6 +29,8 @@
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
  * Selected family comparisons treat native link count maps as maps within a bounded digest
  * batch. Authenticated disk records and their replay order are never rearranged.
+ * A cached inventory owner can decode body inputs and check canonical output under one
+ * protected selection. No family, lease or application producer survives that comparison.
  * Dense/legacy metadata retains normal persistent leases and original-connection retirement.
  * Optional restart observations check small groups of heads inside one atomic write transaction.
  * Ordinary replacements may preserve selected dependency counts only after bounded old-row/ledger
@@ -365,10 +369,21 @@ function sameDependencyBuild(left: SourceDependencyBuild, right: SourceDependenc
 function encodedBytes(text: string): number { return new TextEncoder().encode(text).byteLength; }
 /** Stable local map keys never contain producer-controlled delimiters. */
 function memoryKey(family: SourceFamily, index: number): string { return JSON.stringify([family, index]); }
+/** One scope covers aggregate repository work during the caller's active inventory, including
+ * overlapping readers. Timing hints carry only a monotonic timestamp from this renderer. */
+type InventoryWork = {readTransactions: number; writeTransactions: number; familyVisits: number; familyComparisons: number};
+type InventoryObserver = {counts: InventoryWork; storageTurn?: (startedAt: number) => void};
+/** Keep request timing restricted to transactions admitted while a real observer is attached. */
+const storageTurns = new WeakMap<IDBTransaction, (startedAt: number) => void>();
 /** Read one request without changing the transaction's error/cancellation ownership. */
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
+  const turn = request.transaction ? storageTurns.get(request.transaction) : undefined;
+  const startedAt = turn ? performance.now() : 0;
   return new Promise<T>((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      turn?.(startedAt);
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error ?? new SourceFactError("read-error"));
   });
 }
@@ -431,6 +446,7 @@ type LocalInventorySelection = Readonly<{sourceId: string; selected: LocalDepend
  */
 export class NeutralSourceRepository {
   private closed = false;
+  private inventoryObserver?: InventoryObserver;
   private coordinateWindow?: {writes: Map<number, string>; replacements: Map<number, SourceRestartActivation>; latest: number;
     window?: symbol; bytes: number; connection?: IDBDatabase};
   private readonly localInventoryProjections = new WeakMap<SourceLocalInventoryProjection, { total: number; next: number; sequence: number; activations: number; current: () => boolean; selection?: LocalInventorySelection }>();
@@ -473,6 +489,31 @@ export class NeutralSourceRepository {
   private reportCompletedWork(current: () => boolean): void {
     if (!this.completedWork || this.closed || !current()) return;
     try { this.completedWork(); } catch { /* An observational consumer never owns source success. */ }
+  }
+  /** Observe an inventory lifetime without persisting identifiers or retaining individual timings.
+   * Releasing or replacing this scope retires even outstanding request callbacks. */
+  observeInventoryWork(counts: InventoryWork, onStorageTurn?: (startedAt: number) => void): () => void {
+    const observer: InventoryObserver = {counts};
+    if (onStorageTurn) observer.storageTurn = /** Only an active observer may credit native I/O. */ startedAt => {
+      if (this.inventoryObserver !== observer || this.closed) return;
+      try { onStorageTurn(startedAt); } catch { /* Pacing cannot alter storage results. */ }
+    };
+    if (!this.closed) this.inventoryObserver = observer;
+    return /** An earlier observer cannot detach a newer one. */ () => {
+      if (this.inventoryObserver === observer) this.inventoryObserver = undefined;
+    };
+  }
+  /** Count successful transactions once, including cleanup-only lease release. */
+  private observeCommit(observer: InventoryObserver | undefined, mode: IDBTransactionMode, startedAt: number | undefined): void {
+    if (!observer || observer !== this.inventoryObserver || this.closed) return;
+    this.countInventoryWork(mode === "readonly" ? "readTransactions" : "writeTransactions");
+    if (startedAt !== undefined) observer.storageTurn?.(startedAt);
+  }
+  /** Diagnostic consumers cannot delay transaction completion, even if a receipt is frozen. */
+  private countInventoryWork(key: keyof InventoryWork): void {
+    const observer = this.inventoryObserver;
+    if (!observer) return;
+    try { observer.counts[key]++; } catch { /* An observation never owns the storage outcome. */ }
   }
   /** Copy allowlisted aggregate state, never heads, exceptions, paths or reference values. */
   getDiagnostics(): SourceRepositoryDiagnostics {
@@ -963,6 +1004,7 @@ export class NeutralSourceRepository {
   /** Unload never claims to await a last flush. Abort all outstanding work and stop bounded retries. */
   close(): void {
     this.closed = true;
+    this.inventoryObserver = undefined;
     this.coordinateWindow = undefined;
     if (this.retryTimer !== null) this.runtime.cancel(this.retryTimer);
     this.retryTimer = null;
@@ -1029,8 +1071,11 @@ export class NeutralSourceRepository {
       transaction = db.transaction(stores, mode);
       const active = transaction;
       this.transactions.set(active, sourceId);
+      const observer = this.inventoryObserver;
+      if (observer?.storageTurn) storageTurns.set(active, observer.storageTurn);
+      let awaitingCommit: number | undefined;
       const done = new Promise<void>((resolve, reject) => {
-        active.oncomplete = () => resolve();
+        active.oncomplete = () => {this.observeCommit(observer, mode, awaitingCommit);resolve();};
         active.onabort = () => reject(this.closed || this.cancelledTransactions.has(active)
           ? new SourceFactError("cancelled") : active.error ?? new SourceFactError(mode === "readonly" ? "read-error" : "write-error"));
         /** Request errors bubble before onabort; preserve attributed cancellation whichever promise wins. */
@@ -1046,7 +1091,12 @@ export class NeutralSourceRepository {
       });
       // Attach both handlers immediately; request failure and transaction abort can otherwise race
       // into an unhandled rejection before the caller reaches the second await.
-      const [result] = await Promise.all([Promise.resolve().then(() => work(active)), done]);
+      const working = Promise.resolve().then(() => work(active));
+      // Exclude synchronous decoding and validation from the final native commit wait.
+      const [result] = await Promise.all([observer?.storageTurn ? working.then(/** Start after application work. */ value => {
+        awaitingCommit = performance.now();
+        return value;
+      }) : working, done]);
       return result;
     } catch (error) {
       // Request rejection can beat onabort's cancellation result. Normalize only an attributed
@@ -1065,7 +1115,10 @@ export class NeutralSourceRepository {
       throw failure;
     } finally {
       if (timer !== null) this.runtime.cancel(timer);
-      if (transaction) this.transactions.delete(transaction);
+      if (transaction) {
+        this.transactions.delete(transaction);
+        storageTurns.delete(transaction);
+      }
     }
   }
   /**
@@ -1175,15 +1228,22 @@ export class NeutralSourceRepository {
     const selection = view.releaseSelection;
     try {
       const transaction = view.connection.transaction(selection ? [META_STORE, SOURCE_HEAD_STORE] : [META_STORE], "readwrite");
+      const observer = this.inventoryObserver;
+      let awaitingCommit: number | undefined;
+      if (observer?.storageTurn && selection) storageTurns.set(transaction, observer.storageTurn);
       if (selection) {
         void unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(view.head.sourceId)).then(
           /** Match the committed head without hashing, yielding or invoking a consumer in the transaction. */
-          (raw) => { selection.reason = expectedHeadMatches(selection.expected, raw) ? "ready" : "superseded"; },
+          (raw) => {
+            selection.reason = expectedHeadMatches(selection.expected, raw) ? "ready" : "superseded";
+            if (observer?.storageTurn) awaitingCommit = performance.now();
+          },
           /** An unavailable final read never certifies the captured source. */
           () => { selection.reason = "read-error"; },
         );
       }
       for (const key of leases) transaction.objectStore(META_STORE).delete(key);
+      if (observer?.storageTurn && !selection) awaitingCommit = performance.now();
       view.release = new Promise<void>((resolve) => {
         const timer = this.runtime.schedule(() => {
           if (selection) selection.reason = "read-error";
@@ -1192,6 +1252,8 @@ export class NeutralSourceRepository {
         }, TRANSACTION_TIMEOUT_MS);
         /** Release failures leave conservative leases, never permission to delete a live revision. */
         const finish = (event: Event): void => {
+          storageTurns.delete(transaction);
+          if (event.type === "complete") this.observeCommit(observer, "readwrite", awaitingCommit);
           if (selection && event.type !== "complete") selection.reason = "read-error";
           this.runtime.cancel(timer); resolve();
         };
@@ -1481,6 +1543,7 @@ export class NeutralSourceRepository {
   /** Validate one immutable family, taking ownership of at most one protected prepared chunk. */
   private async visitFamily(view: SourceView, family: SourceFamily, consume: (records: readonly StoredSourceFact[]) => Promise<boolean> | boolean,
     current: () => boolean, captureChunk?: (chunk: SourceChunk, batches: SourcePosting[][]) => void): Promise<SourceReason> {
+    this.countInventoryWork("familyVisits");
     const manifest = view.head.families[family];
     if (!manifest) return this.fail("missing-chunk", family);
     const validator: SourceFrameValidator = new SourceFrameValidator(family);
@@ -1588,6 +1651,83 @@ export class NeutralSourceRepository {
       return { head: view.head, sequence: view.sequence, saved: view.saved, expected: view.expected, reason, families: results };
     } finally { await this.unpin(view); }
   }
+  /** Stream a selected component through the same bounded canonical comparison as its fresh
+   * producer. A caller can also decode the private parser input during this single visit. */
+  private async storedFamilyDigest(reader: Pick<SelectedSourceReader, "visit">, family: SourceFamily, current: () => boolean,
+    project?: (fact: StoredSourceFact) => StoredSourceFact | null, decoder?: SourceBodyDecoder): Promise<string> {
+    this.countInventoryWork("familyComparisons");
+    return this.familyContentDigest(family, /** Keep facts private until the complete family validates. */ async emit => {
+      const reason = await reader.visit(family, /** Consume the reader's existing bounded batch. */ async records => {
+        for (const record of records) {
+          decoder?.accept(record);
+          if (!await emit(project ? project(record) : record)) return false;
+        }
+        return current();
+      });
+      if (reason !== "ready") throw new SourceFactError(reason, family);
+      return true;
+    }, current);
+  }
+
+  /** Try the common unchanged case during a global resolver audit. No application consumer
+   * observes a component between visits. Immutable revision leases therefore permit one pin,
+   * a serial private read and an exact selection check at release. The consumer must confirm
+   * the selection again after crossing the asynchronous handoff to host acquisition. */
+  async verifiedInventoryBody(expected: SourceInspection, compareIntrinsic: boolean,
+    producers: (body: ParsedBodyMetadata) => Readonly<Record<SourceFamily, SourceFamilyProducer>>,
+    current: () => boolean): Promise<{body: ParsedBodyMetadata; confirm: () => Promise<boolean>} | null> {
+    const head = expected.head;
+    if (!expected.saved || expected.sequence === null || !head || head.state !== "complete"
+      || head.bodyParserVersion !== SOURCE_BODY_PARSER_VERSION || head.compilerVersion !== SOURCE_FACT_COMPILER_VERSION) return null;
+    const {sourceId, sourceRevision} = head;
+    /** A local overlay always masks durable data, including one created during a storage await. */
+    const valid = (): boolean => !this.closed && current() && !this.memory.has(sourceId)
+      && !this.unsaved.has(sourceId) && !this.pendingDeletes.has(sourceId);
+    const {view} = await this.pin(sourceId, false, undefined, true, valid, true);
+    if (!view) return null;
+    let body: ParsedBodyMetadata;
+    try {
+      if (!valid() || !view.saved || view.sequence !== expected.sequence || view.head.sourceRevision !== sourceRevision) return null;
+      view.releaseSelection = {expected: {kind: "head", revision: sourceRevision, sequence: expected.sequence}, reason: "read-error"};
+      const reader: Pick<SelectedSourceReader, "visit"> = {
+        /** No nested reads or retained callbacks. The original lease protects all four components. */
+        visit: (family, consume) => this.visitFamily(view, family, consume, valid),
+      };
+      const decoder = new SourceBodyDecoder();
+      const stored: Partial<Record<SourceFamily, string>> = {};
+      // Consume any prepared metadata first to avoid holding its decode reservation across reads.
+      // The URL producer would only echo the authenticated decoder output. It has no host inputs.
+      for (const family of ["metadata", "values", "body-urls", "resolution"] as const) {
+        if (!valid()) return null;
+        if (family === "resolution" || compareIntrinsic && family !== "body-urls") {
+          stored[family] = await this.storedFamilyDigest(reader, family, valid, undefined, family === "values" ? decoder : undefined);
+        } else {
+          const reason = await reader.visit(family, /** Decode only the parser's lexical rows. */ rows => {
+            if (family !== "metadata") for (const row of rows) decoder.accept(row);
+            return valid();
+          });
+          if (reason !== "ready") return null;
+        }
+      }
+      if (!valid()) return null;
+      body = decoder.finish();
+      const fresh = producers(body);
+      for (const family of SOURCE_FAMILIES) {
+        if (stored[family] !== undefined && stored[family] !== await this.familyContentDigest(family, fresh[family], valid)) return null;
+      }
+    } catch { return null; }
+    finally { await this.unpin(view); }
+    if (!valid() || view.releaseSelection?.reason !== "ready") return null;
+    /** A competing activation must select and decode its own body, even at the same physical stat. */
+    const confirm = async (): Promise<boolean> => {
+      if (!valid()) return false;
+      const latest = await this.inspect(sourceId, [], valid);
+      return valid() && latest.saved && latest.reason === "ready" && latest.sequence === expected.sequence
+        && latest.head?.sourceRevision === sourceRevision;
+    };
+    return {body, confirm};
+  }
+
   /**
    * Compare current host output with an exact selected family without writing a new source revision.
    * Stored chunks/postings and fresh frames are validated; deterministic byte/record-bounded digest
@@ -1603,14 +1743,7 @@ export class NeutralSourceRepository {
     return this.readSelected(sourceId, stamp => expected.saved && stamp.saved
       && stamp.sequence === expected.sequence && stamp.head.sourceRevision === expected.head?.sourceRevision
       ? "ready" : "superseded", async reader => {
-      const stored = await this.familyContentDigest(family, async emit => {
-        const reason = await reader.visit(family, async records => {
-          for (const record of records) if (!(await emit(project ? project(record) : record))) return false;
-          return current();
-        });
-        if (reason !== "ready") throw new SourceFactError(reason, family);
-        return true;
-      }, current);
+      const stored = await this.storedFamilyDigest(reader, family, current, project);
       const fresh = await this.familyContentDigest(family, producer, current);
       return stored === fresh;
     }, current);

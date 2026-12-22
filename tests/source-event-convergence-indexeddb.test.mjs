@@ -1,4 +1,5 @@
-/** Real IndexedDB event convergence through production acquisition; only native host facts are doubled. */
+/** Real IndexedDB event convergence through production acquisition; only native host facts are doubled.
+ * A second, slower folder burst can supersede an expensive admitted startup comparison. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { contributorBrowserBundle, contributorBrowserInitialize } from './support/contributorBrowserFixture.mjs';
@@ -53,7 +54,7 @@ async function startupFolderRenameScenario(mode) {
     source.enableInventory();
     rename(0);
 
-    if (mode === 'late') {
+    if (mode === 'late' || mode === 'late-burst') {
       let reached;
       const entered = new Promise(done => reached = done), hold = new Promise(done => releaseComparison = done);
       const compare = source.reconcileRestartHostInventory;
@@ -68,7 +69,18 @@ async function startupFolderRenameScenario(mode) {
       releaseComparison();
       equal(await first, false, 'A native move after census must reject the captured pass');
       ok(!source.hasSemanticDependencies(), 'Obsolete inventory cannot grant write authority');
-      ok(await source.flush(), 'The later move settles with current coordinates');
+      const closing = source.flush();
+      if (mode === 'late-burst') {
+        const deadline = source.inventoryAdmission?.deadline;
+        // A separate resolver close just beyond the ordinary 350 ms admission still belongs to
+        // this interrupted burst. Once the first timer starts, a new event cannot renew its cap.
+        await sleep(450);
+        const started = inventories;
+        rename(2);
+        equal(started, 1, 'The first interruption did not immediately launch another global comparison');
+        equal(source.inventoryAdmission?.deadline, deadline, 'The additional rename cannot extend the hard deadline');
+      }
+      ok(await closing, 'The later move settles with current coordinates');
       equal(inventories, 2, 'Exactly one restart for the post-capture mutation');
       return true;
     }
@@ -122,7 +134,7 @@ async function startupFolderRenameScenario(mode) {
   }
 }
 
-for (const mode of ['burst', 'no-readiness', 'busy', 'late', 'pause', 'close']) test('startup populated-folder verification admission ('+mode+')', async()=>{
+for (const mode of ['burst', 'no-readiness', 'busy', 'late', 'late-burst', 'pause', 'close']) test('startup populated-folder verification admission ('+mode+')', async()=>{
   const browser = await chromiumHarness(bundle);
   try {
     assert.equal(await browser.evaluate(contributorBrowserInitialize), true);

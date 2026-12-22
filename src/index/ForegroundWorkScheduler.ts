@@ -66,6 +66,9 @@ export class ForegroundWorkScheduler {
   private pauses = 0;
   private readonly pausesByLane = [0, 0, 0, 0, 0];
   private sliceStarted: number | undefined;
+  private lastBoundary = 0;
+  private idleStarted = 0;
+  private idleElapsed = 0;
   private cancelIdle: (() => void) | undefined;
   private idleWait: Promise<void> | undefined;
   private releaseIdle: (() => void) | undefined;
@@ -74,6 +77,24 @@ export class ForegroundWorkScheduler {
 
   /** Hosts inject pacing; capability-free callers retain the existing priority-only contract. */
   constructor(private readonly pacing?: IndexWorkPacing) {}
+
+  /** Count shared idle windows once, including early cancellation and delayed host callbacks. */
+  get completedIdleMs(): number { return this.idleElapsed; }
+
+  /** A successful native request has already yielded to the renderer. Exclude only an
+   * uninterrupted wait from the current work slice. Parallel requests, other lanes' checkpoints
+   * and prior slices cannot refund time twice or erase CPU charged before the request.
+   * Inactive reduced-effort policies deliberately pace wall time, including storage. */
+  completedStorageWait(startedAt: number): void {
+    if (!this.pacing || this.closed || this.idleWait || this.sliceStarted === undefined) return;
+    const now = this.pacing.now();
+    const boundary = this.lastBoundary;
+    this.lastBoundary = now;
+    if (startedAt < boundary || startedAt >= now || !Number.isFinite(startedAt)) return;
+    if (this.pacing.isForeground?.() === false && (!this.pacing.backgroundEffort
+      || sanitizeBackgroundIndexingEffort(this.pacing.backgroundEffort()) < 100)) return;
+    this.sliceStarted += now - startedAt;
+  }
 
   /** Retain one request until its idempotent release; higher-priority work never joins this owner. */
   begin(priority: IndexWorkPriority): () => void {
@@ -168,9 +189,11 @@ export class ForegroundWorkScheduler {
     }).then(/** Preserve priority and captured caller freshness checks after resumption. */ () => this.checkpoint(priority));
     const now = this.pacing.now();
     this.sliceStarted ??= now;
+    this.lastBoundary = now;
     if (!this.idleWait && now - this.sliceStarted < policy.work) return Promise.resolve();
     if (!this.idleWait) {
       this.idleWindows++;
+      this.idleStarted = now;
       this.idleWait = new Promise<void>(/** Retain only the shared idle completion until resume or close. */
         resolve => { this.releaseIdle = resolve; });
       const idle = this.idleWait;
@@ -192,6 +215,8 @@ export class ForegroundWorkScheduler {
     this.cancelIdle = undefined;
     cancel?.();
     this.sliceStarted = this.pacing?.now();
+    this.lastBoundary = this.sliceStarted ?? 0;
+    if (this.idleWait) this.idleElapsed += Math.max(0, this.lastBoundary - this.idleStarted);
     const release = this.releaseIdle;
     this.releaseIdle = undefined;
     this.idleWait = undefined;

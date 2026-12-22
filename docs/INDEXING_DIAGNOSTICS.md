@@ -65,10 +65,25 @@ preparation was active, and whether the build requested an inventory pause. Sour
 record the trigger, the matching uncovered-resolver category when available, last phase, number
 of source owners visited, revision-change counts, and whether a build paused the pass. Both
 use elapsed milliseconds from the same renderer clock so overlapping intervals can be compared.
-An inventory's `sourceSweepMs` breaks out pacing, cached inspection, dependency maintenance,
-host-observation digestion and saves, and source acquisition during the per-note scan. These
-totals measure elapsed time within each step, including asynchronous waits.
-Elapsed phase time includes waits and yields. Every field is a fixed category, count, timing or
+
+`attempt` starts at one and advances on a replacement inventory until successful closure.
+`metadataCompared` counts completed comparisons against cached metadata before the source
+sweep. An interrupted comparison can show substantial progress even when `visited` is zero.
+`readTransactions` and `writeTransactions` count successful read-only and read/write source
+repository transactions during the inventory, including concurrent readers and temporary
+leases. A read/write transaction need not change source data. `familyVisits` and
+`familyComparisons` count component access and comparison operations.
+
+An inventory's `sourceSweepMs` gives elapsed times for pacing, inspection, dependencies,
+host observations and acquisition. Several measurements overlap. Within `hostObservations`,
+`fingerprint` includes `fingerprintCheckpoint` waits, of which `fingerprintIdle` measures
+scheduled rests. `observationWrites` times the batched saves. Across the entire inventory,
+`inventoryIdle` measures shared scheduler rests on completion, including early cancellation.
+`storagePending` measures observed successful native request and commit waits, counting
+overlapping intervals once. Other renderer work can run during these waits. These values
+cannot be summed or interpreted as CPU or disk times.
+
+Every field is a fixed category, count, timing or
 Boolean. No note or folder keys, content, or exception messages are recorded. These receipts are
 held in memory and exported through the same privacy projection on both commands.
 
@@ -310,6 +325,20 @@ or a prerequisite wait. Active work such as metadata validation, URL restoration
 cache writing pulses amber when motion is enabled and work is unpaused. A hollow
 center during activity means the graph is already usable. Red marks incomplete work
 or a reported failure. A failed optional save or URL pass can leave the graph readable.
+
+**Validating note metadata** checks Obsidian's cached information. **Verifying
+cached notes** checks stored source data. Each phase has its own progress count.
+If the vault changes during a check and K-Plex has to repeat it, the tooltip
+shows the new pass number and why the previous check stopped. It clears the old
+counts while waiting. A replacement check stays amber while it runs, and a
+successful check ends the sequence. A later independent check starts at pass one.
+
+During startup a small populated folder can move or disappear while a saved graph
+is loading. K-Plex checks the original file identities, folder membership and
+current paths again when Obsidian finishes resolving links. A complete match lets
+the normal restart checks account for affected notes and referring links. Missing,
+replaced or ambiguous members still require broader validation. Neither the
+folder event nor the preview can make the graph authoritative.
 
 An interrupted automatic build waits for changed input, such as a new ontology
 revision, a native move or newly reusable sources. Repeated visibility events alone

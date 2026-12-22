@@ -2398,8 +2398,23 @@ export const englishCatalog = {
   },
   "index.startupRechecking": {
     message: "Processing pending changes",
-    context: "A repeated source-reconciliation pass; its real note count starts again for that pass.",
+    context: "A later check for pending changes after an earlier pass finished.",
     params: [],
+  },
+  "index.retryVaultChanged": {
+    message: "Pass {pass} · The vault changed during the previous check",
+    context: "Current attempt to validate notes after a change invalidated an earlier check. No specific file or user action is known.",
+    params: ["pass"], referenceParams: [],
+  },
+  "index.retryMetadata": {
+    message: "Pass {pass} · Note metadata was unavailable",
+    context: "Current attempt to validate notes after the previous check lacked Obsidian metadata.",
+    params: ["pass"], referenceParams: [],
+  },
+  "index.retryIncomplete": {
+    message: "Pass {pass} · The previous check did not finish",
+    context: "Current attempt to validate notes when no more specific reason for the interruption is known.",
+    params: ["pass"], referenceParams: [],
   },
   "index.startupDependencyCompletion": {
     message: "Finalizing note dependencies",

@@ -42,13 +42,21 @@ async function exerciseConnectionGap(mode) {
       waiting();
       return task;
     };
+    // Keep the ordinary parser-input path under fault injection, and separately interrupt the
+    // protected single-selection path. Both must recover under the original source sequence.
+    if (mode === 'body') {
+      const verified = r.verifiedInventoryBody.bind(r);
+      r.verifiedInventoryBody = (inspection, ...args) => inspection.head?.sourceId === paths[3] ? Promise.resolve(null) : verified(inspection, ...args);
+    }
     const method = {projection: 'beginLocalDependencyInventoryProjection', ensure: 'ensureLocalDependencies', unsaved: 'replace',
+      'verified-body': 'verifiedInventoryBody',
       'last-ensure': 'ensureLocalDependencies', body: 'readBody', retirement: 'headPage',
       final: 'completeLocalDependencyInventory'}[mode] ?? 'inspectWithLocalDependencies';
     const original = r[method].bind(r);
     let projections = 0;
     r[method] = /** Abort a real native request at the chosen inventory step. */ async (...args) => {
       const inject = mode === 'projection' || mode === 'unsaved' && args[0].sourceId === paths[3] || mode === 'retirement' && args[2]?.retirementOnly
+        || mode === 'verified-body' && args[0].head?.sourceId === paths[3]
         || mode === 'final' && ++projections === 2 || args[0] === paths[mode === 'last-ensure' ? paths.length - 1 : 3];
       if (!fault && inject) {
         fault = true;
@@ -161,7 +169,7 @@ async function exerciseConnectionGap(mode) {
   }
 }
 
-for (const mode of ['transient', 'projection', 'ensure', 'last-ensure', 'body', 'retirement', 'final',
+for (const mode of ['transient', 'projection', 'ensure', 'last-ensure', 'body', 'verified-body', 'retirement', 'final',
   'foreground', 'competing', 'edited', 'pause', 'close', 'metadata', 'unsaved', 'timeout', 'persistent']) {
   test('broad source inventory survives a native connection interruption (' + mode + ')',
     /** Isolate each storage failure and report production work counters. */ async t => {

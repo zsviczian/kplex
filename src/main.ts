@@ -9,7 +9,7 @@
  * A visible Plex's focused Markdown Sidecar can admit its first required startup save. It does
  * not raise background throughput, bypass an explicit pause or admit ordinary edit saves.
  * Initial preparation keeps its established pace; already-admitted saves finish across tab changes.
- * Passive index status exposes effective effort for animation without scheduling additional work.
+ * Passive index status exposes effective effort and live verification retries without scheduling work.
  * Captured section opens retain exact native request identities. Explicit node copies use the
  * revocable host clipboard owner; section-scoped bulk visibility uses the existing settings queue.
  * Related-note completion keeps link and creation preferences independent through that same writer.
@@ -5050,7 +5050,8 @@ export default class KplexPlugin extends Plugin {
     return this.computeIndexStatusFacts(this.cachedMarkdownFileCount, false);
   }
 
-  /** Aggregate readiness without scheduling; only product status reads may record strict readiness. */
+  /** Aggregate readiness without scheduling. A retry can supersede an incomplete startup label
+   * while only successful adoption can restore readiness. Only product reads record that milestone. */
   private computeIndexStatusFacts(totalFiles: number | null, recordReadiness = true): {
     upToDate: boolean;
     phase: "ready" | "loading-cache" | "preparing" | "checking-cache" | "indexing" | "saving-cache" | "updating" | "incomplete" | "deferred";
@@ -5073,7 +5074,8 @@ export default class KplexPlugin extends Plugin {
       && !this.index.hasActiveSourcePreparation?.() && !this.index.hasActiveSemanticPreparation?.()
       && this.isAutomaticBuildRetryBlocked(this.index);
     const semanticIncomplete = semanticPreparing && !this.index.hasActiveSemanticPreparation?.() && !this.index.hasActiveSourcePreparation?.()
-      || Boolean(this.index.getSearchVocabularyFailure?.()) || Boolean(this.index.hasUnavailableLocalCounts?.()) || startupIncomplete;
+      || Boolean(this.index.getSearchVocabularyFailure?.()) || Boolean(this.index.hasUnavailableLocalCounts?.())
+      || startupIncomplete && !this.index.hasActiveSourcePreparation?.();
     const upToDate = (this.initialIndexComplete || this.index.isOnDemandMode() && this.index.hasLocalBaseline())
       && !this.indexDirty
       && this.rebuildTask === null
@@ -5084,7 +5086,7 @@ export default class KplexPlugin extends Plugin {
       && !waitingMetadata
       && !pendingSources && !sourceIncomplete
       && !semanticPreparing
-      && !semanticIncomplete
+      && !startupIncomplete && !semanticIncomplete
       && !this.index.hasPendingSearchVocabulary();
     if (upToDate && recordReadiness) this.startupDiagnostics?.finish();
     const compiledFiles = this.index.getBuildProgress?.()?.processed ?? this.index.indexedMarkdownFileCount();
@@ -5114,7 +5116,8 @@ export default class KplexPlugin extends Plugin {
    * A zero URL total is unknown during preparation: report restored note counts when available
    * rather than implying a completed empty scan. Discovery totals apply once the inventory is known.
    * After graph hydration, an unfinished startup source pass keeps its existing measured progress;
-   * compilation, saving, URL work, local mode and settled outcomes retain their own labels.
+   * a restarted check names its actual attempt and reason alongside each phase's own counts.
+   * Compilation, saving, URL work, local mode and settled outcomes retain their own labels.
    * Effective effort describes optional work; initial preparation and admitted saves retain full pace.
    */
   getIndexStatus(): {
@@ -5213,7 +5216,8 @@ export default class KplexPlugin extends Plugin {
               : this.translator("index.statusUpdating");
     const hydration = this.index.getSnapshotHydrationDiagnostics?.();
     const sourceProgress = phase !== "deferred" && !waitingMetadata && !this.index.isOnDemandMode() && sourceActive
-      ? this.startupDiagnostics?.progress("source") : null;
+      ? this.startupDiagnostics?.progress("source", true) : null;
+    const retry = sourceProgress ? this.startupDiagnostics?.sourceRetry?.() : null;
     const hydrationProgress = phase === "loading-cache" && hydration?.phase !== "source-authority"
       ? this.startupDiagnostics?.progress("hydration") : null;
     const activityKeys = {
@@ -5230,7 +5234,9 @@ export default class KplexPlugin extends Plugin {
     /** Each active lane has its own unit and lifetime. Do not mix cache records with source totals. */
     const describe = (progress: typeof sourceProgress): string | null => {
       if (!progress) return null;
-      const key = progress.phase === "source-reconciliation" && progress.pass > 1
+      // An interrupted verification can repeat with no note edits. Only the ordinary follow-up
+      // pass should suggest that there are pending changes to process.
+      const key = progress.phase === "source-reconciliation" && progress.pass > 1 && !retry
         ? "index.startupRechecking" : activityKeys[progress.phase as keyof typeof activityKeys];
       if (!key) return null;
       const activity = this.translator(key);
@@ -5246,7 +5252,11 @@ export default class KplexPlugin extends Plugin {
     const showGraph = !sourceLabel || phase === "indexing" || phase === "saving-cache" || Boolean(hydrationLabel)
       || Boolean(failure || searchFailure || aliasProgress);
     const labels = showGraph ? [graphLabel] : [];
-    if (sourceLabel) labels.push(sourceLabel);
+    if (sourceLabel) {
+      labels.push(sourceLabel);
+      if (retry) labels.push(this.translator(retry.reason === "scope-changed" ? "index.retryVaultChanged"
+        : retry.reason === "metadata" ? "index.retryMetadata" : "index.retryIncomplete", {pass: retry.pass.toLocaleString()}));
+    }
     const leadingProgress = showGraph ? hydrationLabel && hydrationProgress : sourceProgress;
     if (leadingProgress && leadingProgress.total && leadingProgress.total > 0) {
       progressPercent = Math.min(100, Math.floor(leadingProgress.processed * 100 / leadingProgress.total));

@@ -166,7 +166,12 @@ function supportSourceInventory(row: unknown) {
       return count ? [[key, count]] : [];
     })),
     phase: supportCode(supportField(row, "phase"), SOURCE_PASS_PHASES), outcome: supportCode(supportField(row, "outcome"), SOURCE_PASS_OUTCOMES),
-    ...(sweep == null ? {} : {sourceSweepMs: Object.fromEntries(["pacing", "inspection", "dependencies", "hostObservations", "acquisition"].flatMap(key => {
+    ...Object.fromEntries(["attempt", "metadataCompared", "readTransactions", "writeTransactions", "familyVisits", "familyComparisons"].flatMap(key => {
+      const count = supportCount(supportField(row, key));
+      return count === null ? [] : [[key, count]];
+    })),
+    ...(sweep == null ? {} : {sourceSweepMs: Object.fromEntries(["pacing", "inspection", "dependencies", "hostObservations", "acquisition",
+      "fingerprint", "fingerprintCheckpoint", "fingerprintIdle", "observationWrites", "storagePending", "inventoryIdle"].flatMap(key => {
       const elapsed = supportDuration(supportField(sweep, key));
       return elapsed === null ? [] : [[key, elapsed]];
     }))}),

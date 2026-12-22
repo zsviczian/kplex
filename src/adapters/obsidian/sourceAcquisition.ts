@@ -2,8 +2,9 @@
  * Public per-file resolve and exact native file-topology events attribute their following all-files
  * resolver close without a timing guess. Unknown topology remains global; each close consumes once.
  * A complete graph or the captured native startup inventory must prove pre-insertion absence.
- * Only an exactly observed new subtree can retire before its first resolver close without a new
- * source inventory. Bounded native membership never replaces source or graph validation.
+ * During eager hydration, exact original and live subtree membership can route a mutation through
+ * the restart headers and affected referrers. Missing membership keeps the ordinary global audit.
+ * Bounded native membership never replaces source or graph validation.
  * Obsidian-owned neutral acquisition and inventory reconciliation. Physical parser inputs and lexical
  * references have a different lifetime from host target resolution. This adapter uses the existing
  * parser/Date collector/host resolver, never semantic settings or custom path guessing. It owns its
@@ -42,8 +43,8 @@
  * Restart coordinate repairs precede changed-owner work. An interrupted wave can retain earlier
  * comparisons only through a contiguous prefix of its own committed revisions and a fresh check
  * of affected owners. True retirement still requires a complete new header pass.
- * Uncertain resolver comparisons authenticate resolution once under their selected reader; partial
- * inspection never permits a host-current shortcut without complete family validation.
+ * Unchanged owners in an uncertain resolver wave share a single selected reader for body decoding
+ * and canonical comparison. Only the same source activation and native observation can consume it.
  * Source-backed search retains only bounded changed-owner endpoint incidence until publication;
  * cached canonical compilation decides materialization and rename/delete retire that incidence safely.
  * Optional URL alias maintenance compares current primary families before durable-only replacement;
@@ -86,7 +87,7 @@
  */
 import { yieldToHostTask } from "./yieldToHostTask";
 import { canonicalTagPaths } from "../../core/graph/tagPaths";
-import type { StartupDiagnostics } from "./startupDiagnostics";
+import type { SourceRetry, StartupDiagnostics } from "./startupDiagnostics";
 import type { ActivityReason, ActivitySourceWork } from "../../application/IndexingActivity";
 import { Platform, TFile, TFolder, type App, type CachedMetadata } from "obsidian";
 import type { GraphCompilerRuntime, NormalizedGraphCompiler, CompiledGraphNode } from "../../core/graph/compiler";
@@ -132,8 +133,11 @@ type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: Acti
   endCause: SourceInventoryEndCause | null; phase: string; outcome: string; visited: number; total: number;
   firstProofMiss?: SourceInventoryProofMiss; storageUnavailable?: number; unsavedRepairs?: number;
   storageWaits?: number; storageRecoveries?: number; resolverReuses?: number;
+  attempt: number; metadataCompared: number; readTransactions: number; writeTransactions: number; familyVisits: number; familyComparisons: number;
   sourceChanges: number; scopeChanges: number; hostChanges: number;
-  sourceSweepMs: {pacing: number; inspection: number; dependencies: number; hostObservations: number; acquisition: number}};
+  sourceSweepMs: {pacing: number; inspection: number; dependencies: number; hostObservations: number; acquisition: number;
+    fingerprint: number; fingerprintCheckpoint: number; fingerprintIdle: number; observationWrites: number;
+    storagePending: number; inventoryIdle: number}};
 type Capture = { physical: SourcePhysical; revision: number; hostRevision: number; state: FileObservation; file: TFile };
 /** A tiny weak native receipt names an accepted optional cache record; it retains no parser body. */
 type BodyInputReceipt = { inputToken: string; parserVersion: number; physical: SourcePhysical; revision: number; retired: boolean };
@@ -196,6 +200,15 @@ type SourceInventoryAdmission = {
   cancelled: boolean;
   nativeBusy: boolean;
   wait: {result: Promise<boolean>; wake: () => void; cancel: () => void} | null;
+};
+
+/** Hydration owns both maps. The extra folder rows bound descendant checks without another walk. */
+type HydratingFolders = {
+  filesByPath: ReadonlyMap<string, TFile>;
+  folderPaths: ReadonlySet<string>;
+  folders: ReadonlyMap<TFolder, {path: string; children: number; movedTo?: string}>;
+  renamed: Map<TFile, {original: string; destination: string}>;
+  token: symbol;
 };
 
 /** Apply producer backpressure to a canonical generator, including its cooperative null steps. */
@@ -316,6 +329,10 @@ export class ObsidianSourceAcquisition {
   private folderProofFailure: FolderProofFailure | null = null;
   /** Shared with the failed physical restore until the first topology event, never a file map. */
   private startupFolderNames: ReadonlySet<string> | null = null;
+  /** Available only while the matching private snapshot still owns its native inventory. */
+  private hydratingFolders: HydratingFolders | null = null;
+  /** Earlier root-only notifications can queue old aliases and attachment targets absent from headers. */
+  private startupTopologyImpacts = false;
   /** Derived legacy URL owner incidence, independent of primary semantic authority/readiness. */
   private readonly pendingUrlAliasSources = new Set<string>();
   private urlAliasInventoryComplete = false;
@@ -368,6 +385,8 @@ export class ObsidianSourceAcquisition {
     visited: number; total: number; sourceRevision: number; scopeRevision: number; hostRevision: number;
     sourceChanges: number; scopeChanges: number; hostChanges: number} | null = null;
   private activeInventoryReceipt: SourceInventoryReceipt | null = null;
+  private inventoryIdleStart = 0;
+  private inventoryRetry: SourceRetry | null = null;
   private sourceSweep: {scope: number; advancedAt: number} | null = null;
   private inventoryStorageWait: AbortController | null = null;
   private readonly recentInventoryReceipts: SourceInventoryReceipt[] = [];
@@ -389,7 +408,7 @@ export class ObsidianSourceAcquisition {
   /** One repair attempt per observed incarnation/revision; persistent damage cannot spin a retry loop. */
   private readonly replayRepairRevisions = new WeakMap<TFile, number>();
   /** A live decoded body's exact validated head; discarded automatically with that transient body. */
-  private readonly bodySelections = new WeakMap<ParsedBodyMetadata, SourceInspection>();
+  private readonly bodySelections = new WeakMap<ParsedBodyMetadata, SourceInspection & {confirmResolver?: () => Promise<boolean>}>();
   private nextSourceOrder = 0;
   private nextMarkdownOrder = 0;
   /** Stable global assignments: null is unassigned, false explicitly non-Date. */
@@ -424,7 +443,8 @@ export class ObsidianSourceAcquisition {
     private readonly backgroundCheckpoint?: () => Promise<void>,
     private readonly runBackgroundWork?: (work: () => Promise<boolean>) => Promise<boolean>,
     private readonly onPresentationInputsAvailable?: (path: string) => void,
-    private readonly deferAutomaticTopologyInventory?: () => boolean) {
+    private readonly deferAutomaticTopologyInventory?: () => boolean,
+    private readonly inventoryPacing?: {readonly completedIdleMs: number; completedStorageWait(startedAt: number): void}) {
     this.repository = cache.sources;
     this.metadataHost = createObsidianMetadataSourceHost(app);
   }
@@ -489,7 +509,8 @@ export class ObsidianSourceAcquisition {
       metadataComparison: this.metadataComparison ? {...this.metadataComparison} : null,
       uncoveredResolverCause: this.uncoveredResolverCause, folderProofFailure: this.folderProofFailure,
       inventories: {recent: this.recentInventoryReceipts.map(row => ({...row, sourceSweepMs: {...row.sourceSweepMs}})), omitted: this.inventoryReceiptsOmitted,
-        active: active && pass ? {...active, sourceSweepMs: {...active.sourceSweepMs}, phase: pass.phase, visited: pass.visited, total: pass.total,
+        active: active && pass ? {...active, sourceSweepMs: {...active.sourceSweepMs,
+          inventoryIdle: (this.inventoryPacing?.completedIdleMs ?? 0) - this.inventoryIdleStart}, phase: pass.phase, visited: pass.visited, total: pass.total,
           elapsedMs: Math.max(0, performance.now() - active.startMs), sourceChanges: this.inventoryRevision - pass.sourceRevision,
           scopeChanges: this.inventoryScopeRevision - pass.scopeRevision, hostChanges: this.hostRevision - pass.hostRevision} : null},
       pass: pass ? {...pass, elapsedMs: pass.outcome === "running" ? Math.max(0, Date.now() - pass.startedAt) : pass.elapsedMs,
@@ -595,6 +616,7 @@ export class ObsidianSourceAcquisition {
         this.nativeTopologyWave = true;
         return;
       }
+      if (file instanceof TFolder && this.observeHydratingFolderMutation(file, oldPath)) return;
       if (file instanceof TFolder && file.children.length && this.beginNativeFolderMutation(file, oldPath)) {
         this.markContributorHostChange("topology", false, "known-topology", false, true);
         this.requestInventory();
@@ -605,7 +627,10 @@ export class ObsidianSourceAcquisition {
         && this.app.vault.getFolderByPath(file.path) === file && !this.app.vault.getAbstractFileByPath(oldPath)) {
         this.deferInventoryAdmission("startup-rename");
       }
-      if (file instanceof TFile) this.updateMovedFolderMember(file, oldPath);
+      if (file instanceof TFile) {
+        this.observeHydratingChildRename(file, oldPath);
+        this.updateMovedFolderMember(file, oldPath);
+      }
       changed(file instanceof TFile ? file : undefined, false, oldPath, false, "source", undefined,
         file instanceof TFolder ? file : undefined);
       if (file instanceof TFile) this.tombstoneNativeFilePath(file, oldPath, true);
@@ -617,6 +642,8 @@ export class ObsidianSourceAcquisition {
         this.nativeTopologyWave = true;
       } else if (file instanceof TFile && !this.app.vault.getAbstractFileByPath(file.path)) {
         this.retireDeletedNativeFile(file);
+      } else if (file instanceof TFolder && this.observeHydratingFolderMutation(file)) {
+        return;
       } else if (file instanceof TFolder && this.beginNativeFolderMutation(file)) {
         this.markContributorHostChange("topology", false, "known-topology", false, true);
         this.requestInventory();
@@ -746,6 +773,123 @@ export class ObsidianSourceAcquisition {
 
   /** Files in a still-open create wave have independent native provenance before graph publication. */
   observedNewFolderMember(file: TFile): boolean { return this.emptyFolderCreateWave?.members.get(file) === file.path; }
+
+  /** Borrow only the live restore's observation. It can attribute a native wave but cannot
+   * grant readiness. A later owner or an unverified global invalidation revokes it immediately. */
+  borrowHydratingFolders(inventory: Pick<HydratingFolders, "filesByPath" | "folderPaths">, folders: HydratingFolders["folders"]): () => void {
+    const token = Symbol();
+    if (!this.closed && this.started && !this.restartInventoryChecked && !this.uncertainResolution) {
+      this.hydratingFolders = {filesByPath: inventory.filesByPath, folderPaths: inventory.folderPaths, folders, renamed: new Map(), token};
+    }
+    return () => { if (this.hydratingFolders?.token === token) this.hydratingFolders = null; };
+  }
+
+  /** A note can be named between moves of its parent. Retain the original coordinate only
+   * for an exact, collision-free rename inside that same observed parent. The ordinary file
+   * event still owns the old aliases, dependent lookup, body and publication fences. */
+  private observeHydratingChildRename(file: TFile, oldPath: string): void {
+    const borrowed = this.hydratingFolders;
+    if (!borrowed || this.restartInventoryChecked) return;
+    const previous = borrowed.renamed.get(file);
+    borrowed.renamed.delete(file);
+    const parent = file.parent && borrowed.folders.get(file.parent);
+    if (!parent || !parent.path || !file.parent || (parent.movedTo ?? parent.path) !== file.parent.path
+      || file.extension !== "md" || !oldPath.toLowerCase().endsWith(".md")
+      || borrowed.renamed.size >= SOURCE_MAX_BATCH_RECORDS) return;
+    const prefix = file.parent.path + "/", oldName = oldPath.slice(prefix.length);
+    if (!oldPath.startsWith(prefix) || !oldName || oldName.includes("/") || file.name.includes("/")
+      || file.path !== prefix + file.name) return;
+    const prior = parent.path + "/" + oldName, destination = parent.path + "/" + file.name;
+    const original = previous?.destination === prior ? previous.original : prior;
+    const vault = this.app.vault;
+    if (borrowed.filesByPath.get(original) !== file || borrowed.filesByPath.has(destination)
+      || borrowed.folderPaths.has(destination) || vault.getAbstractFileByPath(oldPath) || vault.getFileByPath(oldPath)
+      || vault.getAbstractFileByPath(file.path) !== file || vault.getFileByPath(file.path) !== file) return;
+    borrowed.renamed.set(file, {original, destination});
+  }
+
+  /** A populated root-only move can precede the graph and its local dependency authority.
+   * Match each original file incarnation and folder count, then recheck the complete native
+   * subtree at resolver close. A mismatch falls through to the unqualified event path. */
+  private observeHydratingFolderMutation(root: TFolder, oldPath?: string): boolean {
+    const borrowed = this.hydratingFolders;
+    if (!borrowed || this.closed || this.restartInventoryChecked || this.sourceSweep
+      || this.uncertainResolution || this.environmentMaintenancePending || this.resolutionBackpressure
+      || this.uncoveredResolverWave || this.uncoveredResolverSinceClose || this.emptyFolderCreateWave
+      || this.nativeFolderMutationWave.size || !root.path || root.path === "/") return false;
+    const origin = borrowed.folders.get(root), removing = oldPath === undefined;
+    const parent = root.parent && borrowed.folders.get(root.parent);
+    if (!origin || !origin.children || (origin.movedTo ?? origin.path) !== (oldPath ?? root.path)
+      || !removing && (!parent || !root.parent || (parent.movedTo ?? parent.path) !== root.parent.path
+        || !root.name || root.name.includes("/")
+        || borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path))) return false;
+    const token = borrowed.token, path = root.path;
+    const members: {item: TFolder | TFile; path: string; prior: string; parent: TFolder | null; children: number}[] = [];
+    const pending: (TFolder | TFile)[] = [root], seen = new Set<string>();
+    for (const item of pending) {
+      const suffix = item.path.slice(path.length), prior = (oldPath ?? path) + suffix;
+      if (seen.has(item.path)) return false;
+      seen.add(item.path);
+      if (item instanceof TFile) {
+        const expected = origin.path + suffix, renamed = borrowed.renamed.get(item);
+        const original = renamed?.destination === expected ? renamed.original : expected;
+        if (borrowed.filesByPath.get(original) !== item) return false;
+      } else {
+        const row = borrowed.folders.get(item);
+        if (!row || row.path !== origin.path + suffix || (row.movedTo ?? row.path) !== prior
+          || item.children.length !== row.children || pending.length + row.children > SOURCE_MAX_BATCH_RECORDS) return false;
+        for (const child of item.children) {
+          if (!(child instanceof TFile || child instanceof TFolder) || child.parent !== item
+            || child.path !== item.path + "/" + child.name || !child.name || child.name.includes("/")) return false;
+          pending.push(child);
+        }
+      }
+      members.push({item, path: item.path, prior, parent: item.parent, children: item instanceof TFolder ? item.children.length : 0});
+    }
+    /** The witness owns only a bounded subtree and token. It cannot extend the snapshot's map lifetime. */
+    const current = (): boolean => {
+      if (this.hydratingFolders?.token !== token || root.path !== path) return false;
+      const vault = this.app.vault;
+      if (!removing && (!root.parent || (root.parent.path && root.parent.path !== "/"
+        ? vault.getFolderByPath(root.parent.path) : vault.getRoot()) !== root.parent
+        || path !== (root.parent.path && root.parent.path !== "/" ? root.parent.path + "/" : "") + root.name)) return false;
+      const expected = new Set(members.map(/** Counts alone cannot exclude a same-sized replacement. */ row => row.item));
+      for (const row of members) {
+        const {item} = row;
+        if (item.path !== row.path || item.parent !== row.parent || vault.getAbstractFileByPath(row.prior)
+          || !removing && vault.getAbstractFileByPath(row.path) !== item) return false;
+        if (item instanceof TFile) {
+          if (vault.getFileByPath(row.prior) || !removing && vault.getFileByPath(row.path) !== item) return false;
+        } else {
+          if (vault.getFolderByPath(row.prior) || !removing && vault.getFolderByPath(row.path) !== item
+            || item.children.length !== row.children) return false;
+          for (const child of item.children) {
+            if (!(child instanceof TFolder || child instanceof TFile) || child.parent !== item
+              || child.path !== item.path + "/" + child.name || !expected.delete(child)) return false;
+          }
+        }
+      }
+      return expected.size === 1 && expected.has(root);
+    };
+    if (!current()) return false;
+    this.nativeFolderMutationWave.set(root, {path, oldPath, current});
+    this.startupTopologyImpacts = true;
+    this.markContributorHostChange("topology", false, "known-topology", false, true);
+    for (const {item, prior} of members) {
+      if (item instanceof TFolder) {
+        if (removing) this.retiredNativePaths.set(item, item.path);
+        else borrowed.folders.get(item)!.movedTo = item.path;
+      } else if (removing) this.retireDeletedNativeFile(item);
+      else {
+        if (item.extension !== "md") this.attachmentTopologyWave.set(item, item.path);
+        // Keep the old durable aliases until the header owner has compared retired paths.
+        // Do not suppress reactive graph listeners: no public endpoint has moved yet.
+        this.recordNativeFileChange(item, false, prior, false, false, false);
+      }
+    }
+    this.requestInventory();
+    return true;
+  }
 
   /** Root notification alone never provides authoritative old or new membership. */
   private beginNativeFolderMutation(folder: TFolder, oldPath?: string): boolean {
@@ -1101,6 +1245,7 @@ export class ObsidianSourceAcquisition {
    */
   private markContributorHostChange(kind: ContributorHostChange["kind"], global = kind === "resolution", activityReason: ActivityReason = "unknown", knownSource = false, knownFile = knownSource): void {
     if (kind === "topology" || global) this.startupFolderNames = null;
+    if (global || kind === "environment") this.hydratingFolders = null;
     if (kind === "topology" && (this.activeInventoryReceipt !== null || !this.localDependencyAuthorityReady || this.uncertainResolution)) {
       this.deferTopologyInventory();
     }
@@ -1163,6 +1308,7 @@ export class ObsidianSourceAcquisition {
   /** Cancel every continuation and release event/timer ownership; unload does not await persistence. */
   close(): void {
     this.closed = true; this.inventoryRevision += 1; this.inventoryScopeRevision += 1;
+    this.hydratingFolders = null;
     this.metadataWait = null; this.failedInventory = null;
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
@@ -1228,10 +1374,14 @@ export class ObsidianSourceAcquisition {
   /** Extend the quiet boundary without rearming a timer for every descendant notification. */
   private deferInventoryAdmission(kind: SourceInventoryAdmission["kind"] = "topology"): void {
     const now = window.performance.now();
+    // Keep an isolated startup rename responsive. Once a move has interrupted live comparison,
+    // allow the ordinary topology quiet window for the remaining resolver closes, still within
+    // the original startup deadline. No later notification moves that deadline.
+    const isolatedRename = kind === "startup-rename" && !this.inventory;
     const admission = this.inventoryAdmission ??= {
       kind,
       deadline: now + (kind === "startup-rename" ? STARTUP_FOLDER_RENAME_MAX_WAIT_MS : TOPOLOGY_INVENTORY_MAX_WAIT_MS),
-      quietMs: kind === "startup-rename" ? SOURCE_INVENTORY_DELAY_MS : TOPOLOGY_INVENTORY_QUIET_MS,
+      quietMs: isolatedRename ? SOURCE_INVENTORY_DELAY_MS : TOPOLOGY_INVENTORY_QUIET_MS,
       quietUntil: now, cancelled: false, nativeBusy: false, wait: null,
     };
     admission.quietUntil = now + admission.quietMs;
@@ -1337,7 +1487,10 @@ export class ObsidianSourceAcquisition {
       return false;
     };
     if (this.restartRetirementPending) return reject("changes-failed");
-    if (this.uncertainResolution || this.environmentMaintenancePending) return reject("input-changed");
+    // The restart shortcut needs a closed resolver wave. Without its final membership check
+    // use normal broad verification, even if this host has no native readiness probe.
+    if (this.uncertainResolution || this.environmentMaintenancePending
+      || this.startupTopologyImpacts && this.nativeFolderMutationWave.size) return reject("input-changed");
     const markdown = this.app.vault.getMarkdownFiles(); if (!markdown.length) return reject("unavailable");
     this.startupDiagnostics?.phase("source", "source-coordinates", markdown.length);
     const files = new Map(markdown.map(file => [file.path, file]));
@@ -1665,7 +1818,9 @@ export class ObsidianSourceAcquisition {
     // body/incarnation/replay repairs above; actual changed owners recreate their canonical fan-out.
     // A replacement may have retired an alias before its header was reread, even in an earlier
     // interrupted attempt. Keep the captured old and new keys until the local referrers close.
-    if (!pendingLiveOwner && !replacements.size) this.pendingResolutionKeys.clear();
+    // Retired folder descendants and attachments may no longer be present in source headers.
+    // Resolve their exact old/new keys through the dependency owner before granting authority.
+    if (!pendingLiveOwner && !replacements.size && !this.startupTopologyImpacts) this.pendingResolutionKeys.clear();
     let retained = 0;
     for (const row of unchanged) {
       if (!row) continue;
@@ -1908,6 +2063,7 @@ export class ObsidianSourceAcquisition {
   private async reconcileRestartHostInventory(markdown: readonly TFile[], structuralOrder: ReadonlyMap<string, number>,
     current: () => boolean, selectedMarkdownOrders?: ReadonlyMap<string, number>): Promise<boolean> {
     if (this.restartInventoryChecked) return true;
+    const receipt = this.activeInventoryReceipt;
     this.startupDiagnostics?.phase("source", "host-metadata-comparison", markdown.length);
     const keys = new Set<string>(), changedPaths = new Set<string>();
     const checkpoint = inventoryCheckpoint();
@@ -2003,6 +2159,7 @@ export class ObsidianSourceAcquisition {
       // synchronous comparison so a paused background wave never retains several native arrays.
       const now = this.currentHostInventory(file, cache);
       const sameFacts = durable.reason === "ready" && JSON.stringify(durable.facts) === JSON.stringify(now);
+      if (receipt) receipt.metadataCompared++;
       this.startupDiagnostics?.count("source", "physicalRevisionComparisons");
       const samePhysical = physicalMatches(head.physical,
         { identity: head.physical.identity, path: file.path, mtime: file.stat.mtime, size: file.stat.size, ctime: file.stat.ctime });
@@ -2051,6 +2208,7 @@ export class ObsidianSourceAcquisition {
       offset += width;
     }
     this.startupDiagnostics?.phase("source", "host-retired-owner-check");
+    if (receipt && this.recoveryPass) this.recoveryPass.phase = "host-retired-owner-check";
     let after: string | null = null;
     while (current()) {
       await this.backgroundCheckpoint?.();
@@ -3145,10 +3303,36 @@ export class ObsidianSourceAcquisition {
    * Foreground callers do not borrow P4 checkpoints or join its paused parser work. Readonly
    * center previews may use the existing write-behind queue instead of joining cache storage. */
   private async loadBody(file: TFile, current: () => boolean, requireCurrentParser = false, background = false,
-    awaitBodyWrite = true): Promise<ParsedBodyMetadata | null> {
+    awaitBodyWrite = true, inventory?: Readonly<{inspection: SourceInspection; environment: string}>): Promise<ParsedBodyMetadata | null> {
     const capture = this.capture(file); const valid = (): boolean => this.current(capture, current);
     if (background) await this.backgroundCheckpoint?.();
     if (!valid()) return null;
+    if (inventory && !requireCurrentParser) {
+      const {inspection, environment} = inventory;
+      const {head} = inspection, {state, revision} = capture;
+      const cache = this.app.metadataCache.getFileCache(file);
+      // Only a resolver observation can be discharged here. Real edits, moves and repairs
+      // retain the normal parser decision even when their native timestamps are identical.
+      const compareIntrinsic = state.dirty;
+      /** Retain the exact native, cache, environment and event fences of this inventory owner. */
+      const resolverProof = (): boolean => valid() && !state.created && !state.oldPath && !state.bodyDirty
+        && !state.impact && !this.knownFanoutTasks.has(file) && !this.replayRepairRevisions.has(file)
+        && (!state.dirty || compareIntrinsic && state.initialResolutionRevision === revision)
+        && (state.identity === null || state.identity === head?.physical.identity);
+      if (cache && inspection.saved && head?.state === "complete" && head.observation.environment === environment
+        && physicalMatches(head.physical, capture.physical) && resolverProof()) {
+        const verified = await this.repository.verifiedInventoryBody(inspection, compareIntrinsic,
+          /** Produce the same canonical host facts as ordinary acquisition from this decoded input. */
+          body => this.currentFamilies(mergeFileMetadata(cache, body), file, cache, inspection, body, resolverProof), resolverProof);
+        if (!valid()) return null;
+        if (verified && resolverProof()) {
+          state.identity ??= head.physical.identity;
+          this.counters.reusedBodies += 1;
+          this.bodySelections.set(verified.body, {...inspection, confirmResolver: verified.confirm});
+          return verified.body;
+        }
+      }
+    }
     const neutral = await this.readBody(file, valid, requireCurrentParser); if (!valid()) return null;
     if (neutral) return neutral;
     let request = this.getBodyCacheRequest(file);
@@ -3247,6 +3431,17 @@ export class ObsidianSourceAcquisition {
       });
     };
   }
+  /** Reproduce each component from current native inputs, including the canonical Date resolver.
+   * Full comparisons and a protected restart comparison must agree on every producer. */
+  private currentFamilies(metadata: ParsedFileMetadata, file: TFile, cache: CachedMetadata, inspection: SourceInspection,
+    body: ParsedBodyMetadata, current: () => boolean): Readonly<Record<SourceFamily, SourceFamilyProducer>> {
+    return {
+      values: producer(() => sourceValueSteps(metadata)),
+      metadata: producer(() => metadataSteps(file, metadata, cache)),
+      resolution: this.resolution(metadata, file, cache, inspection, false, false, current),
+      "body-urls": producer(function* () { for (const url of body.urls) yield { kind: "body-url" as const, ...url }; }),
+    };
+  }
   /** Persist dormant facts even on a semantic no-op; current-alias consumers replace only the old
    * URL family from actual current-parser input, while retained primary families keep their grammar.
    * Optional maintenance additionally proves current primary equivalence and requires durable CAS;
@@ -3279,6 +3474,25 @@ export class ObsidianSourceAcquisition {
       if (!current()) return { current: false, saved: false, reason: "cancelled" };
       const bodySelection = this.bodySelections.get(body);
       const selectedHead = bodySelection?.head;
+      if (bodySelection?.confirmResolver) {
+        this.bodySelections.delete(body);
+        if (!observationCurrent() || requireCurrentParser || optionalAliasesOnly
+          || selectedHead?.sourceId !== file.path || selectedHead.observation.environment !== environment) {
+          return {current: false, saved: false, reason: "cancelled"};
+        }
+        // Confirm both the original inventory owner's cache/environment fences and the exact
+        // durable activation after the asynchronous handoff from the protected reader.
+        if (!await bodySelection.confirmResolver() || !observationCurrent()) {
+          return {current: false, saved: false, reason: "superseded"};
+        }
+        this.counters.checked += 1;
+        if (capture.state.dirty) this.metadataComparison = {outcome: "equal", family: null};
+        capture.state.observation = {...selectedHead.observation};
+        capture.state.validatedHostRevision = capture.hostRevision;
+        capture.state.dirty = false;
+        capture.state.resolutionDirty = false;
+        return {current: true, saved: true, reason: "ready"};
+      }
       const selectedHostCurrent = !capture.state.resolutionDirty && selectedHead?.observation.environment === environment
         && (selectedHead.observation.epoch === this.epoch && selectedHead.observation.revision === this.hostRevision
           || capture.state.validatedHostRevision === this.hostRevision
@@ -3329,12 +3543,10 @@ export class ObsidianSourceAcquisition {
       const validFamily = (family: SourceFamily): boolean => intrinsic && inspection.saved && inspection.families[family] === "ready"
         && !(upgradeUrls && family === "body-urls");
       /** Canonical inputs of this selected source only; no inventory or second classifier. */
-      const currentFamilies = () => [
-        ["values", producer(() => sourceValueSteps(metadata))],
-        ["metadata", producer(() => metadataSteps(file, metadata, cache))],
-        ["resolution", this.resolution(metadata, file, cache, inspection, false, false, observationCurrent)],
-        ["body-urls", producer(function* () { for (const url of body.urls) yield { kind: "body-url" as const, ...url }; })],
-      ] as const;
+      const currentFamilies = () => {
+        const fresh = this.currentFamilies(metadata, file, cache, inspection, body, observationCurrent);
+        return (["values", "metadata", "resolution", "body-urls"] as const).map(family => [family, fresh[family]] as const);
+      };
       // An explicit resolver event can accompany a body or metadata edit that preempts the
       // ordinary resolution comparison. No additional read for a plain prose edit.
       let checkBindings = !optionalAliasesOnly && !!head && !capture.state.created && capture.state.resolutionDirty
@@ -3571,6 +3783,7 @@ export class ObsidianSourceAcquisition {
   /** Yield storage bandwidth to a complete graph rebuild. Release any waiting inventory opener
    * while preserving the pending inventory request. */
   pauseInventory(): boolean {
+    this.hydratingFolders = null;
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
     if (this.activeInventoryReceipt && this.recoveryPass?.scopeRevision === this.inventoryScopeRevision) {
@@ -3664,6 +3877,7 @@ export class ObsidianSourceAcquisition {
     // topology/global resolution; a known source event still retires that owner's native capture.
     let revision = this.inventoryRevision;
     const scopeRevision = this.inventoryScopeRevision;
+    let releaseObservation: (() => void) | undefined;
     const recovery = this.recoveryPass = {phase: "queued", outcome: "running", startedAt: Date.now(), elapsedMs: 0,
       visited: 0, total: 0, sourceRevision: revision, scopeRevision, hostRevision: this.hostRevision, sourceChanges: 0, scopeChanges: 0, hostChanges: 0};
     /** Freeze completed-pass deltas; later host events belong to a later admission. */
@@ -3673,7 +3887,11 @@ export class ObsidianSourceAcquisition {
       recovery.scopeChanges = Math.max(0, this.inventoryScopeRevision - recovery.scopeRevision);
       recovery.hostChanges = Math.max(0, this.hostRevision - recovery.hostRevision);
       const receipt = this.activeInventoryReceipt;
+      if (outcome === "complete" || this.closed) this.inventoryRetry = null;
       if (!receipt) return;
+      releaseObservation?.();
+      receipt.sourceSweepMs.inventoryIdle = (this.inventoryPacing?.completedIdleMs ?? 0) - this.inventoryIdleStart;
+      this.startupDiagnostics?.setSourceRetry?.(null);
       if (!this.closed && !recovery.sourceChanges && (outcome === "failed" || outcome === "incomplete")) {
         const delay = this.failedInventory?.revision === recovery.sourceRevision
           ? Math.min(this.failedInventory.delay * 2, SOURCE_RETRY_MAX_MS) : SOURCE_POLL_MS;
@@ -3681,6 +3899,8 @@ export class ObsidianSourceAcquisition {
       } else this.failedInventory = null;
       const endCause = outcome === "failed" ? "exception" : outcome === "cancelled"
         ? receipt.endCause ?? (this.closed ? "closed" : "scope-changed") : outcome === "incomplete" ? "proof-incomplete" : null;
+      if (!this.closed && endCause) this.inventoryRetry = {pass: receipt.attempt + 1,
+        reason: endCause === "scope-changed" && recovery.scopeChanges ? "scope-changed" : receipt.firstProofMiss === "metadata" ? "metadata" : "retry"};
       Object.assign(receipt, {outcome, endCause, phase: recovery.phase, elapsedMs: Math.max(0, performance.now() - receipt.startMs),
         visited: recovery.visited, total: recovery.total, sourceChanges: recovery.sourceChanges, scopeChanges: recovery.scopeChanges, hostChanges: recovery.hostChanges});
       this.activeInventoryReceipt = null;
@@ -3759,11 +3979,25 @@ export class ObsidianSourceAcquisition {
         broad = true;
         if (this.failedInventory?.revision === this.inventoryRevision) this.sameRevisionRetries++;
         const trigger = this.activityGlobalReason ?? (this.restartInventoryChecked ? "local-authority-unavailable" : "startup-offline");
-        const sourceSweepMs = {pacing: 0, inspection: 0, dependencies: 0, hostObservations: 0, acquisition: 0};
+        const sourceSweepMs = {pacing: 0, inspection: 0, dependencies: 0, hostObservations: 0, acquisition: 0,
+          fingerprint: 0, fingerprintCheckpoint: 0, fingerprintIdle: 0, observationWrites: 0, storagePending: 0, inventoryIdle: 0};
         const receipt: SourceInventoryReceipt = {startMs: performance.now(), elapsedMs: 0, trigger, sourceSweepMs,
+          attempt: this.inventoryRetry?.pass ?? 1, metadataCompared: 0, readTransactions: 0, writeTransactions: 0, familyVisits: 0, familyComparisons: 0,
           resolverCause: trigger === "uncovered-non-file" ? this.uncoveredResolverCause : null, endCause: null,
           phase: "queued", outcome: "running", visited: 0, total: 0, sourceChanges: 0, scopeChanges: 0, hostChanges: 0};
         this.activeInventoryReceipt = receipt;
+        this.inventoryIdleStart = this.inventoryPacing?.completedIdleMs ?? 0;
+        this.startupDiagnostics?.setSourceRetry?.(this.inventoryRetry);
+        let lastStorageEnd = receipt.startMs;
+        releaseObservation = this.repository.observeInventoryWork?.(receipt,
+          /** Count overlapping native waits once. Repository traffic is interval-wide, including
+           * foreground readers. Only the scheduler can decide whether a turn reduces its charge. */
+          startedAt => {
+            const now = performance.now();
+            sourceSweepMs.storagePending += Math.max(0, now - Math.max(startedAt, lastStorageEnd));
+            lastStorageEnd = now;
+            this.inventoryPacing?.completedStorageWait(startedAt);
+          });
         /** Preserve the first unverified step, including failures before dependency closure.
          * A later failure must not mask it. Cancellations already have their own end cause. */
         const miss = (reason: SourceInventoryProofMiss): false => {
@@ -3824,6 +4058,7 @@ export class ObsidianSourceAcquisition {
         this.environmentFields.clear();
         this.dailyNotesObservation = JSON.stringify(this.metadataHost.dailyNotesSettings());
         const sweep = this.sourceSweep = {scope: this.inventoryScopeRevision, advancedAt: 0};
+        if (!this.restartInventoryChecked) recovery.phase = "host-metadata-comparison";
         if (!(await this.reconcileRestartHostInventory(markdown, structuralOrder, current))) return false;
         recovery.phase = "sources";
         this.startupDiagnostics?.phase("source", "source-reconciliation", markdown.length);
@@ -3832,18 +4067,33 @@ export class ObsidianSourceAcquisition {
         let hostObservations: SourceHostObservation[] = [];
         let lastEnvironment: HostDigestMemo | undefined;
         const memo: HostDigestMemo = {text: "", digest: ""};
+        /** Time the existing bounded batch write separately from cooperative fingerprinting. */
+        const saveObservations = async (): Promise<void> => {
+          const rows = hostObservations;
+          hostObservations = [];
+          const started = performance.now();
+          await this.repository.saveHostObservations(rows, current);
+          sourceSweepMs.observationWrites += performance.now() - started;
+        };
         const checkpointHostObservation = async (inspection: SourceInspection, file: TFile, cache: CachedMetadata,
           ownerCurrent: () => boolean): Promise<void> => {
           const head = inspection.head;
           if (!inspection.saved || inspection.sequence === null || !head || head.state !== "complete") return;
+          const started = performance.now();
           const digest = await this.hostObservationDigest(file, cache, ownerCurrent,
-            /** A checksum hit still observes background priority and native cancellation. */
-            async () => {await this.backgroundCheckpoint?.(); return ownerCurrent();}, memo);
+            /** A shared idle window may have started before this checkpoint. Count only overlap. */
+            async () => {
+              const before = performance.now(), idle = this.inventoryPacing?.completedIdleMs ?? 0;
+              await this.backgroundCheckpoint?.();
+              const elapsed = performance.now() - before;
+              sourceSweepMs.fingerprintCheckpoint += elapsed;
+              sourceSweepMs.fingerprintIdle += Math.min(elapsed, (this.inventoryPacing?.completedIdleMs ?? 0) - idle);
+              return ownerCurrent();
+            }, memo);
+          sourceSweepMs.fingerprint += performance.now() - started;
           if (!digest || !ownerCurrent()) return;
           hostObservations.push({sourceId: head.sourceId, sourceRevision: head.sourceRevision, sequence: inspection.sequence, digest});
-          if (hostObservations.length === SOURCE_MAX_BATCH_RECORDS) {
-            const rows = hostObservations;hostObservations = [];await this.repository.saveHostObservations(rows, current);
-          }
+          if (hostObservations.length === SOURCE_MAX_BATCH_RECORDS) await saveObservations();
         };
         for (;;) {
           try { projection = await this.repository.beginLocalDependencyInventoryProjection(markdown.length, current); break; }
@@ -3969,9 +4219,10 @@ export class ObsidianSourceAcquisition {
           /** If the DB disappears while decoding, pause before treating the unreadable parser
            * input as missing. Only background inventory checks this extra connection guard. */
           const bodyCurrent = (): boolean => ownerCurrent() && !this.cache.sourceConnectionInterrupted;
-          let body = await this.loadBody(file, bodyCurrent, false, true);
+          const inventory = {inspection, environment};
+          let body = await this.loadBody(file, bodyCurrent, false, true, true, inventory);
           if (!body && this.cache.sourceConnectionInterrupted && await recoverStorage(ownerCurrent, "acquisition")) {
-            body = await this.loadBody(file, bodyCurrent, false, true);
+            body = await this.loadBody(file, bodyCurrent, false, true, true, inventory);
           }
           sourceSweepMs.acquisition += performance.now() - stepStarted;
           if (!body || !ownerCurrent()) return miss("acquisition");
@@ -4008,7 +4259,7 @@ export class ObsidianSourceAcquisition {
         }
         if (hostObservations.length && current()) {
           const started = performance.now();
-          await this.repository.saveHostObservations(hostObservations, current);
+          await saveObservations();
           sourceSweepMs.hostObservations += performance.now() - started;
         }
         // Missing graph pages or a broken graph snapshot never enter this catalog decision.

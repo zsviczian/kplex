@@ -1,4 +1,4 @@
-/** Production restart adoption, interrupted body batches, source repair, bounded snapshot reclamation and exact
+/** Production restart adoption, interrupted body batches, cached resolver authentication, source repair, bounded snapshot reclamation and exact
  * resource-observer forwarding through real browser IndexedDB. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -1155,6 +1155,156 @@ for (const { cancel, retry } of [{ cancel: false, retry: false }, { cancel: true
     } finally { await browser.cleanup(); }
   });
 }
+
+/** A global close during native startup may coincide with per-file observations on only some owners.
+ * Count actual protected reads after the independent restart metadata comparison has ended. */
+test("global restart reuses one protected selection across body, metadata and binding verification", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('startup-verified-components'),r=f.repository;
+      const pin=r.pin,visit=r.visitFamily,visits={},pins={};let owner,preliminaryVisits=0;
+      try{
+        for(let i=0;i<8;i++) f.add('Note'+i+'.md','Friends:: [[Note0]] [Link](https://example.com/'+i+')',{Parents:'[[Note1]]'});
+        await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+        owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+        owner.enableInventory();
+        const files=[...f.files.values()];
+        f.app.metadataCache.trigger('resolved');
+        for(const file of files.slice(0,5)) f.app.metadataCache.trigger('resolve',file);
+        r.pin=async function(...args){
+          const result=await pin.apply(this,args);
+          if(owner.restartInventoryChecked&&result.view?.leases.length) pins[args[0]]=(pins[args[0]]??0)+1;
+          return result;
+        };
+        r.visitFamily=function(view,family,...args){
+          if(owner.restartInventoryChecked) (visits[view.head.sourceId]??=[]).push(family);
+          else preliminaryVisits++;
+          return visit.call(this,view,family,...args);
+        };
+        ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'One audit closes');
+        const receipt=owner.getRecoveryDiagnostics().inventories.recent.at(-1);
+        equal(receipt.resolverReuses,5,'All initial observations retired');
+        equal([receipt.familyVisits-preliminaryVisits,receipt.familyComparisons],[32,18],'Authenticated once, compare only inputs that can vary');
+        ok(receipt.readTransactions>0&&receipt.writeTransactions>=16&&receipt.sourceSweepMs.storagePending>=0,
+          'Includes completed reads and both ends of each protected selection');
+        equal([owner.getCounters().reusedBodies,f.work.writes,f.reads],[files.length,[],[]],'Cached comparisons leave every source intact');
+        for(const file of files){
+          equal([pins[file.path],visits[file.path]?.sort()],[1,[...M.SOURCE_FAMILIES].sort()],'Each component is authenticated once for '+file.path);
+        }
+        equal([r.readers.size,r.decodeBytes],[0,0],'No live reader or decode reservation');
+        const db=await f.cache.open(),keys=await value(db.transaction('meta').objectStore('meta').getAllKeys());
+        ok(!keys.some(key=>String(key).startsWith('source-lease:')),'No durable reader leases remain');
+        return true;
+      }finally{r.pin=pin;r.visitFamily=visit;owner?.close();f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** The selected body cannot carry a positive proof through a silent cache swap, native event,
+ * concurrent writer or local disk mask in the gap between selection and acquisition. */
+test("resolver verification retires the handoff on cache, activation or local authority changes", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules;
+      for(const mode of ['cache','same-stat','activation','mask']){
+        const name='resolver-handoff-'+mode,f=await fixture(name),r=f.repository;
+        let owner,peer,injected=false,observed;
+        try{
+          const file=f.add('A.md','Friends:: [[B]]',{Parents:'[[B]]'});
+          await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+          const before=await r.inspect(file.path,[]);
+          owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+          const acquire=owner.acquire;
+          owner.acquire=/** Introduce a change only after a genuine protected comparison and release. */
+          async function(input,body,...args){
+            if(injected||!this.bodySelections.get(body)?.confirmResolver)return acquire.call(this,input,body,...args);
+            injected=true;
+            if(mode==='cache')f.metadata.set(file.path,{...f.metadata.get(file.path),frontmatter:{Parents:'[[C]]'}});
+            if(mode==='same-stat'){f.texts.set(file.path,'Friends:: [[C]]');f.app.vault.trigger('modify',file);}
+            if(mode==='activation'){
+              peer=new M.KplexIndexedDbCache(name);ok(await peer.open(),'Independent connection');
+              equal((await peer.sources.replace({sourceId:file.path,physical:before.head.physical,observation:before.head.observation,
+                expected:before.expected,families:before.head.families})).outcome,'activated','Competing activation with identical physical input');
+            }
+            if(mode==='mask')r.unsaved.add(file.path);
+            observed=await acquire.call(this,input,body,...args);
+            return observed;
+          };
+          owner.enableInventory();f.app.metadataCache.trigger('resolved');f.app.metadataCache.trigger('resolve',file);
+          equal(await owner.reconcile(),false,mode+' interrupts verification');
+          ok(injected&&observed&&!observed.current&&!observed.saved&&!owner.hasSemanticDependencies(),mode+' cannot authorize readiness');
+          equal([r.readers.size,r.decodeBytes,f.work.writes],[0,0,[]],mode+' releases parser and selection without writing');
+          if(mode==='same-stat')ok(owner.needsBodyRead(file),'The native edit still requires a real body read');
+        }finally{owner?.close();peer?.close();f.close();}
+      }
+      return true;
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** Identical file stats and a resolver event cannot establish intrinsic equality. */
+test("resolver-only startup preserves changed metadata and repairs a corrupt family", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('resolver-intrinsic-repair'),r=f.repository;
+      let owner;
+      try{
+        const a=f.add('A.md','Friends:: [[B]]',{aliases:['Old']}),b=f.add('B.md','Friends:: [[A]]');
+        await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+        const before=await r.inspect(b.path,[]),db=await f.cache.open();
+        await edit(db,['sourcePostings'],tx=>tx.objectStore('sourcePostings').delete([b.path,before.head.families.resolution.revision,'resolution',0]));
+        f.metadata.get(a.path).frontmatter.aliases=['New'];
+        owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+        owner.enableInventory();f.app.metadataCache.trigger('resolved');
+        for(const file of [a,b])f.app.metadataCache.trigger('resolve',file);
+        ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'Changed or damaged input takes normal repair');
+        const facts=[];
+        equal(await r.visit(a.path,'metadata',batch=>{facts.push(...batch);return true;}),'ready','Authenticated metadata');
+        ok(facts.some(row=>row.kind==='alias'&&row.value==='New'),'Fresh alias survives identical physical input');
+        equal((await r.inspect(b.path)).reason,'ready','Missing posting repaired');
+        equal([f.work.writes.sort(),f.reads,r.readers.size,r.decodeBytes],[['replace:A.md','replace:B.md'],[],0,0],
+          'Only damaged or changed sources replaced using authenticated bodies');
+        return true;
+      }finally{owner?.close();f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** Storage pacing and counters are bounded observations. A callback has no storage authority. */
+test("source storage turns cover native requests and retire with their observer", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const f=await fixture('storage-turn-observation'),r=f.repository;
+      try{
+        const file=f.add('A.md','Friends:: [[B]]');await f.acquire();
+        const counts={readTransactions:0,writeTransactions:0,familyVisits:0,familyComparisons:0},prior={...counts};
+        const first=r.observeInventoryWork(prior,()=>{throw Error('retired')});
+        let turns=0,invalid=false;
+        const release=r.observeInventoryWork(counts,startedAt=>{
+          turns++;invalid||=!Number.isFinite(startedAt)||startedAt>performance.now();throw Error('simulated listener failure');
+        });
+        first();
+        ok((await r.inspect(file.path,[])).saved,'Observer errors never affect a stored selection');
+        equal([turns,invalid,counts.readTransactions,counts.writeTransactions,prior.readTransactions],[2,false,1,0,0],
+          'One native head request and one transaction completion observed by the current scope only');
+        release();ok((await r.inspect(file.path,[])).saved,'Can still read after observation');
+        equal([turns,counts.readTransactions],[2,1],'Retired scope remains unchanged');
+        const stop=r.observeInventoryWork(Object.freeze(prior));
+        ok((await r.inspect(file.path,[])).saved,'Frozen diagnostics cannot stall transaction completion');
+        stop();
+        return true;
+      }finally{f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
 
 /** An unchanged resolver wave authenticates each resolution family once; changed targets still use canonical repair. */
 test("restart resolver waves retain identical heads and automatically update genuinely changed bindings", async () => {

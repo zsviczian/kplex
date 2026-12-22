@@ -6,7 +6,8 @@
  * Cold builds receive native edits at actual collector boundaries before publication and catch-up.
  * A saved preview stays navigable across a structural rejection or native rename while an
  * independently held restart comparison settles. A folder move covered by source adoption
- * leaves a reusable graph without scheduling a second full build.
+ * leaves a reusable graph without scheduling a second full build. Mixed moves during relation
+ * decoding also exercise native attachment removal, conflicting basenames and child replacement.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -18,7 +19,7 @@ import {startupSourceCoordinatorSource} from './support/startupSourceCoordinator
 
 const bundle = await contributorBrowserBundle(['src/main.ts', 'src/index/GraphIndex.ts', 'src/index/GraphBuilder.ts',
   'src/index/IndexSnapshot.ts', 'src/core/graph/compiler.ts', 'src/adapters/obsidian/metadataSourceCollector.ts',
-  'src/adapters/obsidian/ontologySourceCollector.ts', 'src/adapters/obsidian/startupDiagnostics.ts'], {'src/main.ts': startupSourceCoordinatorSource()});
+  'src/adapters/obsidian/ontologySourceCollector.ts', 'src/adapters/obsidian/startupDiagnostics.ts'], {'src/main.ts': startupSourceCoordinatorSource({nativeEvents:true})});
 
 /** The real startup coordinator must keep a concurrent edit on the cached-patch path. */
 for(const {early=false,storageFailure=false,burst} of [{early:false},{early:true},{storageFailure:true},{burst:'warm'},{burst:'stale'},{burst:'closure'}])test('an Excalidraw Markdown embed save '+(early?'before preparation admission':'during warm hydration')+(storageFailure?' with a transient shared connection failure':'')+(burst?' with repeated observed saves ('+burst+')':'')+' never admits a competing full compiler',async()=>{
@@ -938,6 +939,286 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
     try {
       await browser.evaluate(contributorBrowserInitialize);
       assert(await browser.evaluate(`(${interruptedStructuralRestore})(${JSON.stringify(centerGateSettings())}, ${JSON.stringify(change)})`));
+    } finally { await browser.cleanup(); }
+  });
+
+/** A stale persisted graph loses physical membership during its relation pass. Native folder
+ * notifications can precede their descendant events or be the only event delivered. Exercise
+ * the real source listener first, then the reactive coordinator, including the resolver close. */
+async function mixedFolderRecovery(view, mode) {
+  const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
+  const uncertain = mode === 'replacement' || mode === 'unconfirmed';
+  const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete';
+  const settings = {...view, indexingMode: 'eager', hierarchy: {hidden: [], parents: ['Parent'], children: [],
+    leftFriends: [], rightFriends: [], previous: [], next: [], exclusions: []}, inferAllLinksAsFriends: false,
+    inverseInfer: false, showFullTagName: true, tagStyleList: [], lastActivePath: 'A.md', pinnedNodes: []};
+  const root = vault.getRoot(), folders = new Map([['', root], ['/', root]]), listeners = [];
+  /** Keep nested native identity and lookup distinct from the host's Markdown enumeration. */
+  const folder = path => {
+    const item = Object.assign(new window.ContributorFolder(), {path, name: path, parent: root});
+    folders.set(path, item);
+    root.children.push(item);
+    return item;
+  };
+  /** Only the synthetic host supplies file bodies, physical identities and cache membership. */
+  const add = (name, body = '', parent = root) => {
+    const file = f.add(parent === root ? name : parent.path + '/' + name, body);
+    file.parent = parent;
+    parent.children.push(file);
+    return file;
+  };
+  const other = folder('Other');
+  let branch, moved, picture;
+  /** The reported sequence adds this subtree while K-Plex is disabled. Other cases persist it. */
+  const addBranch = () => {
+    branch = folder('Old');
+    moved = add('Target.md', 'Parent:: [[B]]', branch);
+  };
+  if (!reported) addBranch();
+  add('Target.md', '', other);
+  add('A.md', 'Parent:: [[Target]]');
+  add('B.md');
+  const late = add('Late.md', 'Parent:: [[B]]');
+  const trash = reported ? null : add('Trash.md'), attachment = reported ? null : add('Removed.png');
+  for (let i = 0; i < 24; i++) add('Untouched-' + i + '.md');
+  vault.getRoot = () => root;
+  vault.getFolderByPath = path => folders.get(path) ?? null;
+  vault.getAbstractFileByPath = path => f.files.get(path) ?? folders.get(path) ?? null;
+  vault.getName = () => 'mixed-startup-' + mode;
+  host.getFirstLinkpathDest = /** Only Obsidian selects among ambiguous basenames. */ literal =>
+    literal === 'Target' ? f.files.get('Old/Target.md') ?? f.files.get('Other/Target.md')
+      : f.files.get(literal) ?? f.files.get(literal + '.md') ?? null;
+  let index, p, changed = false, retry = null;
+  /** Destroy only the current plugin lifetime. Reuse the host and the real IndexedDB generation. */
+  const close = () => {
+    if (p) p.unloading = true;
+    for (const listener of listeners.splice(0)) { vault.offref(listener); host.offref(listener); }
+    index?.destroy();
+  };
+  /** Use the desktop lifecycle where observation begins before the first snapshot read. */
+  const open = () => {
+    close();
+    p = new M.StartupSourceCoordinator();
+    Object.assign(p, {app: f.app, settings, layoutReady: true, metadataStabilized: true, indexDirty: true,
+      indexPreparationAdmitted: true, startupDiagnostics: new M.StartupDiagnostics(),
+      registerEvent: listener => listeners.push(listener), deletedMarkdownFiles: new WeakSet(),
+      managedMetadataWrites: new Map(), managedCreatedPaths: new Map(), managedCreatedFiles: new WeakSet(),
+      renameMetadataSuppressions: new Map(), visibleMetadataPaths: new Set(), cachedMarkdownFileCount: null,
+      supportEvents: {record() {}}, notifyIndexStatus() {}, hasVisibleKplexSurface: () => true, refreshBookmarkedEntryPoints: async () => {},
+      startupGraphSeedPaths: () => ['A.md']});
+    p.startupDiagnostics.begin(false);
+    index = p.index = new M.GraphIndex(p, f.app, true);
+    index.admitPreparation();
+  };
+  /** Keep native identities, content and path lookup in lockstep across folder and leaf renames. */
+  const remap = (file, to) => {
+    const path = file.path;
+    file.path = to;
+    file.name = to.split('/').pop();
+    file.basename = file.name.split('.')[0];
+    for (const map of [f.files, f.texts, f.metadata]) {
+      map.set(to, map.get(path));
+      map.delete(path);
+    }
+    return path;
+  };
+  /** Rename a single note or attachment separately from the native root-only callback. */
+  const nameFile = (file, to) => {
+    const prior = remap(file, to);
+    vault.trigger('rename', file, prior);
+    host.trigger('resolved');
+  };
+  /** The root-only event carries no proof of the previous child identities. */
+  const rename = to => {
+    const from = branch.path;
+    if (to.startsWith('Other/')) {
+      root.children.splice(root.children.indexOf(branch), 1);
+      branch.parent = other;
+      other.children.push(branch);
+    }
+    folders.delete(from);
+    branch.path = to;
+    branch.name = to.split('/').pop();
+    folders.set(to, branch);
+    remap(moved, to + '/' + moved.name);
+    if (mode === 'replacement' && from === 'Old') {
+      branch.children = [];
+      moved = add('Target.md', 'Parent:: [[A]]', branch);
+    }
+    vault.trigger('rename', branch, from);
+    // An inconsistent child list at resolver close still has the expected size and path lookup.
+    if (mode === 'unconfirmed' && from === 'Old') branch.children = [Object.assign(new window.ContributorFile(moved.path), {parent: branch})];
+    host.trigger('resolved');
+    if (mode === 'unconfirmed' && from === 'Old') branch.children = [moved];
+  };
+  /** Delete only from the synthetic host, sending the notifications after native detachment. */
+  const remove = item => {
+    item.parent.children.splice(item.parent.children.indexOf(item), 1);
+    for (const map of [f.files, f.texts, f.metadata]) map.delete(item.path);
+    vault.trigger('delete', item);
+  };
+  /** Report a real body edit with its optional current attachment reference. */
+  const edit = (file, text, image) => {
+    f.texts.set(file.path, text);
+    file.stat.mtime++;
+    file.stat.size = text.length;
+    if (image) {
+      f.metadata.set(file.path, {frontmatter: {}, links: [], embeds: [{link: image.name, original: '![[' + image.name + ']]',
+        position: {start: {offset: 15, line: 1, col: 0}, end: {offset: text.length, line: 1, col: text.length - 15}}}]});
+      host.resolvedLinks[file.path] = {[image.path]: 1};
+    }
+    vault.trigger('modify', file);
+    host.trigger('changed', file);
+    host.trigger('resolved');
+  };
+  /** Both comparison routes encounter the same independent change after capturing their input. */
+  const interrupt = () => {
+    if (changed || branch.path !== (reported ? 'Other/Renamed' : 'Moved')) return;
+    changed = true;
+    if (reported) {
+      picture = add('Picture.png', '', mode === 'reported-inside' ? branch : root);
+      vault.trigger('create', picture);
+      host.trigger('resolved');
+      edit(moved, 'Parent:: [[A]]\n![[Picture.png]]', picture);
+      nameFile(picture, (picture.parent === branch ? branch.path + '/' : '') + 'Image.png');
+      edit(moved, 'Parent:: [[A]]\n![[Image.png]]', picture);
+    } else {
+      rename('Intermediate');
+      remove(attachment);
+      remove(trash);
+    }
+    if (deleting) {
+      branch.parent.children.splice(branch.parent.children.indexOf(branch), 1);
+      folders.delete(branch.path);
+      for (const item of branch.children) {
+        for (const map of [f.files, f.texts, f.metadata]) map.delete(item.path);
+        delete host.resolvedLinks[item.path];
+      }
+      vault.trigger('delete', branch);
+      host.trigger('resolved');
+    } else rename('Final');
+    edit(late, 'Parent:: [[A]]');
+  };
+  /** Validate displayed relationships and physical endpoints on publication and both reopens. */
+  const checkGraph = () => {
+    const scene = index.getNeighborhood('A.md');
+    const proof = index.sourceAcquisition.getRecoveryDiagnostics();
+    ok(index.isFullSnapshotHydrated() && !index.hasSourceBackedStartup() && proof.dependenciesReady && proof.localAuthorityReady,
+      'Both the graph and its dependencies are authoritative');
+    equal(scene?.parents.map(/** Read actual gate rows. */ row => row.page.path), ['folder:/', 'Other/Target.md'], 'Ambiguous target rebound');
+    ok(index.get(late.path)?.neighbours.get('A.md')?.isParent && !index.get(late.path)?.neighbours.get('B.md')?.isParent,
+      'The later body edit replaced its original relationship');
+    if (deleting) ok(!index.get(moved.path)?.file, 'No deleted child survives');
+    else ok(index.get(moved.path)?.neighbours.get(mode === 'replacement' ? 'A.md' : 'B.md')?.isParent, 'Current child body');
+    if (reported) {
+      equal(scene.children.map(/** The deleted note cannot leave a stale gate count. */ row => row.page.path), ['Late.md'], 'Current children');
+      ok(!index.get('folder:Renamed') && !index.get('folder:Other/Renamed') && !index.get('Renamed/Changed.md')?.file,
+        'Retired intermediate coordinates are gone');
+      ok(!index.get('Other/Renamed/Picture.png')?.file && !index.get('Picture.png')?.file, 'No original attachment endpoint');
+      if (mode === 'reported-inside') ok(!index.get(picture.path)?.file, 'Deleted attachment is absent');
+      else ok(index.get(picture.path)?.file === picture, 'A renamed attachment outside the branch survives');
+    }
+    ok(Boolean(index.get('folder:Final')) === !deleting
+      && !index.get('folder:Old') && !index.get('folder:Moved') && !index.get('folder:Intermediate'),
+      'Only the current folder remains');
+    ok(!index.get('Trash.md')?.file && !index.get('Removed.png')?.file && !index.get('Old/Target.md')?.file,
+      'No retired file is materialized');
+  };
+  const restore = () => index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+  try {
+    open();
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'Seed complete graph and durable sources');
+    ok(index.get('A.md')?.neighbours.get(reported ? 'Other/Target.md' : 'Old/Target.md')?.isParent, 'Original ambiguous target');
+    index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration), 'Seed generation active');
+    const before = await f.cache.readSnapshotMeta();
+    close();
+    if (reported) addBranch();
+    else add('Added.md', 'Parent:: [[B]]');
+    open();
+    p.registerReactiveIndexListeners();
+    const progress = index.noteSnapshotHydrationProgress.bind(index);
+    index.noteSnapshotHydrationProgress = /** Deliver a move while the private relation transaction is live. */ (run, phase) => {
+      progress(run, phase);
+      if (phase !== 'relations' || branch.path !== 'Old') return;
+      if (reported) {
+        edit(moved, 'Parent:: [[A]]');
+        rename('Renamed');
+        nameFile(moved, 'Renamed/Changed.md');
+        edit(moved, 'Parent:: [[B]]');
+        rename('Other/Renamed');
+      } else rename('Moved');
+    };
+    const source = index.sourceAcquisition, repository = source.repository;
+    for (const name of ['headPage', 'inspectWithLocalDependencies']) {
+      const read = repository[name].bind(repository);
+      repository[name] = /** Interrupt the first real storage read, whichever proof owns it. */ async (...args) => {
+        const result = await read(...args);
+        retry ??= p.startupDiagnostics.sourceRetry();
+        if (args[2]?.hostObservations || source.activeInventoryReceipt) interrupt();
+        return result;
+      };
+    }
+    const preview = await restore();
+    ok(preview.partial && !preview.fresh, 'Stale preview available');
+    p.indexBacklogReasons.add('startup:stale-snapshot');
+    await index.waitForSnapshotHydration();
+    const failure = index.getSnapshotHydrationDiagnostics().firstFailure;
+    equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
+    let writing;
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = /** Join the actual startup save without forcing it. */ (...args) => writing = persist(...args);
+    await p.finishStartupIndexPreparation();
+    ok(changed && p.initialIndexComplete && !p.indexDirty, 'The changed inventory settled: ' + [...p.indexBacklogReasons]);
+    ok(!source.hydratingFolders, 'The source listener released the restore inventory');
+    checkGraph();
+    ok(writing && await writing, 'One complete replacement activated');
+    const current = await f.cache.readSnapshotMeta();
+    ok(current.generation !== before.generation && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
+    const work = p.startupDiagnostics.snapshot().sessionWork;
+    equal([work.completeSnapshotSaves, work.fullBuildStarts], [1, 1], 'One build and one save');
+    const recovery = source.getRecoveryDiagnostics();
+    const passes = recovery.inventories.recent;
+    const expected = uncertain ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
+    equal(passes.map(/** Only unproven changes require full cached verification. */ row => row.outcome),
+      expected, 'Only an unproven subtree needs broad recovery');
+    equal(retry && [retry.pass, retry.reason], uncertain ? [2, 'scope-changed'] : null, 'Show only an actual retry');
+    equal(p.startupDiagnostics.sourceRetry(), null, 'The retry label ends at source closure');
+    if (!expected.length) equal([recovery.restartOutcome, recovery.restartHeaderInterruptions, work.sourceInventoryPasses],
+      ['accepted', 1, 0], 'Only one interrupted header comparison before the settled tree');
+    if (reported) {
+      const counters = index.getSourceAcquisitionCounters();
+      equal([counters.vaultReads, counters.parses, counters.failures], [1, 1, 0], 'Only the surviving edit needs a body');
+    }
+    const resolutions = [];
+    equal(await repository.visit('A.md', 'resolution', /** Verify the durable binding, independently of the visible graph. */ rows => {
+      for (const row of rows) if (row.kind === 'reference-resolution') resolutions.push(row.target?.entity?.id);
+      return true;
+    }), 'ready', 'Current source resolution available');
+    ok(resolutions.includes('Other/Target.md') && !resolutions.includes('Old/Target.md'),
+      'Durable resolution follows the current ambiguous target: ' + JSON.stringify(resolutions));
+    for (let n = 0; n < 2; n++) {
+      open();
+      const saved = await restore();
+      p.classifyPreRestoreChanges(saved.fresh);
+      await p.finishStartupIndexPreparation();
+      ok(await index.flushSourceRepository() && saved.fresh && p.initialIndexComplete && !p.indexDirty, 'Warm restart fresh');
+      checkGraph();
+      const counters = index.getSourceAcquisitionCounters(), warm = p.startupDiagnostics.snapshot().sessionWork;
+      equal([warm.sourceInventoryPasses, warm.fullBuildStarts, warm.completeSnapshotSaves, counters.vaultReads,
+        counters.parses, counters.repaired], [0, 0, 0, 0, 0, 0], 'No restart audit, writer or source repair');
+      equal((await f.cache.readSnapshotMeta()).generation, current.generation, 'Durable root reused');
+    }
+    return true;
+  } finally { close(); f.close(); }
+}
+
+for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside']) test('mixed folder changes during relation hydration: ' + mode,
+  /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${mixedFolderRecovery})(${JSON.stringify(centerGateSettings())}, ${JSON.stringify(mode)})`));
     } finally { await browser.cleanup(); }
   });
 

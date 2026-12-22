@@ -76,7 +76,9 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   const receipt={startMs:45,elapsedMs:70,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',endCause:'build-paused',
     firstProofMiss:privateText,storageWaits:0,storageUnavailable:privateText,unsavedRepairs:-1,resolverReuses:privateText,
     phase:'sources',outcome:'cancelled',visited:4,total:73,scopeChanges:1,path:privateText,
-    sourceSweepMs:{inspection:12.5,dependencies:21,acquisition:privateText,path:privateText},toJSON(){calls++;throw Error(privateText);}};
+    attempt:2,metadataCompared:0,readTransactions:56,writeTransactions:12,familyVisits:privateText,familyComparisons:32,
+    sourceSweepMs:{inspection:12.5,dependencies:21,acquisition:privateText,path:privateText,storagePending:12,inventoryIdle:32,
+      fingerprint:21,fingerprintIdle:17,fingerprintCheckpoint:18,observationWrites:1},toJSON(){calls++;throw Error(privateText);}};
   Object.defineProperty(receipt,'hostChanges',{get(){calls++;throw Error(privateText);}});
   Object.defineProperty(receipt,'storageRecoveries',{get(){calls++;throw Error(privateText);}});
   Object.defineProperty(buildWindow.active.phaseMs,'notes',{get(){calls++;throw Error(privateText);}});
@@ -95,8 +97,11 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   assert.equal(work.graphBuilds.active.elapsedMs,3);assert.equal(work.graphBuilds.active.cancelledBy,'unavailable');
   assert.equal(work.graphBuilds.active.phaseMs.notes,undefined);assert.equal(work.sourceInventories.recent[0].hostChanges,null);
   assert.equal(work.sourceInventories.recent[0].endCause,'build-paused');assert.equal(work.sourceInventories.recent[0].resolverCause,'retired-folder-proof');
-  assert.deepEqual(work.sourceInventories.recent[0].sourceSweepMs,{inspection:12,dependencies:21});
+  assert.deepEqual(work.sourceInventories.recent[0].sourceSweepMs,{inspection:12,dependencies:21,storagePending:12,inventoryIdle:32,
+    fingerprint:21,fingerprintIdle:17,fingerprintCheckpoint:18,observationWrites:1});
   const source=payload(text).index.recovery.source, recent=work.sourceInventories.recent[0];
+  assert.deepEqual([recent.attempt,recent.metadataCompared,recent.readTransactions,recent.writeTransactions,recent.familyComparisons],[2,0,56,12,32]);
+  assert(!Object.hasOwn(recent,'familyVisits'));
   assert.deepEqual([source.restartFirstSequenceBlock,source.folderProofFailure,recent.firstProofMiss],Array(3).fill('unavailable'));
   for(const key of ['storageUnavailable','unsavedRepairs','storageWaits','storageRecoveries','resolverReuses'])assert(!Object.hasOwn(recent,key));
   for(const key of ['waitingForMetadata','staleOwnersRetired','metadataWaits','inventoryRetriesDeferred','sameRevisionRetries'])assert(!Object.hasOwn(source,key));

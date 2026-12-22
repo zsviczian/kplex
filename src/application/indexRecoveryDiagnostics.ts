@@ -34,7 +34,8 @@ export type SnapshotSaveReason = typeof SNAPSHOT_SAVE_REASONS[number];
 export const RESTORE_DELTA_CLASSES = ["folders", "markdown", "attachments", "policy", "binding", "unsupported"] as const;
 export type RestoreDeltaClass = typeof RESTORE_DELTA_CLASSES[number];
 export const SOURCE_INVENTORY_LIMIT = 6;
-export const SOURCE_PASS_PHASES = ["queued", "native-resolution", "known-impacts", "local-maintenance", "coordinates", "sources", "dependencies", "resolution", "final-proof"] as const;
+export const SOURCE_PASS_PHASES = ["queued", "native-resolution", "known-impacts", "local-maintenance", "coordinates",
+  "host-metadata-comparison", "host-retired-owner-check", "sources", "dependencies", "resolution", "final-proof"] as const;
 export const SOURCE_PASS_OUTCOMES = ["running", "complete", "incomplete", "cancelled", "failed"] as const;
 export const SOURCE_INVENTORY_END_CAUSES = ["build-paused", "scope-changed", "closed", "proof-incomplete", "exception"] as const;
 export type SourceInventoryEndCause = typeof SOURCE_INVENTORY_END_CAUSES[number];
@@ -183,8 +184,8 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
         fields: supportCount(supportField(environment, "fields")), scoped: boolean(environment, "scoped")},
       ...Object.fromEntries(["dependenciesReady", "localAuthorityReady", "restartChecked", "warmAuthority", "environmentPending", "resolutionUncertain", "resolutionBackpressure", "inventoryActive"].map(key => [key, boolean(source, key)])),
       pass: pass === null || pass === undefined ? null : {
-        phase: supportCode(supportField(pass, "phase"), ["queued", "native-resolution", "known-impacts", "local-maintenance", "coordinates", "sources", "dependencies", "resolution", "final-proof"]),
-        outcome: supportCode(supportField(pass, "outcome"), ["running", "complete", "incomplete", "cancelled", "failed"]),
+        phase: supportCode(supportField(pass, "phase"), SOURCE_PASS_PHASES),
+        outcome: supportCode(supportField(pass, "outcome"), SOURCE_PASS_OUTCOMES),
         elapsedMs: supportDuration(supportField(pass, "elapsedMs")),
         ...counters(pass, ["visited", "total", "sourceChanges", "scopeChanges", "hostChanges"])}},
     url: {...counters(url, ["policyPreparations", "flushes", "pendingPaths", "maxPendingPaths"]), timerPending: boolean(url, "timerPending")},

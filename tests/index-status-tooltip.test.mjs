@@ -1,10 +1,15 @@
-/** Exercise actual passive status projection, CSS pacing and shared gestures without starting graph work. */
+/** Exercise passive status projection, localized recovery attempts, CSS pacing and shared gestures
+ * without starting graph work. The tooltip and accessible name read the same live facts. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {build} from 'esbuild';
 import ts from 'typescript';
-import {chromiumHarness} from './support/browserTypeScript.mjs';
+import {browserBundle,chromiumHarness} from './support/browserTypeScript.mjs';
+
+const runtime={performance};
+new Function('window',await browserBundle(['src/lang/index.ts','src/adapters/obsidian/startupDiagnostics.ts']))(runtime);
+const {createTranslator,StartupDiagnostics}=runtime.sourceModules;
 
 const source=ts.createSourceFile('App.tsx',readFileSync('src/ui/App.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const component=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='IndexStatusIndicator');
@@ -152,6 +157,108 @@ test('deferred checks never advertise a graph rebuild or reset source progress',
  owner.index.getActiveGraphBuildPhase=()=>null;
  owner.index.hasActiveSourcePreparation=()=>false;
  assert.equal(owner.getIndexStatus().label,'index.statusPreparing','idle source counters are historical');
+});
+
+test('one interrupted check keeps its attempt number across metadata comparison and cache verification',
+ /** Two comparisons retire before the first verification, which has its own fresh denominator. */ ()=>{
+ const {owner,transitions}=statusOwner();
+ const progress=new StartupDiagnostics();
+ progress.begin(false);
+ owner.translator=createTranslator('en');
+ owner.startupDiagnostics=progress;
+ owner.index.hasActiveSourcePreparation=()=>true;
+ let updates=0;
+ owner.indexStatusListeners.add(/** Record actual deliveries even when the displayed count repeats. */ ()=>updates++);
+ for(let pass=1;pass<=3;pass++){
+  if(pass>1)progress.setSourceRetry({pass,reason:'scope-changed'});
+  progress.phase('source','host-metadata-comparison',4);
+  progress.processed('source');
+  owner.notifyIndexStatus();
+  for(let n=0;n<27;n++)owner.notifyIndexStatus();
+  assert.equal(updates,pass,'Only actual admissions, never joins, change the pass');
+  const status=owner.getIndexStatus();
+  assert.equal(status.label,'Validating note metadata — 1 / 4 notes (25%)'+
+   (pass===1?'':'\nPass '+pass+' · The vault changed during the previous check'));
+  assert.equal(status.progressPercent,25);
+  assert(status.activeWork&&!status.hasIssue&&!status.upToDate);
+  if(pass<3){
+   progress.setSourceRetry(null);
+   progress.stopActivityPhase('source');
+   assert.equal(owner.getIndexStatus().progressPercent,undefined,'An admission wait cannot show the retired comparison');
+  }
+ }
+ progress.phase('source','source-reconciliation',5);
+ const restarted='\nPass 3 · The vault changed during the previous check';
+ assert.equal(owner.getIndexStatus().label,'Verifying cached notes — 0 / 5 notes (0%)'+restarted);
+ assert.equal(owner.getIndexStatus().progressPercent,0);
+ progress.processed('source');
+ owner.index.hasPendingSnapshotHydration=()=>true;
+ owner.index.getSnapshotHydrationDiagnostics=()=>({phase:'relations'});
+ progress.phase('hydration','relations');
+ const overlap=owner.getIndexStatus();
+ assert.equal(overlap.label,'Loading cached relationships\nVerifying cached notes — 1 / 5 notes (20%)'+restarted);
+ assert.equal(overlap.progressPercent,undefined,'The leading activity has no denominator');
+ owner.index.hasPendingSnapshotHydration=()=>false;
+ progress.stopActivityPhase('source');
+ progress.setSourceRetry(null);
+ owner.index.hasActiveSourcePreparation=()=>false;
+ owner.initialIndexComplete=true;owner.indexDirty=false;
+ owner.index.getSnapshotPersistenceDiagnostics=()=>({pending:true});
+ owner.notifyIndexStatus();
+ const done=owner.getIndexStatus();
+ assert.deepEqual(transitions,['preparing','ready']);
+ assert(done.upToDate&&!done.activeWork&&!done.hasIssue&&done.cacheSavePending);
+ assert.doesNotMatch(done.label,/Pass|previous check|Verifying/);
+ progress.dispose();
+});
+
+test('active source recovery supersedes a prior incomplete adoption without granting readiness',
+ /** Only a settled unsuccessful adoption may report a terminal failure. */ ()=>{
+ const {owner}=statusOwner();
+ owner.initialSourceIndexIncomplete=true;
+ assert.equal(owner.getIndexStatus().phase,'incomplete');
+ owner.index.hasActiveSourcePreparation=()=>true;
+ owner.startupDiagnostics={progress:()=>({phase:'source-reconciliation',pass:2,processed:1,total:4}),
+  sourceRetry:()=>({pass:2,reason:'retry'})};
+ owner.translator=createTranslator('en');
+ const current=owner.getIndexStatus();
+ assert.equal(current.phase,'preparing');
+ assert.equal(current.label,'Verifying cached notes — 1 / 4 notes (25%)\nPass 2 · The previous check did not finish');
+ assert(current.activeWork&&!current.upToDate&&!current.hasIssue);
+ owner.index.hasActiveSourcePreparation=()=>false;
+ assert.equal(owner.getIndexStatus().phase,'incomplete','An unsuccessful retry remains visible');
+});
+
+test('a live retry explains why the pass restarted without replacing the activity meter',
+ /** Show a native-metadata retry in the existing callout and accessible name across all catalogs. */ async()=>{
+ const {owner}=statusOwner();
+ owner.index.hasActiveSourcePreparation=()=>true;
+ owner.startupDiagnostics={
+  progress:/** Comparison phase numbering is independent from a retry of the full check. */ ()=>({phase:'host-metadata-comparison',pass:1,processed:1,total:4}),
+  sourceRetry:/** Missing native metadata ended the preceding attempt. */ ()=>({pass:2,reason:'metadata'}),
+ };
+ const states=['en','de','es','fr','nl','ja','zh-TW','ru'].map(/** Project the host's actual translated text. */ language=>{
+  owner.translator=createTranslator(language);
+  return owner.getIndexStatus();
+ });
+ assert.equal(states[0].label,'Validating note metadata — 1 / 4 notes (25%)\nPass 2 · Note metadata was unavailable');
+ assert.equal(new Set(states.map(/** Distinguish each translated retry explanation. */ state=>state.label.split('\n')[1])).size,8);
+ const host=await chromiumHarness(bundle.outputFiles[0].text);
+ try{
+  assert(await host.evaluate(`(()=>{
+   const style=document.createElement('style');style.textContent=${JSON.stringify(stylesheet)};document.head.append(style);
+   mountStatus();
+   document.querySelector('#fixture').style.width='210px';
+   try{return ${JSON.stringify(states)}.every(status=>{
+    renderDetails(status);
+    const button=document.querySelector('button'),panel=document.querySelector('.kplex-index-status-details');
+    const meter=panel.querySelector('progress'),[activity,retry]=status.label.split('\\n');
+    return button.classList.contains('is-updating')&&document.getElementById(button.getAttribute('aria-labelledby')).textContent===status.label
+     &&meter.position===.25&&meter.previousElementSibling.textContent===activity&&meter.nextElementSibling.textContent===retry
+     &&retry.includes('2')&&!retry.includes('{')&&panel.scrollWidth<=panel.clientWidth;
+   })}finally{statusRoot.unmount()}
+  })()`));
+ }finally{await host.cleanup()}
 });
 
 test('cache and source activities stay together and waiting for metadata never reports stale progress',()=>{

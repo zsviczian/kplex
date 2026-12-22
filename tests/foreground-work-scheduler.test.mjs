@@ -143,6 +143,39 @@ function pacedScheduler(throttle='responsive',foreground=true){
   fire:()=>{const [id,callback]=timers.entries().next().value;timers.delete(id);callback();}};
 }
 
+test('completed storage waits leave earlier CPU charged, priority live and real idle duration visible',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint(P.background);
+ f.advance(3);f.advance(18);s.completedStorageWait(3);
+ // A parallel request that started earlier cannot credit the same interval again.
+ s.completedStorageWait(2);
+ await s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[],'An IndexedDB turn already let the host handle input');
+ f.advance(3);
+ const waiting=s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[24],'The two CPU bursts still use up one work slice');
+ f.advance(8);s.completedStorageWait(21);
+ const release=s.begin(P.currentNode);await turn();
+ assert.equal(s.completedIdleMs,8,'Navigation cancels the real wait early');
+ assert.equal(s.diagnostics().waiting,1,'A storage completion cannot outrun navigation');
+ release();await waiting;
+ f.advance(6);const next=s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[24,24]);
+ f.advance(31);f.fire();await next;assert.equal(s.completedIdleMs,39);
+ s.close();
+});
+
+test('storage cannot erase intervening CPU checkpoints or relax an inactive effort setting',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint(P.background);f.advance(5);await s.checkpoint(P.background);
+ f.advance(2);s.completedStorageWait(0);
+ const cpu=s.checkpoint(P.background);assert.deepEqual(f.delays,[24]);
+ f.fire();await cpu;f.setForeground(false);
+ f.advance(30);s.completedStorageWait(7);
+ const inactive=s.checkpoint(P.background);assert.deepEqual(f.delays,[24,240]);
+ f.fire();await inactive;s.close();
+});
+
 test('background pacing creates shared host idle windows while foreground checkpoints stay immediate',async()=>{
  const f=pacedScheduler(),scheduler=f.scheduler;
  await scheduler.checkpoint(P.background);f.advance(6);
