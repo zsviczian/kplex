@@ -10,8 +10,17 @@ type Phase = typeof SNAPSHOT_NAVIGATION_PHASES[number];
 export type NavigationPhaseTiming = {
   elapsedMs: number;
   priorityMs: number;
+  /** Exclusive portions of priorityMs held by the highest active lane. */
+  mutationMs: number;
+  currentNodeMs: number;
+  visibleNeighborhoodMs: number;
+  urlInventoryMs: number;
   pacingMs: number;
+  /** Portion of pacingMs observed after the shared rest was due to finish. */
+  pacingLateMs: number;
   readMs: number;
+  /** Native storage time already excluded from the scheduler's work allowance. */
+  readCreditMs: number;
   reads: number;
   firstReadAfterMs?: number;
   yieldMs: number;
@@ -38,7 +47,8 @@ export class SnapshotNavigationDiagnostics {
     this.end();
     this.active = phase;
     this.started = this.now();
-    return this.totals[phase] ??= {elapsedMs: 0, priorityMs: 0, pacingMs: 0, readMs: 0, reads: 0, yieldMs: 0};
+    return this.totals[phase] ??= {elapsedMs: 0, priorityMs: 0, mutationMs: 0, currentNodeMs: 0, visibleNeighborhoodMs: 0,
+      urlInventoryMs: 0, pacingMs: 0, pacingLateMs: 0, readMs: 0, readCreditMs: 0, reads: 0, yieldMs: 0};
   }
 
   /** Detach the finished row so a timed-out read or wait cannot rewrite the terminal receipt. */
@@ -61,7 +71,7 @@ export class SnapshotNavigationDiagnostics {
   }
 
   /** Return independent primitives including elapsed time for an in-progress phase.
-   * Wait counters only include completed waits and never advance the watchdog. */
+   * Wait counters cover completed intervals and never advance the watchdog. */
   snapshot(): NavigationTiming {
     const copy = {...this.totals};
     for (const phase of SNAPSHOT_NAVIGATION_PHASES) {

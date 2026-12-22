@@ -28,6 +28,15 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
     retiredPairs:3,evidenceMismatches:2,maxPublicationMs:17});
   assert.equal(project({deletion:{get retiredPairs(){throw Error('Never run a getter');}}}).deletion.retiredPairs,null);
   assert.equal(project({}).deletion,undefined);
+  assert.deepEqual(project({deletion:{...deletion,history:1,root:2,pendingPreview:3,superseded:4,maxRedirectMs:5,
+    target:"PRIVATE.md",get redirectPath(){throw Error("Read private path");}}}).deletion,
+    {...deletion,history:1,root:2,pendingPreview:3,superseded:4,maxRedirectMs:5});
+  for (const folderProofFailure of ["startup-origin-missing","startup-origin-empty","startup-origin-moved","startup-parent",
+    "startup-destination","startup-duplicate","startup-child"]) {
+    const source = project({source:{folderProofFailure,restartDigestReuses:31}}).source;
+    assert.equal(source.folderProofFailure,folderProofFailure);
+    assert.equal(source.restartDigestReuses,31);
+  }
   for(const restartOutcome of ['coordinates-retired','accepted','resumed']){
     const receipt=project({source:{restartOutcome,restartCoordinateRetirements:3}}).source;
     assert.equal(receipt.restartOutcome,restartOutcome);
@@ -151,8 +160,9 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   const api=await reportRuntime(),index=indexFacts();let reads=0;
   const status=/** Copy only existing passive startup status. */ ()=>({upToDate:false,phase:'loading-cache',indexedFiles:0,totalFiles:3});
   const pages={elapsedMs:101.75,priorityMs:53.4,pacingMs:21.3,readMs:12.3,yieldMs:4,reads:7,firstReadAfterMs:55.5,file:'PRIVATE'};
-  const navigation={pages,relations:{...pages,readMs:NaN,priorityMs:-4},
-    facets:{...pages,get reads(){reads++;throw Error('PRIVATE');}},search:pages,
+  const navigation={pages,relations:{...pages,readMs:NaN,priorityMs:-4,pacingLateMs:-5,get readCreditMs(){reads++;throw Error("PRIVATE");}},
+    facets:{...pages,get reads(){reads++;throw Error('PRIVATE');}},search:{...pages,mutationMs:1,currentNodeMs:30.2,
+      visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2.9,readCreditMs:10},
     physicalChecks:2,physicalCheckMs:2.4,publishMs:1.75,owner:'PRIVATE',custom:pages};
   index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation});
   const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
@@ -161,6 +171,8 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   assert.deepEqual(raw,wrapped.index.hydration.navigation);
   assert.deepEqual(raw.pages,{elapsedMs:101,priorityMs:53,pacingMs:21,readMs:12,yieldMs:4,reads:7,firstReadAfterMs:55});
   assert.equal(raw.relations.readMs,null);assert.equal(raw.relations.priorityMs,null);
+  assert.equal(raw.relations.pacingLateMs,null);assert.equal(raw.relations.readCreditMs,undefined);
+  assert.deepEqual(raw.search,{...raw.pages,mutationMs:1,currentNodeMs:30,visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2,readCreditMs:10});
   assert.equal(raw.facets.reads,null);assert.equal(reads,0);
   assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
   assert.equal(raw.custom,undefined);

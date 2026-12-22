@@ -1192,7 +1192,9 @@ for(const scenario of ['quiet','early-resolve','resolve','late-resolve','attachm
 async function warmPreviewAuthority(scenario) {
   const M = sourceModules, multiPage = scenario === 'stationary';
   const {f, settings} = await startupSeed('early-center-' + scenario, 'active', {
-    incomingBody: 'Parent:: [[A]]', backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : 0,
+    ...(scenario === 'unchanged' ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
+      : {incomingBody: 'Parent:: [[A]]'}),
+    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : 0,
   });
   const navigate = scenario === 'navigate';
   let index, observer, releasePages, releaseAudit, releaseDemand, restore;
@@ -1240,6 +1242,21 @@ async function warmPreviewAuthority(scenario) {
     else host.trigger('resolve', f.files.get('C.md'));
     equal(source.isInventoryEnabled(), !navigate, 'Only a live or restored center admits the earlier audit');
     releaseDemand = index.acquireSemanticDemand('A.md');
+    if (scenario === 'unchanged' || multiPage) {
+      await deadline(Promise.all([...index.onDemandTasks.values()]), 'Local center preparation during native resolution');
+      ok(index.onDemandHostScopes.has('A.md'), 'A finite local center was prepared');
+      const local = index.getNeighborhood('A.md');
+      equal(local.parents.map(row => row.page.path), ['B.md'], 'Current host parent before global authority');
+      equal(local.children.find(row => row.page.path === 'C.md')?.typeDefinition, 'parent',
+        'An incoming body-only ontology cannot be replaced by an inferred link');
+      ok(local.children.some(row => row.page.path === 'https://example.com/startup-evidence'), 'Body-defined center URL remains visible');
+      if (!multiPage) {
+        ok(!index.hasLocalBaseline(), 'An unchanged center avoids rebuilding every host edge at P2');
+        ok(!await deadline(index.recheckVisibleCenter('A.md', [1, 2, 0, 0, 0], 'initial', () => true), 'Startup watchdog'),
+          'The finite center remains provisional');
+        ok(!index.hasLocalBaseline(), 'An unchanged stationary check cannot restart the broad baseline');
+      }
+    }
     if (navigate) {
       await deadline(waiting, 'Pending native resolver');
       host.trigger('resolved');
@@ -1303,7 +1320,7 @@ async function warmPreviewAuthority(scenario) {
   }
 }
 
-for (const scenario of ['stationary', 'navigate', 'released', 'disposed']) {
+for (const scenario of ['unchanged', 'stationary', 'navigate', 'released', 'disposed']) {
   test('a demanded Eager center regains source authority during the warm page decode after a resolver wave (' + scenario + ')', async t => {
     const browser = await chromiumHarness(bundle);
     try {

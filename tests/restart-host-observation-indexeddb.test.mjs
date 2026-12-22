@@ -8,7 +8,8 @@
  * foreground replacements race real IndexedDB restart validation and must retain unrelated work.
  * Superseding a selected owner or its closing count lookup cannot skip exact current validation.
  * Broad retries may avoid decoding already-compared metadata, with a fresh owner selection
- * and ordinary final source validation on every successful retry. */
+ * and ordinary final source validation on every successful retry. Native folder moves retain
+ * only checksum work that can be matched against the complete current host fingerprint. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -161,6 +162,85 @@ test('broad startup retries share only verified metadata comparisons across scop
     try {
       await browser.evaluate(contributorBrowserInitialize);
       assert(await browser.evaluate(`(${retryBroadComparison})()`));
+    } finally { await browser.cleanup(); }
+  });
+
+/** Interrupt two real catalog passes with root-only native moves. Every owner has a distinct
+ * alias, so a last-input digest memo alone cannot share any asynchronous checksums. */
+async function retryFolderHeaders() {
+  const paths = Array.from({length: 32}, /** Keep the catalog order deterministic. */ (_, i) => 'Header' + String(i).padStart(2, '0') + '.md');
+  /** Recreate fresh host objects over the same Chromium database. */
+  const open = async (folder, edited = false) => {
+    const f = await fixture('restart-folder-headers'), vault = f.app.vault;
+    for (const path of paths) f.add(path, '', {aliases: [edited && path === paths[3] ? 'Edited' : path]});
+    const root = vault.getRoot(), parent = new window.ContributorFolder(), child = new window.ContributorFolder();
+    Object.assign(parent, {path: folder, name: folder, parent: root, children: [child]});
+    Object.assign(child, {path: folder + '/Nested', name: 'Nested', parent});
+    root.children.push(parent);
+    vault.getRoot = /** Keep the physical subtree in addition to the file fixtures. */ () => root;
+    vault.getFolderByPath = /** A renamed path loses the original binding immediately. */ path =>
+      path === '' || path === '/' ? root : path === parent.path ? parent : path === child.path ? child : null;
+    vault.getAbstractFileByPath = /** Share current physical ownership across both lookup ports. */ path =>
+      f.files.get(path) ?? vault.getFolderByPath(path);
+    return {...f, root, parent, child};
+  };
+  const seed = await open('Original');
+  try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Seed closed observations'); }
+  finally { seed.close(); }
+  const f = await open('Original'), a = f.acquisition, host = f.app.metadataCache, r = f.repository;
+  const {root, parent, child} = f;
+  let moves = 0, checksums = 0;
+  try {
+    a.start();
+    const release = a.borrowHydratingFolders({filesByPath: f.files, folderPaths: new Set(['', parent.path, child.path])},
+      new Map([root, parent, child].map(/** Capture native membership before the first move. */ folder =>
+        [folder, {path: folder.path, children: folder.children.length}])));
+    const digest = r.observationDigest.bind(r), observe = a.hostObservationDigest.bind(a);
+    r.observationDigest = /** Count actual host checksum requests separately from the adapter counters. */ input => {
+      if (!a.restartInventoryChecked && input.startsWith('[1,[')) checksums++;
+      return digest(input);
+    };
+    a.hostObservationDigest = /** Fire after an initial prefix, then after a longer overlapping prefix. */ (file, ...args) => {
+      if (file.path === paths[[12, 22][moves]]) {
+        const oldPath = parent.path;
+        parent.path = parent.name = ++moves === 1 ? 'Middle' : 'Final';
+        child.path = parent.path + '/Nested';
+        f.app.vault.trigger('rename', parent, oldPath);
+        host.trigger('resolved');
+      }
+      return observe(file, ...args);
+    };
+    for (let i = 0; i < 2; i++) {
+      ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Moving tree retires the captured proof');
+      equal(moves, i + 1, 'Real folder move interrupted the comparison');
+      if (!i) f.metadata.get(paths[3]).frontmatter.aliases[0] = 'Edited';
+      else host.trigger('changed', f.files.get(paths[5]));
+    }
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Fresh native scope closes');
+    release();
+    const d = a.getRecoveryDiagnostics();
+    equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.inventories.recent.length], [68, 36, 0],
+      'Every selected owner and interrupted owner is still checked');
+    equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
+    equal([f.reads, f.parses, f.work.writes], [[], [], ['replace:' + paths[3]]], 'The silent alias edit survives without body reads');
+    ok(!a.restartDigests, 'No retained memo after header handoff');
+  } finally { f.close(); }
+  for (let i = 0; i < 2; i++) {
+    const warm = await open('Final', true);
+    try {
+      ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart ' + i);
+      equal([warm.work.writes, warm.work.visits, warm.reads, warm.parses], [[], [], [], []], 'The selected owners stay current');
+    } finally { warm.close(); }
+  }
+  return true;
+}
+
+test('folder moves reuse verified header digests only for current inputs',
+  /** Exercise real storage and the native folder event owner through two supersessions. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${retryFolderHeaders})()`));
     } finally { await browser.cleanup(); }
   });
 

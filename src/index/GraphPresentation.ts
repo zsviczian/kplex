@@ -211,7 +211,7 @@ export async function prepareGraphPresentation(
     }
     if (requests.length) {
       const readStart = timing ? performance.now() : 0;
-      const loaded = await storage.getBodies(requests);
+      const loaded = await storage.getBodies(requests, timing);
       if (timing) {
         timing.reads++;
         timing.readMs += Math.max(0, performance.now() - readStart);

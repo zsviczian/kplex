@@ -65,11 +65,18 @@ The elapsed times use the renderer clock. Waits are included in each row's `elap
 and appear once the waiting caller resumes.
 
 - `priorityMs` measures holds behind higher-priority work, including navigation or edits.
+  The highest blocking lane gets each interval in `mutationMs`, `currentNodeMs`,
+  `visibleNeighborhoodMs` or `urlInventoryMs`. The time it takes the caller to resume
+  after release is included only in the total. Do not add these portions to that total.
 - `pacingMs` measures time in shared scheduler rests or an inactive-effort pause.
+  `pacingLateMs` measures the portion after the scheduled rest deadline. It includes
+  continuation delays and cannot distinguish app throttling from other work on the machine.
 - `yieldMs` measures explicit yields to the host event loop.
 - `reads` and `readMs` cover completed IndexedDB transaction batches for chunked page and
   relationship streams. For facets they measure batches of cached body lookups, including
-  memory hits. Legacy cursor reads are outside these counters.
+  memory hits. `readCreditMs` is the part of completed native transaction waits credited
+  as idle time by the scheduler. Memory hits receive no credit. Legacy cursor reads are
+  outside these counters.
 - `firstReadAfterMs` measures the time from entering a chunk stream until it issues its first
   read. It includes connection setup and any priority or pacing waits. A stream interrupted
   before the first read contributes to the row totals but does not set this field.
@@ -490,6 +497,21 @@ The `indexingActivity` capture lasts for one plugin lifetime. Reload, process te
 
 The current-session recorder creates no timers, polling, watchers, I/O, network or CPU/heap sampling. Its history wrapper owns only the bounded checkpoint timer and diagnostic metadata operations described above. `processed()`/per-file/parser/link/evidence/IDB loops add no new instrumentation. Coarse pass/phase/invalidation boundaries sample already maintained numeric counters; detailed owner/overlap profiling stays opt-in and separate.
 
+## Interrupted header verification
+
+`index.recovery.source.restartOwnersRepeated` counts repeated examinations of native
+owners. Obsidian can change metadata in place without replacing a file. K-Plex therefore
+reads the current fingerprint and checks the selected header again after a move.
+`restartDigestReuses` counts asynchronous checksums avoided on an exact match across
+interrupted attempts. A reused checksum alone cannot authorize a graph or cache write.
+The transient memo has an estimated 2 MiB entry budget on desktop and 256 KiB on mobile.
+It is discarded on completion, before a broad audit, on invalidation or on teardown.
+
+`folderProofFailure` can distinguish a missing, empty or moved origin, an unverified
+parent, an occupied destination, a duplicate coordinate or an inconsistent child.
+The field reports the latest failed check. An eventual sweep or retirement can replace
+an earlier reason. No path, folder name or file identifier is exported.
+
 ## Deletion and relationship inspection
 
 `index.recovery.deletion` holds fixed-size counters for this plugin lifetime. `fileEvents` and
@@ -504,6 +526,14 @@ including those unrelated to deletion.
 to synchronous graph notification, including any intervening folder batches. It excludes
 time before absence was confirmed, later asynchronous evidence acquisition and browser paint.
 These aggregates do not identify a file, prove a visible delay or cause any additional writes.
+
+For confirmed folder deletions, `history`, `pendingPreview` and `root` count affected
+canvases that selected an available history node, a surviving file awaiting its own
+preview, or the vault root. `superseded` counts attempts rejected because a native
+identity or navigation intent took precedence. `maxRedirectMs` measures the longest
+interval from confirmed folder removal to synchronous selection on a canvas. It excludes
+preview acquisition, React commit and paint. These outcomes count canvases, so their
+sum can differ from the number of folder events.
 
 ## Retention and interpretation
 

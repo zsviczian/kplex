@@ -163,6 +163,31 @@ test('one restore checkpoint separates shared pacing from priority holds across 
  }finally{s.close();}
 });
 
+test('one navigation wait charges only its highest active blocker, then separates late rest callbacks', async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ const timing={priorityMs:0,pacingMs:0,currentNodeMs:0,visibleNeighborhoodMs:0,mutationMs:0,urlInventoryMs:0,pacingLateMs:0};
+ try{
+  const url=s.begin(P.urlInventory);
+  const waiting=s.checkpoint(P.background,false,timing);
+  f.advance(1);const visible=s.begin(P.visibleNeighborhood);
+  f.advance(2);const center=s.begin(P.currentNode);
+  f.advance(3);const edit=s.begin(P.mutation);
+  f.advance(4);edit();f.advance(1);center();f.advance(2);visible();f.advance(1);url();
+  await turn();
+  assert.equal(timing.priorityMs,14);
+  assert.deepEqual([timing.urlInventoryMs,timing.visibleNeighborhoodMs,timing.currentNodeMs,timing.mutationMs],[2,4,4,4]);
+  assert.deepEqual(f.delays,[24]);
+  f.advance(10);
+  const lateJoiner={...timing};
+  f.setThrottle('faster');
+  const shared=s.checkpoint(P.background,false,lateJoiner);
+  f.advance(20);f.fire();await Promise.all([waiting,shared]);
+  assert.deepEqual([timing.pacingMs,lateJoiner.pacingMs],[30,20]);
+  assert.deepEqual([timing.pacingLateMs,lateJoiner.pacingLateMs],[6,6],'Both observe the actual shared deadline');
+  assert.equal(s.diagnostics().waiting,0);
+ }finally{s.close();}
+});
+
 test('completed storage waits leave earlier CPU charged, priority live and real idle duration visible',async()=>{
  const f=pacedScheduler(),s=f.scheduler;
  await s.checkpoint(P.background);

@@ -595,8 +595,10 @@ export class KplexIndexedDbCache {
   }
 
   /** Share one connection owner. The injected checkpoint belongs to broad cache maintenance (P4)
-   * and accepts optional caller-local wait counters. URL restore overrides it with P3. */
-  constructor(private vaultName: string, private readonly backgroundCheckpoint?: (delay?: IndexWorkDelay) => Promise<void>, completedWork?: () => void) {
+   * and accepts optional caller-local wait counters. URL restore overrides it with P3. A full
+   * restore credits successful native waits after dispatch, before validating or decoding rows. */
+  constructor(private vaultName: string, private readonly backgroundCheckpoint?: (delay?: IndexWorkDelay) => Promise<void>,
+    completedWork?: () => void, private readonly completedHydrationRead?: (started: number) => number) {
     this.sources = new NeutralSourceRepository({ open: () => this.open(), failed: (db, error) => this.storageFailed(db, "source-transaction", error),
       unavailableReason: () => this.newerDatabase ? "newer-database" : "storage-unavailable",
       /** Cleanup borrows no normal writer authority and accepts only an ended reader's lease. */
@@ -1134,11 +1136,14 @@ export class KplexIndexedDbCache {
         const tx = this.openTransaction(db, SNAPSHOT_CHUNK_STORE, "readonly");
         const done = transactionDone(tx);
         const store = tx.objectStore(SNAPSHOT_CHUNK_STORE);
-        const chunks = await Promise.all(Array.from({ length: end - start }, (_, offset) =>
+        const pending = Promise.all(Array.from({ length: end - start }, (_, offset) =>
           requestResult(store.get([generation, kind, start + offset])) as Promise<SnapshotChunkRecord | undefined>
         ));
+        const dispatched = timing ? performance.now() : 0;
+        const chunks = await pending;
         await done;
         if (timing) {
+          timing.readCreditMs += this.completedHydrationRead?.(dispatched) ?? 0;
           timing.reads++;
           timing.readMs += Math.max(0, performance.now() - readStart);
         }
@@ -1597,8 +1602,9 @@ export class KplexIndexedDbCache {
   }
 
   /** Read optional complete parser records in one transaction. Exact-token requests reject other
-   * equal-stat records; native lifetime checks remain with the source owner after this await. */
-  async getBodies(requests: ReadonlyArray<BodyCacheRequest>): Promise<Map<string, ParsedBodyMetadata>> {
+   * equal-stat records; native lifetime checks remain with the source owner after this await.
+   * Only full navigation facet batches can credit waits. Queued and hot hits receive no credit. */
+  async getBodies(requests: ReadonlyArray<BodyCacheRequest>, timing?: NavigationPhaseTiming): Promise<Map<string, ParsedBodyMetadata>> {
     const result = new Map<string, ParsedBodyMetadata>();
     if (this.closed || !requests.length) return result;
     const missing = requests.filter(({ path, mtime, inputToken }) => {
@@ -1614,8 +1620,11 @@ export class KplexIndexedDbCache {
         const tx = this.openTransaction(db, BODY_STORE, "readonly");
         const done = transactionDone(tx);
         const store = tx.objectStore(BODY_STORE);
-        const values = await Promise.all(missing.map(({ path }) => requestResult(store.get(path)) as Promise<BodyRecord | undefined>));
+        const pending = Promise.all(missing.map(({ path }) => requestResult(store.get(path)) as Promise<BodyRecord | undefined>));
+        const dispatched = timing ? performance.now() : 0;
+        const values = await pending;
         await done;
+        if (timing) timing.readCreditMs += this.completedHydrationRead?.(dispatched) ?? 0;
         for (let i = 0; i < missing.length; i += 1) {
           const request = missing[i];
           const value = values[i];

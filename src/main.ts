@@ -468,6 +468,7 @@ export default class KplexPlugin extends Plugin {
   private readonly plexFoldRevisions = new WeakMap<WorkspaceLeaf, number>();
   private readonly sidecarListeners = new Set<() => void>();
   private readonly navigationListeners = new Set<(path: string, hostLeaf?: WorkspaceLeaf, reroot?: boolean) => void>();
+  private readonly folderDeletionListeners = new Set<(folder: string, started: number) => void>();
   private readonly searchFocusListeners = new Map<WorkspaceLeaf, () => void>();
   private readonly nodeFlairListeners = new Set<(path: string) => void>();
   private readonly linkedNodeFeedback = new Map<WorkspaceLeaf, (origin: GraphPage, target: GraphPage) => void>();
@@ -1248,20 +1249,30 @@ export default class KplexPlugin extends Plugin {
         console.error("K-Plex could not save renamed path preferences");
       });
     }));
-    this.registerEvent(this.app.vault.on("delete", /** Retire saved paths immediately, including when Vault only reports the folder itself. */ item => {
-      if (!item.path || item.path === "/" || this.app.vault.getAbstractFileByPath(item.path)) return;
-      const folder = item instanceof TFolder;
-      const navigationChanged = this.removeSavedNavigationPaths(item.path, folder);
-      const next = removeMarkdownZoomModes(this.settings.centralNodeMarkdownZoomModes, item.path, folder);
-      if (next !== this.settings.centralNodeMarkdownZoomModes || navigationChanged) {
-        this.settings.centralNodeMarkdownZoomModes = next;
-        void this.persistSettingsSnapshot().catch(/** Keep the in-memory deletion while reporting a failed disk write without private paths. */ () => {
-          console.error("K-Plex could not save deleted path preferences");
-        });
+    this.registerEvent(this.app.vault.on("delete", /** An occupied path may be an early notice or a replacement. */ item => {
+      if (item.path && item.path !== "/" && !this.app.vault.getAbstractFileByPath(item.path)) {
+        this.retireDeletedPaths(item.path, item instanceof TFolder);
       }
-      if (folder) this.index.notifyNativeFolderDeletion();
-      else if (navigationChanged) this.index.notifyPresentation();
     }));
+  }
+
+  /** Drop the complete subtree before each mounted canvas selects its own surviving center. */
+  private retireDeletedPaths(path: string, folder: boolean): void {
+    const started = folder ? performance.now() : 0;
+    const navigationChanged = this.removeSavedNavigationPaths(path, folder);
+    const lastActive = this.settings.lastActivePath;
+    const next = removeMarkdownZoomModes(this.settings.centralNodeMarkdownZoomModes, path, folder);
+    const zoomChanged = next !== this.settings.centralNodeMarkdownZoomModes;
+    this.settings.centralNodeMarkdownZoomModes = next;
+    if (folder) {
+      for (const listener of this.folderDeletionListeners) listener(path, started);
+      this.index.notifyNativeFolderDeletion();
+    } else if (navigationChanged) this.index.notifyPresentation();
+    if (zoomChanged || navigationChanged || this.settings.lastActivePath !== lastActive) {
+      void this.persistSettingsSnapshot().catch(/** A later ordinary save can retry without logging private paths. */ () => {
+        console.error("K-Plex could not save deleted path preferences");
+      });
+    }
   }
 
   /** Register post-restore vault/metadata listeners and initialize lazy vault-wide status facts. */
@@ -1367,7 +1378,9 @@ export default class KplexPlugin extends Plugin {
       (deleted) => {
         if (deleted instanceof TFile || deleted instanceof TFolder) {
           const occupant = this.app.vault.getAbstractFileByPath(deleted.path);
-          this.index.observeDeletion?.(deleted, occupant);
+          this.index.observeDeletion?.(deleted, occupant, occupant === deleted && deleted instanceof TFolder
+            ? /** The shared deferred check has now proved absence of this exact folder. */ path => this.retireDeletedPaths(path, true)
+            : undefined);
           if (occupant) {
             // An early notification cannot prove absence. A stale notification for a replaced path
             // must leave its new owner alone. Only the exact still-present item needs recovery.
@@ -4909,6 +4922,12 @@ export default class KplexPlugin extends Plugin {
     if (page.url) return this.webViewerUrlForLeaf(leaf) === page.url
       && (!youtubePlayer || leaf.getViewState().type === KPLEX_YOUTUBE_VIEW_TYPE);
     return leaf.getViewState().type === "empty";
+  }
+
+  /** Native removal is passive. Never send it through explicit navigation or Sidecar synchronization. */
+  subscribeFolderDeletion(listener: (folder: string, started: number) => void): () => void {
+    this.folderDeletionListeners.add(listener);
+    return () => this.folderDeletionListeners.delete(listener);
   }
 
   subscribeNavigation(listener: (path: string, hostLeaf?: WorkspaceLeaf, reroot?: boolean) => void): () => void {

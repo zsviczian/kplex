@@ -45,6 +45,7 @@ import {canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag} from './src/adapte
 import {isSavedCanvasDestination} from './src/core/plex/savedCanvasDestination';
 /** Close the actual App callbacks over each surface's real refs; no suggestion/navigation behavior is replaced. */
 function appDemandOwners({plugin,hostLeaf,activePathRef,activePageRef,activeFileRef,pendingDocumentFollowRef,pendingDocumentDemandRef,setActivePath}){
+ const deletedAliasRef=useRef(null);
  ${[...demandOwners].map(([name,callback])=>'const '+name+' = '+callback+';').join('\n')}
  return {releasePendingDocumentDemand,activateDeletedFilePlaceholder,acknowledgeDocumentDemandHandover};
 }

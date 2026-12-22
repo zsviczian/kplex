@@ -23,8 +23,11 @@ export const INDEX_WORK_PRIORITY = {
 } as const;
 export type IndexWorkPriority = typeof INDEX_WORK_PRIORITY[keyof typeof INDEX_WORK_PRIORITY];
 
+/** P4 cannot block another lane. Charge overlapping blockers to the highest one only. */
+const BLOCKING_LANES = ["mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs"] as const;
 /** Optional caller-owned totals. Shared waits count only the time this caller was suspended. */
-export type IndexWorkDelay = {priorityMs: number; pacingMs: number};
+export type IndexWorkDelay = {priorityMs: number; pacingMs: number; pacingLateMs?: number}
+  & Partial<Record<typeof BLOCKING_LANES[number], number>>;
 
 /** Persisted scheduling preference; this never changes relationship or cache compatibility. */
 export type IndexingThrottle = "responsive" | "balanced" | "faster";
@@ -73,6 +76,7 @@ export class ForegroundWorkScheduler {
   private sliceStarted: number | undefined;
   private lastBoundary = 0;
   private idleStarted = 0;
+  private idleDeadline = 0;
   private idleElapsed = 0;
   private cancelIdle: (() => void) | undefined;
   private idleWait: Promise<void> | undefined;
@@ -107,6 +111,8 @@ export class ForegroundWorkScheduler {
   begin(priority: IndexWorkPriority): () => void {
     if (this.closed) return () => undefined;
     this.active[priority]++;
+    // A new, higher lane may take over an already blocked interval without releasing it.
+    if (priority < INDEX_WORK_PRIORITY.background) for (const wake of this.waiters) wake();
     if (priority === INDEX_WORK_PRIORITY.mutation || priority < INDEX_WORK_PRIORITY.urlInventory && !this.pacesInactiveView()) this.finishIdle();
     let released = false;
     return () => {
@@ -131,19 +137,29 @@ export class ForegroundWorkScheduler {
    * Record priority holds separately from rests even when one interrupts the other. */
   checkpoint(priority: IndexWorkPriority = INDEX_WORK_PRIORITY.background, admittedSave = false, delay?: IndexWorkDelay): Promise<void> {
     if (this.closed) return Promise.resolve();
-    if (!this.hasHigherPriority(priority, admittedSave)) return this.pacedCheckpoint(priority, admittedSave, delay);
-    const waitingSince = delay && this.pacing ? this.pacing.now() : 0;
+    let blocker = this.blockingLane(priority, admittedSave);
+    if (blocker < 0) return this.pacedCheckpoint(priority, admittedSave, delay);
+    let waitingSince = delay && this.pacing ? this.pacing.now() : 0;
     this.pauses++;
     this.pausesByLane[priority]++;
     const wait = new Promise<void>((resolve) => {
-      /** Recheck after every release because another foreground request may still own its lane. */
+      /** Split the same suspension on ownership changes, with no timer or per-task log. */
       const wake = (): void => {
-        if (!this.closed && this.hasHigherPriority(priority, admittedSave)) return;
+        const next = this.closed ? -1 : this.blockingLane(priority, admittedSave);
+        if (next === blocker) return;
+        if (delay && this.pacing) {
+          const now = this.pacing.now(), elapsed = Math.max(0, now - waitingSince);
+          const key = BLOCKING_LANES[blocker];
+          delay.priorityMs += elapsed;
+          if (delay[key] !== undefined) delay[key] += elapsed;
+          waitingSince = now;
+        }
+        blocker = next;
+        if (blocker >= 0) return;
         this.waiters.delete(wake);
         resolve();
       };
       this.waiters.add(wake);
-      wake();
     });
     return this.pacing ? wait.then(/** Recheck priority and live pacing after the request releases. */ () => {
       if (delay && this.pacing) delay.priorityMs += Math.max(0, this.pacing.now() - waitingSince);
@@ -209,6 +225,7 @@ export class ForegroundWorkScheduler {
     if (!this.idleWait) {
       this.idleWindows++;
       this.idleStarted = now;
+      this.idleDeadline = now + policy.idle;
       this.idleWait = new Promise<void>(/** Retain only the shared idle completion until resume or close. */
         resolve => { this.releaseIdle = resolve; });
       const idle = this.idleWait;
@@ -220,8 +237,13 @@ export class ForegroundWorkScheduler {
         this.cancelIdle = () => this.pacing?.clearTimeout(timer);
       }
     }
+    const deadline = this.idleDeadline;
     return this.idleWait.then(/** Foreground admission can cancel the timer and still preempt resumed work. */ () => {
-      if (delay && this.pacing) delay.pacingMs += Math.max(0, this.pacing.now() - now);
+      if (delay && this.pacing) {
+        const resumed = this.pacing.now();
+        delay.pacingMs += Math.max(0, resumed - now);
+        if (delay.pacingLateMs !== undefined) delay.pacingLateMs += Math.max(0, resumed - Math.max(now, deadline));
+      }
       return this.checkpoint(priority, admittedSave, delay);
     });
   }
@@ -249,10 +271,10 @@ export class ForegroundWorkScheduler {
 
   /** Check strictly higher lanes. Policy-paused automatic owners cannot strand an admitted
    * save; mutations always preempt, and ordinary priority returns when preparation resumes. */
-  private hasHigherPriority(priority: IndexWorkPriority, admittedSave = false): boolean {
+  private blockingLane(priority: IndexWorkPriority, admittedSave = false): number {
     const ceiling = admittedSave && this.pacingWindow() === null
       ? Math.min(priority, this.pacesInactiveView() ? INDEX_WORK_PRIORITY.currentNode : INDEX_WORK_PRIORITY.urlInventory) : priority;
-    for (let lane = 0; lane < ceiling; lane++) if (this.active[lane] > 0) return true;
-    return false;
+    for (let lane = 0; lane < ceiling; lane++) if (this.active[lane] > 0) return lane;
+    return -1;
   }
 }

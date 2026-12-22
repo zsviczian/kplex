@@ -59,8 +59,10 @@ function supportNavigationTiming(input: unknown) {
     if (row == null) continue;
     const timing = supportCounters(row, ["reads"]);
     for (const key of ["elapsedMs", "priorityMs", "pacingMs", "yieldMs", "readMs"]) timing[key] = supportDuration(supportField(row, key));
-    const first = supportField(row, "firstReadAfterMs");
-    if (first != null) timing.firstReadAfterMs = supportDuration(first);
+    for (const key of ["firstReadAfterMs", "mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs", "pacingLateMs", "readCreditMs"]) {
+      const duration = supportField(row, key);
+      if (duration != null) timing[key] = supportDuration(duration);
+    }
     stages[phase] = timing;
   }
   return {navigation: {...stages, physicalChecks: supportCount(supportField(input, "physicalChecks")),

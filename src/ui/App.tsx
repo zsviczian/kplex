@@ -63,7 +63,7 @@ import {PublicApiError} from '../application/publicApiContracts';
 import {publicCanvasState, type PublicScenePublication} from './publicCanvasScene';
 import type { GraphPage, PositionedEdge } from "../types";
 import {eligibleRelationshipOwner} from "../adapters/obsidian/relationshipOwner";
-import {deletedFileNavigationTarget} from "../adapters/obsidian/deletedFileNavigation";
+import {deletedFileNavigationTarget, survivingHistoryTarget} from "../adapters/obsidian/deletedFileNavigation";
 import type { PresentationEnvironment } from "../core/contracts/presentationEnvironment";
 import { isGraphSplitCommandAvailable } from "../core/plex/viewPresentation";
 import { type ActionContext } from "../application/ActionManager";
@@ -450,6 +450,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     );
   });
   const activePathRef = useRef(activePath);
+  // Child deletion can hand a file to its unresolved spelling before the parent event arrives.
+  const deletedAliasRef = useRef<{source: string; alias: string} | null>(null);
   const activePageRef = useRef<GraphPage | null>(plugin.index.get(activePath) ?? null);
   const [navigationOrigin, setNavigationOrigin] = useState<"user" | "wander" | "follow">("user");
   const pendingDocumentFollowRef = useRef<TFile | null>(documentSession.pendingFollow?.file ?? null);
@@ -472,6 +474,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       const path = documentSession.pendingFollow?.file.path ?? documentSession.centerPath;
       if (!documentSession.initialized) return;
       if (!path || path === activePathRef.current) {forceRender(value => value + 1);return;}
+      deletedAliasRef.current = null;
       activePathRef.current = path;activePageRef.current = plugin.index.get(path) ?? null;
       activeFileRef.current = activePageRef.current?.file ?? null;setActivePath(path);
     };
@@ -549,6 +552,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       graphActionPorts.current?.prepareNavigation?.(target.path, origin);
     }
     // Any newer explicit navigation supersedes a note waiting for partial indexing.
+    deletedAliasRef.current = null;
     pendingFileExplorerDropRef.current = null;
     activePathRef.current = target.path;
     activePageRef.current = target;
@@ -731,6 +735,47 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
 
   useEffect(subscribePendingFileExplorerDrop, [subscribePendingFileExplorerDrop]);
 
+  /** A confirmed folder removal retires this canvas's physical descendant even if its semantic
+   * placeholder still exists. Do not record a visit or sync native tabs during passive recovery. */
+  const redirectDeletedDescendant = useCallback((folder: string, started: number): void => {
+    const previous = activePathRef.current;
+    const source = deletedAliasRef.current?.alias === previous ? deletedAliasRef.current.source : previous;
+    if (!source.startsWith(folder + "/") || documentSession.disposed || !documentSession.initialized
+      || documentSession.plexView.definition.id === ELASTIC_VIEW_ID) return;
+    const tracked = activeFileRef.current;
+    if (documentSession.pendingFollow || documentSession.pendingUrl
+      || documentSession.centerPath !== previous && documentSession.centerPath !== source
+      || plugin.app.vault.getAbstractFileByPath(source)
+      || source !== previous && plugin.app.vault.getFileByPath(previous)
+      || tracked && plugin.app.vault.getFileByPath(tracked.path) === tracked) {
+      plugin.index.recordDeletionNavigation("superseded", started);
+      return;
+    }
+    const target = survivingHistoryTarget(plugin.app, plugin.settings.navigationHistory,
+      (path, file) => plugin.index.getVaultSearchPage(path, file));
+    const path = target?.path ?? "folder:/";
+    const view = documentSession.plexView;
+    if (view.definition.navigation === "rooted") {
+      const root = view.layoutRoot(nodeId(previous));
+      if (root === previous || root === source) view.setRoot(nodeId(path));
+    }
+    const visible = plugin.isKplexLeafVisible(hostLeaf);
+    deletedAliasRef.current = null;
+    activePathRef.current = path;
+    activePageRef.current = target ?? null;
+    activeFileRef.current = target?.file ?? null;
+    documentSession.centerPath = path;
+    if (plugin.settings.lastActivePath === previous || plugin.settings.lastActivePath === source) plugin.settings.lastActivePath = path;
+    documentSession.persist();
+    setActivePath(path);
+    const pending = target?.file && plugin.index.get(path)?.file !== target.file;
+    plugin.index.recordDeletionNavigation(pending ? "pendingPreview" : path === "folder:/" ? "root" : "history", started);
+    // Acquire after changing the refs. A synchronous preview publication now observes the new owner.
+    if (visible && target?.file) acquirePendingDocumentDemand(path, target.file);
+    else releasePendingDocumentDemand();
+  }, [plugin, documentSession, hostLeaf, acquirePendingDocumentDemand, releasePendingDocumentDemand]);
+  useEffect(() => plugin.subscribeFolderDeletion(redirectDeletedDescendant), [plugin, redirectDeletedDescendant]);
+
   /** Semantic and metadata-only publications share the same unambiguous deleted-file navigation handover. */
   const activateDeletedFilePlaceholder = useCallback((): void => {
     if (!plugin.isKplexLeafVisible(hostLeaf)) return;
@@ -739,6 +784,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     const previousPath = activePathRef.current;
     acquirePendingDocumentDemand(placeholder.path, null, placeholder);
     if (activePathRef.current !== previousPath || pendingDocumentDemandRef.current?.path !== placeholder.path) return;
+    deletedAliasRef.current = {source: previousPath, alias: placeholder.path};
     activePathRef.current = placeholder.path;
     activePageRef.current = placeholder;
     activeFileRef.current = null;

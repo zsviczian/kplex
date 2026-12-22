@@ -766,6 +766,7 @@ export class GraphIndex {
   private readonly deletionDiagnostics = {
     fileEvents: 0, folderEvents: 0, earlyEvents: 0, replacedEvents: 0, previewFolders: 0,
     retiredPairs: 0, evidenceMismatches: 0, maxPublicationMs: 0,
+    history: 0, root: 0, pendingPreview: 0, superseded: 0, maxRedirectMs: 0,
   };
   private savedFileRelationships: SavedFileRelationshipObservation[] = [];
   private relationshipPairBytes = 0;
@@ -930,6 +931,7 @@ export class GraphIndex {
   /** One early-attempt receipt: bounded file owners and at most one independently accounted body-free baseline. */
   private snapshotForegroundWindow: {
     run: number; publication: number; commits: number; baselines: number; paths: Set<string>;
+    structure: number;
     deferred: boolean;
     previewHostRevision: number | null;
     edits: Map<string, SnapshotFileToken> | null;
@@ -1009,7 +1011,9 @@ export class GraphIndex {
         if (!this.diagnosticsClosed && this.snapshotHydrationDiagnostics.phase === "source-authority") {
           this.touchSnapshotHydrationProgress(this.snapshotHydrationRun);
         }
-      });
+      },
+      /** A native transaction may already have yielded to the host. Retain all prior CPU charge. */
+      started => this.workScheduler.completedStorageWait(started));
     this.sourceAcquisition = new ObsidianSourceAcquisition(app, this.indexedDb, (text, backgroundCheckpoint) => this.metadataParser.parse(text, backgroundCheckpoint),
       /** Source closure wakes a deferred restore and retries only current visible semantic demand. */
       () => {
@@ -1541,6 +1545,7 @@ export class GraphIndex {
       if (!current()) return;
       if (this.eagerPreviewArbitration) await this.eagerPreviewArbitration.task;
       if (!current() || this.hasCurrentOnDemandCachedScope(centerPath)) return;
+      if (this.warmPreviewCoversLocalCenter(centerPath)) return;
       if (!(await this.initializeOnDemandBaseline()) || !current()) return;
       if (/^(?:https?|obsidian):\/\//i.test(centerPath)) {
         this.ensureUrlTarget(centerPath); void this.startBackgroundUrlIndex(); return;
@@ -1639,6 +1644,38 @@ export class GraphIndex {
     return Boolean(cached && this.onDemandCachedSourceRevision === this.plugin.getIndexSourceRevision()
       && [...cached.pages.values()].every(page => !page.file || this.app.vault.getFileByPath(page.path) === page.file
         && Boolean(this.snapshotFileRevisions.get(page) && fileRevisionMatches(page.file, this.snapshotFileRevisions.get(page)!))));
+  }
+
+  /**
+   * Resolver progress can retire a saved preview's read certificate without changing any input
+   * to the displayed center. If its independent P1 cover reproduces every saved relationship,
+   * the existing Eager restore and source proof can take over directly. Avoid starting a second
+   * all-vault structural build at P2 ahead of both. No cached read or write proof is renewed.
+   * An edit, clipped neighborhood or missing incoming body role still takes the ordinary path.
+   */
+  private warmPreviewCoversLocalCenter(path: string): boolean {
+    const candidate = this.snapshotForegroundWindow;
+    if (!candidate?.edits || candidate.deferred || candidate.editCount || candidate.publication !== this.publicationRevision
+      || candidate.structure !== this.hostStructuralRevision || this.restoreInventorySourceRevision !== this.plugin.getIndexSourceRevision()
+      || this.onDemandBaselineReady || this.onDemandBaselineTask || !this.semanticDemandCounts.has(path)) return false;
+    const saved = this.state.pages.get(path), scope = this.ordinaryHostScope(path), local = scope?.pages.get(path);
+    if (!saved || !this.cachedSnapshotPages.has(saved) || saved.file?.extension !== "md"
+      || !scope || !local || local.file !== saved.file || saved.neighbours.size !== local.neighbours.size
+      || this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return false;
+    const proof = this.localScopeCertificates.get(scope);
+    if (!proof || proof.policyRevision !== this.semanticPolicyRevision || proof.hostRevision !== this.hostPreview.observationRevision()
+      || proof.sourceRevision !== this.restoreInventorySourceRevision || proof.demandRevision !== this.semanticDemandRevision.get(path)
+      || !this.scopeFilesCurrent(proof.files)) return false;
+    for (const [target, relation] of saved.neighbours) {
+      const current = local.neighbours.get(target);
+      if (!current || relation.target.file !== current.target.file
+        || current.target.file && this.sourceAcquisition.needsBodyRead(current.target.file)) return false;
+      // Optional role fields can be absent or explicitly undefined after snapshot decoding.
+      const left: Readonly<Record<string, unknown>> = relation, right: Readonly<Record<string, unknown>> = current;
+      for (const key of Object.keys(left)) if (key !== "target" && left[key] !== right[key]) return false;
+      for (const key of Object.keys(right)) if (key !== "target" && left[key] !== right[key]) return false;
+    }
+    return true;
   }
 
   /** Coalesce the current center's finite P1 presentation phase, independently of global baseline
@@ -7372,7 +7409,7 @@ export class GraphIndex {
               this.enableGlobalSourceInventoryIfConfigured();
             } : undefined;
           const foregroundWindow = (trustedWarmSnapshot || deferredCandidate) && meta === active
-            ? { run, publication: this.publicationRevision, commits: 0, baselines: 0, paths: new Set<string>(), deferred: deferredCandidate,
+            ? { run, publication: this.publicationRevision, structure: physicalFoldersRevision, commits: 0, baselines: 0, paths: new Set<string>(), deferred: deferredCandidate,
               previewHostRevision: previewPublished && trustedWarmSnapshot && deferEagerVocabulary ? snapshotHostPresentationRevision : null,
               editCount: 0, edits: deferEagerVocabulary && decision.compatible && !this.isOnDemandMode()
                 ? new Map<string, SnapshotFileToken>() : null } : null;
@@ -9967,6 +10004,13 @@ export class GraphIndex {
     this.emitPresentation();
   }
 
+  /** Measure confirmed removal to synchronous canvas selection. This excludes React commit and paint. */
+  recordDeletionNavigation(result: "history" | "root" | "pendingPreview" | "superseded", started: number): void {
+    this.deletionDiagnostics[result]++;
+    if (result !== "superseded") this.deletionDiagnostics.maxRedirectMs = Math.max(
+      this.deletionDiagnostics.maxRedirectMs, Math.ceil(performance.now() - started));
+  }
+
   /** Reconcile captured filename descendants for one folder event without rebuilding canonical membership. */
   async updateHostFolderAvailability(previousPath: string, replacement?: TFolder): Promise<void> {
     if (!replacement && this.app.vault.getAbstractFileByPath(previousPath)) return;
@@ -10437,7 +10481,7 @@ export class GraphIndex {
   /** Count native event routing independently of retries and child removals synthesized by a folder.
    * Early notifications retain the conservative graph recovery request. Recheck once after the
    * host turn so an actual removal need not wait for that recovery to retire visible reads. */
-  observeDeletion(item: TFile | TFolder, occupant: TAbstractFile | null): void {
+  observeDeletion(item: TFile | TFolder, occupant: TAbstractFile | null, confirmedFolder?: (path: string) => void): void {
     if (item instanceof TFolder) this.deletionDiagnostics.folderEvents++;
     else this.deletionDiagnostics.fileEvents++;
     if (occupant !== item) {
@@ -10452,8 +10496,10 @@ export class GraphIndex {
       apply: () => {
         if (!this.diagnosticsClosed && !this.persistentCachePurged && item.path === path
           && !this.app.vault.getAbstractFileByPath(path)) {
-          if (item instanceof TFolder) this.retireDeletedFolderReads(path);
-          else this.dematerializeFile(path);
+          if (item instanceof TFolder) {
+            confirmedFolder?.(path);
+            this.retireDeletedFolderReads(path);
+          } else this.dematerializeFile(path);
         }
         return Promise.resolve(0);
       },

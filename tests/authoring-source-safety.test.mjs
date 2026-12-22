@@ -68,7 +68,7 @@ function fixture(surface='sidepanel'){
   plexView:{definition:{navigation:'attention'},editors:{bindings:[]},layoutRoot:()=>a.path}};
  host.documentSession=owner=>owner===leaf?documentSession:null;
  const activePathRef={current:a.path},activePageRef={current:a},activeFileRef={current:a.file};
- const dependencies={plugin:host,hostLeaf:leaf,documentSession,activePathRef,activePageRef,activeFileRef,ELASTIC_VIEW_ID:M.ELASTIC_VIEW_ID,elastic:undefined,
+ const dependencies={plugin:host,hostLeaf:leaf,documentSession,activePathRef,activePageRef,activeFileRef,deletedAliasRef:{current:null},ELASTIC_VIEW_ID:M.ELASTIC_VIEW_ID,elastic:undefined,
   pendingDocumentFollowRef:{current:null},pendingDocumentDemandRef:{current:null},pendingFileExplorerDropRef:{current:null},pendingEditorNavigation:{current:null},
   graphActionPorts:{current:{prepareNavigation(){}}},wander:{pause(){}},releasePendingDocumentDemand(){},
   setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},setHistoryCanvas(){},savedNodePath:M.savedNodePath,actionNodeRef:M.actionNodeRef,isObsidianUri:()=>false};

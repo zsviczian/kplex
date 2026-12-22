@@ -649,6 +649,14 @@ The native companion Sidecar's primary open/close control lives on the K-Plex ed
 
 ## Deletion navigation invariant
 
+When Obsidian confirms removal of a containing folder, prune that subtree first and
+immediately redirect a canvas centered on a deleted descendant to its newest surviving
+history node, even during startup. This includes a child already dematerialized to a
+placeholder by the same removal. Preserve incoming references and respect newer
+navigation, moves and path replacements. An external deletion of a single Markdown
+file still preserves its placeholder as the center. A deleted folder node itself still
+uses the nearest surviving ancestor.
+
 Deleting a node is an immediate navigation-history operation even when the deleted Markdown endpoint
 survives semantically as a ghost. Remove the deleted path from history before asynchronous relationship
 cleanup. If the deleted node is central, navigate newest-to-oldest through the remaining valid history;

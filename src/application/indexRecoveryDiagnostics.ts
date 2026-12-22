@@ -24,7 +24,9 @@ export type SourceRestartSequenceBlock = typeof RESTART_SEQUENCE_BLOCKS[number];
  * when normal graph qualification cannot cover the same event. Keep only the category. */
 export const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-unqualified", "create-invalidated",
   "mutation-unqualified", "mutation-invalidated", "startup-missing", "startup-retired", "startup-sweep",
-  "startup-busy", "startup-capacity", "startup-path", "startup-membership", "startup-identity"] as const;
+  "startup-busy", "startup-capacity", "startup-path", "startup-membership", "startup-identity",
+  "startup-origin-missing", "startup-origin-empty", "startup-origin-moved", "startup-parent",
+  "startup-destination", "startup-duplicate", "startup-child"] as const;
 export type FolderProofFailure = typeof FOLDER_PROOF_FAILURES[number];
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
   "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;
@@ -154,13 +156,17 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
     const value = supportField(object, key); return typeof value === "boolean" ? value : null;
   };
   const counters = (object: unknown, keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, supportCount(supportField(object, key))]));
+  const deletion = supportField(input, "deletion");
   return {version: 1,
-    ...(supportField(input, "deletion") == null ? {} : { deletion: counters(supportField(input, "deletion"),
-      ["fileEvents", "folderEvents", "earlyEvents", "replacedEvents", "previewFolders", "retiredPairs", "evidenceMismatches", "maxPublicationMs"]) }),
+    ...(deletion == null ? {} : { deletion: {
+      ...counters(deletion, ["fileEvents", "folderEvents", "earlyEvents", "replacedEvents", "previewFolders", "retiredPairs", "evidenceMismatches", "maxPublicationMs"]),
+      ...(supportField(deletion, "maxRedirectMs") == null ? {} : counters(deletion,
+        ["history", "root", "pendingPreview", "superseded", "maxRedirectMs"])),
+    }}),
     ...counters(input, ["demandedCenters", "incompleteCenters", "activeCenterTasks", "dependencyPendingCenters", "foregroundLeases"]),
     waitingForSources: boolean(input, "waitingForSources"),
     source: {...counters(source, ["pendingKnown", "pendingResolution", "knownImpactTasks", "maintenanceRevision", "restartCoordinateRetirements",
-      "restartOwnersExamined", "restartOwnersRepeated", "restartOwnersRetained", "restartHeaderInterruptions",
+      "restartOwnersExamined", "restartOwnersRepeated", "restartOwnersRetained", "restartDigestReuses", "restartHeaderInterruptions",
       "restartRootUnavailable", "restartRootSequenceChanges", "restartRootProjectionChanges", "restartRootProjectionReuses",
       "restartRootSequenceReuses", "restartRootSequenceRechecks", "restartRootSequenceUnproven"]),
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),

@@ -37,7 +37,9 @@
  * or consuming a later edit, dependent lookup or unsaved acquisition. Completed owners advance
  * the startup preview's inactivity deadline for the lifetime of that sweep only.
  * Matching Date/Daily Notes environments and compact observation inputs may share their exact
- * digest within one inventory only. Every owner still checks its native inputs.
+ * digest within one inventory. A bounded weak memo across interrupted restart headers reuses
+ * only the checksum of an identical input under the same file revision and selected sequence.
+ * Every owner still checks the current native fingerprint and durable header.
  * A known-file event during restart headers reopens only that owner's comparison. A complete
  * interval of local order-only writes may renew the projection by rechecking every affected
  * owner. Source sequence, native scope and final exact revision still gate coordinate writes.
@@ -133,6 +135,9 @@ type FileObservation = { identity: string | null; observation?: SourceObservatio
 type SourceCoordinates = Readonly<{ order: number; markdownOrder: number }>;
 /** One compact SHA input and its digest, scoped to a single observation pass. */
 type HostDigestMemo = {text: string; digest: string};
+/** A checksum can survive native scope loss. Neither source authority nor a native object
+ * survives through the value. The fingerprints contain no raw property values or body text. */
+type RestartDigests = {remaining: number; owners: WeakMap<TFile, HostDigestMemo & {revision: number; sequence: number}>};
 /** A previous global comparison can supply only an exact equality test. No native object,
  * cache, body or decoded family remains reachable through the weak file key. */
 type RestartMetadata = {remaining: number; owners: WeakMap<TFile, {selection: string; facts: string}>};
@@ -309,6 +314,8 @@ export class ObsidianSourceAcquisition {
   private restartInventoryChecked = false;
   /** Shared only across interrupted preliminary comparisons. Never consumed by graph reads. */
   private restartMetadata: RestartMetadata | null = null;
+  /** Private to header comparison. Released before any broad audit, on handoff or on teardown. */
+  private restartDigests: RestartDigests | null = null;
   /** After a deletion can commit, a fresh header pass alone cannot rediscover its former aliases.
    * Preserve already queued referrers through ordinary recovery if that handoff is interrupted. */
   private restartRetirementPending = false;
@@ -321,6 +328,7 @@ export class ObsidianSourceAcquisition {
   private restartOwnersExamined = 0;
   private restartOwnersRepeated = 0;
   private restartOwnersRetained = 0;
+  private restartDigestReuses = 0;
   private restartHeaderInterruptions = 0;
   private restartInterruption: SourceRestartInterruption = "none";
   private restartRootUnavailable = 0;
@@ -505,7 +513,8 @@ export class ObsidianSourceAcquisition {
       restartChecked: this.restartInventoryChecked, warmAuthority: this.warmMaintenanceAuthority !== null,
       restartOutcome: this.restartOutcome, restartCoordinateRetirements: this.restartCoordinateRetirements,
       restartOwnersExamined: this.restartOwnersExamined, restartOwnersRepeated: this.restartOwnersRepeated,
-      restartOwnersRetained: this.restartOwnersRetained, restartHeaderInterruptions: this.restartHeaderInterruptions,
+      restartOwnersRetained: this.restartOwnersRetained, restartDigestReuses: this.restartDigestReuses,
+      restartHeaderInterruptions: this.restartHeaderInterruptions,
       restartInterruption: this.restartInterruption,
       restartRootUnavailable: this.restartRootUnavailable, restartRootSequenceChanges: this.restartRootSequenceChanges,
       restartRootSequenceUnproven: this.restartRootSequenceUnproven,
@@ -860,16 +869,20 @@ export class ObsidianSourceAcquisition {
     if (!root.path || root.path === "/") return reject("startup-path");
     const origin = borrowed.folders.get(root), removing = oldPath === undefined;
     const parent = root.parent && borrowed.folders.get(root.parent);
-    if (!origin || !origin.children || (origin.movedTo ?? origin.path) !== (oldPath ?? root.path)
-      || !removing && (!parent || !root.parent || (parent.movedTo ?? parent.path) !== root.parent.path
-        || !root.name || root.name.includes("/")
-        || borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path))) return reject("startup-path");
+    if (!origin) return reject("startup-origin-missing");
+    if (!origin.children) return reject("startup-origin-empty");
+    if ((origin.movedTo ?? origin.path) !== (oldPath ?? root.path)) return reject("startup-origin-moved");
+    if (!removing) {
+      if (!parent || !root.parent || (parent.movedTo ?? parent.path) !== root.parent.path) return reject("startup-parent");
+      if (!root.name || root.name.includes("/")) return reject("startup-path");
+      if (borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path)) return reject("startup-destination");
+    }
     const token = borrowed.token, path = root.path;
     const members: {item: TFolder | TFile; path: string; prior: string; parent: TFolder | null; children: number}[] = [];
     const pending: (TFolder | TFile)[] = [root], seen = new Set<string>();
     for (const item of pending) {
       const suffix = item.path.slice(path.length), prior = (oldPath ?? path) + suffix;
-      if (seen.has(item.path)) return reject("startup-path");
+      if (seen.has(item.path)) return reject("startup-duplicate");
       seen.add(item.path);
       if (item instanceof TFile) {
         const expected = origin.path + suffix, renamed = borrowed.renamed.get(item);
@@ -882,7 +895,7 @@ export class ObsidianSourceAcquisition {
         if (pending.length + row.children > SOURCE_MAX_BATCH_RECORDS) return reject("startup-capacity");
         for (const child of item.children) {
           if (!(child instanceof TFile || child instanceof TFolder) || child.parent !== item
-            || child.path !== item.path + "/" + child.name || !child.name || child.name.includes("/")) return reject("startup-path");
+            || child.path !== item.path + "/" + child.name || !child.name || child.name.includes("/")) return reject("startup-child");
           pending.push(child);
         }
       }
@@ -1296,7 +1309,10 @@ export class ObsidianSourceAcquisition {
    */
   private markContributorHostChange(kind: ContributorHostChange["kind"], global = kind === "resolution", activityReason: ActivityReason = "unknown", knownSource = false, knownFile = knownSource): void {
     if (kind === "topology" || global) this.startupFolderNames = null;
-    if (global || kind === "environment") this.hydratingFolders = null;
+    if (global || kind === "environment") {
+      this.hydratingFolders = null;
+      this.restartDigests = null;
+    }
     if (kind === "environment") this.restartMetadata = null;
     if (kind === "topology" && (this.activeInventoryReceipt !== null || !this.localDependencyAuthorityReady || this.uncertainResolution)) {
       this.deferTopologyInventory();
@@ -1365,6 +1381,7 @@ export class ObsidianSourceAcquisition {
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
     this.restartExamined = undefined;
+    this.restartDigests = null;
     this.restartMetadata = null;
     this.initialResolverObservation = false;
     this.cancelInventoryAdmission();
@@ -1502,11 +1519,12 @@ export class ObsidianSourceAcquisition {
       && this.app.vault.getMarkdownFiles().some(item => item.path === path);
   }
   /** Checksum only Obsidian's cached inputs using the existing bounded canonical value walker.
-   * Empty or similarly tagged notes in the same folder can share the last identical checksum
-   * input. Always recompute the fingerprint and validate owner and environment before returning. */
+   * Prefer the adjacent-owner memo. Count a retained retry only if it avoids another asynchronous
+   * digest. In-place metadata or link-map mutations require recomputing the full fingerprint even
+   * for an unchanged native revision. Recheck owner and environment before returning. */
   private async hostObservationDigest(file: TFile, cache: CachedMetadata, current: () => boolean,
     checkpoint: () => Promise<boolean> = async () => {await yieldToHostTask(); return current();},
-    memo?: HostDigestMemo): Promise<string | null> {
+    memo?: HostDigestMemo, previous?: HostDigestMemo): Promise<string | null> {
     const keys = Object.keys(cache.frontmatter ?? {}).filter(key => key !== "position").sort();
     const environment = this.environment(cache);
     const links = readHostLinkSignatureEntries(this.app.metadataCache, file.path);
@@ -1518,10 +1536,14 @@ export class ObsidianSourceAcquisition {
       frontmatterFields: new Set(keys.map(normalizeFieldName)), inlineFields: new Set(), isDateProperty: () => false}, checkpoint);
     if (!fingerprint || !current()) return null;
     const text = JSON.stringify([1, keys, file.parent?.path ?? "", environment, fingerprint]);
-    const digest = memo?.text === text ? memo.digest : await this.repository.observationDigest(text);
+    const adjacent = memo?.text === text;
+    const digest = adjacent ? memo.digest : previous?.text === text ? previous.digest : await this.repository.observationDigest(text);
     if (!current() || this.environment(cache) !== environment) return null;
-    // At most 4 KiB of string data plus the fixed-size digest. Large field lists are transient.
-    if (memo && text.length <= 2048) { memo.text = text; memo.digest = digest; }
+    if (memo && !adjacent && text.length <= 2048) {
+      if (previous?.text === text) this.restartDigestReuses = Math.min(Number.MAX_SAFE_INTEGER, this.restartDigestReuses + 1);
+      memo.text = text;
+      memo.digest = digest;
+    }
     return digest;
   }
 
@@ -1576,6 +1598,10 @@ export class ObsidianSourceAcquisition {
     const replacements = new Map<TFile, SourceRestartActivation>();
     const daily = JSON.stringify(this.metadataHost.dailyNotesSettings());
     const memo: HostDigestMemo = {text: "", digest: ""};
+    // At most 2 MiB of estimated entries on desktop and 256 KiB on mobile. No refund on
+    // replacement, so transient native identities cannot grow the budget across repeated moves.
+    const digests: RestartDigests = this.restartDigests ??= {
+      remaining: SOURCE_DECODE_BUDGET_BYTES / (Platform.isMobile ? 32 : 4), owners: new WeakMap()};
     let after: string | null = null;
     const seen = new Set<string>(), changed = new Set<TFile>(), coordinateChanges = new Set<TFile>(), removed: SourceHead[] = [];
     // One temporary slot per existing Markdown ordinal. Keep only native references and scalars
@@ -1606,9 +1632,13 @@ export class ObsidianSourceAcquisition {
       this.restartOwnersExamined = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersExamined + 1);
       if (examined.has(file)) this.restartOwnersRepeated = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersRepeated + 1);
       else examined.add(file);
+      const prior = digests.owners.get(file);
+      const matching = prior && prior.revision === capture.revision && prior.sequence === head.sequence
+        && prior.digest === observation.digest ? prior : undefined;
+      const precedingDigest = memo.digest;
       const digest = await this.hostObservationDigest(file, cache, ownerCurrent,
         /** A checksum hit still observes background priority and native cancellation. */
-        async () => {await this.backgroundCheckpoint?.(); return ownerCurrent();}, memo);
+        async () => {await this.backgroundCheckpoint?.(); return ownerCurrent();}, memo, matching);
       if (capture.state.revision !== capture.revision) return revisit(file);
       if (!digest || !ownerCurrent()) return invalid();
       if (!this.observeEnvironment(cache)) return invalid("environment");
@@ -1621,6 +1651,15 @@ export class ObsidianSourceAcquisition {
         changed.add(file);
       } else {
         if (replaced) changed.delete(file);
+        // Large inputs leave the compact memo untouched. For runs of identical inputs only
+        // the first owner needs a slot, since the adjacent-owner memo serves all successors.
+        if (!matching && memo.digest === digest && precedingDigest !== digest) {
+          const bytes = 192 + 2 * (memo.text.length + digest.length);
+          if (bytes <= digests.remaining) {
+            digests.remaining -= bytes;
+            digests.owners.set(file, {text: memo.text, digest, revision: capture.revision, sequence: head.sequence});
+          }
+        }
         capture.state.identity ??= head.physical.identity;
         capture.state.observation = {...head.observation};
         // A newly selected source can predate a retried comparison but still await its graph
@@ -3876,6 +3915,7 @@ export class ObsidianSourceAcquisition {
    * while preserving the pending inventory request. */
   pauseInventory(): boolean {
     this.hydratingFolders = null;
+    this.restartDigests = null;
     this.restartMetadata = null;
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
@@ -4082,6 +4122,7 @@ export class ObsidianSourceAcquisition {
           return ready;
         }
         broad = true;
+        this.restartDigests = null;
         if (this.failedInventory?.revision === this.inventoryRevision) this.sameRevisionRetries++;
         const trigger = this.activityGlobalReason ?? (this.restartInventoryChecked ? "local-authority-unavailable" : "startup-offline");
         const sourceSweepMs = {pacing: 0, inspection: 0, dependencies: 0, hostObservations: 0, acquisition: 0,
@@ -4490,6 +4531,10 @@ export class ObsidianSourceAcquisition {
       throw error;
     }
     finally {
+      // Retry only after an interrupted scope. A quiet failure, pause or promotion releases the
+      // entire checksum budget. No cancelled comparison can republish a detached memo.
+      if (activityFailed || this.closed || this.restartInventoryChecked || this.uncertainResolution
+        || this.environmentMaintenancePending || scopeRevision === this.inventoryScopeRevision) this.restartDigests = null;
       // Only a scope change during the preliminary comparison can carry exact matches to a
       // replacement. Failure, closure and every completed comparison release the entire set.
       if (activityFailed || current() || this.closed || recovery.phase !== "host-metadata-comparison") this.restartMetadata = null;

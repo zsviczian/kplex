@@ -96,13 +96,19 @@ test('full navigation records only its own waits, excluding targeted preview and
       }
     })()`);
     assert(result.pages.priorityMs > 0);
+    assert(result.pages.currentNodeMs > 0 && result.pages.currentNodeMs <= result.pages.priorityMs);
+    assert.equal(result.pages.visibleNeighborhoodMs + result.pages.urlInventoryMs + result.pages.mutationMs,0);
     assert(result.pages.firstReadAfterMs >= result.pages.priorityMs);
     assert(result.pages.reads > 0);
     assert.equal(result.relations.reads,result.pages.reads);
     for (const stage of ['pages','relations','facets','search']) {
       const row = result[stage];
+      assert(row.pacingLateMs >= 0 && row.pacingLateMs <= row.pacingMs, stage);
+      assert(row.readCreditMs >= 0 && row.readCreditMs <= row.readMs, stage);
       assert(row.elapsedMs >= row.priorityMs + row.pacingMs + row.readMs + row.yieldMs - 0.001, stage);
     }
+    assert(result.pages.readCreditMs + result.relations.readCreditMs > 0, 'Real chunk transaction waits are credited');
+    assert(result.facets.reads > 0 && result.facets.readCreditMs > 0, 'Real body-cache transactions are credited');
     assert(result.physicalChecks > 0);
     assert(result.physicalCheckMs >= 0);
     assert(result.publishMs >= 0);
