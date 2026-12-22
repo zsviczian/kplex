@@ -1194,7 +1194,7 @@ async function warmPreviewAuthority(scenario) {
   const {f, settings} = await startupSeed('early-center-' + scenario, 'active', {
     ...(scenario === 'unchanged' ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
       : {incomingBody: 'Parent:: [[A]]'}),
-    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : 0,
+    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : scenario === 'unchanged' ? 3 : 0,
   });
   const navigate = scenario === 'navigate';
   let index, observer, releasePages, releaseAudit, releaseDemand, restore;
@@ -1255,6 +1255,17 @@ async function warmPreviewAuthority(scenario) {
         ok(!await deadline(index.recheckVisibleCenter('A.md', [1, 2, 0, 0, 0], 'initial', () => true), 'Startup watchdog'),
           'The finite center remains provisional');
         ok(!index.hasLocalBaseline(), 'An unchanged stationary check cannot restart the broad baseline');
+        const scope = index.onDemandHostScopes.get('A.md'), proof = index.localScopeCertificates.get(scope);
+        for (let i = 0; i < 3; i++) host.trigger('resolve', f.files.get('Background-' + i + '.md'));
+        ok(proof.hostRevision < index.hostPreview.observationRevision(), 'Host observations advanced without renewing the read certificate');
+        ok(!await deadline(index.recheckVisibleCenter('A.md', [1, 2, 0, 0, 0], 'initial', () => true), 'Watchdog after unrelated resolutions'),
+          'Global source verification is still held');
+        ok(!index.hasLocalBaseline(), 'Unrelated resolver progress must not bootstrap the entire vault ahead of the warm graph');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'Skipping duplicate startup work never grants write authority');
+        ok(index.warmPreviewCoversLocalCenter('A.md'), 'Every unrelated host epoch is accounted for');
+        index.hostPreview.refreshSource('Background-0.md');
+        host.trigger('resolve', f.files.get('Background-1.md'));
+        ok(!index.warmPreviewCoversLocalCenter('A.md'), 'A single unattributed host change breaks the scheduling shortcut');
       }
     }
     if (navigate) {

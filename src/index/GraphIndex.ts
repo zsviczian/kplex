@@ -675,6 +675,9 @@ export class GraphIndex {
     sourceRevision: number; policyRevision: number; demandRevision: number; hostRevision: number;
     files: ReadonlyMap<TFile, FileRevision>;
   }>>();
+  /** Last consecutive unrelated resolve for a displayed warm scope. Used solely to avoid
+   * duplicate structural work. Never renew a local read, count, source or write certificate. */
+  private readonly unrelatedWarmResolves = new WeakMap<ReturnType<typeof createGraphState>, number>();
   /** A deleted demanded center may keep its existing compiled read during resolution maintenance.
    * These native witnesses never renew the scope's stale semantic/write/completeness certificate. */
   private deletedSemanticReads = new WeakMap<PreparedSemanticScope, Readonly<{
@@ -1663,7 +1666,8 @@ export class GraphIndex {
       || !scope || !local || local.file !== saved.file || saved.neighbours.size !== local.neighbours.size
       || this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return false;
     const proof = this.localScopeCertificates.get(scope);
-    if (!proof || proof.policyRevision !== this.semanticPolicyRevision || proof.hostRevision !== this.hostPreview.observationRevision()
+    if (!proof || proof.policyRevision !== this.semanticPolicyRevision
+      || (this.unrelatedWarmResolves.get(scope) ?? proof.hostRevision) !== this.hostPreview.observationRevision()
       || proof.sourceRevision !== this.restoreInventorySourceRevision || proof.demandRevision !== this.semanticDemandRevision.get(path)
       || !this.scopeFilesCurrent(proof.files)) return false;
     for (const [target, relation] of saved.neighbours) {
@@ -2607,6 +2611,7 @@ export class GraphIndex {
       for (const [center, scope] of this.onDemandHostScopes) if (this.semanticDemandCounts.has(center) && this.localScopeCertificates.get(scope)?.policyRevision === this.semanticPolicyRevision
         && scope.pages.has(changedPath)) this.retainPendingBodyRead(scope, urlFile);
     }
+    const hostBefore = this.hostPreview.observationRevision();
     const affectedTargets = this.hostPreview.refreshSource(changedPath);
     this.refreshHostTagSearchAvailability(affectedTargets);
     for (const [center, retained] of this.retainedLocalScopes) {
@@ -2631,7 +2636,19 @@ export class GraphIndex {
       this.markOnDemandSourceDirty(changedPath);
       let visible = false;
       for (const center of this.semanticDemandCounts.keys()) {
-        if (center !== changedPath && !affectedTargets.has(center) && !this.hasReadableNeighbour(center, changedPath)) continue;
+        if (center !== changedPath && !affectedTargets.has(center) && !this.hasReadableNeighbour(center, changedPath)) {
+          // A vault-wide resolve wave can advance the host epoch thousands of times before
+          // the first stationary check. Account for only a continuous sequence of known
+          // non-contributors. A missing event or a real edit breaks the chain permanently.
+          if (startupRead && !knownMetadataChange && previousSourceRevision === this.plugin.getIndexSourceRevision()) {
+            const scope = this.ordinaryHostScope(center);
+            if (scope && !scope.pages.has(changedPath)
+              && (this.unrelatedWarmResolves.get(scope) ?? this.localScopeCertificates.get(scope)?.hostRevision) === hostBefore) {
+              this.unrelatedWarmResolves.set(scope, this.hostPreview.observationRevision());
+            }
+          }
+          continue;
+        }
         visible = true;
         const predecessor = this.onDemandHostScopes.get(center);
         const certificate = predecessor && this.localScopeCertificates.get(predecessor);
