@@ -1242,7 +1242,33 @@ async function warmPreviewAuthority(scenario) {
     if (multiPage) for (const file of f.files.values()) host.trigger('resolve', file);
     else host.trigger('resolve', f.files.get('C.md'));
     equal(source.isInventoryEnabled(), !navigate, 'Only a live or restored center admits the earlier audit');
+    let beforeRetry, atFallback, captured;
+    const retiredRetry = scenario === 'peer-unavailable' || scenario === 'peer-superseded';
+    if (retiredRetry) {
+      const read = source.readBody.bind(source), build = index.hostPreview.build.bind(index.hostPreview);
+      source.readBody = async (file, ...args) => {
+        const body = await read(file, ...args);
+        if (file.path === 'C.md' && args[1] === true) {
+          beforeRetry = index.onDemandHostScopes.get('A.md');
+          if (scenario === 'peer-superseded') index.publicationRevision++;
+        }
+        return body;
+      };
+      index.hostPreview.build = (...args) => beforeRetry && scenario === 'peer-unavailable' ? null : build(...args);
+      index.initializeOnDemandBaseline = async () => {
+        atFallback = index.onDemandHostScopes.get('A.md');
+        captured = true;
+        return false;
+      };
+    }
     releaseDemand = index.acquireSemanticDemand('A.md');
+    if (retiredRetry) {
+      await deadline(Promise.all([...index.onDemandTasks.values()]), 'Speculative peer retry retirement');
+      ok(beforeRetry && captured, 'An actual private incoming-body read reaches guarded fallback');
+      ok(beforeRetry === atFallback, 'A failed or superseded peer read leaves the current center intact');
+      equal(source.getCounters().vaultReads, 0, 'No native reads for speculative peers');
+      return {retired: true};
+    }
     if (matchingPreview || multiPage) {
       await deadline(Promise.all([...index.onDemandTasks.values()]), 'Local center preparation during native resolution');
       ok(index.onDemandHostScopes.has('A.md'), 'A finite local center was prepared');
@@ -1251,6 +1277,13 @@ async function warmPreviewAuthority(scenario) {
       equal(local.children.find(row => row.page.path === 'C.md')?.typeDefinition, 'parent',
         'An incoming body-only ontology cannot be replaced by an inferred link');
       ok(local.children.some(row => row.page.path === 'https://example.com/startup-evidence'), 'Body-defined center URL remains visible');
+      if (multiPage) {
+        ok(!index.hasLocalBaseline(), 'A matching cached incoming declaration should not trigger a vault-wide structural pass');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'A positive local relationship is still read-only');
+        const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+        equal([stats.contributorChecks, stats.contributorMatches, stats.baselines], [1, 1, 0],
+          'An incoming body role is resolved once from the existing cache');
+      }
       if (!multiPage) {
         ok(!index.hasLocalBaseline(), 'An unchanged center avoids rebuilding every host edge at P2');
         ok(!await deadline(index.recheckVisibleCenter('A.md', [1, 2, 0, 0, 0], 'initial', () => true), 'Startup watchdog'),
@@ -1277,6 +1310,7 @@ async function warmPreviewAuthority(scenario) {
         await deadline(index.ensureOnDemandCenter('A.md'), 'Local check after an unobserved resolver wave');
         if (scenario === 'changed-role') {
           ok(index.hasLocalBaseline(), 'A changed role still requires the structural baseline');
+          equal(index.getIndexRecoveryDiagnostics().warmPreview.lastBlock, 'role', 'Expose a bounded refusal reason');
           ok(index.getNeighborhood('A.md').children.some(row => row.page.path === 'B.md'), 'The changed role is visible');
           return {changedRole: true};
         }
@@ -1348,14 +1382,14 @@ async function warmPreviewAuthority(scenario) {
   }
 }
 
-for (const scenario of ['unchanged', 'changed-role', 'stationary', 'navigate', 'released', 'disposed']) {
+for (const scenario of ['unchanged', 'changed-role', 'stationary', 'peer-unavailable', 'peer-superseded', 'navigate', 'released', 'disposed']) {
   test('a demanded Eager center regains source authority during the warm page decode after a resolver wave (' + scenario + ')', async t => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);
       await browser.evaluate(initialize);
       const result = await browser.evaluate(`(${warmPreviewAuthority.toString()})('${scenario}')`);
-      if (scenario === 'disposed' || scenario === 'released') assert.equal(result.retired, true);
+      if (scenario === 'disposed' || scenario === 'released' || scenario.startsWith('peer-')) assert.equal(result.retired, true);
       else if (scenario === 'changed-role') assert.equal(result.changedRole, true);
       else t.diagnostic(result.files + ' files, ' + result.elapsedMs + ' ms from native observation to proven current center with full pages held');
     } finally { await browser.cleanup(); }

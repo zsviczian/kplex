@@ -37,6 +37,38 @@ async function scenario(code) {
   } finally { await browser.cleanup(); }
 }
 
+test("private facet reads stay packed across interleaved ordinary attachments", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('presentation-mixed-attachments');
+      try{
+        const settings={noteTypeField:'Type',primaryTagField:'Style',tagStyleList:[],showFullTagName:true,baseNodeStyle:{maxLabelLength:30}};
+        const pages=[],batches=[];
+        for(let i=0;i<128;i++){
+          const file=f.add('Note'+i+'.md','Type:: Card');
+          const page={path:file.path,file,isTag:false,tags:[],noteType:null,primaryStyleTag:null,styleTags:[],maxLabelLength:30};
+          const binary={path:'Image'+i+'.png',extension:'png'};
+          pages.push(page,{...page,path:binary.path,file:binary});
+        }
+        const storage={getBodies:async requests=>{batches.push(requests.length);return new Map(
+          requests.map(({path})=>[path,{inlineFields:{type:['Card']}}]));}};
+        const prepared=await M.prepareGraphPresentation(pages,settings,M.ALL_PRESENTATION_FACETS,f.app,new Map(),storage,
+          ()=>true,undefined,undefined,true);
+        ok(prepared?.isCurrent(),'Mixed cache input remains current');
+        equal(batches,[64,64],'Unstyled attachments take no Markdown batch slots');
+        equal(prepared.unchanged.length,128,'No extra prepared records for plain attachments');
+        const statuses=new WeakMap();M.applyPreparedPresentation(prepared,statuses);
+        ok(pages.every((p,i)=>p.noteType===(i%2?null:'Card')&&statuses.get(p)?.noteType==='ready'),'Ready per-page values preserved');
+        f.metadata.get('Note1.md').frontmatter.Type='Changed';
+        ok(!prepared.isCurrent(),'In-place metadata changes still retire a prepared presentation');
+        return true;
+      }finally{f.close();}
+    })()`),true);
+  }finally{await browser.cleanup();}
+});
+
 test("visible presentation preserves unknown facets and recovers from durable body availability and reopen", async () => {
   const browser = await chromiumHarness(bundle);
   try {

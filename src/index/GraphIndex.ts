@@ -210,7 +210,7 @@ import { captureFolderAdditions, compareSnapshotFolders, currentFolderAdditions,
 import {centerRelationCounts, type CenterCoverage, type CenterRecoveryDiagnostic, type CenterRelationCounts} from "../core/contracts/centerRecovery";
 import { ACTIVITY_CURRENT_COLUMNS, type ActivityKind, type ActivityOutcome, type ActivityReason } from "../application/IndexingActivity";
 import { GraphBuildDiagnostics, type GraphBuildCancellation, type GraphBuildFailure, type GraphBuildRequest } from "../application/GraphBuildDiagnostics";
-import { SnapshotSaveDiagnostics, type RestoreDeltaClass, type SnapshotRepairBlock, type SnapshotSaveReason } from "../application/indexRecoveryDiagnostics";
+import { SnapshotSaveDiagnostics, type RestoreDeltaClass, type SnapshotRepairBlock, type SnapshotSaveReason, type WarmPreviewBlock } from "../application/indexRecoveryDiagnostics";
 import type { EvidenceRole, EvidenceSourceKind, RelationEvidence } from "./RelationEvidence";
 import { MetadataParser } from "./MetadataParser";
 import {
@@ -766,6 +766,10 @@ export class GraphIndex {
   /** Saved pairs compose until a complete matching publication replaces them; there is no arbitrary eviction. */
   private relationshipPairs = new Map<string, PreparedRelationshipPair>();
   /** Session totals only. Never retain the names, identities or contents of removed notes. */
+  private readonly warmPreviewDiagnostics = {
+    checks: 0, matches: 0, refreshes: 0, contributorChecks: 0, contributorMatches: 0, baselines: 0,
+    lastBlock: "none" as WarmPreviewBlock,
+  };
   private readonly deletionDiagnostics = {
     fileEvents: 0, folderEvents: 0, earlyEvents: 0, replacedEvents: 0, previewFolders: 0,
     retiredPairs: 0, evidenceMismatches: 0, maxPublicationMs: 0,
@@ -1016,7 +1020,7 @@ export class GraphIndex {
         }
       },
       /** A native transaction may already have yielded to the host. Retain all prior CPU charge. */
-      started => this.workScheduler.completedStorageWait(started));
+      started => this.workScheduler.completedStorageWait(started, true));
     this.sourceAcquisition = new ObsidianSourceAcquisition(app, this.indexedDb, (text, backgroundCheckpoint) => this.metadataParser.parse(text, backgroundCheckpoint),
       /** Source closure wakes a deferred restore and retries only current visible semantic demand. */
       () => {
@@ -1548,15 +1552,25 @@ export class GraphIndex {
       if (!current()) return;
       if (this.eagerPreviewArbitration) await this.eagerPreviewArbitration.task;
       if (!current() || this.hasCurrentOnDemandCachedScope(centerPath)) return;
-      const coverage = this.warmPreviewCoverage(centerPath);
-      if (coverage === "current") return;
-      if (coverage === "refresh") {
-        // A resolver batch can land between the first P1 preview and the saved publication.
-        // Rebuild just the requested preview once. Never infer freshness across a gap, and
-        // keep the normal baseline path if the replacement fails or changes any role.
-        await this.ensureOnDemandCenterPreview(centerPath, true);
-        if (!current() || this.hasCurrentOnDemandCachedScope(centerPath)
-          || this.warmPreviewCoverage(centerPath) === "current") return;
+      if (!this.isOnDemandMode() && !this.onDemandBaselineReady && !this.onDemandBaselineTask) {
+        const stats = this.warmPreviewDiagnostics, contributors: TFile[] = [];
+        stats.checks++;
+        let coverage = this.warmPreviewCoverage(centerPath, contributors);
+        if (coverage === "refresh") {
+          // A resolver wave may leave the center-only preview short of an incoming body role.
+          // One bounded, cache-only check of mismatched contributors can close that gap.
+          stats.refreshes++;
+          if (contributors.length) stats.contributorChecks++;
+          await this.ensureOnDemandCenterPreview(centerPath, true, contributors);
+          if (!current() || this.hasCurrentOnDemandCachedScope(centerPath)) return;
+          coverage = this.warmPreviewCoverage(centerPath);
+          if (contributors.length && coverage === "current") stats.contributorMatches++;
+        }
+        if (coverage === "current") { stats.matches++; return; }
+        if (!this.onDemandBaselineReady && !this.onDemandBaselineTask) {
+          stats.baselines++;
+          stats.lastBlock = coverage;
+        }
       }
       if (!(await this.initializeOnDemandBaseline()) || !current()) return;
       if (/^(?:https?|obsidian):\/\//i.test(centerPath)) {
@@ -1663,38 +1677,58 @@ export class GraphIndex {
    * to the displayed center. If its independent P1 cover reproduces every saved relationship,
    * the existing Eager restore and source proof can take over directly. Avoid starting a second
    * all-vault structural build at P2 ahead of both. No cached read or write proof is renewed.
-   * An edit, clipped neighborhood or missing incoming body role still takes the ordinary path.
+   * Never treat an extra edge as missing input. A few absent or differently classified direct
+   * Markdown edges may be explained by cached incoming declarations. Require exact agreement
+   * after the one retry, otherwise keep the normal structural pass.
    */
-  private warmPreviewCoverage(path: string): "current" | "refresh" | undefined {
+  private warmPreviewCoverage(path: string, contributors?: TFile[]): "current" | WarmPreviewBlock {
     const candidate = this.snapshotForegroundWindow;
-    if (!candidate?.edits || candidate.deferred || candidate.editCount || candidate.publication !== this.publicationRevision
-      || candidate.structure !== this.hostStructuralRevision || this.restoreInventorySourceRevision !== this.plugin.getIndexSourceRevision()
-      || this.onDemandBaselineReady || this.onDemandBaselineTask || !this.semanticDemandCounts.has(path)) return;
+    if (!candidate?.edits || candidate.deferred) return "window";
+    if (candidate.editCount) return "edits";
+    if (candidate.publication !== this.publicationRevision) return "publication";
+    if (candidate.structure !== this.hostStructuralRevision) return "structure";
+    if (this.restoreInventorySourceRevision !== this.plugin.getIndexSourceRevision()) return "source";
+    if (this.onDemandBaselineReady || this.onDemandBaselineTask || !this.semanticDemandCounts.has(path)) return "demand";
     const saved = this.state.pages.get(path), scope = this.ordinaryHostScope(path), local = scope?.pages.get(path);
-    if (!saved || !this.cachedSnapshotPages.has(saved) || saved.file?.extension !== "md"
-      || !scope || !local || local.file !== saved.file || saved.neighbours.size !== local.neighbours.size
-      || this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return;
+    if (!saved || !this.cachedSnapshotPages.has(saved) || saved.file?.extension !== "md") return "saved-center";
+    if (!scope || !local || local.file !== saved.file) return "local-center";
+    if (this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return "pending-body";
     const proof = this.localScopeCertificates.get(scope);
     if (!proof || proof.policyRevision !== this.semanticPolicyRevision
       || proof.sourceRevision !== this.restoreInventorySourceRevision || proof.demandRevision !== this.semanticDemandRevision.get(path)
-      || !this.scopeFilesCurrent(proof.files)) return;
+      || !this.scopeFilesCurrent(proof.files)) return "certificate";
+    if (local.neighbours.size > saved.neighbours.size) return "incidence";
+    let bytes = 0, missing = 0;
     for (const [target, relation] of saved.neighbours) {
-      const current = local.neighbours.get(target);
-      if (!current || relation.target.file !== current.target.file
-        || current.target.file && this.sourceAcquisition.needsBodyRead(current.target.file)) return;
+      const current = local.neighbours.get(target), file = relation.target.file;
+      if (current && file !== current.target.file) return "endpoint";
+      if (file && this.sourceAcquisition.needsBodyRead(file)) return "pending-body";
       // Optional role fields can be absent or explicitly undefined after snapshot decoding.
-      const left: Readonly<Record<string, unknown>> = relation, right: Readonly<Record<string, unknown>> = current;
-      for (const key of Object.keys(left)) if (key !== "target" && left[key] !== right[key]) return;
-      for (const key of Object.keys(right)) if (key !== "target" && left[key] !== right[key]) return;
+      if (current && this.sameWarmRoles(relation, current)) continue;
+      if (!contributors || file?.extension !== "md") return current ? "role" : "incidence";
+      if (!current) missing++;
+      const stamp = this.snapshotFileRevisions.get(relation.target);
+      if (!stamp || !fileRevisionMatches(file, stamp) || this.app.vault.getFileByPath(target) !== file) return "endpoint";
+      if (contributors.length >= 8 || (bytes += file.stat.size) > 1024 * 1024) return "budget";
+      contributors.push(file);
     }
+    if (local.neighbours.size + missing !== saved.neighbours.size) return "incidence";
+    if (contributors?.length) return "refresh";
     return (this.unrelatedWarmResolves.get(scope) ?? proof.hostRevision) === this.hostPreview.observationRevision()
       ? "current" : "refresh";
+  }
+
+  /** Compare both shapes so optional fields omitted by snapshot encoding compare as undefined. */
+  private sameWarmRoles(left: Readonly<Record<string, unknown>>, right: Readonly<Record<string, unknown>>): boolean {
+    for (const key of Object.keys(left)) if (key !== "target" && left[key] !== right[key]) return false;
+    for (const key of Object.keys(right)) if (key !== "target" && left[key] !== right[key]) return false;
+    return true;
   }
 
   /** Coalesce the current center's finite P1 presentation phase, independently of global baseline
    * and saved-cache waits in its canonical task. Only actual demand/policy/host observations can
    * readmit private work; unchanged guarded input and already-current cover never self-poll. */
-  private ensureOnDemandCenterPreview(centerPath: string, refreshHost = false): Promise<void> {
+  private ensureOnDemandCenterPreview(centerPath: string, refreshHost = false, contributors?: readonly TFile[]): Promise<void> {
     const existing = this.onDemandPreviewTasks.get(centerPath);
     if (existing) {
       this.recoveryObservationWakeups.get(centerPath)?.();
@@ -1724,7 +1758,7 @@ export class GraphIndex {
           && policy === this.semanticPolicyRevision && baseline === this.onDemandBaselineRevision;
         await this.withForegroundPriority(
           /** The existing bounded body/compiler owner acquires only the actual center's input. */
-          () => this.prepareOnDemandCenterPreview(centerPath, current), INDEX_WORK_PRIORITY.currentNode);
+          () => this.prepareOnDemandCenterPreview(centerPath, current, contributors), INDEX_WORK_PRIORITY.currentNode);
         if (current()) return;
       }
     })().catch(/** Optional readonly preparation cannot reject a detached input-event observer. */ () => undefined).finally(
@@ -1754,15 +1788,22 @@ export class GraphIndex {
    * Actual source/host observations may retire private work while demand stays live; retry only
    * those changed tokens. Missing metadata/guarded input is terminal for the unchanged observation.
    * The existing local scope publisher owns finality and read-only publication, never canonical state. */
-  private async prepareOnDemandCenterPreview(centerPath: string, current: () => boolean): Promise<void> {
+  private async prepareOnDemandCenterPreview(centerPath: string, current: () => boolean, contributors?: readonly TFile[]): Promise<void> {
     while (current() && !this.hasCurrentCanonicalCenter(centerPath)) {
       const file = this.app.vault.getFileByPath(centerPath);
       if (file && (file.extension !== "md" || !this.app.metadataCache.getFileCache(file))) return;
       if (!file && (centerPath.startsWith("folder:") || this.hostPreview.hasTag(centerPath) || /^(?:https?|obsidian):\/\//i.test(centerPath))) return;
       // A placeholder owns no Markdown. Its direct incoming host witnesses own the declarations;
       // reuse the existing finite candidate lookup rather than waiting for whole-vault ingestion.
-      const candidates = file ? [centerPath] : await this.hostPreview.candidateMarkdownPaths(centerPath, 64);
+      let candidates = file ? [centerPath] : await this.hostPreview.candidateMarkdownPaths(centerPath, 64);
       if (!current() || !candidates.length) return;
+      const warm = contributors?.length ? this.snapshotForegroundWindow : null;
+      if (contributors?.length) {
+        const fresh: TFile[] = [];
+        if (!warm || !file || this.warmPreviewCoverage(centerPath, fresh) !== "refresh" || fresh.length !== contributors.length
+          || fresh.some((peer, i) => peer !== contributors[i] || !this.app.metadataCache.getFileCache(peer))) return;
+        candidates = [centerPath, ...fresh.map(peer => peer.path)];
+      }
       const source = this.plugin.getIndexSourceRevision(), host = this.hostPreview.observationRevision();
       const maintenance = this.sourceAcquisition.getMaintenanceRevision();
       const owners = new Map(candidates.flatMap(/** Capture native inputs once before reading any selected body. */ path => {
@@ -1770,36 +1811,48 @@ export class GraphIndex {
         return owner?.extension === "md" && metadata ? [[path, {file: owner, physical: captureFileRevision(owner), metadata,
           event: this.sourceAcquisition.getFileRevision(owner)}] as const] : [];
       }));
-      /** Close exact native identity and event/cache observations around every awaited body/compiler step. */
-      const selectedCurrent = (): boolean => current() && this.app.vault.getFileByPath(centerPath) === file
+      /** Keep compiler checkpoints constant-time for the optional multi-owner retry. */
+      const observationCurrent = (): boolean => current() && this.app.vault.getFileByPath(centerPath) === file
         && source === this.plugin.getIndexSourceRevision() && host === this.hostPreview.observationRevision()
         && maintenance === this.sourceAcquisition.getMaintenanceRevision()
-        && [...owners].every(/** A selected rename/delete/same-stat edit cannot publish an obsolete contributor. */ ([path, owner]) =>
-          owner.file.path === path && this.app.vault.getFileByPath(path) === owner.file && fileRevisionMatches(owner.file, owner.physical)
-          && owner.event === this.sourceAcquisition.getFileRevision(owner.file)
-          && owner.metadata === this.app.metadataCache.getFileCache(owner.file));
+        && (!warm || warm === this.snapshotForegroundWindow && !warm.editCount && !warm.deferred
+          && warm.publication === this.publicationRevision && warm.structure === this.hostStructuralRevision
+          && !this.onDemandBaselineReady && !this.onDemandBaselineTask);
+      /** Check each native file, event and cache identity during reads and again before publication. */
+      const selectedCurrent = (): boolean => {
+        if (!observationCurrent()) return false;
+        for (const [path, owner] of owners) {
+          if (owner.file.path !== path || this.app.vault.getFileByPath(path) !== owner.file || !fileRevisionMatches(owner.file, owner.physical)
+            || owner.event !== this.sourceAcquisition.getFileRevision(owner.file)
+            || owner.metadata !== this.app.metadataCache.getFileCache(owner.file)) return false;
+        }
+        return true;
+      };
       const bodies = new Map<string, ParsedBodyMetadata>();
       let inputBytes = 0;
       for (const [path, owner] of owners) {
-        // Physical centers retain the existing single-note path. Placeholder groups also cap
-        // aggregate physical input before acquisition; compiler record/byte bounds remain in force.
+        // Warm contributors have their own smaller budget and never acquire Markdown. Placeholder
+        // groups also cap aggregate physical input before acquisition.
         inputBytes += owner.file.stat.size;
         if (!file && inputBytes > MAX_CACHED_SCOPE_RETAINED_BYTES / 4) break;
-        const body = await this.sourceAcquisition.readRequestedBody(owner.file, selectedCurrent);
+        const body = warm
+          ? await this.sourceAcquisition.readBody(owner.file, selectedCurrent, true)
+          : await this.sourceAcquisition.readRequestedBody(owner.file, selectedCurrent);
+        if (warm && !body) return;
         if (!selectedCurrent()) break;
         if (body) bodies.set(path, body);
       }
-      if (!current() || this.hasCurrentCanonicalCenter(centerPath)) return;
+      if (!current() || this.hasCurrentCanonicalCenter(centerPath) || warm && !selectedCurrent()) return;
       // A source/host wave can cancel the loader independently of this still-live demand.
       // Re-admit against its changed observation rather than draining permanently or polling.
       if (source !== this.plugin.getIndexSourceRevision() || host !== this.hostPreview.observationRevision()
         || maintenance !== this.sourceAcquisition.getMaintenanceRevision()
         || !selectedCurrent()) continue;
       if (!bodies.size) return;
-      await this.publishOnDemandHostScope(centerPath, selectedCurrent, INDEX_WORK_PRIORITY.currentNode,
-        /** Acquire only selected center/contributor bodies; compilation never recursively reads neighbors. */
-        path => bodies.get(path));
-      if (!current() || this.hasCurrentCanonicalCenter(centerPath)) return;
+      await this.publishOnDemandHostScope(centerPath, warm ? observationCurrent : selectedCurrent, INDEX_WORK_PRIORITY.currentNode,
+        /** Acquire only selected center/contributor bodies. Compilation never recursively reads neighbors. */
+        path => bodies.get(path), undefined, undefined, warm ? selectedCurrent : undefined);
+      if (warm || !current() || this.hasCurrentCanonicalCenter(centerPath)) return;
       if (source !== this.plugin.getIndexSourceRevision() || host !== this.hostPreview.observationRevision()
         || maintenance !== this.sourceAcquisition.getMaintenanceRevision()
         || !selectedCurrent()) continue;
@@ -1856,7 +1909,8 @@ export class GraphIndex {
   private async publishOnDemandHostScope(centerPath: string, current: () => boolean,
     workPriority: IndexWorkPriority = INDEX_WORK_PRIORITY.visibleNeighborhood,
     requestedBody?: (path: string) => ParsedBodyMetadata | undefined | Promise<ParsedBodyMetadata | undefined>,
-    additionalPaths?: Iterable<string>, recovery?: {inputsCurrent(): boolean; certify(scope: ReturnType<typeof createGraphState>): void}):
+    additionalPaths?: Iterable<string>, recovery?: {inputsCurrent(): boolean; certify(scope: ReturnType<typeof createGraphState>): void},
+    warmInputsCurrent?: () => boolean):
     Promise<ReturnType<typeof createGraphState> | undefined> {
     // An observed host/source/URL epoch can retire private preparation without retiring its
     // live demand. Retry that preparation within the existing owner, rather than draining with
@@ -1891,6 +1945,8 @@ export class GraphIndex {
         },
       });
       if (!scopedCurrent()) continue;
+      // An unsuccessful optional peer check must never clear the earlier readable preview.
+      if (warmInputsCurrent && (!scope || !warmInputsCurrent())) return;
       if (recovery?.inputsCurrent() === false) return;
       if (compilerSignature !== JSON.stringify(graphCompilerSettingsFromLegacy(this.plugin.settings))
         || coverageSignature !== this.semanticCoverageSignature()) continue;
@@ -2775,6 +2831,7 @@ export class GraphIndex {
     const foregroundLeases = scheduler.active[0] + scheduler.active[1] + scheduler.active[2];
     return {demandedCenters, incompleteCenters, activeCenterTasks, dependencyPendingCenters, foregroundLeases,
       deletion: { ...this.deletionDiagnostics },
+      warmPreview: { ...this.warmPreviewDiagnostics },
       waitingForSources: incompleteCenters > 0 && !source.dependenciesReady && activeCenterTasks === 0,
       source, url: this.getUrlPublicationDiagnostics(), snapshot: this.indexedDb.getSnapshotWriteDiagnostics()};
   }

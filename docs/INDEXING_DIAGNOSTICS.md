@@ -29,6 +29,9 @@ For example, an installed manifest `0.4.1` and embedded build `0.4.2` remain dis
 zero pauses automatic inactive-tab work (including visible-view preparation), 10 is the conservative default, and 100 uses the selected
 foreground speed. It is not a CPU percentage. Initial preparation remains uninterrupted, and a
 snapshot save already admitted while focused keeps progressing after switching away.
+At 100% effort the required save of a coherent startup graph can also begin while
+unfocused. Lower effort keeps the K-Plex focus check, including the visible paired
+Sidecar exception at positive effort. Ordinary edit saves still require K-Plex focus.
 `index.cache.persistence.waitingForFocus` distinguishes a due save held before admission from an
 active writer or storage failure. The previous complete cache remains usable while it waits.
 The recorded pacing preference is still Responsive/Balanced/Faster; these passive snapshots do not
@@ -71,6 +74,10 @@ and appear once the waiting caller resumes.
 - `pacingMs` measures time in shared scheduler rests or an inactive-effort pause.
   `pacingLateMs` measures the portion after the scheduled rest deadline. It includes
   continuation delays and cannot distinguish app throttling from other work on the machine.
+  `restCreditMs` measures the scheduled reduction in rests opened by that phase after
+  uninterrupted native storage waits. Shorter timers can be interrupted, so this value
+  cannot predict elapsed time saved. The CPU allowance remains unchanged and each
+  scheduled rest still leaves at least four milliseconds for the host.
 - `yieldMs` measures explicit yields to the host event loop.
 - `reads` and `readMs` cover completed IndexedDB transaction batches for chunked page and
   relationship streams. For facets they measure batches of cached body lookups, including
@@ -87,6 +94,16 @@ synchronous installation of the navigable graph and notification of subscribers.
 `navigable-graph-published` activity milestone identifies a trusted warm publication.
 These measurements include concurrent renderer activity and cannot establish CPU, disk
 latency or screen paint. They retain no file names and cause no additional cache traffic.
+
+`index.recovery.warmPreview` describes attempts to avoid preparing the entire vault's
+structure ahead of the saved graph. Compare `checks`, `matches` and `baselines`.
+`refreshes` includes local checks after gaps in resolver notifications.
+`contributorChecks` and `contributorMatches` cover the subset that checked cached bodies
+for differing direct Markdown relationships. One attempt examines at most eight peers
+with a combined physical size of at most 1 MiB. It never reads their Markdown files.
+`lastBlock` records the last reason for structural fallback. For example, `role` means
+that a relationship still differed, while `budget` means the local limit was reached.
+These decisions only affect scheduling. Editing still requires current source authority.
 
 `index.work` shows the active and six most recent finished attempts of each kind in the current
 plugin lifetime. Graph builds record the trigger, coalesced backlog categories, queued Markdown
@@ -113,6 +130,9 @@ host observations and acquisition. Several measurements overlap. Within `hostObs
 `fingerprint` includes `fingerprintCheckpoint` waits, of which `fingerprintIdle` measures
 scheduled rests. `observationWrites` times the batched saves. Across the entire inventory,
 `inventoryIdle` measures shared scheduler rests on completion, including early cancellation.
+`inventoryRestCredit` counts scheduled reductions across shared rests during that pass.
+These reductions can overlap graph hydration. Only native storage waits qualify.
+Validation work and reduced inactive effort keep their existing pacing.
 `storagePending` measures successful native request and commit waits.
 `validationPending` covers asynchronous digest operations and cooperative renderer yields
 during source validation. Each category counts overlapping intervals once. Its `Credited`
@@ -503,12 +523,18 @@ The current-session recorder creates no timers, polling, watchers, I/O, network 
 owners. Obsidian can change metadata in place without replacing a file. K-Plex therefore
 reads the current fingerprint and checks the selected header again after a move.
 `restartDigestReuses` counts asynchronous checksums avoided on an exact match across
-interrupted attempts. A reused checksum alone cannot authorize a graph or cache write.
-The transient memo has an estimated 2 MiB entry budget on desktop and 256 KiB on mobile.
-It is discarded on completion, before a broad audit, on invalidation or on teardown.
+interrupted attempts and a fallback sweep. Each reuse requires a current fingerprint,
+the same file and the same selected sequence. A checksum cannot authorize a graph or
+cache write. Digest entries and metadata retries share an estimated 2 MiB budget on
+desktop and 256 KiB on mobile. Completion, cancellation or disposal releases the memo.
 
 `folderProofFailure` can distinguish a missing, empty or moved origin, an unverified
 parent, an occupied destination, a duplicate coordinate or an inconsistent child.
+For inconsistent children the suffix distinguishes type, parent, name and path.
+If a parent moves first and a verified child still has its exact former path,
+K-Plex rechecks that subtree once when native resolution finishes. Compare
+`folderRechecks` with `folderRecheckSuccesses` to see how often the paths settled and
+the original membership and identities were verified. Zero counts are omitted.
 The field reports the latest failed check. An eventual sweep or retirement can replace
 an earlier reason. No path, folder name or file identifier is exported.
 

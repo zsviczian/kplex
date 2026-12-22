@@ -216,11 +216,11 @@ export async function prepareGraphPresentation(
         timing.reads++;
         timing.readMs += Math.max(0, performance.now() - readStart);
       }
-      if (!inputsCurrent(inputs)) return false;
       // Durable bodies are mtime-validated by getBodies and released after this batch. Retain
       // only selected facets and file/metadata/source proofs, never whole-vault parsed bodies.
       for (const [path, body] of loaded) bodies.set(path, body);
     }
+    // Validate once after the optional read and before consuming any selected fields.
     if (!inputsCurrent(inputs)) return false;
     for (const page of batch) {
       const values = presentationFacetsForPage(page, settings, app, page.file ? bodies.get(page.file.path) : undefined, selection);
@@ -239,9 +239,9 @@ export async function prepareGraphPresentation(
   };
   for (const page of pages) {
     if (!needsFacetPreparation(page, settings, selection)) continue;
-    // No host fields or inline body exist for these detached pages. Avoid allocating a batch
-    // entry, facet object, status and map slot per unresolved target. Keep the publication fence.
-    if (unchanged && !page.file && !page.isTag && !page.tags.length && page.noteType === null
+    // Neither unstyled attachments nor unresolved targets can supply Markdown fields or inline
+    // bodies. Keep the private restore's physical publication fence and pack the body reads.
+    if (unchanged && page.file?.extension !== "md" && !page.isTag && !page.tags.length && page.noteType === null
       && page.primaryStyleTag === null && !page.styleTags.length
       && page.maxLabelLength === (settings.baseNodeStyle.maxLabelLength ?? 30)) {
       unchanged.push(page);
