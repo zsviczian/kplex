@@ -11054,6 +11054,9 @@ export class GraphIndex {
       if (!current() || this.building || !this.sourceAcquisition.hasSemanticDependencies()) return false;
       this.completePhysicalFolderInventory = true;
       this.recordIndexDiagnostic("reconcile", "physical-folder-inventory-revalidated", {modified: folders.size});
+      // The tree walk can outlast every requested scope. Recheck the existing startup
+      // owner now that it can prove a missing center, even with periodic catch-up off.
+      this.notifyInitialSourceRecovery();
       return true;
     }).catch(/** Optional certificate validation never turns a host-read failure into authoritative coverage. */ () => false).finally(/** A failed/cancelled audit releases ownership without manufacturing completeness. */ () => {
       if (this.physicalFolderValidationTask === task) this.physicalFolderValidationTask = null;

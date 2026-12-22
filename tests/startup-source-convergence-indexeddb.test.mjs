@@ -951,7 +951,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const interruptedBuild = mode === 'reported-structural';
-  const split = mode === 'split-deletion';
+  const delayedFolders = mode === 'split-late-folders', split = delayedFolders || mode === 'split-deletion';
   const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete';
   const settings = {...view, indexingMode: 'eager', hierarchy: {hidden: [], parents: ['Parent'], children: [],
     leftFriends: [], rightFriends: [], previous: [], next: [], exclusions: []}, inferAllLinksAsFriends: false,
@@ -1150,6 +1150,15 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
       settings.lastActivePath = moved.path;
       const cache = index.indexedDb, read = cache.iterateSnapshotEvidence;
       let resume, entered, release, releasePeer;
+      const audit = index.revalidatePhysicalFolderInventory.bind(index);
+      if (delayedFolders) {
+        const publish = index.publishRestoredState.bind(index);
+        index.publishRestoredState = /** Keep the physical catalog read-only until independent folder proof. */ (...args) => {
+          publish(...args);
+          if (index.hasSourceBackedStartup()) index.retirePhysicalFolderInventory();
+        };
+        index.revalidatePhysicalFolderInventory = /** Hold the audit until all semantic notifications have run. */ async () => false;
+      }
       const gate = new Promise(resolve => { resume = resolve; });
       const held = new Promise(resolve => { entered = resolve; });
       cache.iterateSnapshotEvidence = /** Pause only the real active reader after navigation becomes available. */ async function(...args) {
@@ -1175,6 +1184,17 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
         ok(!index.isSemanticWriteReady(moved.path, 'B.md'), 'No authority for the deleted owner');
         resume();
         await ready;
+        if (delayedFolders) {
+          const waiting = performance.now();
+          while (!p.initialIndexComplete && (!index.sourceAcquisition.hasSemanticDependencies() || index.semanticPreparationTasks.size
+            || index.currentSemanticPreparationFailure(moved.path) !== 'missing-center') && performance.now() - waiting < 3000) {
+            await new Promise(done => setTimeout(done, 20));
+          }
+          ok(index.sourceAcquisition.hasSemanticDependencies() && !index.completePhysicalFolderInventory
+            && index.hasBlockingSemanticPreparation(true) && !p.initialIndexComplete, 'Still waiting for the real folder proof');
+          index.revalidatePhysicalFolderInventory = audit;
+          ok(await audit(), 'Physical inventory is complete after the held walk');
+        }
         const start = performance.now();
         while (!p.initialIndexComplete && performance.now() - start < 3000) await new Promise(done => setTimeout(done, 20));
         ok(p.initialIndexComplete && index.isFullSnapshotHydrated(), 'Both canvases settle without the periodic timer');
@@ -1324,7 +1344,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   } finally { close(); f.close(); }
 }
 
-for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-structural', 'split-deletion']) test('mixed folder changes during relation hydration: ' + mode,
+for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-structural',
+  'split-deletion', 'split-late-folders']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {
