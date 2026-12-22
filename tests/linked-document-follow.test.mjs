@@ -915,6 +915,23 @@ test("folder deletion recognizes a child already dematerialized to an alias unti
   }
 });
 
+test("folder deletion follows the remapped native owner before its new center has published",()=>{
+  const f = folderCenterFixture(), {state,files,file,folder,remove} = f;
+  const p = state.plugin, s = state.documentSession, old = file.path, before = folder.path;
+  files.delete(old);
+  folder.path = "Archive/Temp"; file.path = "Archive/" + old;
+  files.set(file.path,file);
+  p.app.workspace = {getLeavesOfType:type=>type==="main"?[state.hostLeaf]:[]};
+  p.documentSession = () => s; s.footprints.remapPaths = ()=>{}; s.preferences = {sidecarLastFilePath:""};
+  p.settings.sidecarLastFilePath = ""; p.dirtyMarkdownPaths = new Set(); p.preRestoreMarkdownPaths = new Map();
+  production("remapNavigationPaths",{KPLEX_VIEW_TYPE:"main", KPLEX_SIDEPANEL_VIEW_TYPE:"side",
+    remapSavedNavigationDestination:entry=>entry, sameSavedNavigationDestination:(a,b)=>a===b}).call(p,before,folder.path,true);
+  assert.equal(s.centerPath,file.path); assert.equal(state.renderPath,old);
+  files.delete(file.path); remove(file); remove(folder);
+  assert.equal(s.centerPath,"B.md"); assert.equal(state.renderPath,"B.md");
+  assert.equal(p.settings.lastActivePath,"B.md"); assert.deepEqual(f.receipts,["history"]);
+});
+
 test("folder deletion prioritizes the latest real history file ahead of its unavailable snapshot page",()=>{
   const f = folderCenterFixture(), {state,files,pages,file,folder,page,remove} = f;
   const b = pages.get("B.md"); pages.delete(b.path); files.delete(file.path);

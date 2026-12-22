@@ -739,10 +739,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
    * placeholder still exists. Do not record a visit or sync native tabs during passive recovery. */
   const redirectDeletedDescendant = useCallback((folder: string, started: number): void => {
     const previous = activePathRef.current;
-    const source = deletedAliasRef.current?.alias === previous ? deletedAliasRef.current.source : previous;
+    // A folder move updates the TFile and the saved session before the graph can publish its new path.
+    const tracked = activeFileRef.current;
+    const source = tracked && tracked.path === documentSession.centerPath ? tracked.path
+      : deletedAliasRef.current?.alias === previous ? deletedAliasRef.current.source : previous;
     if (!source.startsWith(folder + "/") || documentSession.disposed || !documentSession.initialized
       || documentSession.plexView.definition.id === ELASTIC_VIEW_ID) return;
-    const tracked = activeFileRef.current;
     if (documentSession.pendingFollow || documentSession.pendingUrl
       || documentSession.centerPath !== previous && documentSession.centerPath !== source
       || plugin.app.vault.getAbstractFileByPath(source)
