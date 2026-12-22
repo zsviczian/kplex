@@ -755,6 +755,7 @@ for (const file of [
   "src/application/ActionManager.ts",
   "src/application/IndexingActivity.ts",
   "src/application/GraphBuildDiagnostics.ts",
+  "src/application/SnapshotNavigationDiagnostics.ts",
   "src/application/IndexingHistory.ts",
   "src/application/diagnosticBuildIdentity.ts",
   "src/application/indexRecoveryDiagnostics.ts",
