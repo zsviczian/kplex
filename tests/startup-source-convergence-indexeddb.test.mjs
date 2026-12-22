@@ -7,7 +7,8 @@
  * A saved preview stays navigable across a structural rejection or native rename while an
  * independently held restart comparison settles. A folder move covered by source adoption
  * leaves a reusable graph without scheduling a second full build. Mixed moves during relation
- * decoding also exercise native attachment removal, conflicting basenames and child replacement.
+ * decoding and after a superseded page preview exercise native attachment removal, conflicting
+ * basenames, exact source takeover and same-size child replacement.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -942,10 +943,10 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
     } finally { await browser.cleanup(); }
   });
 
-/** A stale persisted graph loses physical membership during its relation pass. Native folder
+/** A stale persisted graph loses physical membership during relations or a page preview. Native folder
  * notifications can precede their descendant events or be the only event delivered. Exercise
  * the real source listener first, then the reactive coordinator, including the resolver close. */
-async function mixedFolderRecovery(view, mode) {
+async function mixedFolderRecovery(view, mode, afterPages = false) {
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete';
@@ -967,6 +968,7 @@ async function mixedFolderRecovery(view, mode) {
     parent.children.push(file);
     return file;
   };
+  const witness = afterPages ? add('Witness.md') : null;
   const other = folder('Other');
   let branch, moved, picture;
   /** The reported sequence adds this subtree while K-Plex is disabled. Other cases persist it. */
@@ -1103,6 +1105,8 @@ async function mixedFolderRecovery(view, mode) {
   const checkGraph = () => {
     const scene = index.getNeighborhood('A.md');
     const proof = index.sourceAcquisition.getRecoveryDiagnostics();
+    if (witness) ok(index.get('RenamedWitness.md')?.file === witness && !index.get('Witness.md')?.file,
+      'Only the current coordinate from the superseding rename survives');
     ok(index.isFullSnapshotHydrated() && !index.hasSourceBackedStartup() && proof.dependenciesReady && proof.localAuthorityReady,
       'Both the graph and its dependencies are authoritative');
     equal(scene?.parents.map(/** Read actual gate rows. */ row => row.page.path), ['folder:/', 'Other/Target.md'], 'Ambiguous target rebound');
@@ -1124,7 +1128,8 @@ async function mixedFolderRecovery(view, mode) {
     ok(!index.get('Trash.md')?.file && !index.get('Removed.png')?.file && !index.get('Old/Target.md')?.file,
       'No retired file is materialized');
   };
-  const restore = () => index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+  const restore = () => index.restorePersistedSnapshot(witness ? ['A.md', witness.path] : ['A.md'],
+    {deferEagerVocabulary: true, deferEagerUrlRestore: true});
   try {
     open();
     ok(await index.rebuild() && await index.flushSourceRepository(), 'Seed complete graph and durable sources');
@@ -1137,10 +1142,8 @@ async function mixedFolderRecovery(view, mode) {
     else add('Added.md', 'Parent:: [[B]]');
     open();
     p.registerReactiveIndexListeners();
-    const progress = index.noteSnapshotHydrationProgress.bind(index);
-    index.noteSnapshotHydrationProgress = /** Deliver a move while the private relation transaction is live. */ (run, phase) => {
-      progress(run, phase);
-      if (phase !== 'relations' || branch.path !== 'Old') return;
+    /** Reproduce the same root-only events before or after recovery takes over. */
+    const changeFolder = () => {
       if (reported) {
         edit(moved, 'Parent:: [[A]]');
         rename('Renamed');
@@ -1149,13 +1152,22 @@ async function mixedFolderRecovery(view, mode) {
         rename('Other/Renamed');
       } else rename('Moved');
     };
+    const progress = index.noteSnapshotHydrationProgress.bind(index);
+    index.noteSnapshotHydrationProgress = /** Supersede an already public preview, or interrupt relation decoding. */ (run, phase) => {
+      progress(run, phase);
+      if (witness) {
+        if (phase === 'pages' && witness.path === 'Witness.md') nameFile(witness, 'RenamedWitness.md');
+      } else if (phase === 'relations' && branch.path === 'Old') changeFolder();
+    };
     const source = index.sourceAcquisition, repository = source.repository;
-    for (const name of ['headPage', 'inspectWithLocalDependencies']) {
+    const retirement = mode === 'reported-queued' ? 'flush' : 'tombstone';
+    for (const name of ['headPage', 'inspectWithLocalDependencies', ...(afterPages ? [retirement] : [])]) {
       const read = repository[name].bind(repository);
-      repository[name] = /** Interrupt the first real storage read, whichever proof owns it. */ async (...args) => {
+      repository[name] = /** Interrupt a header read, a broad inspection or post-header retirement. */ async (...args) => {
         const result = await read(...args);
         retry ??= p.startupDiagnostics.sourceRetry();
-        if (args[2]?.hostObservations || source.activeInventoryReceipt) interrupt();
+        if (name === retirement ? source.getRecoveryDiagnostics().localAuthorityReady
+          : args[2]?.hostObservations || source.activeInventoryReceipt) interrupt();
         return result;
       };
     }
@@ -1164,7 +1176,24 @@ async function mixedFolderRecovery(view, mode) {
     p.indexBacklogReasons.add('startup:stale-snapshot');
     await index.waitForSnapshotHydration();
     const failure = index.getSnapshotHydrationDiagnostics().firstFailure;
-    equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
+    if (afterPages) {
+      equal([failure?.phase, failure?.reason, failure?.publicationCause], ['pages', 'publication-superseded', 'rename'],
+        'An earlier live file rename supersedes the public view');
+      ok(source.getRecoveryDiagnostics().localAuthorityReady && !p.initialIndexComplete, 'The restart header has closed before graph takeover');
+      ok(source.hydratingFolders, 'Source recovery retained the native membership observation');
+      if (mode === 'reported-policy') {
+        index.invalidateSemanticPolicy();
+        ok(!source.hydratingFolders, 'Policy replacement retires the previous observation');
+        return true;
+      }
+      changeFolder();
+      if (mode === 'reported-shutdown') {
+        close();
+        ok(!source.hydratingFolders && !source.hasSemanticDependencies(), 'Shutdown revokes both membership and source authority');
+        equal(p.startupDiagnostics.snapshot().sessionWork.completeSnapshotSaves, 0, 'No private graph is activated on shutdown');
+        return true;
+      }
+    } else equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
     let writing;
     const persist = index.persistIndexedDbSnapshot.bind(index);
     index.persistIndexedDbSnapshot = /** Join the actual startup save without forcing it. */ (...args) => writing = persist(...args);
@@ -1181,14 +1210,21 @@ async function mixedFolderRecovery(view, mode) {
     const passes = recovery.inventories.recent;
     const expected = uncertain ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
     equal(passes.map(/** Only unproven changes require full cached verification. */ row => row.outcome),
-      expected, 'Only an unproven subtree needs broad recovery');
+      expected, 'Only an unproven subtree needs broad recovery ' + JSON.stringify([recovery.restartOutcome, recovery.restartFirstSequenceBlock,
+        recovery.folderProofFailure, passes.map(/** Include the admission evidence in a failed assertion. */ row => row.trigger)]));
+    if (expected.length) equal(passes[0].folderProofFailure,
+      mode === 'replacement' ? 'startup-identity' : mode === 'unconfirmed' ? 'mutation-invalidated' : 'startup-membership',
+      'Preserve the rejected membership proof on the pass it admitted');
+    if (uncertain) equal(passes[1].folderProofFailure, 'startup-sweep', 'Broad validation retires the native observation');
     equal(retry && [retry.pass, retry.reason], uncertain ? [2, 'scope-changed'] : null, 'Show only an actual retry');
     equal(p.startupDiagnostics.sourceRetry(), null, 'The retry label ends at source closure');
     if (!expected.length) equal([recovery.restartOutcome, recovery.restartHeaderInterruptions, work.sourceInventoryPasses],
-      ['accepted', 1, 0], 'Only one interrupted header comparison before the settled tree');
+      ['accepted', afterPages ? 0 : 1, 0], 'Only a change during the header comparison interrupts it');
     if (reported) {
       const counters = index.getSourceAcquisitionCounters();
-      equal([counters.vaultReads, counters.parses, counters.failures], [1, 1, 0], 'Only the surviving edit needs a body');
+      if (afterPages) equal([counters.vaultReads, counters.parses, counters.failures], [3, 3, 0],
+        'Only the initial addition, renamed witness and late edit need bodies');
+      else equal([counters.vaultReads, counters.parses, counters.failures], [1, 1, 0], 'Only the surviving edit needs a body');
     }
     const resolutions = [];
     equal(await repository.visit('A.md', 'resolution', /** Verify the durable binding, independently of the visible graph. */ rows => {
@@ -1219,6 +1255,15 @@ for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-i
     try {
       await browser.evaluate(contributorBrowserInitialize);
       assert(await browser.evaluate(`(${mixedFolderRecovery})(${JSON.stringify(centerGateSettings())}, ${JSON.stringify(mode)})`));
+    } finally { await browser.cleanup(); }
+  });
+
+for (const mode of ['reported-outside', 'reported-inside', 'reported-queued', 'reported-shutdown', 'reported-policy']) test('folder changes after superseded page hydration: ' + mode,
+  /** Interrupt ordinary retirements or their durable drain, including explicit unload before graph takeover. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${mixedFolderRecovery})(${JSON.stringify(centerGateSettings())}, ${JSON.stringify(mode)}, true)`));
     } finally { await browser.cleanup(); }
   });
 

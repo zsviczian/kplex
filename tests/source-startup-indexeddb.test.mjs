@@ -1164,7 +1164,8 @@ test("global restart reuses one protected selection across body, metadata and bi
     assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
     assert.equal(await browser.evaluate(`(async()=>{
       const M=sourceModules,f=await fixture('startup-verified-components'),r=f.repository;
-      const pin=r.pin,visit=r.visitFamily,visits={},pins={};let owner,preliminaryVisits=0;
+      const pin=r.pin,visit=r.visitFamily,read=r.readSingleFamilyChunk,visits={},pins={},chunks={};let owner,preliminaryVisits=0;
+      const digest=r.familyContentDigest;let canonicalDigests=0;
       try{
         for(let i=0;i<8;i++) f.add('Note'+i+'.md','Friends:: [[Note0]] [Link](https://example.com/'+i+')',{Parents:'[[Note1]]'});
         await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
@@ -1183,21 +1184,89 @@ test("global restart reuses one protected selection across body, metadata and bi
           else preliminaryVisits++;
           return visit.call(this,view,family,...args);
         };
+        r.readSingleFamilyChunk=/** Track the actual IDB transactions used for protected component reads. */
+          function(transaction,view,family,...args){
+            if(owner.restartInventoryChecked)(chunks[view.head.sourceId]??=[]).push({transaction,family});
+            return read.call(this,transaction,view,family,...args);
+          };
+        r.familyContentDigest=/** Count canonical hashing separately from mandatory storage authentication. */
+          function(...args){if(owner.restartInventoryChecked)canonicalDigests++;return digest.apply(this,args);};
         ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'One audit closes');
         const receipt=owner.getRecoveryDiagnostics().inventories.recent.at(-1);
         equal(receipt.resolverReuses,5,'All initial observations retired');
         equal([receipt.familyVisits-preliminaryVisits,receipt.familyComparisons],[32,18],'Authenticated once, compare only inputs that can vary');
+        equal(canonicalDigests,18,'Each one-batch canonical stored digest leaves only its fresh producer to hash');
         ok(receipt.readTransactions>0&&receipt.writeTransactions>=16&&receipt.sourceSweepMs.storagePending>=0,
           'Includes completed reads and both ends of each protected selection');
         equal([owner.getCounters().reusedBodies,f.work.writes,f.reads],[files.length,[],[]],'Cached comparisons leave every source intact');
         for(const file of files){
           equal([pins[file.path],visits[file.path]?.sort()],[1,[...M.SOURCE_FAMILIES].sort()],'Each component is authenticated once for '+file.path);
+          const reads=chunks[file.path];
+          equal(reads.map(row=>row.family).sort(),[...M.SOURCE_FAMILIES].sort(),'All four compact components are nonempty');
+          equal(new Set(reads.map(row=>row.transaction)).size,1,'Compact component reads share the activation and lease transaction');
         }
         equal([r.readers.size,r.decodeBytes],[0,0],'No live reader or decode reservation');
         const db=await f.cache.open(),keys=await value(db.transaction('meta').objectStore('meta').getAllKeys());
         ok(!keys.some(key=>String(key).startsWith('source-lease:')),'No durable reader leases remain');
         return true;
-      }finally{r.pin=pin;r.visitFamily=visit;owner?.close();f.close();}
+      }finally{r.pin=pin;r.visitFamily=visit;r.readSingleFamilyChunk=read;r.familyContentDigest=digest;owner?.close();f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** A partial multi-component preparation must release every reservation. Large owners should
+ * retain the existing serial reader when several small components would exceed the total cap. */
+test("compact verification drains on cancellation and keeps large and dense components serial", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('bounded-verification-components'),r=f.repository;
+      const read=r.readSingleFamilyChunk,pin=r.pin;
+      let owner,reads=0,current=true,produced=false;
+      try{
+        const small=f.add('Compact.md','Friends:: [[Dense]] [Link](https://example.com/a)',{Parents:'[[Large]]'});
+        const large=f.add('Large.md','Description:: '+'x'.repeat(70000));
+        const dense=f.add('Dense.md',Array.from({length:160},(_,i)=>'Friends:: [[Other'+i+']]').join('\\n'));
+        f.app.metadataCache.resolvedLinks[small.path]={'Large.md':2,'Dense.md':1};
+        await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+        const selected=await r.inspect(small.path,[]),db=await f.cache.open();
+        r.readSingleFamilyChunk=/** Retire after two actual protected reads, before validation. */ async function(...args){
+          const prepared=await read.apply(this,args);
+          if(++reads===2)current=false;
+          return prepared;
+        };
+        const cancelled=await r.verifiedInventoryBody(selected,true,()=>{produced=true;throw Error('retired');},()=>current);
+        equal([cancelled,reads,produced,r.readers.size,r.decodeBytes],[null,2,false,0,0],'Cancellation drains both chunks without a producer');
+        r.readSingleFamilyChunk=read;
+        // The small stored resolution has an unsorted count map. Its wire digest cannot
+        // stand in for the order-normalized comparison after this native map reordering.
+        f.app.metadataCache.resolvedLinks[small.path]={'Dense.md':1,'Large.md':2};
+        const prepared={};
+        r.pin=/** Inspect only the bounded keys prepared at the end of the actual lease transaction. */
+          async function(...args){
+            const result=await pin.apply(this,args);
+            if(args[5]==='inventory')prepared[args[0]]=Object.keys(result.view?.prepared??{}).sort();
+            return result;
+          };
+        owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+        owner.enableInventory();f.app.metadataCache.trigger('resolved');
+        ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'A fresh pass proves all three owners');
+        equal(prepared[small.path],[...M.SOURCE_FAMILIES].sort(),'Compact selection has every component');
+        equal([prepared[large.path],prepared[dense.path]],[['metadata'],['metadata']],'Byte and record limits keep exceptional owners serial');
+        equal([r.readers.size,r.decodeBytes,f.work.writes,f.reads],[0,0,[],[]],'Cached verification drained without rewrites');
+        owner.close();reads=0;
+        r.readSingleFamilyChunk=/** Close while a later request has a private reservation awaiting transfer. */ async function(...args){
+          const prepared=await read.apply(this,args);
+          if(++reads===2)r.close();
+          return prepared;
+        };
+        const closed=await r.verifiedInventoryBody(selected,true,()=>{produced=true;throw Error('closed');},()=>true);
+        equal([closed,reads,produced,r.readers.size,r.decodeBytes],[null,2,false,0,0],'Unload drains transferred and private reservations');
+        const keys=await value(db.transaction('meta').objectStore('meta').getAllKeys());
+        ok(!keys.some(key=>String(key).startsWith('source-lease:')),'No leases left after rollback or successful retry');
+        return true;
+      }finally{r.pin=pin;r.readSingleFamilyChunk=read;owner?.close();f.close();}
     })()`), true);
   } finally { await browser.cleanup(); }
 });
@@ -1252,26 +1321,42 @@ test("resolver-only startup preserves changed metadata and repairs a corrupt fam
   try {
     assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
     assert.equal(await browser.evaluate(`(async()=>{
-      const M=sourceModules,f=await fixture('resolver-intrinsic-repair'),r=f.repository;
+      const M=sourceModules,f=await fixture('resolver-intrinsic-repair'),r=f.repository,verify=r.verifiedInventoryBody;
       let owner;
       try{
         const a=f.add('A.md','Friends:: [[B]]',{aliases:['Old']}),b=f.add('B.md','Friends:: [[A]]');
+        const c=f.add('C.md','Friends:: [[B]]',{aliases:['Original']});
         await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
         const before=await r.inspect(b.path,[]),db=await f.cache.open();
         await edit(db,['sourcePostings'],tx=>tx.objectStore('sourcePostings').delete([b.path,before.head.families.resolution.revision,'resolution',0]));
         f.metadata.get(a.path).frontmatter.aliases=['New'];
+        let damaged=false;
+        r.verifiedInventoryBody=/** Alter a valid compact frame only after the preliminary metadata comparison.
+          * Its original digest still matches the live producer. A reader must authenticate the stored bytes. */
+          async function(selection,...args){
+            if(!damaged&&selection.head?.sourceId===c.path){
+              const key=[c.path,selection.head.families.metadata.revision,'metadata',0];
+              const chunk=await value(db.transaction('sourceChunks').objectStore('sourceChunks').get(key));
+              const data=chunk.data.replace('Original','Tampered');
+              ok(data!==chunk.data&&data.length===chunk.data.length,'Inject equal-size stale bytes');
+              await edit(db,['sourceChunks'],tx=>tx.objectStore('sourceChunks').put({...chunk,data}));
+              damaged=true;
+            }
+            return verify.call(this,selection,...args);
+          };
         owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
         owner.enableInventory();f.app.metadataCache.trigger('resolved');
-        for(const file of [a,b])f.app.metadataCache.trigger('resolve',file);
+        for(const file of [a,b,c])f.app.metadataCache.trigger('resolve',file);
         ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'Changed or damaged input takes normal repair');
         const facts=[];
         equal(await r.visit(a.path,'metadata',batch=>{facts.push(...batch);return true;}),'ready','Authenticated metadata');
         ok(facts.some(row=>row.kind==='alias'&&row.value==='New'),'Fresh alias survives identical physical input');
         equal((await r.inspect(b.path)).reason,'ready','Missing posting repaired');
-        equal([f.work.writes.sort(),f.reads,r.readers.size,r.decodeBytes],[['replace:A.md','replace:B.md'],[],0,0],
+        ok(damaged&&(await r.inspect(c.path)).reason==='ready','A matching digest never hides stale stored bytes');
+        equal([f.work.writes.sort(),f.reads,r.readers.size,r.decodeBytes],[['replace:A.md','replace:B.md','replace:C.md'],[],0,0],
           'Only damaged or changed sources replaced using authenticated bodies');
         return true;
-      }finally{owner?.close();f.close();}
+      }finally{r.verifiedInventoryBody=verify;owner?.close();f.close();}
     })()`), true);
   } finally { await browser.cleanup(); }
 });
@@ -1300,6 +1385,15 @@ test("source storage turns cover native requests and retire with their observer"
         const stop=r.observeInventoryWork(Object.freeze(prior));
         ok((await r.inspect(file.path,[])).saved,'Frozen diagnostics cannot stall transaction completion');
         stop();
+        let validations=0;
+        const watch=()=>r.observeInventoryWork(counts,undefined,()=>{validations++;throw Error('listener failure');});
+        const retire=watch(),pending=r.observationDigest('opaque');
+        retire();
+        const resume=watch(),expected=await pending;
+        equal(validations,0,'Late digest completion cannot credit a retired or replacement observer');
+        equal(await r.observationDigest('opaque'),expected,'Observation failure cannot alter the native digest');
+        equal(validations,1,'Current validation observer sees one actual completion');
+        resume();
         return true;
       }finally{f.close();}
     })()`), true);

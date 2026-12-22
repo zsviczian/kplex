@@ -2,8 +2,9 @@
  * Public per-file resolve and exact native file-topology events attribute their following all-files
  * resolver close without a timing guess. Unknown topology remains global; each close consumes once.
  * A complete graph or the captured native startup inventory must prove pre-insertion absence.
- * During eager hydration, exact original and live subtree membership can route a mutation through
- * the restart headers and affected referrers. Missing membership keeps the ordinary global audit.
+ * During eager hydration and the handoff from an interrupted preview, exact original and live
+ * subtree membership can route a mutation through the restart headers or their verified local
+ * dependents. Missing membership keeps the ordinary global audit.
  * Bounded native membership never replaces source or graph validation.
  * Obsidian-owned neutral acquisition and inventory reconciliation. Physical parser inputs and lexical
  * references have a different lifetime from host target resolution. This adapter uses the existing
@@ -130,6 +131,7 @@ type SourceCoordinates = Readonly<{ order: number; markdownOrder: number }>;
 /** One compact SHA input and its digest, scoped to a single observation pass. */
 type HostDigestMemo = {text: string; digest: string};
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
+  folderProofFailure?: FolderProofFailure;
   endCause: SourceInventoryEndCause | null; phase: string; outcome: string; visited: number; total: number;
   firstProofMiss?: SourceInventoryProofMiss; storageUnavailable?: number; unsavedRepairs?: number;
   storageWaits?: number; storageRecoveries?: number; resolverReuses?: number;
@@ -137,7 +139,8 @@ type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: Acti
   sourceChanges: number; scopeChanges: number; hostChanges: number;
   sourceSweepMs: {pacing: number; inspection: number; dependencies: number; hostObservations: number; acquisition: number;
     fingerprint: number; fingerprintCheckpoint: number; fingerprintIdle: number; observationWrites: number;
-    storagePending: number; inventoryIdle: number}};
+    storagePending: number; storageCredited: number; storageUncredited: number;
+    validationPending: number; validationCredited: number; validationUncredited: number; inventoryIdle: number}};
 type Capture = { physical: SourcePhysical; revision: number; hostRevision: number; state: FileObservation; file: TFile };
 /** A tiny weak native receipt names an accepted optional cache record; it retains no parser body. */
 type BodyInputReceipt = { inputToken: string; parserVersion: number; physical: SourcePhysical; revision: number; retired: boolean };
@@ -202,12 +205,14 @@ type SourceInventoryAdmission = {
   wait: {result: Promise<boolean>; wake: () => void; cancel: () => void} | null;
 };
 
-/** Hydration owns both maps. The extra folder rows bound descendant checks without another walk. */
+/** Borrow the existing maps. An interrupted preview may transfer this bounded observation to
+ * source recovery until graph construction. No snapshot pages or file bodies are retained. */
 type HydratingFolders = {
   filesByPath: ReadonlyMap<string, TFile>;
   folderPaths: ReadonlySet<string>;
   folders: ReadonlyMap<TFolder, {path: string; children: number; movedTo?: string}>;
   renamed: Map<TFile, {original: string; destination: string}>;
+  retirements?: boolean;
   token: symbol;
 };
 
@@ -327,9 +332,13 @@ export class ObsidianSourceAcquisition {
   /** Preserve the last unqualified native event across later ordinary known-file observations. */
   private uncoveredResolverCause: UncoveredResolverCause | null = null;
   private folderProofFailure: FolderProofFailure | null = null;
+  /** One unresolved native wave. A successful alternative graph proof discards the rejection. */
+  private startupFolderRejection: FolderProofFailure | null = null;
+  /** Distinguish an unavailable capture from a released or oversized capture without retaining it. */
+  private missingFolderObservation: FolderProofFailure = "startup-missing";
   /** Shared with the failed physical restore until the first topology event, never a file map. */
   private startupFolderNames: ReadonlySet<string> | null = null;
-  /** Available only while the matching private snapshot still owns its native inventory. */
+  /** One eager restore and, on structural interruption, its immediate recovery owner only. */
   private hydratingFolders: HydratingFolders | null = null;
   /** Earlier root-only notifications can queue old aliases and attachment targets absent from headers. */
   private startupTopologyImpacts = false;
@@ -444,7 +453,7 @@ export class ObsidianSourceAcquisition {
     private readonly runBackgroundWork?: (work: () => Promise<boolean>) => Promise<boolean>,
     private readonly onPresentationInputsAvailable?: (path: string) => void,
     private readonly deferAutomaticTopologyInventory?: () => boolean,
-    private readonly inventoryPacing?: {readonly completedIdleMs: number; completedStorageWait(startedAt: number): void}) {
+    private readonly inventoryPacing?: {readonly completedIdleMs: number; completedStorageWait(startedAt: number): number}) {
     this.repository = cache.sources;
     this.metadataHost = createObsidianMetadataSourceHost(app);
   }
@@ -774,22 +783,37 @@ export class ObsidianSourceAcquisition {
   /** Files in a still-open create wave have independent native provenance before graph publication. */
   observedNewFolderMember(file: TFile): boolean { return this.emptyFolderCreateWave?.members.get(file) === file.path; }
 
-  /** Borrow only the live restore's observation. It can attribute a native wave but cannot
-   * grant readiness. A later owner or an unverified global invalidation revokes it immediately. */
-  borrowHydratingFolders(inventory: Pick<HydratingFolders, "filesByPath" | "folderPaths">, folders: HydratingFolders["folders"]): () => void {
+  /** Borrow only the live restore's observation. A superseded preview can transfer the original
+   * maps by reference until graph construction. Bound retained native entries, never copy or
+   * rewalk them, and reject a late transfer after any supersession or broad invalidation. */
+  borrowHydratingFolders(inventory: Pick<HydratingFolders, "filesByPath" | "folderPaths">, folders: HydratingFolders["folders"]): (transfer?: boolean) => void {
     const token = Symbol();
     if (!this.closed && this.started && !this.restartInventoryChecked && !this.uncertainResolution) {
+      this.missingFolderObservation = "startup-retired";
       this.hydratingFolders = {filesByPath: inventory.filesByPath, folderPaths: inventory.folderPaths, folders, renamed: new Map(), token};
     }
-    return () => { if (this.hydratingFolders?.token === token) this.hydratingFolders = null; };
+    return /** Release only this generation. The original observation cannot be revived. */ transfer => {
+      const current = this.hydratingFolders;
+      if (current?.token !== token) return;
+      if (transfer && current.filesByPath.size + 2 * current.folders.size > SOURCE_DECODE_BUDGET_BYTES / 128) {
+        this.missingFolderObservation = "startup-capacity";
+        this.releaseHydratingFolders();
+      } else if (!transfer || this.closed || this.sourceSweep || this.activeInventoryReceipt || this.uncertainResolution
+        || this.environmentMaintenancePending || this.resolutionBackpressure) {
+        this.releaseHydratingFolders();
+      }
+    };
   }
+
+  /** The next restore, graph builder or broad verifier cannot inherit an old native witness. */
+  releaseHydratingFolders(): void { this.hydratingFolders = null; }
 
   /** A note can be named between moves of its parent. Retain the original coordinate only
    * for an exact, collision-free rename inside that same observed parent. The ordinary file
    * event still owns the old aliases, dependent lookup, body and publication fences. */
   private observeHydratingChildRename(file: TFile, oldPath: string): void {
     const borrowed = this.hydratingFolders;
-    if (!borrowed || this.restartInventoryChecked) return;
+    if (!borrowed || this.restartInventoryChecked && !this.localDependencyAuthorityReady) return;
     const previous = borrowed.renamed.get(file);
     borrowed.renamed.delete(file);
     const parent = file.parent && borrowed.folders.get(file.parent);
@@ -813,34 +837,44 @@ export class ObsidianSourceAcquisition {
    * subtree at resolver close. A mismatch falls through to the unqualified event path. */
   private observeHydratingFolderMutation(root: TFolder, oldPath?: string): boolean {
     const borrowed = this.hydratingFolders;
-    if (!borrowed || this.closed || this.restartInventoryChecked || this.sourceSweep
+    /** Preserve the first rejection until this wave is covered or enters global recovery. */
+    const reject = (reason: FolderProofFailure): false => {
+      this.startupFolderRejection ??= reason;
+      return false;
+    };
+    if (this.closed) return false;
+    if (this.sourceSweep || this.activeInventoryReceipt) return reject("startup-sweep");
+    if (!borrowed) return this.restartInventoryChecked ? false : reject(this.missingFolderObservation);
+    if (this.restartInventoryChecked && !this.localDependencyAuthorityReady
       || this.uncertainResolution || this.environmentMaintenancePending || this.resolutionBackpressure
       || this.uncoveredResolverWave || this.uncoveredResolverSinceClose || this.emptyFolderCreateWave
-      || this.nativeFolderMutationWave.size || !root.path || root.path === "/") return false;
+      || this.nativeFolderMutationWave.size) return reject("startup-busy");
+    if (!root.path || root.path === "/") return reject("startup-path");
     const origin = borrowed.folders.get(root), removing = oldPath === undefined;
     const parent = root.parent && borrowed.folders.get(root.parent);
     if (!origin || !origin.children || (origin.movedTo ?? origin.path) !== (oldPath ?? root.path)
       || !removing && (!parent || !root.parent || (parent.movedTo ?? parent.path) !== root.parent.path
         || !root.name || root.name.includes("/")
-        || borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path))) return false;
+        || borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path))) return reject("startup-path");
     const token = borrowed.token, path = root.path;
     const members: {item: TFolder | TFile; path: string; prior: string; parent: TFolder | null; children: number}[] = [];
     const pending: (TFolder | TFile)[] = [root], seen = new Set<string>();
     for (const item of pending) {
       const suffix = item.path.slice(path.length), prior = (oldPath ?? path) + suffix;
-      if (seen.has(item.path)) return false;
+      if (seen.has(item.path)) return reject("startup-path");
       seen.add(item.path);
       if (item instanceof TFile) {
         const expected = origin.path + suffix, renamed = borrowed.renamed.get(item);
         const original = renamed?.destination === expected ? renamed.original : expected;
-        if (borrowed.filesByPath.get(original) !== item) return false;
+        if (borrowed.filesByPath.get(original) !== item) return reject("startup-identity");
       } else {
         const row = borrowed.folders.get(item);
-        if (!row || row.path !== origin.path + suffix || (row.movedTo ?? row.path) !== prior
-          || item.children.length !== row.children || pending.length + row.children > SOURCE_MAX_BATCH_RECORDS) return false;
+        if (!row || row.path !== origin.path + suffix || (row.movedTo ?? row.path) !== prior) return reject("startup-identity");
+        if (item.children.length !== row.children) return reject("startup-membership");
+        if (pending.length + row.children > SOURCE_MAX_BATCH_RECORDS) return reject("startup-capacity");
         for (const child of item.children) {
           if (!(child instanceof TFile || child instanceof TFolder) || child.parent !== item
-            || child.path !== item.path + "/" + child.name || !child.name || child.name.includes("/")) return false;
+            || child.path !== item.path + "/" + child.name || !child.name || child.name.includes("/")) return reject("startup-path");
           pending.push(child);
         }
       }
@@ -871,9 +905,11 @@ export class ObsidianSourceAcquisition {
       }
       return expected.size === 1 && expected.has(root);
     };
-    if (!current()) return false;
+    if (!current()) return reject("startup-identity");
     this.nativeFolderMutationWave.set(root, {path, oldPath, current});
-    this.startupTopologyImpacts = true;
+    const locallyOwned = this.restartInventoryChecked && this.localDependencyAuthorityReady;
+    if (locallyOwned) borrowed.retirements = true;
+    else this.startupTopologyImpacts = true;
     this.markContributorHostChange("topology", false, "known-topology", false, true);
     for (const {item, prior} of members) {
       if (item instanceof TFolder) {
@@ -882,9 +918,11 @@ export class ObsidianSourceAcquisition {
       } else if (removing) this.retireDeletedNativeFile(item);
       else {
         if (item.extension !== "md") this.attachmentTopologyWave.set(item, item.path);
-        // Keep the old durable aliases until the header owner has compared retired paths.
-        // Do not suppress reactive graph listeners: no public endpoint has moved yet.
-        this.recordNativeFileChange(item, false, prior, false, false, false);
+        // Before header closure, retain old durable aliases for the restart comparison. Once
+        // sealed, use normal local referrer capture and serial retirement of each old path.
+        // The reactive graph listener still owns publication of all structural changes.
+        this.recordNativeFileChange(item, false, prior, false, false, locallyOwned);
+        if (locallyOwned) this.tombstoneNativeFilePath(item, prior, true);
       }
     }
     this.requestInventory();
@@ -1213,11 +1251,16 @@ export class ObsidianSourceAcquisition {
     const failure = hasFolderWave ? this.folderWaveFailure() : null;
     const covered = (this.knownResolverWave || this.nativeResolvedWave || this.nativeTopologyWave || hasFolderWave)
       && !this.uncoveredResolverWave && !this.uncoveredResolverSinceClose && !failure;
-    if (failure) {
-      this.folderProofFailure = failure;
+    // A provisional graph-side receipt can fail after startup already identified exactly
+    // which membership check failed. Keep the specific cause only for genuinely uncovered waves.
+    const detail = failure === "mutation-unqualified" || !failure && (this.uncoveredResolverWave || this.uncoveredResolverSinceClose)
+      ? this.startupFolderRejection : null;
+    this.startupFolderRejection = null;
+    if (detail || failure) {
+      this.folderProofFailure = detail ?? failure;
       this.uncoveredResolverCause = "incomplete-folder-proof";
-      this.uncoveredResolverWave = true;
     }
+    if (failure) this.uncoveredResolverWave = true;
     this.resolverActivityReason = covered ? (hasFolderWave ? "qualified-folder" : "known-resolver")
       : this.uncoveredResolverWave || this.uncoveredResolverSinceClose ? "uncovered-non-file"
       : this.resolverWaveExpired ? "expired-resolver" : this.resolverCloseObserved ? "extra-resolved" : "unscoped-resolved";
@@ -3960,13 +4003,25 @@ export class ObsidianSourceAcquisition {
         if (!current()) return false;
         if (this.environmentMaintenancePending) await this.scopeDateEnvironment(current);
         if (!current()) return false;
+        // As with the restart header path, an outstanding membership wave is not closed proof.
+        // If a caller needs authority before its resolver close, retain conservative verification.
         if (this.localDependencyAuthorityReady && this.restartInventoryChecked
+          && !(this.hydratingFolders?.retirements && this.nativeFolderMutationWave.size)
           && !this.uncertainResolution && !this.environmentMaintenancePending) {
           recovery.phase = "local-maintenance";
           try { activityToken = this.startupDiagnostics?.beginActivity?.("local-maintenance", "local",
             this.activityGlobalReason ?? (this.pendingKnownFiles.size ? "known-file" : "known-topology"), this.counters) ?? 0; }
           catch { /* The local work owner is authoritative even if accounting fails. */ }
           this.activityGlobalReason = null;
+          // A burst of post-header moves can queue more retirements than the single deletion
+          // writer accepts. Drain those queued requests before local dependency closure checks
+          // for unsaved heads. The ordinary per-source and publication guards still decide readiness.
+          if (this.hydratingFolders?.retirements) {
+            const token = this.hydratingFolders.token;
+            const saved = await this.repository.flush();
+            if (!current() || this.hydratingFolders?.token !== token) return false;
+            if (saved) this.hydratingFolders.retirements = false;
+          }
           const ready = await this.reconcileKnownImpacts(current);
           if (ready) {
             // Field/referrer lookup can coalesce a request into this same task. Its final current
@@ -3980,24 +4035,33 @@ export class ObsidianSourceAcquisition {
         if (this.failedInventory?.revision === this.inventoryRevision) this.sameRevisionRetries++;
         const trigger = this.activityGlobalReason ?? (this.restartInventoryChecked ? "local-authority-unavailable" : "startup-offline");
         const sourceSweepMs = {pacing: 0, inspection: 0, dependencies: 0, hostObservations: 0, acquisition: 0,
-          fingerprint: 0, fingerprintCheckpoint: 0, fingerprintIdle: 0, observationWrites: 0, storagePending: 0, inventoryIdle: 0};
+          fingerprint: 0, fingerprintCheckpoint: 0, fingerprintIdle: 0, observationWrites: 0, storagePending: 0,
+          storageCredited: 0, storageUncredited: 0, validationPending: 0, validationCredited: 0, validationUncredited: 0, inventoryIdle: 0};
         const receipt: SourceInventoryReceipt = {startMs: performance.now(), elapsedMs: 0, trigger, sourceSweepMs,
           attempt: this.inventoryRetry?.pass ?? 1, metadataCompared: 0, readTransactions: 0, writeTransactions: 0, familyVisits: 0, familyComparisons: 0,
           resolverCause: trigger === "uncovered-non-file" ? this.uncoveredResolverCause : null, endCause: null,
+          ...(trigger === "uncovered-non-file" && this.uncoveredResolverCause === "incomplete-folder-proof" && this.folderProofFailure
+            ? {folderProofFailure: this.folderProofFailure} : {}),
           phase: "queued", outcome: "running", visited: 0, total: 0, sourceChanges: 0, scopeChanges: 0, hostChanges: 0};
+        this.releaseHydratingFolders();
         this.activeInventoryReceipt = receipt;
         this.inventoryIdleStart = this.inventoryPacing?.completedIdleMs ?? 0;
         this.startupDiagnostics?.setSourceRetry?.(this.inventoryRetry);
-        let lastStorageEnd = receipt.startMs;
-        releaseObservation = this.repository.observeInventoryWork?.(receipt,
-          /** Count overlapping native waits once. Repository traffic is interval-wide, including
-           * foreground readers. Only the scheduler can decide whether a turn reduces its charge. */
-          startedAt => {
-            const now = performance.now();
-            sourceSweepMs.storagePending += Math.max(0, now - Math.max(startedAt, lastStorageEnd));
-            lastStorageEnd = now;
-            this.inventoryPacing?.completedStorageWait(startedAt);
-          });
+        /** Count overlapping repository waits once per category, including foreground readers.
+         * Categories and idle time can overlap. Only the scheduler can credit a work slice. */
+        const observeWait = (kind: "storage" | "validation") => {
+          let lastEnd = receipt.startMs;
+          const pending = `${kind}Pending` as const, credited = `${kind}Credited` as const, uncredited = `${kind}Uncredited` as const;
+          return /** Discard overlap and retain only bounded totals, never per-request history. */ (startedAt: number): void => {
+            const credit = this.inventoryPacing?.completedStorageWait(startedAt) ?? 0;
+            const now = performance.now(), elapsed = Math.max(0, now - Math.max(startedAt, lastEnd));
+            lastEnd = now;
+            sourceSweepMs[pending] += elapsed;
+            sourceSweepMs[credited] += Math.min(credit, elapsed);
+            sourceSweepMs[uncredited] = sourceSweepMs[pending] - sourceSweepMs[credited];
+          };
+        };
+        releaseObservation = this.repository.observeInventoryWork?.(receipt, observeWait("storage"), observeWait("validation"));
         /** Preserve the first unverified step, including failures before dependency closure.
          * A later failure must not mask it. Cancellations already have their own end cause. */
         const miss = (reason: SourceInventoryProofMiss): false => {

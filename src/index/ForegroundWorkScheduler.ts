@@ -3,7 +3,8 @@
  * progress while higher-priority requests run. Injected host capabilities pace background lanes with
  * shared idle windows and a live host-focus hint. Inactive hosts also pace automatic view preparation;
  * admitted cache saves retain normal pacing. This owner cancels only host waits on focus/preferences,
- * foreground admission and unload. Publication
+ * foreground admission and unload. Native storage and validation waits report their actual
+ * credit to the observing inventory without resetting the CPU charge for prior work. Publication
  * and freshness remain caller-owned. Checkpoints must run outside IDB transactions.
  */
 /** Named cooperative lanes; lower numbers preempt higher numbers at safe task boundaries. */
@@ -84,16 +85,18 @@ export class ForegroundWorkScheduler {
   /** A successful native request has already yielded to the renderer. Exclude only an
    * uninterrupted wait from the current work slice. Parallel requests, other lanes' checkpoints
    * and prior slices cannot refund time twice or erase CPU charged before the request.
-   * Inactive reduced-effort policies deliberately pace wall time, including storage. */
-  completedStorageWait(startedAt: number): void {
-    if (!this.pacing || this.closed || this.idleWait || this.sliceStarted === undefined) return;
+   * Inactive reduced-effort policies deliberately pace wall time, including storage.
+   * @returns The monotonic wait credited to this work slice, or zero when disallowed. */
+  completedStorageWait(startedAt: number): number {
+    if (!this.pacing || this.closed || this.idleWait || this.sliceStarted === undefined) return 0;
     const now = this.pacing.now();
     const boundary = this.lastBoundary;
     this.lastBoundary = now;
-    if (startedAt < boundary || startedAt >= now || !Number.isFinite(startedAt)) return;
+    if (startedAt < boundary || startedAt >= now || !Number.isFinite(startedAt)) return 0;
     if (this.pacing.isForeground?.() === false && (!this.pacing.backgroundEffort
-      || sanitizeBackgroundIndexingEffort(this.pacing.backgroundEffort()) < 100)) return;
+      || sanitizeBackgroundIndexingEffort(this.pacing.backgroundEffort()) < 100)) return 0;
     this.sliceStarted += now - startedAt;
+    return now - startedAt;
   }
 
   /** Retain one request until its idempotent release; higher-priority work never joins this owner. */

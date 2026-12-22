@@ -1998,6 +1998,103 @@ test('stationary startup watchdog retains finite center reads across a late real
  }finally{await browser.cleanup()}
 });
 
+/** A materialized incoming declaration can change an inferred role while global source proof
+ * is pending. A real foreground surface must recover that role before a blocked global owner. */
+for (const phase of ['source-recovery', 'background-build']) test('visible incoming ontology precedes ' + phase, async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert.equal(await browser.evaluate(`(async () => {
+      const M = sourceModules, recovery = ${phase === 'source-recovery'};
+      const {f, settings} = await startupSeed('visible-role-${phase}', 'active', {
+        incomingBody: 'Parent:: [[A]]', backgroundNotes: 10,
+      });
+      const proto = M.GraphBuilder.prototype, structural = proto.buildStructuralBaseline, build = proto.build;
+      let index, releaseCenter, releaseView, resume, resumeSource, restore, building, unsubscribe, observeEdit;
+      const held = new Promise(done => resume = done), sourceGate = new Promise(done => resumeSource = done);
+      try {
+        index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0}, f.app);
+        index.scheduleOrphanCleanup = () => {};
+        const source = index.sourceAcquisition, reconcile = source.reconcile.bind(source);
+        source.reconcile = async (...args) => { await sourceGate; return reconcile(...args); };
+        const waitFor = async predicate => { while (!predicate() && !index.diagnosticsClosed) await new Promise(done => setTimeout(done, 5)); };
+        if (recovery) {
+          const db = await f.cache.open();
+          await edit(db, ['snapshotChunks'], tx => tx.objectStore('snapshotChunks').clear());
+          restore = index.restorePersistedSnapshot(['B.md']);
+          await deadline(waitFor(() => index.hasSourceBackedStartup()), 'Physical fallback publication');
+          proto.buildStructuralBaseline = async function (...args) { await held; return structural.apply(this, args); };
+        } else {
+          await index.initializeOnDemandBaseline();
+          proto.build = async function (...args) { await held; return build.apply(this, args); };
+          building = index.rebuild();
+          await deadline(waitFor(() => index.building), 'Actual background graph owner');
+        }
+        f.reads.length = 0;
+        const requested = [], read = source.readRequestedBody.bind(source);
+        source.readRequestedBody = (file, current) => { requested.push(file.path); return read(file, current); };
+        releaseCenter = index.acquireSemanticDemand('A.md');
+        await deadline(waitFor(() => index.get('A.md') && index.get('C.md')), 'Visible native endpoints');
+        const show = () => index.acquirePresentationDemand([index.get('A.md'), index.get('C.md')], ['A.md']);
+        const partial = [];
+        unsubscribe = index.subscribePresentation(() => {
+          const scope = index.onDemandHostScopes.get('A.md');
+          if (scope?.pages.get('A.md')?.neighbours.get('C.md')?.isChild && !index.visibleRecoveryCertificates.has(scope)) {
+            partial.push('uncertified body');
+          }
+        });
+        releaseView = show();
+        const hasRole = () => index.getNeighborhood('A.md')?.children.some(row => row.page.path === 'C.md');
+        await deadline(waitFor(() => hasRole() && index.visibleRecoveryScope('A.md')), 'Incoming Parent field before global readiness');
+        await deadline(Promise.all([...index.onDemandPreviewTasks.values()]), 'Finite visible read');
+        ok(index.get('A.md').neighbours.get('C.md')?.isChild, 'Declared incoming role outranks inferred host link');
+        ok(index.viewScopeCoverage('A.md').prepared && !index.viewScopeCoverage('A.md').complete, 'Usable local presentation only');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md') && !source.hasSemanticDependencies(), 'No write or global authority');
+        equal(f.reads, [], 'Cached bodies only');
+        equal([...new Set(requested)].sort(), ['A.md', 'C.md'], 'Only the requested surface owns body reads');
+        const count = requested.length;
+        releaseView();
+        releaseView = show();
+        await deadline(Promise.all([...index.onDemandPreviewTasks.values()]), 'Repeated presentation settles');
+        equal(requested.length, count, 'Unchanged surface does not trigger re-acquisition');
+        ok(hasRole(), 'Role survives unchanged presentation');
+        equal(partial, [], 'Selected incoming body never escapes as an ordinary host preview');
+        const gates = () => index.gateStats(index.get('C.md'));
+        gates();
+        await deadline(Promise.all([...index.onDemandGateTasks.values()]), 'Visible peer recount');
+        equal(gates().top.visibleCount, 1, 'Peer retains the declared parent after an asynchronous recount');
+        equal(f.reads, [], 'Gate projection needs no additional vault input');
+        const lost = [];
+        observeEdit = index.subscribePresentation(() => {
+          const evidence = index.semanticEvidenceWithoutUrls('C.md', 'A.md').evidence.length;
+          if (!hasRole() || !evidence) lost.push({role: hasRole(), evidence});
+        });
+        const owner = f.files.get(recovery ? 'C.md' : 'A.md');
+        f.texts.set(owner.path, f.texts.get(owner.path) + '\\nOnly prose.');
+        owner.stat.mtime++;
+        f.app.vault.trigger('modify', owner);
+        index.refreshVisibleHostMetadataPreviews(owner.path);
+        await deadline((async () => {
+          while (index.onDemandPreviewTasks.size) await Promise.all([...index.onDemandPreviewTasks.values()]);
+        })(), 'Selected replacement finishes while global work is held');
+        observeEdit();
+        equal(lost, [], 'Prose-only save retains the visible role and evidence on every presentation');
+        ok(index.visibleRecoveryScope('A.md') && hasRole(), 'Current bodies replace the pending predecessor');
+        const previous = index.get('A.md');
+        const contributor = f.files.get('C.md');
+        contributor.stat.mtime++;
+        ok(index.get('A.md') !== previous, 'A stale contributor certificate cannot reappear through local host read fallback');
+        return true;
+      } finally {
+        observeEdit?.(); unsubscribe?.(); releaseView?.(); releaseCenter?.(); index?.destroy(); resume(); resumeSource();
+        await Promise.allSettled([restore, building]);
+        proto.buildStructuralBaseline = structural; proto.build = build; f.close();
+      }
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
 /** A current center's finite host/body cover must not join unrelated whole-vault compilation. */
 for (const work of ['baseline','full-build','background-backlog']) for (const center of ['Ghost','Witness.md']) test(`${center} body ontology resolves during held global work (${work})`, async () => {
  const browser=await chromiumHarness(bundle);

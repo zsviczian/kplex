@@ -20,9 +20,11 @@ export type SourceRestartInterruption = typeof SOURCE_RESTART_INTERRUPTIONS[numb
 const RESTART_SEQUENCE_BLOCKS = ["root-unavailable", "window-retired", "interval-gap", "mixed-revisions",
   "owner-mismatch", "point-unavailable", "point-mismatch", "capacity", "scope-changed", "input-changed"] as const;
 export type SourceRestartSequenceBlock = typeof RESTART_SEQUENCE_BLOCKS[number];
-/** The last failed native folder check. Retain the category only, never the path. */
-const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-unqualified", "create-invalidated",
-  "mutation-unqualified", "mutation-invalidated"] as const;
+/** The last failed native folder check, including the first failed startup membership check
+ * when normal graph qualification cannot cover the same event. Keep only the category. */
+export const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-unqualified", "create-invalidated",
+  "mutation-unqualified", "mutation-invalidated", "startup-missing", "startup-retired", "startup-sweep",
+  "startup-busy", "startup-capacity", "startup-path", "startup-membership", "startup-identity"] as const;
 export type FolderProofFailure = typeof FOLDER_PROOF_FAILURES[number];
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
   "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;

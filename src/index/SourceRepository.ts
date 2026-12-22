@@ -7,7 +7,8 @@
  * the shared cache owner’s existing failure/backoff policy. This repository
  * never reads a Vault, selects a relationship policy, or serializes a graph. An optional aggregate
  * inventory observer counts completed storage transactions and component work, and identifies
- * successful asynchronous storage turns for background pacing. Separate completed-work
+ * successful asynchronous storage, native digest and renderer turns for background pacing.
+ * Synchronous encoding and result conversion remain charged to the work slice. Separate completed-work
  * observation reports bounded validated/staged progress without changing source
  * authority, scheduling or transaction boundaries; cancellation/close and observer errors are isolated.
  * The additive SI4b1 catalog uses this same transaction owner. v7 retains its original summary/root proof in a durable
@@ -30,7 +31,9 @@
  * Selected family comparisons treat native link count maps as maps within a bounded digest
  * batch. Authenticated disk records and their replay order are never rearranged.
  * A cached inventory owner can decode body inputs and check canonical output under one
- * protected selection. No family, lease or application producer survives that comparison.
+ * protected selection. Compact owners may fetch all components with the lease transaction
+ * and reuse their authenticated digest when storage and canonical comparison bytes coincide.
+ * No family, lease or application producer survives that comparison.
  * Dense/legacy metadata retains normal persistent leases and original-connection retirement.
  * Optional restart observations check small groups of heads inside one atomic write transaction.
  * Ordinary replacements may preserve selected dependency counts only after bounded old-row/ledger
@@ -143,22 +146,32 @@ export type SourceLocalDependencyCheckpoint =
 /** Real runtime capabilities, also usable with deterministic clocks and focused repair fault injection. */
 export type SourceRepositoryRuntime = Readonly<{
   now(): number;
-  yield(): Promise<void>;
+  yield(onWait?: (startedAt: number) => void): Promise<void>;
   schedule(callback: () => void, delay: number): number;
   cancel(timer: number): void;
-  digest(text: string): Promise<string>;
+  digest(text: string, onWait?: (startedAt: number) => void): Promise<string>;
   uniqueId(): string;
   localDependencyCheckpoint?(phase: SourceLocalDependencyCheckpoint): void;
 }>;
+/** Start timing only after synchronous dispatch. The ordinary runtime incurs no clock read
+ * or extra continuation outside an observed inventory. A failed operation earns no credit. */
+function observeNativeWait<T>(pending: Promise<T>, onWait?: (startedAt: number) => void): Promise<T> {
+  if (!onWait) return pending;
+  const startedAt = performance.now();
+  return pending.then(/** End before result conversion or application work. */ result => {
+    onWait(startedAt);
+    return result;
+  });
+}
 /** Select host event-task CPU dispatch separately from timed retry/cleanup services at the composition boundary. */
 export function sourceRepositoryRuntime(): SourceRepositoryRuntime {
   return {
     now: () => Date.now(),
-    yield: () => yieldToHostTask(),
+    yield: onWait => observeNativeWait(yieldToHostTask(), onWait),
     schedule: (callback, delay) => window.setTimeout(callback, delay),
     cancel: (timer) => window.clearTimeout(timer),
-    digest: async (text) => {
-      const hash = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    digest: async (text, onWait) => {
+      const hash = await observeNativeWait(window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)), onWait);
       return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
     },
     uniqueId: () => window.crypto.randomUUID(),
@@ -262,7 +275,7 @@ type SourceView = {
   connection?: IDBDatabase;
   release?: Promise<void>;
   releaseSelection?: { expected: SourceHeadExpectation; reason: SourceReason };
-  prepared?: Readonly<{ family: SourceFamily; chunk: PrefetchedSourceChunk }>;
+  prepared?: Partial<Record<SourceFamily, PrefetchedSourceChunk>>;
   copiedMetadata?: boolean;
 };
 type MemorySource = {
@@ -372,7 +385,7 @@ function memoryKey(family: SourceFamily, index: number): string { return JSON.st
 /** One scope covers aggregate repository work during the caller's active inventory, including
  * overlapping readers. Timing hints carry only a monotonic timestamp from this renderer. */
 type InventoryWork = {readTransactions: number; writeTransactions: number; familyVisits: number; familyComparisons: number};
-type InventoryObserver = {counts: InventoryWork; storageTurn?: (startedAt: number) => void};
+type InventoryObserver = {counts: InventoryWork; storageTurn?: (startedAt: number) => void; validationTurn?: (startedAt: number) => void};
 /** Keep request timing restricted to transactions admitted while a real observer is attached. */
 const storageTurns = new WeakMap<IDBTransaction, (startedAt: number) => void>();
 /** Read one request without changing the transaction's error/cancellation ownership. */
@@ -492,12 +505,16 @@ export class NeutralSourceRepository {
   }
   /** Observe an inventory lifetime without persisting identifiers or retaining individual timings.
    * Releasing or replacing this scope retires even outstanding request callbacks. */
-  observeInventoryWork(counts: InventoryWork, onStorageTurn?: (startedAt: number) => void): () => void {
+  observeInventoryWork(counts: InventoryWork, onStorageTurn?: (startedAt: number) => void,
+    onValidationTurn?: (startedAt: number) => void): () => void {
     const observer: InventoryObserver = {counts};
-    if (onStorageTurn) observer.storageTurn = /** Only an active observer may credit native I/O. */ startedAt => {
+    /** Only the observer that admitted an operation may credit its completed native wait. */
+    const watch = (onWait: (startedAt: number) => void) => (startedAt: number): void => {
       if (this.inventoryObserver !== observer || this.closed) return;
-      try { onStorageTurn(startedAt); } catch { /* Pacing cannot alter storage results. */ }
+      try { onWait(startedAt); } catch { /* Pacing cannot alter storage results. */ }
     };
+    if (onStorageTurn) observer.storageTurn = watch(onStorageTurn);
+    if (onValidationTurn) observer.validationTurn = watch(onValidationTurn);
     if (!this.closed) this.inventoryObserver = observer;
     return /** An earlier observer cannot detach a newer one. */ () => {
       if (this.inventoryObserver === observer) this.inventoryObserver = undefined;
@@ -977,7 +994,7 @@ export class NeutralSourceRepository {
     this.dependencyAvailable(current);
   }
   /** Hash a narrow host observation descriptor without exposing its settings/property text in a head. */
-  async observationDigest(value: string): Promise<string> { return this.runtime.digest(value); }
+  async observationDigest(value: string): Promise<string> { return this.runtime.digest(value, this.inventoryObserver?.validationTurn); }
   /** Allocate an opaque source incarnation; the Obsidian adapter alone binds it to a physical file. */
   createIdentity(): string { return this.runtime.uniqueId(); }
   /** Invalidate active/pending work synchronously, including an activation transaction awaiting commit. */
@@ -1121,6 +1138,20 @@ export class NeutralSourceRepository {
       }
     }
   }
+  /** Limit a combined inventory read to one small owner's total facts and first posting pages.
+   * Larger owners retain serial component admission. The live decode budget still applies to
+   * every chunk, even when the manifest understates its actual size. */
+  private compactInventoryOwner(head: SourceManifest): boolean {
+    let bytes = 0, rows = 0;
+    for (const family of SOURCE_FAMILIES) {
+      const manifest = head.families[family];
+      if (!manifest || manifest.chunks > 1) return false;
+      bytes += manifest.bytes;
+      rows += manifest.records + manifest.postings;
+    }
+    return bytes <= SOURCE_CHUNK_TARGET_BYTES / 4 && rows <= SOURCE_MAX_BATCH_RECORDS
+      && this.decodeBytes + bytes * 5 <= SOURCE_DECODE_BUDGET_BYTES;
+  }
   /**
    * Record and select a head plus persistent reader leases atomically against concurrent cleanup.
    * Only the current deletion capability may inspect a masked disk head for a tombstone CAS. It
@@ -1128,10 +1159,11 @@ export class NeutralSourceRepository {
    * Parser2 primary candidates additionally authenticate their leased URL family, even
    * for otherwise head-only inspections; compatibility never rewrites the selected head.
    * An ordinary metadata visitor may prepare one target-sized current-grammar chunk in this same
-   * transaction. Its decode reservation belongs to the registered view before commit completion.
+   * transaction. A compact inventory read can also prepare the other nonempty families there.
+   * Each decode reservation belongs to the registered view before commit completion.
    */
   private async pin(sourceId: string, includeTombstone = false, deletion?: PendingSourceDeletion, leaseFamilies = true, current: () => boolean = () => true,
-    prepareMetadata = false,acceptHead?:(head:SourceManifest)=>boolean): Promise<{ view: SourceView | null; expected: SourceHeadExpectation; reason: SourceReason }> {
+    prepareMetadata: boolean | "inventory" = false,acceptHead?:(head:SourceManifest)=>boolean): Promise<{ view: SourceView | null; expected: SourceHeadExpectation; reason: SourceReason }> {
     /** Match this request by identity after every asynchronous boundary; retention is not authority. */
     const deleting = (): boolean => deletion !== undefined && this.pendingDeletes.get(sourceId) === deletion
       && deletion.current() && !this.closed;
@@ -1158,7 +1190,7 @@ export class NeutralSourceRepository {
     const db = await this.open();
     if (!db) return { view: null, expected: { kind: "unavailable" }, reason: this.storage.unavailableReason?.() ?? "storage-unavailable" };
     let leased: SourceView | undefined;
-    let preparing = false;
+    let preparing: SourceFamily | undefined;
     try {
       // A head-only observation owns a copied manifest, not any immutable chunks. It needs no
       // cleanup lease or write transaction. Parser2 compatibility repins below to authenticate
@@ -1182,14 +1214,21 @@ export class NeutralSourceRepository {
         leased = { head, sequence: head.sequence, saved: true, expected, leases, connection: db };
         // Register before commit completion: unload may run before the pin promise resumes.
         if (leaseFamilies) this.readers.add(leased);
-        const metadata = head.families.metadata;
-        if (prepareMetadata && leaseFamilies && !legacyPrimaryGrammarCandidate(head) && metadata?.chunks === 1
-          && metadata.bytes <= SOURCE_CHUNK_TARGET_BYTES && metadata.records <= SOURCE_MAX_BATCH_RECORDS) {
-          preparing = true;
-          const chunk = await this.readSingleFamilyChunk(transaction, leased, "metadata", metadata,
-            /** Closing the repository retires this preparation even if its caller remains current. */
-            () => !this.closed && current(), true);
-          leased.prepared = { family: "metadata", chunk };
+        if (prepareMetadata && leaseFamilies && !legacyPrimaryGrammarCandidate(head)) {
+          const families = prepareMetadata === "inventory" && this.compactInventoryOwner(head) ? SOURCE_FAMILIES : ["metadata"] as const;
+          for (const family of families) {
+            const manifest = head.families[family];
+            if (manifest?.chunks !== 1 || manifest.bytes > SOURCE_CHUNK_TARGET_BYTES || manifest.records > SOURCE_MAX_BATCH_RECORDS) continue;
+            preparing = family;
+            const chunk = await this.readSingleFamilyChunk(transaction, leased, family, manifest,
+              /** Closing the repository retires this preparation even if its caller remains current. */
+              () => !this.closed && current(), true);
+            if (leased.release || this.closed) { chunk.release?.(); throw new SourceFactError("cancelled", family); }
+            (leased.prepared ??= {})[family] = chunk;
+            if (!current()) throw new SourceFactError("cancelled", family);
+            // Stop speculative reads on any malformed preview. Ordinary validation owns its error.
+            if (!chunk.decoded) break;
+          }
         }
         return { view: leased, expected, reason };
       });
@@ -1210,7 +1249,7 @@ export class NeutralSourceRepository {
       return selected;
     } catch (error) {
       if (leased) await this.releaseLeases(leased);
-      return { view: null, expected: { kind: "unavailable" }, reason: this.fail(errorReason(error, preparing ? "invalid-chunk" : "read-error"), preparing ? "metadata" : undefined) };
+      return { view: null, expected: { kind: "unavailable" }, reason: this.fail(errorReason(error, preparing ? "invalid-chunk" : "read-error"), preparing) };
     }
   }
   /**
@@ -1219,7 +1258,7 @@ export class NeutralSourceRepository {
    * failed retirement cannot return a ready receipt or authorize cleanup of a protected revision.
    */
   private releaseLeases(view: SourceView): Promise<void> {
-    view.prepared?.chunk.release?.();
+    if (view.prepared) for (const chunk of Object.values(view.prepared)) chunk.release?.();
     view.prepared = undefined;
     if (view.release) return view.release;
     this.readers.delete(view);
@@ -1556,9 +1595,9 @@ export class NeutralSourceRepository {
           let raw: unknown;
           let prefetchedDecoded: readonly StoredSourceFact[] | undefined;
           let firstPostings: unknown[] | undefined;
-          if (view.prepared?.family === family && index === 0) {
-            const prepared = view.prepared.chunk;
-            view.prepared = undefined;
+          if (index === 0 && view.prepared?.[family]) {
+            const prepared = view.prepared[family];
+            delete view.prepared[family];
             raw = prepared.raw; release = prepared.release;
             prefetchedDecoded = prepared.decoded; firstPostings = prepared.firstPostings;
           } else if (view.copiedMetadata) return "cancelled";
@@ -1579,7 +1618,8 @@ export class NeutralSourceRepository {
           // Two string representations can coexist during JSON.parse; the encoded byte count alone
           // is not a safe bound for ASCII-heavy or oversized values.
           release ??= this.reserveDecode(raw.data.length * 4 + raw.bytes);
-          if ((!prefetchedDecoded && encodedBytes(raw.data) !== raw.bytes) || await this.runtime.digest(raw.data) !== raw.digest || !current()) {
+          if ((!prefetchedDecoded && encodedBytes(raw.data) !== raw.bytes)
+            || await this.runtime.digest(raw.data, this.inventoryObserver?.validationTurn) !== raw.digest || !current()) {
             return !current() ? "cancelled" : this.fail("invalid-chunk", family);
           }
           const decoded: unknown = prefetchedDecoded ?? JSON.parse(raw.data);
@@ -1587,7 +1627,7 @@ export class NeutralSourceRepository {
           const facts: StoredSourceFact[] = [];
           for (const record of decoded) { validator.accept(record); facts.push(record); }
           prefetchedDecoded = undefined;
-          digest = await this.runtime.digest(digest + raw.digest);
+          digest = await this.runtime.digest(digest + raw.digest, this.inventoryObserver?.validationTurn);
           if (!current()) return "cancelled";
           const capturedPostings: SourcePosting[][] = [];
           for (const batch of postingBatches(view.head.sourceId, manifest.revision, family, facts, postings)) {
@@ -1616,7 +1656,7 @@ export class NeutralSourceRepository {
             }
             if (captureChunk) capturedPostings.push(batch);
             postings += batch.length;
-            postingDigest = await this.runtime.digest(postingDigest + JSON.stringify(batch));
+            postingDigest = await this.runtime.digest(postingDigest + JSON.stringify(batch), this.inventoryObserver?.validationTurn);
             if (!current()) return "cancelled";
             this.reportCompletedWork(current);
           }
@@ -1625,7 +1665,7 @@ export class NeutralSourceRepository {
           captureChunk?.(raw, capturedPostings);
           this.reportCompletedWork(current);
         } finally { release?.(); }
-        await this.runtime.yield();
+        await this.runtime.yield(this.inventoryObserver?.validationTurn);
         if (!current()) return "cancelled";
       }
       validator.finish();
@@ -1669,6 +1709,21 @@ export class NeutralSourceRepository {
     }, current);
   }
 
+  /** One compact, complete JSON chunk can be the exact canonical comparison batch. Multiple
+   * host entries may need order normalization, and a full batch has additional framing.
+   * This is only a candidate until visitFamily authenticates the bytes and every posting. */
+  private compactComparisonDigest(chunk?: PrefetchedSourceChunk): string | undefined {
+    if (!chunk?.decoded || !validSourceChunk(chunk.raw) || !chunk.raw.final || chunk.raw.index !== 0
+      || chunk.raw.bytes > SOURCE_CHUNK_TARGET_BYTES / 4 || chunk.raw.records >= SOURCE_MAX_BATCH_RECORDS) return;
+    let hostEntry = false;
+    for (const row of chunk.decoded) {
+      if (row.kind !== "host-link") continue;
+      if (hostEntry) return;
+      hostEntry = true;
+    }
+    return JSON.stringify(chunk.decoded) === chunk.raw.data ? chunk.raw.digest : undefined;
+  }
+
   /** Try the common unchanged case during a global resolver audit. No application consumer
    * observes a component between visits. Immutable revision leases therefore permit one pin,
    * a serial private read and an exact selection check at release. The consumer must confirm
@@ -1683,7 +1738,7 @@ export class NeutralSourceRepository {
     /** A local overlay always masks durable data, including one created during a storage await. */
     const valid = (): boolean => !this.closed && current() && !this.memory.has(sourceId)
       && !this.unsaved.has(sourceId) && !this.pendingDeletes.has(sourceId);
-    const {view} = await this.pin(sourceId, false, undefined, true, valid, true);
+    const {view} = await this.pin(sourceId, false, undefined, true, valid, "inventory");
     if (!view) return null;
     let body: ParsedBodyMetadata;
     try {
@@ -1695,18 +1750,24 @@ export class NeutralSourceRepository {
       };
       const decoder = new SourceBodyDecoder();
       const stored: Partial<Record<SourceFamily, string>> = {};
-      // Consume any prepared metadata first to avoid holding its decode reservation across reads.
+      // On larger owners only metadata can be prepared. Consume that reservation first.
       // The URL producer would only echo the authenticated decoder output. It has no host inputs.
       for (const family of ["metadata", "values", "body-urls", "resolution"] as const) {
         if (!valid()) return null;
-        if (family === "resolution" || compareIntrinsic && family !== "body-urls") {
+        const compare = family === "resolution" || compareIntrinsic && family !== "body-urls";
+        const digest = compare ? this.compactComparisonDigest(view.prepared?.[family]) : undefined;
+        if (compare && digest === undefined) {
           stored[family] = await this.storedFamilyDigest(reader, family, valid, undefined, family === "values" ? decoder : undefined);
         } else {
           const reason = await reader.visit(family, /** Decode only the parser's lexical rows. */ rows => {
-            if (family !== "metadata") for (const row of rows) decoder.accept(row);
+            if (family === "values" || family === "body-urls") for (const row of rows) decoder.accept(row);
             return valid();
           });
           if (reason !== "ready") return null;
+          if (digest !== undefined) {
+            this.countInventoryWork("familyComparisons");
+            stored[family] = digest;
+          }
         }
       }
       if (!valid()) return null;
@@ -1768,7 +1829,7 @@ export class NeutralSourceRepository {
       if (!current() || this.closed) return false;
       finishHostMap();
       const completedRecords = encoded.length;
-      digest = await this.runtime.digest(digest + `[${encoded.join(",")}]`);
+      digest = await this.runtime.digest(digest + `[${encoded.join(",")}]`, this.inventoryObserver?.validationTurn);
       if (completedRecords) this.reportCompletedWork(current);
       for (const release of releases) release();
       releases = []; encoded = []; bytes = 2;
@@ -1795,7 +1856,7 @@ export class NeutralSourceRepository {
         }
         if (this.runtime.now() - lastYield >= 8) {
           if (fact !== null) this.reportCompletedWork(current);
-          await this.runtime.yield(); lastYield = this.runtime.now();
+          await this.runtime.yield(this.inventoryObserver?.validationTurn); lastYield = this.runtime.now();
         }
         return current() && !this.closed;
       });
@@ -1868,7 +1929,7 @@ export class NeutralSourceRepository {
           this.readers.add(view);
           const chunk = await this.readSingleFamilyChunk(transaction, view, "metadata", metadata,
             /** Native close and caller cancellation retire a copied selection before delivery. */ () => !this.closed && current(), true, true);
-          view.prepared = { family: "metadata", chunk };
+          view.prepared = { metadata: chunk };
           return chunk.complete ? "ready" as const : null;
         });
       if (this.closed || !current()) return "cancelled";

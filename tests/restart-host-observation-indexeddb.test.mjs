@@ -65,6 +65,11 @@ async function exerciseInterruptedComparison() {
       'Collect completed repository operations during the admitted interval');
     ok(ms.storagePending > 0 && ms.observationWrites > 0 && ms.fingerprint >= ms.fingerprintCheckpoint
       && ms.fingerprintCheckpoint >= ms.fingerprintIdle && ms.inventoryIdle >= ms.fingerprintIdle, 'Nested timing subsets');
+    for (const kind of ['storage', 'validation']) {
+      const pending = ms[kind+'Pending'], credited = ms[kind+'Credited'], uncredited = ms[kind+'Uncredited'];
+      ok(pending > 0 && credited > 0 && uncredited >= 0 && Math.abs(credited + uncredited - pending) < 0.001,
+        kind + ' wait totals distinguish time actually credited to the work slice');
+    }
     host.trigger('resolved');
     ok(await a.reconcile(), 'New independent check');
     equal(a.getRecoveryDiagnostics().inventories.recent.at(-1).attempt, 1, 'Success ends the interruption sequence');

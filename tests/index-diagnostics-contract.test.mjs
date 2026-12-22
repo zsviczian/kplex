@@ -186,7 +186,8 @@ test('recovery blockers and writer error classes survive both exports without pr
   restartFirstSequenceBlock:'point-mismatch',folderProofFailure:'membership',
   waitingForMetadata:true,staleOwnersRetired:2,metadataWaits:1,inventoryRetriesDeferred:12,sameRevisionRetries:3,
   pass:{phase:'sources',outcome:'cancelled',elapsedMs:1000,visited:42,total:11988,scopeChanges:1,path:'PRIVATE-PATH'},
-  inventories:{recent:[{startMs:4,elapsedMs:1000,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',phase:'sources',
+  inventories:{recent:[{startMs:4,elapsedMs:1000,trigger:'uncovered-non-file',resolverCause:'incomplete-folder-proof',phase:'sources',
+   folderProofFailure:'startup-membership',
    firstProofMiss:'storage-unavailable',storageUnavailable:3,unsavedRepairs:2,storageWaits:1,storageRecoveries:1,resolverReuses:412,
    outcome:'cancelled',endCause:'build-paused',visited:42,total:11988,path:'PRIVATE-PATH'}]}};
  Object.defineProperty(source,'warmAuthority',{get(){getters++;throw Error('PRIVATE-ERROR')}});
@@ -214,6 +215,7 @@ test('recovery blockers and writer error classes survive both exports without pr
   assert.deepEqual([s.restartRootSequenceReuses,s.restartRootSequenceRechecks,s.restartRootSequenceUnproven],[13,1,1]);
   assert.deepEqual([s.restartFirstSequenceBlock,s.folderProofFailure],['point-mismatch','membership']);
   const pass=out.work.sourceInventories.recent[0];
+  assert.equal(pass.folderProofFailure,'startup-membership');
   assert.deepEqual([s.waitingForMetadata,s.staleOwnersRetired,s.metadataWaits,s.inventoryRetriesDeferred,s.sameRevisionRetries,pass.resolverReuses],
    [true,2,1,12,3,412]);
   assert.deepEqual([pass.firstProofMiss,pass.storageUnavailable,pass.unsavedRepairs,pass.storageWaits,pass.storageRecoveries],

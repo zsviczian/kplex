@@ -79,9 +79,28 @@ host observations and acquisition. Several measurements overlap. Within `hostObs
 `fingerprint` includes `fingerprintCheckpoint` waits, of which `fingerprintIdle` measures
 scheduled rests. `observationWrites` times the batched saves. Across the entire inventory,
 `inventoryIdle` measures shared scheduler rests on completion, including early cancellation.
-`storagePending` measures observed successful native request and commit waits, counting
-overlapping intervals once. Other renderer work can run during these waits. These values
-cannot be summed or interpreted as CPU or disk times.
+`storagePending` measures successful native request and commit waits.
+`validationPending` covers asynchronous digest operations and cooperative renderer yields
+during source validation. Each category counts overlapping intervals once. Its `Credited`
+and `Uncredited` fields show how much of that wait the scheduler deducted from the current
+work slice and how much it left charged. A shared rest, another scheduling boundary or reduced
+background effort can prevent a deduction. Synchronous preparation remains charged. Storage,
+validation and idle intervals can overlap each other. These are elapsed times, with possible
+concurrent renderer work. Adding them will overstate the duration.
+
+`index.recovery.source.folderProofFailure` identifies the last recorded reason that a folder
+event lacked reliable local coverage. Check the inventory's own `folderProofFailure` for
+attribution to a particular pass. During startup, `startup-missing` and `startup-retired`
+describe the lifetime of the captured inventory. `startup-capacity` indicates a size limit.
+`startup-path`, `startup-membership` and `startup-identity` distinguish coordinate, child-count
+and native object checks. `startup-busy` and `startup-sweep` indicate overlapping work.
+An unmatched native notification can still require global verification without a folder reason.
+
+The activity milestone `first-visible-contributors-prepared` records the first publication
+that includes selected visible neighbors with the requested center during recovery. It can
+precede `first-requested-scope-authoritative` because verified positive relationships can
+be displayed while other incoming links are still being checked. Only the complete source
+and relationship checks can authorize editing. Neither milestone measures a screen repaint.
 
 Every field is a fixed category, count, timing or
 Boolean. No note or folder keys, content, or exception messages are recorded. These receipts are

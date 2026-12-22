@@ -7,7 +7,7 @@
  * are accepted, including own accessors and arbitrary toJSON implementations.
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
-import {projectIndexRecoveryDiagnostics, projectRestoreFolderCounts, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
+import {FOLDER_PROOF_FAILURES, projectIndexRecoveryDiagnostics, projectRestoreFolderCounts, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
   SNAPSHOT_CANCEL_KINDS, SNAPSHOT_CANCEL_PHASES, SNAPSHOT_HYDRATION_FAILURES, SNAPSHOT_RESTORE_ROUTES,
   SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_INVENTORY_PROOF_MISSES, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
   RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
@@ -151,6 +151,7 @@ function supportGraphBuild(row: unknown) {
     cancelledBy: supportField(row, "cancelledBy") == null ? null : supportCode(supportField(row, "cancelledBy"), GRAPH_BUILD_CANCELLATIONS)};
 }
 
+/** Project one bounded source pass, retaining its own folder rejection when later events differ. */
 function supportSourceInventory(row: unknown) {
   const startMs = supportDuration(supportField(row, "startMs"));
   if (startMs === null) return null;
@@ -159,6 +160,8 @@ function supportSourceInventory(row: unknown) {
   return {startMs, elapsedMs: supportDuration(supportField(row, "elapsedMs")),
     trigger: supportCode(supportField(row, "trigger"), ACTIVITY_REASONS),
     resolverCause: supportField(row, "resolverCause") == null ? null : supportCode(supportField(row, "resolverCause"), UNCOVERED_RESOLVER_CAUSES),
+    ...(supportField(row, "folderProofFailure") == null ? {} : {
+      folderProofFailure: supportCode(supportField(row, "folderProofFailure"), FOLDER_PROOF_FAILURES)}),
     endCause: supportField(row, "endCause") == null ? null : supportCode(supportField(row, "endCause"), SOURCE_INVENTORY_END_CAUSES),
     ...(firstProofMiss == null ? {} : {firstProofMiss: supportCode(firstProofMiss, SOURCE_INVENTORY_PROOF_MISSES)}),
     ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses"].flatMap(key => {
@@ -171,7 +174,8 @@ function supportSourceInventory(row: unknown) {
       return count === null ? [] : [[key, count]];
     })),
     ...(sweep == null ? {} : {sourceSweepMs: Object.fromEntries(["pacing", "inspection", "dependencies", "hostObservations", "acquisition",
-      "fingerprint", "fingerprintCheckpoint", "fingerprintIdle", "observationWrites", "storagePending", "inventoryIdle"].flatMap(key => {
+      "fingerprint", "fingerprintCheckpoint", "fingerprintIdle", "observationWrites", "storagePending", "storageCredited",
+      "storageUncredited", "validationPending", "validationCredited", "validationUncredited", "inventoryIdle"].flatMap(key => {
       const elapsed = supportDuration(supportField(sweep, key));
       return elapsed === null ? [] : [[key, elapsed]];
     }))}),

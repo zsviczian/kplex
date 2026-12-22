@@ -146,15 +146,15 @@ function pacedScheduler(throttle='responsive',foreground=true){
 test('completed storage waits leave earlier CPU charged, priority live and real idle duration visible',async()=>{
  const f=pacedScheduler(),s=f.scheduler;
  await s.checkpoint(P.background);
- f.advance(3);f.advance(18);s.completedStorageWait(3);
+ f.advance(3);f.advance(18);assert.equal(s.completedStorageWait(3),18,'Reports the time actually refunded to this slice');
  // A parallel request that started earlier cannot credit the same interval again.
- s.completedStorageWait(2);
+ assert.equal(s.completedStorageWait(2),0,'Overlapping waits get no second credit');
  await s.checkpoint(P.background);
  assert.deepEqual(f.delays,[],'An IndexedDB turn already let the host handle input');
  f.advance(3);
  const waiting=s.checkpoint(P.background);
  assert.deepEqual(f.delays,[24],'The two CPU bursts still use up one work slice');
- f.advance(8);s.completedStorageWait(21);
+ f.advance(8);assert.equal(s.completedStorageWait(21),0,'A pending shared idle window cannot be refunded');
  const release=s.begin(P.currentNode);await turn();
  assert.equal(s.completedIdleMs,8,'Navigation cancels the real wait early');
  assert.equal(s.diagnostics().waiting,1,'A storage completion cannot outrun navigation');
@@ -168,10 +168,10 @@ test('completed storage waits leave earlier CPU charged, priority live and real 
 test('storage cannot erase intervening CPU checkpoints or relax an inactive effort setting',async()=>{
  const f=pacedScheduler(),s=f.scheduler;
  await s.checkpoint(P.background);f.advance(5);await s.checkpoint(P.background);
- f.advance(2);s.completedStorageWait(0);
+ f.advance(2);assert.equal(s.completedStorageWait(0),0,'A checkpoint marks intervening work');
  const cpu=s.checkpoint(P.background);assert.deepEqual(f.delays,[24]);
  f.fire();await cpu;f.setForeground(false);
- f.advance(30);s.completedStorageWait(7);
+ f.advance(30);assert.equal(s.completedStorageWait(7),0,'Reduced inactive effort keeps wall-time pacing');
  const inactive=s.checkpoint(P.background);assert.deepEqual(f.delays,[24,240]);
  f.fire();await inactive;s.close();
 });
