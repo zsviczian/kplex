@@ -1,4 +1,4 @@
-/** Exercise actual cooperative priority ownership, nested requests and unload wakeups. */
+/** Exercise cooperative priority ownership, passive wait accounting, nested requests and unload wakeups. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildSync} from 'esbuild';
@@ -142,6 +142,26 @@ function pacedScheduler(throttle='responsive',foreground=true){
  return{scheduler,timers,delays,advance:ms=>{now+=ms;},setThrottle:value=>{throttle=value;},setForeground:value=>{foreground=value;},
   fire:()=>{const [id,callback]=timers.entries().next().value;timers.delete(id);callback();}};
 }
+
+test('one restore checkpoint separates shared pacing from priority holds across interruption', /** Drive existing idle and priority releases with the fixture clock. */ async()=>{
+ const f=pacedScheduler(),s=f.scheduler,timing={priorityMs:0,pacingMs:0};
+ try{
+  await s.checkpoint(P.background);
+  f.advance(6);
+  const first=s.checkpoint(P.background,false,timing);
+  f.advance(3);
+  const other=s.checkpoint(P.background);
+  f.advance(2);
+  const release=s.begin(P.currentNode);await turn();
+  f.advance(4);release();await Promise.all([first,other]);
+  assert.deepEqual(timing,{priorityMs:4,pacingMs:5});
+  assert.deepEqual(f.delays,[24],'Observation schedules no additional work');
+  f.setForeground(false);s.pacing.backgroundEffort=()=>0;
+  const paused=s.checkpoint(P.background,false,timing);
+  f.advance(7);f.setForeground(true);s.refreshPacing();await paused;
+  assert.deepEqual(timing,{priorityMs:4,pacingMs:12});
+ }finally{s.close();}
+});
 
 test('completed storage waits leave earlier CPU charged, priority live and real idle duration visible',async()=>{
  const f=pacedScheduler(),s=f.scheduler;

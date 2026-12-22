@@ -3,7 +3,8 @@
  * this application boundary, together with explicitly requested plugin/theme metadata; native
  * diagnostics remain unknown input and are never serialized intact.
  * Both host diagnostics commands share this projection. Folder counts, persistence counters and rejection
- * codes use the history allowlists. No host/API reads or effectful callbacks
+ * codes use the history allowlists. Navigation timings include only fixed phases and scalar
+ * counters. No host/API reads or effectful callbacks
  * are accepted, including own accessors and arbitrary toJSON implementations.
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
@@ -12,6 +13,7 @@ import {FOLDER_PROOF_FAILURES, projectIndexRecoveryDiagnostics, projectRestoreFo
   SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_INVENTORY_PROOF_MISSES, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
   RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
+import { SNAPSHOT_NAVIGATION_PHASES } from "./SnapshotNavigationDiagnostics";
 import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS, GRAPH_BUILD_RETRY_REASONS} from "./GraphBuildDiagnostics";
 import { SETTING_DIAGNOSTIC_KEYS } from "../core/graph/settingsPolicy";
 import {CENTER_RECOVERY_OUTCOMES, sanitizeCenterRecoveryDiagnostic} from "../core/contracts/centerRecovery";
@@ -47,6 +49,22 @@ export function supportCounters(input: unknown, names: readonly string[]): Recor
   const result: Record<string, number | null> = {};
   for (const name of names) result[name] = supportCount(supportField(input, name));
   return result;
+}
+/** Include measured full-candidate stages only. Unknown fields and host values never escape. */
+function supportNavigationTiming(input: unknown) {
+  if (input == null) return {};
+  const stages: Record<string, Record<string, number | null>> = {};
+  for (const phase of SNAPSHOT_NAVIGATION_PHASES) {
+    const row = supportField(input, phase);
+    if (row == null) continue;
+    const timing = supportCounters(row, ["reads"]);
+    for (const key of ["elapsedMs", "priorityMs", "pacingMs", "yieldMs", "readMs"]) timing[key] = supportDuration(supportField(row, key));
+    const first = supportField(row, "firstReadAfterMs");
+    if (first != null) timing.firstReadAfterMs = supportDuration(first);
+    stages[phase] = timing;
+  }
+  return {navigation: {...stages, physicalChecks: supportCount(supportField(input, "physicalChecks")),
+    physicalCheckMs: supportDuration(supportField(input, "physicalCheckMs")), publishMs: supportDuration(supportField(input, "publishMs"))}};
 }
 /** Recognize arrays without allowing a revoked host proxy to abort report preparation. */
 function supportIsArray(input: unknown): boolean { try { return Array.isArray(input); } catch { return false; } }
@@ -164,7 +182,7 @@ function supportSourceInventory(row: unknown) {
       folderProofFailure: supportCode(supportField(row, "folderProofFailure"), FOLDER_PROOF_FAILURES)}),
     endCause: supportField(row, "endCause") == null ? null : supportCode(supportField(row, "endCause"), SOURCE_INVENTORY_END_CAUSES),
     ...(firstProofMiss == null ? {} : {firstProofMiss: supportCode(firstProofMiss, SOURCE_INVENTORY_PROOF_MISSES)}),
-    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses"].flatMap(key => {
+    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses", "metadataReused"].flatMap(key => {
       const count = supportCount(supportField(row, key));
       return count ? [[key, count]] : [];
     })),
@@ -233,6 +251,7 @@ export function projectSupportIndex(input: unknown) {
     graph: { ...supportCounters(graph, ["nodes", "publishedMarkdownFiles"]), authoritative: supportBoolean(supportField(graph, "authoritative")) },
     hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts", "observedSaves", "editedFiles",
         "preparationPasses", "preparationSourceRetries", "repairAttempts", "repairDeferrals"]),
+      ...supportNavigationTiming(supportField(hydration, "navigation")),
       firstRepairBlock: supportField(hydration, "firstRepairBlock") == null ? null : supportCode(supportField(hydration, "firstRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
       lastRepairBlock: supportField(hydration, "lastRepairBlock") == null ? null : supportCode(supportField(hydration, "lastRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
       firstRepairAt: supportMilliseconds(supportField(hydration, "firstRepairAt")),

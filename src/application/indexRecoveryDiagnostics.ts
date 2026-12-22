@@ -155,6 +155,8 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   };
   const counters = (object: unknown, keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, supportCount(supportField(object, key))]));
   return {version: 1,
+    ...(supportField(input, "deletion") == null ? {} : { deletion: counters(supportField(input, "deletion"),
+      ["fileEvents", "folderEvents", "earlyEvents", "replacedEvents", "previewFolders", "retiredPairs", "evidenceMismatches", "maxPublicationMs"]) }),
     ...counters(input, ["demandedCenters", "incompleteCenters", "activeCenterTasks", "dependencyPendingCenters", "foregroundLeases"]),
     waitingForSources: boolean(input, "waitingForSources"),
     source: {...counters(source, ["pendingKnown", "pendingResolution", "knownImpactTasks", "maintenanceRevision", "restartCoordinateRetirements",

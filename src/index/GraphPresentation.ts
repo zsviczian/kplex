@@ -5,11 +5,13 @@
  * Unknown facets are omitted so pending input cannot erase known-good shared page values.
  * Missing inputs remain explicitly pending and never cause Markdown acquisition or graph work.
  * Facet batches release CPU slices through host event tasks while keeping captured metadata,
- * settings and cancellation fences independent of dispatch.
+ * settings and cancellation fences independent of dispatch. A full snapshot can measure
+ * existing cache and host waits without individual page observations.
  * Revocable image permission remains live at rendering boundaries even while a policy save is pending.
  */
 import {matchesStyleTag} from "../core/contracts/tagStyle";
 import { yieldToHostTask } from "../adapters/obsidian/yieldToHostTask";
+import type { NavigationPhaseTiming } from "../application/SnapshotNavigationDiagnostics";
 import { getAllTags, type App, type CachedMetadata, type TFile } from "obsidian";
 import type { KplexSettings } from "../settings";
 import type { GraphPage } from "../types";
@@ -154,7 +156,8 @@ function selectedPolicySignature(settings: KplexSettings, selection: FacetSelect
 /**
  * Stage lightweight facets without acquisition. File/metadata identity, selected lexical values,
  * tags, cached body inputs and caller policy/source lifetime survive every await and final apply.
- * Pending statuses preserve published fields; ready empty replacements still clear them.
+ * Pending statuses preserve published fields. Ready empty replacements still clear them.
+ * Optional timings cover completed body-cache batches and explicit host yields only.
  */
 export async function prepareGraphPresentation(
   pages: Iterable<GraphPage>, settings: KplexSettings, selection: FacetSelection,
@@ -162,6 +165,7 @@ export async function prepareGraphPresentation(
   isCurrent: () => boolean, onProgress?: () => void,
   backgroundCheckpoint?: () => Promise<void>,
   privateRestore = false,
+  timing?: NavigationPhaseTiming,
 ): Promise<PreparedGraphPresentation | null> {
   const facets = new Map<GraphPage, PreparedPageFacets>();
   const unchanged = privateRestore && selection === ALL_PRESENTATION_FACETS ? [] as GraphPage[] : undefined;
@@ -206,7 +210,12 @@ export async function prepareGraphPresentation(
       } else requests.push({ path: file.path, mtime: file.stat.mtime });
     }
     if (requests.length) {
+      const readStart = timing ? performance.now() : 0;
       const loaded = await storage.getBodies(requests);
+      if (timing) {
+        timing.reads++;
+        timing.readMs += Math.max(0, performance.now() - readStart);
+      }
       if (!inputsCurrent(inputs)) return false;
       // Durable bodies are mtime-validated by getBodies and released after this batch. Retain
       // only selected facets and file/metadata/source proofs, never whole-vault parsed bodies.
@@ -221,7 +230,9 @@ export async function prepareGraphPresentation(
     batch = [];
     onProgress?.();
     if (Date.now() - started >= 8) {
+      const yielded = timing ? performance.now() : 0;
       await yieldToHostTask();
+      if (timing) timing.yieldMs += Math.max(0, performance.now() - yielded);
       started = Date.now();
     }
     return inputsCurrent(inputs);
@@ -238,7 +249,9 @@ export async function prepareGraphPresentation(
         onProgress?.();
         if (!isCurrent()) return null;
         if (Date.now() - started >= 8) {
+          const yielded = timing ? performance.now() : 0;
           await yieldToHostTask();
+          if (timing) timing.yieldMs += Math.max(0, performance.now() - yielded);
           await backgroundCheckpoint?.();
           if (!isCurrent()) return null;
           started = Date.now();

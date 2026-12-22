@@ -6,7 +6,9 @@
  * Family integrity remains checked on use. Native
  * count-map insertion order alone cannot invalidate otherwise identical source facts. Known
  * foreground replacements race real IndexedDB restart validation and must retain unrelated work.
- * Superseding a selected owner or its closing count lookup cannot skip exact current validation. */
+ * Superseding a selected owner or its closing count lookup cannot skip exact current validation.
+ * Broad retries may avoid decoding already-compared metadata, with a fresh owner selection
+ * and ordinary final source validation on every successful retry. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -85,6 +87,82 @@ test('interrupted comparisons retain bounded progress and release their storage 
     assert(await browser.evaluate(`(${exerciseInterruptedComparison.toString()})()`));
   } finally { await browser.cleanup(); }
 });
+
+/** Interrupt the broad comparison twice. Host and storage changes occur between attempts.
+ * Count production family reads independently from the diagnostic receipt. */
+async function retryBroadComparison() {
+  const paths = Array.from({length: 24}, /** Keep native ordering stable between restarts. */ (_, i) => 'Retry-' + i + '.md');
+  /** Reopen the same real browser database with fresh synthetic native identities. */
+  const open = async () => {
+    const f = await fixture('broad-comparison-retry');
+    for (const path of paths) f.add(path, '', {aliases: [path === paths[4] ? 'x'.repeat(2500) : 'Original']});
+    return f;
+  };
+  const seed = await open();
+  try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Persist all sources'); }
+  finally { seed.close(); }
+  const f = await open(), a = f.acquisition, host = f.app.metadataCache, r = f.repository;
+  try {
+    const replay = r.visitCopiedMetadata.bind(r), visits = [[], [], []];
+    r.visitCopiedMetadata = /** Count actual metadata transactions on the comparison path. */ (path, ...args) => {
+      visits[a.activeInventoryReceipt.attempt - 1].push(path);
+      return replay(path, ...args);
+    };
+    a.inventoryProgress = /** Retire at the end of one and then two overlapped batches. */ () => {
+      const active = a.getRecoveryDiagnostics().inventories.active;
+      if (active?.phase === 'host-metadata-comparison' && active.metadataCompared === [9, 17][active.attempt - 1]) {
+        host.trigger('resolved');
+      }
+    };
+    a.start();
+    host.trigger('resolved');
+    ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Initial scope retired');
+    ok(a.restartMetadata?.owners.has(f.files.get(paths[0])) && !a.restartMetadata.owners.has(f.files.get(paths[4])),
+      'Dense host inputs stay outside the retained comparison budget');
+    f.metadata.get(paths[0]).frontmatter.aliases = ['Edited'];
+    f.add(paths[1], '', {aliases: ['Original']});
+    host.trigger('resolve', f.files.get(paths[5]));
+    host.trigger('resolved');
+    const previous = await r.inspect(paths[2], []);
+    equal((await r.replace({sourceId: paths[2], physical: previous.head.physical, observation: previous.head.observation,
+      expected: previous.expected, families: previous.head.families})).outcome, 'activated', 'Competing head activated');
+    ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'A partial retry never grants authority');
+    // Damage an immutable family after its successful comparison. The global resolver pass
+    // must still authenticate the stored bytes even for a retained equal comparison.
+    const selected = await r.inspect(paths[3], []), db = await f.cache.open();
+    const key = [paths[3], selected.head.families.metadata.revision, 'metadata', 0];
+    const chunk = await value(db.transaction('sourceChunks').objectStore('sourceChunks').get(key));
+    const data = chunk.data.replace('Original', 'Tampered');
+    ok(data !== chunk.data && data.length === chunk.data.length, 'Equal-size damage injected');
+    await edit(db, ['sourceChunks'], /** Change bytes without replacing their immutable selector. */
+      tx => tx.objectStore('sourceChunks').put({...chunk, data}));
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Final scope closes all dependencies');
+    const passes = a.getRecoveryDiagnostics().inventories.recent;
+    equal(passes.map(/** Separate preliminary checks from subsequent acquisition. */ row => [row.metadataCompared, row.visited]),
+      [[9, 0], [17, 0], [24, 24]], 'A full current sweep remains mandatory');
+    equal(visits.map(/** Compare actual work per attempt. */ row => row.length), [9, 13, 9], 'Reuse unchanged comparisons across both interruptions');
+    for (const i of [0, 1, 2, 4, 5]) ok(visits[1].includes(paths[i]), 'Changed, replaced and over-budget owners selected again');
+    ok(visits[2].includes(paths[0]), 'Unreconciled alias changes still require old and new facts');
+    equal(passes.map(/** Zeros have no optional receipt. */ row => row.metadataReused ?? 0), [0, 4, 15], 'Count only avoided repeated metadata decoding');
+    const facts = [];
+    for (const path of [paths[0], paths[3]]) equal(await r.visit(path, 'metadata',
+      /** Collect repaired aliases from the new durable selections. */ rows => { facts.push(...rows); return true; }), 'ready', 'Authenticated metadata');
+    equal(facts.filter(/** Exclude unrelated metadata. */ row => row.kind === 'alias').map(/** Compare actual durable aliases. */ row => row.value),
+      ['Edited', 'Original'], 'Silent edit retained and damage repaired');
+    equal([f.reads, f.parses, r.readers.size, r.decodeBytes], [[], [], 0, 0], 'No body work or retained readers');
+    ok(!a.restartMetadata, 'The completed inventory released its comparison state');
+    return true;
+  } finally { f.close(); }
+}
+
+test('broad startup retries share only verified metadata comparisons across scope changes',
+  /** Run against an isolated real IndexedDB database with the production source adapter. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${retryBroadComparison})()`));
+    } finally { await browser.cleanup(); }
+  });
 
 test('known file bursts during restart headers revisit only edited owners and close under current coordinates',
  /** Inject several native events before, during and after their owners' checks and during the final root read. */async()=>{

@@ -3,7 +3,8 @@
  * result contracts. A negative control removes those methods to reproduce TS2339. This focused
  * consumer check is not a substitute for npm run build against the installed host dependencies.
  * Compiler-host overlays are memory-only and use TypeScript's slash-normalized paths on Windows.
- * Both public exports must retain safe, complete recovery counts without native file or folder details.
+ * Both public exports must retain safe, complete recovery counts and navigation timings without
+ * native file or folder details.
  * The positive lane uses unmodified production source;
  * only the negative control removes declarations. No dependency stub is supplied by this test.
  */
@@ -21,6 +22,12 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const built=await build({entryPoints:[join(root,'src/application/indexRecoveryDiagnostics.ts')],bundle:true,write:false,platform:'node',format:'cjs'});
   const module={exports:{}};new Function('module','exports',built.outputFiles[0].text)(module,module.exports);
   const project=module.exports.projectIndexRecoveryDiagnostics;
+  const deletion=project({deletion:{fileEvents:1,folderEvents:2,previewFolders:1,earlyEvents:1,replacedEvents:0,
+    retiredPairs:3,evidenceMismatches:2,maxPublicationMs:17,path:'PRIVATE.md'}}).deletion;
+  assert.deepEqual(deletion,{fileEvents:1,folderEvents:2,previewFolders:1,earlyEvents:1,replacedEvents:0,
+    retiredPairs:3,evidenceMismatches:2,maxPublicationMs:17});
+  assert.equal(project({deletion:{get retiredPairs(){throw Error('Never run a getter');}}}).deletion.retiredPairs,null);
+  assert.equal(project({}).deletion,undefined);
   for(const restartOutcome of ['coordinates-retired','accepted','resumed']){
     const receipt=project({source:{restartOutcome,restartCoordinateRetirements:3}}).source;
     assert.equal(receipt.restartOutcome,restartOutcome);
@@ -138,6 +145,26 @@ test('native report rejects new-summary proxies without traps and ignores oversi
   const text=api.createIndexDiagnosticsReport(index,status,'1.2.3',capture),report=JSON.parse(text);
   const {build,...settings}=capture.settings;
   assert.equal(report.reportStatus,undefined);assert.equal(report.index.hydration.phase,'metadata');assert.deepEqual(report.indexingActivity,{...capture,settings});assert(Buffer.byteLength(text)<=49152);
+});
+
+test('both diagnostic exports limit navigation timings to known stages and safe numbers', /** Supply private fields and malformed waits at each projection boundary. */ async()=>{
+  const api=await reportRuntime(),index=indexFacts();let reads=0;
+  const status=/** Copy only existing passive startup status. */ ()=>({upToDate:false,phase:'loading-cache',indexedFiles:0,totalFiles:3});
+  const pages={elapsedMs:101.75,priorityMs:53.4,pacingMs:21.3,readMs:12.3,yieldMs:4,reads:7,firstReadAfterMs:55.5,file:'PRIVATE'};
+  const navigation={pages,relations:{...pages,readMs:NaN,priorityMs:-4},
+    facets:{...pages,get reads(){reads++;throw Error('PRIVATE');}},search:pages,
+    physicalChecks:2,physicalCheckMs:2.4,publishMs:1.75,owner:'PRIVATE',custom:pages};
+  index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation});
+  const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
+  const support=api.createSupportReport({capturedAt:'2026-12-22T14:11:32.000Z',indexReport:api.captureIndexDiagnostics(index,status,'1.2.3')});
+  const raw=JSON.parse(native).index.hydration.navigation,wrapped=JSON.parse(support.slice(support.indexOf('```json\n')+8,-5));
+  assert.deepEqual(raw,wrapped.index.hydration.navigation);
+  assert.deepEqual(raw.pages,{elapsedMs:101,priorityMs:53,pacingMs:21,readMs:12,yieldMs:4,reads:7,firstReadAfterMs:55});
+  assert.equal(raw.relations.readMs,null);assert.equal(raw.relations.priorityMs,null);
+  assert.equal(raw.facets.reads,null);assert.equal(reads,0);
+  assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
+  assert.equal(raw.custom,undefined);
+  assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
 });
 
 test('center recovery aggregates survive both diagnostic exports without private payloads',async()=>{

@@ -4,7 +4,8 @@
  * shared idle windows and a live host-focus hint. Inactive hosts also pace automatic view preparation;
  * admitted cache saves retain normal pacing. This owner cancels only host waits on focus/preferences,
  * foreground admission and unload. Native storage and validation waits report their actual
- * credit to the observing inventory without resetting the CPU charge for prior work. Publication
+ * credit to the observing inventory without resetting the CPU charge for prior work. A private
+ * restore may measure its own waits through value-only counters at existing boundaries. Publication
  * and freshness remain caller-owned. Checkpoints must run outside IDB transactions.
  */
 /** Named cooperative lanes; lower numbers preempt higher numbers at safe task boundaries. */
@@ -21,6 +22,9 @@ export const INDEX_WORK_PRIORITY = {
   background: 4,
 } as const;
 export type IndexWorkPriority = typeof INDEX_WORK_PRIORITY[keyof typeof INDEX_WORK_PRIORITY];
+
+/** Optional caller-owned totals. Shared waits count only the time this caller was suspended. */
+export type IndexWorkDelay = {priorityMs: number; pacingMs: number};
 
 /** Persisted scheduling preference; this never changes relationship or cache compatibility. */
 export type IndexingThrottle = "responsive" | "balanced" | "faster";
@@ -123,10 +127,12 @@ export class ForegroundWorkScheduler {
   }
 
   /** Pause behind higher lanes and share inactive effort without delaying focused view checkpoints.
-   * An already-admitted save uses normal pacing even after focus loss or a zero-effort preference. */
-  checkpoint(priority: IndexWorkPriority = INDEX_WORK_PRIORITY.background, admittedSave = false): Promise<void> {
+   * An already-admitted save uses normal pacing even after focus loss or a zero-effort preference.
+   * Record priority holds separately from rests even when one interrupts the other. */
+  checkpoint(priority: IndexWorkPriority = INDEX_WORK_PRIORITY.background, admittedSave = false, delay?: IndexWorkDelay): Promise<void> {
     if (this.closed) return Promise.resolve();
-    if (!this.hasHigherPriority(priority, admittedSave)) return this.pacedCheckpoint(priority, admittedSave);
+    if (!this.hasHigherPriority(priority, admittedSave)) return this.pacedCheckpoint(priority, admittedSave, delay);
+    const waitingSince = delay && this.pacing ? this.pacing.now() : 0;
     this.pauses++;
     this.pausesByLane[priority]++;
     const wait = new Promise<void>((resolve) => {
@@ -139,8 +145,10 @@ export class ForegroundWorkScheduler {
       this.waiters.add(wake);
       wake();
     });
-    return this.pacing ? wait.then(/** Recheck priority and live pacing after the request releases. */
-      () => this.checkpoint(priority, admittedSave)) : wait;
+    return this.pacing ? wait.then(/** Recheck priority and live pacing after the request releases. */ () => {
+      if (delay && this.pacing) delay.priorityMs += Math.max(0, this.pacing.now() - waitingSince);
+      return this.checkpoint(priority, admittedSave, delay);
+    }) : wait;
   }
 
   /** Aggregate-only diagnostics expose scheduling activity without retaining request identities. */
@@ -180,16 +188,20 @@ export class ForegroundWorkScheduler {
     return {work: 6, idle: Math.round(2000 * Math.pow(foreground.idle / 2000, (effort - 1) / 99))};
   }
 
-  /** Reuse one background idle window so concurrent inventories cannot create independent budgets. */
-  private pacedCheckpoint(priority: IndexWorkPriority, admittedSave = false): Promise<void> {
+  /** Share one background idle window across owners. Charge each observer only from its own arrival. */
+  private pacedCheckpoint(priority: IndexWorkPriority, admittedSave = false, delay?: IndexWorkDelay): Promise<void> {
     if (!this.pacing || priority === INDEX_WORK_PRIORITY.mutation
       || priority < INDEX_WORK_PRIORITY.urlInventory && !this.pacesInactiveView()) return Promise.resolve();
     const policy = admittedSave ? PACING_WINDOWS[sanitizeIndexingThrottle(this.pacing.throttle())] : this.pacingWindow();
+    const pausedAt = !policy && delay ? this.pacing.now() : 0;
     if (!policy) return new Promise<void>(/** No polling: selection, window focus, preference changes or unload release this wait. */ resolve => {
       /** Remove this receipt before the retained operation resumes or retires. */
       const wake = (): void => {this.activityWaiters.delete(wake);resolve();};
       this.activityWaiters.add(wake);
-    }).then(/** Preserve priority and captured caller freshness checks after resumption. */ () => this.checkpoint(priority));
+    }).then(/** Preserve priority and captured caller freshness checks after resumption. */ () => {
+      if (delay && this.pacing) delay.pacingMs += Math.max(0, this.pacing.now() - pausedAt);
+      return this.checkpoint(priority, admittedSave, delay);
+    });
     const now = this.pacing.now();
     this.sliceStarted ??= now;
     this.lastBoundary = now;
@@ -208,8 +220,10 @@ export class ForegroundWorkScheduler {
         this.cancelIdle = () => this.pacing?.clearTimeout(timer);
       }
     }
-    return this.idleWait.then(/** Foreground admission can cancel the timer; it must still preempt resumed work. */
-      () => this.checkpoint(priority, admittedSave));
+    return this.idleWait.then(/** Foreground admission can cancel the timer and still preempt resumed work. */ () => {
+      if (delay && this.pacing) delay.pacingMs += Math.max(0, this.pacing.now() - now);
+      return this.checkpoint(priority, admittedSave, delay);
+    });
   }
 
   /** Cancel and resolve the single idle resource; caller fences remain authoritative after wakeup. */

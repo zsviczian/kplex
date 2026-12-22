@@ -1,6 +1,7 @@
 /** Folder-wave admission through the actual create callback, complete GraphIndex and real IDB.
  * These host fixtures model event order/tree identity; native timing and resource savings are
- * separate acceptance lanes. A rejected snapshot exercises a native folder burst while the
+ * separate acceptance lanes. Center deletion checks retained pairs through navigation, late
+ * events and held evidence loading. A rejected snapshot exercises a native folder burst while the
  * structural builder is private. No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -76,7 +77,12 @@ const initialize=`(()=>{
     let tree=null;
     if(options.deleteTree){
       const imported=folder('Journal/Date',established),nested=folder('Journal/Date/Nested',imported);
-      const note=add(nested.path+'/Note.md','Friends:: [[Other]]',{aliases:['Alias174']}),attachment=add(nested.path+'/Picture.svg');
+      const note=add(nested.path+'/Note.md',options.plain?'[[Other]]':'Friends:: [[Other]]',{aliases:['Alias174']}),attachment=add(nested.path+'/Picture.svg');
+      if(options.plain)f.app.metadataCache.resolvedLinks[note.path]={[other.path]:1};
+      if(options.inbound){
+        f.metadata.get(other.path).frontmatter.Friends='[['+note.path+']]';
+        f.app.metadataCache.resolvedLinks[other.path]={[note.path]:1};
+      }
       folder(nested.path+'/Empty',nested);aliases.set('Alias174',note.path);
       f.app.metadataCache.resolvedLinks[ref.path]={'Note.md':1,[note.path]:1};
       f.app.metadataCache.unresolvedLinks[ref.path]={'Journal/Date/Note':1};
@@ -230,6 +236,144 @@ const initialize=`(()=>{
   window.installPinSaveFixture=p=>{const saved=[];p.persistSettingsSnapshot=async()=>{saved.push(structuredClone(p.settings));};p.refreshPeriodicPins=()=>{};p.savedSettingsPolicy=captureSettingsPolicy(p.settings);p.saveSettings=plugin_saveSettings;p.refreshSavedSettings=plugin_refreshSavedSettings;return saved;};
   return true;
 })()`;
+
+/** Exercise the real native event callbacks and publication owners, including the interval
+ * between publishing navigable snapshot pages and loading their evidence. */
+async function deleteLinkedCenter({interrupted, heldHydration, order, prepared, inbound, plain, mode, edited, early, startup, replace}) {
+  const f = await folderWaveFixture({deleteTree: true, interrupted, heldHydration, mode, inbound: edited ? !inbound : inbound, plain});
+  const {index, tree: {note, imported}, other} = f;
+  let release;
+  try {
+    const source = note.path, target = other.path;
+    release = index.acquireSemanticDemand(source);
+    await Promise.all([...index.onDemandTasks.values()]);
+    if (edited) {
+      other.stat.mtime++;
+      f.f.metadata.set(target, {frontmatter: inbound ? {Friends: '[[' + source + ']]'} : {}, links: []});
+      f.f.app.metadataCache.resolvedLinks[target] = inbound ? {[source]: 1} : {};
+      f.f.app.metadataCache.trigger('changed', other);
+    }
+    if (prepared) ok(await index.prepareRelationshipPair(source, target), 'Prepare the selected physical relationship');
+    ok(index.get(source)?.neighbours.has(target), 'The temporary center links to the surviving note');
+    const before = index.explainRelationship(target, source);
+    const leftBefore = index.gateStats(index.get(target)).left.visibleCount;
+    if (prepared && !plain) ok(before.decisions.some(
+      /** Check that the selected pair really includes the property being retired. */
+      d => d.evidence.declaredByPath === source && d.evidence.sourceKind === 'inline-ontology'), 'Actual declared ontology');
+    if (edited) equal(before.decisions.some(/** The exact lookup sees the new declaration or removal. */
+      d => d.evidence.declaredByPath === target), inbound, 'The edit is newer than the graph');
+    if (early) {
+      f.f.app.vault.trigger('delete', imported);
+      ok(index.get(source)?.file === note, 'A native file is still present');
+    }
+    f.deleteTree(order, /** Simulate a detached subtree whose native children are no longer available. */ () => {
+      if (order === 'folder-only') imported.children.length = 0;
+      delete f.f.app.metadataCache.resolvedLinks[source];
+      if (inbound) {
+        f.f.app.metadataCache.resolvedLinks[target] = {};
+        f.f.app.metadataCache.unresolvedLinks[target] = {[source]: 1};
+      }
+    });
+    if (startup === 'folder') await index.updateHostFolderAvailability(imported.path);
+    if (startup === 'file') index.updateHostFileAvailability(source);
+    await index.waitForStructuralMaintenance();
+    const stats = index.getIndexRecoveryDiagnostics().deletion;
+    equal(stats.earlyEvents, early ? 1 : 0, 'Early events are counted only at intake');
+    equal(stats.folderEvents > 0, !startup, 'Only reactive folder notifications contribute to the folder count');
+    ok(stats.maxPublicationMs >= 0, 'Cleanup has an aggregate timing receipt');
+    equal(stats.retiredPairs, prepared ? 1 : 0, 'One exact physical relationship retired across all event orders');
+    if (!prepared && heldHydration && inbound) {
+      ok(index.relationshipPairTasks.size === 1, 'Only the actual incoming note needs evidence during private hydration');
+      await Promise.all(index.relationshipPairTasks.values());
+    }
+    /** A center may remain a ghost. Only an independent reference can keep it connected. */
+    const check = phase => {
+      ok(!index.get(source)?.file, phase + ' releases the deleted native file');
+      for (const [from, to] of [[source, target], [target, source]]) {
+        equal(!!index.get(from)?.neighbours.has(to), !!inbound, phase + ' directed adjacency ' + from);
+        const facts = index.explainRelationship(from, to)?.decisions ?? [];
+        ok(facts.every(/** No old editable source in either direction. */ d => d.evidence.declaredByPath !== source),
+          phase + ' no deleted relationship provenance');
+        if (inbound) ok(facts.some(/** Verified reverse property belongs to the survivor. */ d => d.evidence.declaredByPath === target),
+          phase + ' retains the surviving declaration');
+      }
+      const view = index.getNeighborhood(target);
+      if (view) {
+        const rows = [...view.leftFriends, ...view.rightFriends, ...view.children, ...view.parents];
+        equal(rows.filter(/** The center must occur at most once. */ n => n.page.path === source).length,
+          inbound ? 1 : 0, phase + ' visible incidence');
+      }
+    };
+    check('Deletion');
+    if (!plain && !inbound && !edited) equal(index.gateStats(index.get(target)).left.visibleCount, leftBefore - 1,
+      'Left gate loses only the removed inline friend');
+    release();
+    release = index.acquireSemanticDemand(target);
+    check('Navigation');
+    await Promise.all([...index.onDemandTasks.values()]);
+    f.f.app.metadataCache.trigger('changed', note);
+    f.f.app.metadataCache.trigger('resolve', note);
+    check('Late metadata');
+    if (inbound && !heldHydration) {
+      ok(await index.prepareRelationshipPair(target, source), 'Reinspect the selected ghost in the opposite direction');
+      check('After inspection');
+    }
+    if (heldHydration) {
+      f.heldHydration.release();
+      await f.heldHydration.task;
+      check('After interrupted hydration');
+    }
+    if (replace) {
+      const read = index.sourceAcquisition.prepareRequestedPair.bind(index.sourceAcquisition);
+      let replacement;
+      /** Replace the ghost between selected compilation and the exact publication fence. */
+      index.sourceAcquisition.prepareRequestedPair = async (...args) => {
+        const result = await read(...args);
+        replacement = f.f.add(source, 'New physical owner');
+        return result;
+      };
+      ok(!await index.prepareRelationshipPair(target, source), 'A physical replacement closes the old ghost read');
+      ok(replacement && replacement !== note, 'A different native file now occupies this path');
+      f.f.app.vault.trigger('delete', note);
+      equal(index.getIndexRecoveryDiagnostics().deletion.replacedEvents, 1, 'The stale child event leaves the replacement alone');
+      ok(!index.isSemanticWriteReady(target, source), 'A late relationship cannot authorize edits on the replacement');
+    }
+    return true;
+  } finally {
+    f.heldHydration?.release();
+    release?.();
+    f.close();
+  }
+}
+
+test('deleting a linked center retires the declaring file across native event orders', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(initialize), true);
+    for (const options of [
+      {order: 'folder-only', prepared: true},
+      {order: 'child-first', prepared: true},
+      {order: 'folder-only', prepared: false},
+      {order: 'folder-only', prepared: true, inbound: true},
+      {order: 'child-first', prepared: true, plain: true},
+      {order: 'folder-only', prepared: true, heldHydration: true},
+      {order: 'folder-only', prepared: true, interrupted: true},
+      {order: 'child-first', prepared: true, mode: 'on-demand'},
+      {order: 'folder-only', prepared: true, inbound: true, heldHydration: true},
+      {order: 'folder-only', prepared: false, inbound: true, heldHydration: true},
+      {order: 'folder-only', prepared: false, heldHydration: true},
+      {order: 'folder-only', prepared: true, inbound: true, edited: true},
+      {order: 'folder-only', prepared: true, inbound: false, edited: true},
+      {order: 'no-delivery', prepared: true, early: true},
+      {order: 'no-delivery', prepared: true, heldHydration: true, startup: 'folder'},
+      {order: 'no-delivery', prepared: true, heldHydration: true, startup: 'file'},
+      {order: 'folder-only', prepared: true, replace: true},
+    ]) await t.test(JSON.stringify(options), /** Isolate each native publication sequence. */ async () => {
+      assert.equal(await browser.evaluate('(' + deleteLinkedCenter + ')(' + JSON.stringify(options) + ')'), true);
+    });
+  } finally { await browser.cleanup(); }
+});
 
 /** Exercise native topology drift against a real active generation and the ordinary IDB writer. */
 test('complete snapshots require exact native structure',async t=>{

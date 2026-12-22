@@ -1367,6 +1367,7 @@ export default class KplexPlugin extends Plugin {
       (deleted) => {
         if (deleted instanceof TFile || deleted instanceof TFolder) {
           const occupant = this.app.vault.getAbstractFileByPath(deleted.path);
+          this.index.observeDeletion?.(deleted, occupant);
           if (occupant) {
             // An early notification cannot prove absence. A stale notification for a replaced path
             // must leave its new owner alone. Only the exact still-present item needs recovery.
@@ -1408,6 +1409,7 @@ export default class KplexPlugin extends Plugin {
           return;
         }
         this.index.invalidateHostStructure();
+        if (deleted instanceof TFolder) this.index.retireDeletedFolderReads(deleted.path);
         this.scheduleRebuild("vault:delete");
       }));
     this.registerEvent(this.app.vault.on("rename",
@@ -5214,7 +5216,8 @@ export default class KplexPlugin extends Plugin {
               : this.index.hasPendingSearchVocabulary?.()
                 ? this.translator("index.statusUpdatingSearchVocabulary")
               : this.translator("index.statusUpdating");
-    const hydration = this.index.getSnapshotHydrationDiagnostics?.();
+    // Frequent status updates need phase progress only. Leave timing copies to explicit diagnostics.
+    const hydration = this.index.getSnapshotHydrationDiagnostics?.(false);
     const sourceProgress = phase !== "deferred" && !waitingMetadata && !this.index.isOnDemandMode() && sourceActive
       ? this.startupDiagnostics?.progress("source", true) : null;
     const retry = sourceProgress ? this.startupDiagnostics?.sourceRetry?.() : null;

@@ -57,6 +57,30 @@ the first full build that actually started in this plugin lifetime, including
 `startup:source-adoption`. The two fields are independent. Use `index.hydration.route` and
 `index.work` to check the recovery path and outcome.
 
+`index.hydration.navigation` explains time spent preparing a full saved graph before
+navigation. It excludes the small targeted preview and later evidence loading. The four
+optional rows measure the page stream, the second pass binding relationships, display
+facets and search entries. Retries accumulate in the same rows for the current restore.
+The elapsed times use the renderer clock. Waits are included in each row's `elapsedMs`
+and appear once the waiting caller resumes.
+
+- `priorityMs` measures holds behind higher-priority work, including navigation or edits.
+- `pacingMs` measures time in shared scheduler rests or an inactive-effort pause.
+- `yieldMs` measures explicit yields to the host event loop.
+- `reads` and `readMs` cover completed IndexedDB transaction batches for chunked page and
+  relationship streams. For facets they measure batches of cached body lookups, including
+  memory hits. Legacy cursor reads are outside these counters.
+- `firstReadAfterMs` measures the time from entering a chunk stream until it issues its first
+  read. It includes connection setup and any priority or pacing waits. A stream interrupted
+  before the first read contributes to the row totals but does not set this field.
+
+`physicalChecks` and `physicalCheckMs` summarize repeated checks of the physical vault
+during these stages. Their duration can overlap a row's elapsed time. `publishMs` covers
+synchronous installation of the navigable graph and notification of subscribers. The
+`navigable-graph-published` activity milestone identifies a trusted warm publication.
+These measurements include concurrent renderer activity and cannot establish CPU, disk
+latency or screen paint. They retain no file names and cause no additional cache traffic.
+
 `index.work` shows the active and six most recent finished attempts of each kind in the current
 plugin lifetime. Graph builds record the trigger, coalesced backlog categories, queued Markdown
 count, last reported note progress, phase durations and the outcome at the publication or
@@ -69,6 +93,9 @@ use elapsed milliseconds from the same renderer clock so overlapping intervals c
 `attempt` starts at one and advances on a replacement inventory until successful closure.
 `metadataCompared` counts completed comparisons against cached metadata before the source
 sweep. An interrupted comparison can show substantial progress even when `visited` is zero.
+`metadataReused` is the subset that matched an earlier interrupted attempt after checking
+the current host facts, file identity, revision and selected source again. These comparisons
+avoid a second metadata-family read. The subsequent resolver sweep still runs in full.
 `readTransactions` and `writeTransactions` count successful read-only and read/write source
 repository transactions during the inventory, including concurrent readers and temporary
 leases. A read/write transaction need not change source data. `familyVisits` and
@@ -462,6 +489,21 @@ Use the reviewed build normally for several hours to a day, then use **Copy inde
 The `indexingActivity` capture lasts for one plugin lifetime. Reload, process termination and mobile process eviction reset that current recorder; compact checkpoints survive in `indexingHistory` as described above. The separate bounded startup-decision history, including center checks, also uses existing diagnostic storage. Only fixed categories, counts, durations and public build/mode metadata enter the activity recorder. It retains no note/drawing content, paths, names, URLs, property values, custom field names, queries, raw exceptions/stacks or source identities. Existing disclosed theme/plugin metadata remains subject to the existing support-report policy.
 
 The current-session recorder creates no timers, polling, watchers, I/O, network or CPU/heap sampling. Its history wrapper owns only the bounded checkpoint timer and diagnostic metadata operations described above. `processed()`/per-file/parser/link/evidence/IDB loops add no new instrumentation. Coarse pass/phase/invalidation boundaries sample already maintained numeric counters; detailed owner/overlap profiling stays opt-in and separate.
+
+## Deletion and relationship inspection
+
+`index.recovery.deletion` holds fixed-size counters for this plugin lifetime. `fileEvents` and
+`folderEvents` count reactive Vault delete notifications. `earlyEvents` still had the same
+occupant and `replacedEvents` already had a different occupant. `previewFolders` counts
+folder cleanups scoped to displayed or explicitly prepared endpoints before full recovery.
+`retiredPairs` counts invalidated physical pair reads, even when the remaining note supplies
+an independent declaration. `evidenceMismatches` counts inspector disagreement episodes,
+including those unrelated to deletion.
+
+`maxPublicationMs` is the longest observed elapsed time from confirmed cleanup admission
+to synchronous graph notification, including any intervening folder batches. It excludes
+time before absence was confirmed, later asynchronous evidence acquisition and browser paint.
+These aggregates do not identify a file, prove a visible delay or cause any additional writes.
 
 ## Retention and interpretation
 

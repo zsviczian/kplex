@@ -6,6 +6,9 @@
  * quiet interval, independent of focus waits and ordinary edit persistence.
  * Short background rests use a main-window cancellable idle capability so hidden-renderer timer
  * clamping cannot multiply source-audit, snapshot-write and cache-reclamation pacing delays.
+ * Full snapshot navigation times existing storage and scheduling boundaries without tracing pages.
+ * Physical deletion retires prepared pair views and file-owned evidence across published
+ * scopes. A newer surviving declaration can bridge the gap to its next graph publication.
  * Snapshot hydration compares physical paths against the captured inventory and appends evidence
  * in a private store that is sealed before resolution or publication. Sparse hydrated rows and
  * fresh pairs compare by supplied values. A pending body edit can retain read-only incidence
@@ -14,9 +17,10 @@
  * folder tree and Markdown files. The added endpoints and affected owners publish
  * together after source closure. A preview never establishes the missing folder coverage.
  * A superseded eager preview can leave its bounded native observation with source recovery
- * until graph construction. It proves individual folder events, never graph or source readiness.
+ * until structural publication. It proves individual folder events, never graph or source readiness.
  * Cold builders can inspect the startup coordinator's Markdown journal without advancing the
  * captured publication revision. Affected readers still require an exact current commit.
+ * Ghost connections borrowed during navigation keep the same read-only evidence in the inspector.
  * Warm eager views can compile finite visible owners through the same local compiler at P1,
  * Trusted public reads inspect finite work budgets before canonical composition, reuse existing
  * role/evidence/search owners and expose passive coverage without source acquisition or demand.
@@ -167,6 +171,7 @@ import { scheduleBackgroundIdle } from "../adapters/obsidian/backgroundIdle";
 import {readOntologyUsage,type OntologyUsageResult} from '../adapters/obsidian/ontologyUsage';
 import {OntologyUsagePager} from '../adapters/obsidian/ontologyUsagePager';
 import { ForegroundWorkScheduler, INDEX_WORK_PRIORITY, type IndexWorkPriority, type IndexingThrottle } from "./ForegroundWorkScheduler";
+import { SnapshotNavigationDiagnostics, type NavigationPhaseTiming } from "../application/SnapshotNavigationDiagnostics";
 import { HostMetadataPreview } from "./HostMetadataPreview";
 import { ObsidianSourceAcquisition } from "../adapters/obsidian/sourceAcquisition";
 import { graphCompilerSettingsFromLegacy, graphNodeViewFromLegacy } from "../adapters/obsidian/graphContracts";
@@ -326,6 +331,9 @@ type PreparedSemanticScope = Readonly<{
 type PreparedRelationshipPair = Readonly<{
   paths: readonly [string, string]; settings: GraphCompilerSettings; evidence: RelationEvidenceStore;
   files: ReadonlyMap<string, TFile>;
+  /** One side can still own newer declarations after the other physical endpoint disappears. */
+  ownsInput?: (path: string) => boolean;
+  survivingOwner?: string;
   relations: ReadonlyMap<string, Relation | undefined>; policyRevision: number; sourceRevision: number;
   maintenanceRevision: number; bytes: number; current: () => boolean;
 }>;
@@ -509,6 +517,7 @@ export type SnapshotHydrationRoute = "none" | "saved-preview" | "full-snapshot" 
 
 export type SnapshotHydrationDiagnostics = {
   run: number;
+  navigation?: ReturnType<SnapshotNavigationDiagnostics["snapshot"]>;
   phase: SnapshotHydrationPhase;
   lastActivePhase: SnapshotHydrationPhase;
   startedAt: number | null;
@@ -751,6 +760,11 @@ export class GraphIndex {
   private siblingEnrichmentScopes = new WeakMap<PreparedSemanticScope, number>();
   /** Saved pairs compose until a complete matching publication replaces them; there is no arbitrary eviction. */
   private relationshipPairs = new Map<string, PreparedRelationshipPair>();
+  /** Session totals only. Never retain the names, identities or contents of removed notes. */
+  private readonly deletionDiagnostics = {
+    fileEvents: 0, folderEvents: 0, earlyEvents: 0, replacedEvents: 0, previewFolders: 0,
+    retiredPairs: 0, evidenceMismatches: 0, maxPublicationMs: 0,
+  };
   private savedFileRelationships: SavedFileRelationshipObservation[] = [];
   private relationshipPairBytes = 0;
   private relationshipPairRevision = 0;
@@ -899,6 +913,7 @@ export class GraphIndex {
   /** One scalar diagnostic token follows the exact existing hydration run, never source authority. */
   private snapshotHydrationActivityToken = 0;
   private snapshotHydrationActivityRun = 0;
+  private snapshotNavigation?: SnapshotNavigationDiagnostics;
   private cancelSnapshotHydration: (() => void) | null = null;
   /** One restore-owned observer; the existing source scheduler owns all transient retries. */
   private startupSourceAuthorityWaiter: { check: () => void; cancel: () => void } | null = null;
@@ -984,7 +999,9 @@ export class GraphIndex {
     this.indexingMode = mode ?? "on-demand";
     this.presentationSettings = capturePresentationSettings(plugin.settings);
     this.fullSemanticSettings = graphCompilerSettingsFromLegacy(plugin.settings);
-    this.indexedDb = new KplexIndexedDbCache(app.vault.getName(), () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background),
+    this.indexedDb = new KplexIndexedDbCache(app.vault.getName(),
+      /** Only full snapshot page streams observe their own priority and pacing delays. */
+      delay => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background, false, delay),
       /** Dense sources can finish real chunks long before their whole inventory owner completes. */
       () => {
         if (!this.diagnosticsClosed && this.snapshotHydrationDiagnostics.phase === "source-authority") {
@@ -2692,6 +2709,7 @@ export class GraphIndex {
     }
     const foregroundLeases = scheduler.active[0] + scheduler.active[1] + scheduler.active[2];
     return {demandedCenters, incompleteCenters, activeCenterTasks, dependencyPendingCenters, foregroundLeases,
+      deletion: { ...this.deletionDiagnostics },
       waitingForSources: incompleteCenters > 0 && !source.dependenciesReady && activeCenterTasks === 0,
       source, url: this.getUrlPublicationDiagnostics(), snapshot: this.indexedDb.getSnapshotWriteDiagnostics()};
   }
@@ -4746,12 +4764,14 @@ export class GraphIndex {
    * caller's source/compiler lifetime still fences which nodes may be published.
    * The caller supplies the lane for bounded startup phases; broad background callers default to
    * P4. Search/facet continuations share that lane rather than borrowing a lower shared checkpoint.
+   * The full navigation candidate measures its facet and search passes separately across retries.
    */
   private async preparePresentationPublication(
     state: ReturnType<typeof createGraphState>, isCurrent: () => boolean, onProgress?: () => void, structuralPreview = false, sourceCompiledFacets = false, background = false,
     workPriority: IndexWorkPriority = background ? INDEX_WORK_PRIORITY.background : INDEX_WORK_PRIORITY.visibleNeighborhood,
     retainRestoreWork?: (priority: IndexWorkPriority) => () => void,
     restoreRecordCurrent?: () => boolean,
+    navigation?: SnapshotNavigationDiagnostics,
   ): Promise<PreparedPresentationPublication | null> {
     const releaseWork = retainRestoreWork?.(workPriority) ?? this.workScheduler.begin(workPriority);
     try {
@@ -4779,9 +4799,12 @@ export class GraphIndex {
           return !change.render || change.paintOnly;
         };
         const selection = sourceCompiledFacets ? { ...ALL_PRESENTATION_FACETS, noteType: false, styleTags: false } : ALL_PRESENTATION_FACETS;
+        const facetTiming = navigation?.begin("facets");
         const facets = await prepareGraphPresentation(state.pages.values(), settings, selection,
           this.app, this.fieldCache, structuralPreview ? { getBodies: () => Promise.resolve(new Map()) } : this.indexedDb,
-          current, onProgress, () => this.workScheduler.checkpoint(workPriority), !!restoreRecordCurrent && !structuralPreview);
+          current, onProgress, /** Attribute only waits serving this facet attempt. */
+          () => this.workScheduler.checkpoint(workPriority, false, facetTiming), !!restoreRecordCurrent && !structuralPreview, facetTiming);
+        navigation?.end();
         if (!facets || !policyCurrent()) continue;
         if (sourceCompiledFacets) {
           // These statuses attest the validated compiler output, not a fabricated empty body cache.
@@ -4803,7 +4826,9 @@ export class GraphIndex {
         }
         // Cold structural publication keeps its bounded seed search and never preloads all bodies.
         const search = structuralPreview ? { entries: [], byPath: new Map<string, SearchEntry>() } :
-          await this.prepareSearchIndex(state, current, onProgress, settings, facets, undefined, background, workPriority, retainRestoreWork, searchRecordCurrent);
+          await this.prepareSearchIndex(state, current, onProgress, settings, facets, undefined, background, workPriority, retainRestoreWork, searchRecordCurrent,
+            navigation?.begin("search"));
+        navigation?.end();
         if (!search || !policyCurrent() || !facets.isCurrent()) continue;
         return { policy, settings, facets, search };
       }
@@ -6385,8 +6410,9 @@ export class GraphIndex {
     this.searchEntryByPath = prepared.byPath;
   }
 
-  /** Stage search without changing published pages/caches; hold the caller's lane through all
-   * private slices, using P4 for whole-index background work and explicit P1/P2 for finite demand. */
+  /** Stage search without changing published pages/caches. Hold the caller's lane through all
+   * private slices, using P4 for whole-index background work and explicit P1/P2 for finite demand.
+   * Optional wait counters apply at existing yields, never at individual entry creation. */
   private async prepareSearchIndex(
     state: ReturnType<typeof createGraphState>,
     isCurrent: () => boolean,
@@ -6398,6 +6424,7 @@ export class GraphIndex {
     workPriority: IndexWorkPriority = background ? INDEX_WORK_PRIORITY.background : INDEX_WORK_PRIORITY.visibleNeighborhood,
     retainRestoreWork?: (priority: IndexWorkPriority) => () => void,
     recordCurrent: () => boolean = isCurrent,
+    timing?: NavigationPhaseTiming,
   ): Promise<PreparedSearchIndex | null> {
     const releaseWork = retainRestoreWork?.(workPriority) ?? this.workScheduler.begin(workPriority);
     try {
@@ -6418,9 +6445,11 @@ export class GraphIndex {
           onProgress?.();
           if (!isCurrent()) return null;
           if (performance.now() - sliceStartedAt >= budgetMs) {
+            const yielded = timing ? performance.now() : 0;
             await yieldToHostTask();
+            if (timing) timing.yieldMs += Math.max(0, performance.now() - yielded);
             if (!isCurrent()) return null;
-            await this.workScheduler.checkpoint(workPriority);
+            await this.workScheduler.checkpoint(workPriority, false, timing);
             if (!isCurrent()) return null;
             sliceStartedAt = performance.now();
           }
@@ -6518,6 +6547,8 @@ export class GraphIndex {
    * Optional foreground proof must match saved owner fingerprints before even page-only publication.
    * Only an actual zero-page cancellation after publication supersession is reported as retryable;
    * the caller owns admission of a new candidate, never revival of this one or source authority.
+   * Timing follows the broad page and adjacency streams through search and publication. Neither
+   * targeted preview work nor subsequent evidence hydration can extend those waits.
    *
    * @param physicalFoldersRevision Optional topology epoch captured before the caller's native
    * inventory enumeration. Only that unchanged epoch can grant the published folder certificate;
@@ -6542,6 +6573,8 @@ export class GraphIndex {
     retainForegroundPatches = false,
   ): Promise<{ restored: boolean; fresh: boolean; createdAt: number | null; interruptedBeforePages?: boolean }> {
     const releaseWork = retainRestoreWork?.(INDEX_WORK_PRIORITY.background) ?? this.workScheduler.begin(INDEX_WORK_PRIORITY.background);
+    const navigation = this.isSnapshotHydrationRunning(run) ? this.snapshotNavigation ??=
+      new SnapshotNavigationDiagnostics(/** Monotonic renderer elapsed time. */ () => performance.now()) : undefined;
     try {
       if (this.isSnapshotHydrationRunning(run)) this.snapshotHydrationDiagnostics.attempts++;
       let expectedPublicationRevision = this.publicationRevision;
@@ -6626,6 +6659,7 @@ export class GraphIndex {
       // progress and must not reset the existing inactivity watchdog before records arrive.
       if (!foregroundProof) this.setSnapshotHydrationPhase(run, "pages");
       const currentFiles = fresh && meta.key === "active" ? inventory.filesByPath : undefined;
+      const pageTiming = navigation?.begin("pages");
       const pagesOk = await this.indexedDb.iterateSnapshotPages(meta, /** Decode only into this run's private page/fingerprint state. */ (page) => {
         if (!recordProgress("pages")) return;
         retainedPages?.push(page);
@@ -6646,7 +6680,8 @@ export class GraphIndex {
         pageFailure = reason;
         this.recordSnapshotHydrationFailure(run, reason, "chunk", expectedPublicationRevision);
         if (isCurrent()) this.recordIndexDiagnostic("restore", `${meta.key}-pages-${reason}`);
-      }, isRecordCurrent);
+      }, isRecordCurrent, pageTiming);
+      navigation?.end();
       if (!pagesOk || !isCurrent() || !physicalCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt,
         interruptedBeforePages: !pagesOk && pageFailure === "cancelled" && publicationSuperseded && next.pages.size === 0 };
       // A current authoritative replacement still needs exact signature equality. A compatible
@@ -6788,6 +6823,7 @@ export class GraphIndex {
       let relationsHydrated = meta.schema >= 2;
       if (relationsHydrated) {
         this.setSnapshotHydrationPhase(run, "relations");
+        const relationTiming = navigation?.begin("relations");
         let relationsComplete = true;
         if (retainedPages) {
           for (const saved of retainedPages) {
@@ -6801,10 +6837,11 @@ export class GraphIndex {
           }, isCurrent, /** Attribute only a current-generation relation failure. */ (reason) => {
             this.recordSnapshotHydrationFailure(run, reason, "chunk", expectedPublicationRevision);
             if (isCurrent()) this.recordIndexDiagnostic("restore", `${meta.key}-relations-${reason}`);
-          }, isRecordCurrent);
+          }, isRecordCurrent, relationTiming);
           relationsHydrated = relationPassOk && relationsComplete;
         }
         if (retainedPages) relationsHydrated = relationsComplete;
+        navigation?.end();
       }
       if (!isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
 
@@ -6830,8 +6867,10 @@ export class GraphIndex {
         this.previewSnapshotPublished = true;
         this.retireRestoredPatchPlan();
         this.setSnapshotHydrationPhase(run, "preview-search");
-        const prepared = await this.preparePresentationPublication(pagePreview, isCurrent, () => this.touchSnapshotHydrationProgress(run), false, false, true, INDEX_WORK_PRIORITY.background, retainRestoreWork, isRecordCurrent);
+        const prepared = await this.preparePresentationPublication(pagePreview, isCurrent, () => this.touchSnapshotHydrationProgress(run),
+          false, false, true, INDEX_WORK_PRIORITY.background, retainRestoreWork, isRecordCurrent, navigation);
         if (!prepared || !isCurrent() || !prepared.facets.isCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt };
+        const publishStart = navigation ? performance.now() : 0;
         this.acceptPresentation(prepared);
         if (!semanticCurrent()) this.retainCachedStartupPresentation(pagePreview, patchPolicyCurrent());
         this.publishRestoredState(pagePreview, prepared.search, false, false, false, folders ? undefined : physicalFoldersRevision);
@@ -6841,6 +6880,7 @@ export class GraphIndex {
           this.hostPreviewScopes.clear();
         }
         expectedPublicationRevision = this.publicationRevision;
+        navigation?.published(publishStart);
         onNavigable?.();
       }
 
@@ -7023,8 +7063,7 @@ export class GraphIndex {
       this.scheduleOrphanCleanup(meta.generation);
 
       return { restored: true, fresh: authoritativeFresh, createdAt: meta.createdAt };
-
-} finally { releaseWork(); }
+    } finally { navigation?.end(); releaseWork(); }
   }
 
   /**
@@ -7035,6 +7074,7 @@ export class GraphIndex {
    * At most one early accounted foreground interruption of the complete active generation gets a
    * new attempt: one body-free baseline plus bounded file commits whose fingerprints must match.
    * Checkpoints, unaccounted publishers and missing proof keep the existing conservative fallback.
+   * A membership change rejects the candidate but does not disprove independent subtrees.
    */
   private async restoreIndexedDbSnapshot(seedPaths: readonly string[] = [], deferEagerVocabulary = false): Promise<{ restored: boolean; fresh: boolean; createdAt: number | null; partial?: boolean }> {
     this.cancelSnapshotHydration?.();
@@ -7140,9 +7180,15 @@ export class GraphIndex {
         let snapshotHostPresentationRevision = this.hostPresentationRevision;
         let physicalTokens = new Map([...inventory.filesByPath].map(([path, file]) => [path, captureSnapshotFile(file)]));
         let checkedSourceRevision = snapshotSourceRevision, physicalValid = true, markdownStatChange = false;
-        /** Physical identity/stats/membership remain mandatory; host resolver waves alone do not delete a coherent cache. */
+        let membershipChanged = false;
+        /** Physical identity/stats/membership remain mandatory. Count complete inventory checks
+         * before navigation only, including those triggered inside a chunk by a source change. */
         const physicalCurrent = (operation: SnapshotReadOperation = "guard"): boolean => {
           if (!physicalValid) return false;
+          const phase = this.snapshotHydrationDiagnostics.phase;
+          const navigation = (phase === "pages" || phase === "file-rebind" || phase === "relations" || phase === "preview-search")
+            && this.isSnapshotHydrationRunning(run) ? this.snapshotNavigation : undefined;
+          const checkStart = navigation ? performance.now() : 0;
           const edits = this.snapshotForegroundWindow?.run === run ? this.snapshotForegroundWindow.edits : null;
           let accountedChange = false;
           const currentInventory = captureVaultInventory(this.app);
@@ -7151,6 +7197,7 @@ export class GraphIndex {
             || [...inventory.filesByPath.keys()].some(/** Detect equal-sized file membership replacement. */ path => !currentInventory.filesByPath.has(path))
             || [...inventory.folderPaths].some(/** Folder membership has its own physical validity fence. */ path => !currentInventory.folderPaths.has(path)))) {
             physicalValid = false;
+            membershipChanged = true;
             this.recordSnapshotHydrationFailure(run, "physical-membership-changed", operation);
           } else for (const [path, token] of physicalTokens) {
             const sameRevision = fileRevisionMatches(token.file, token.revision);
@@ -7181,6 +7228,7 @@ export class GraphIndex {
             physicalValid = false;
             this.recordSnapshotHydrationFailure(run, "physical-inventory-changed", operation);
           }
+          navigation?.checked(checkStart);
           return physicalValid;
         };
         const semanticCurrent = (): boolean => snapshotSourceRevision === this.plugin.getIndexSourceRevision()
@@ -7402,7 +7450,8 @@ export class GraphIndex {
           // Source recovery can publish a physical catalog and close the restart headers before
           // the coordinator can take over. Capture this exact interruption before that publication.
           interruptedPreview = deferEagerVocabulary && meta === active && this.previewSnapshotPublished
-            && (this.movedPreviewRevision === this.publicationRevision || this.restoredStructuralMismatch);
+            && (this.movedPreviewRevision === this.publicationRevision || this.restoredStructuralMismatch
+              || membershipChanged && patchPolicyCurrent());
           if (this.retainWarmSourceRecovery() || !isCurrent()) return result;
           if (trustedWarmSnapshot || deferSourceAudit) persistedSources = await this.startPersistedSourceInventory();
         }
@@ -7478,6 +7527,7 @@ export class GraphIndex {
   /** Start watchdog facts and the optional passive timing lane for this exact restore lifetime. */
   private beginSnapshotHydrationDiagnostics(run: number): void {
     const now = Date.now();
+    this.snapshotNavigation = undefined;
     this.endIndexActivity(this.snapshotHydrationActivityToken, "superseded");
     this.snapshotHydrationActivityToken = this.beginIndexActivity("hydration", "startup-offline");
     this.snapshotHydrationActivityRun = run;
@@ -7552,6 +7602,7 @@ export class GraphIndex {
     outcome: Exclude<SnapshotHydrationDiagnostics["outcome"], "idle" | "running">,
   ): void {
     if (!this.isSnapshotHydrationRunning(run)) return;
+    this.snapshotNavigation?.end();
     this.plugin.startupDiagnostics?.phase("hydration", outcome);
     this.plugin.startupDiagnostics?.mark("snapshot-" + outcome);
     this.snapshotHydrationDiagnostics.phase = outcome;
@@ -7564,14 +7615,15 @@ export class GraphIndex {
     this.snapshotHydrationActivityToken = 0;
   }
 
-  /** Export independent aggregate copies; callers cannot rewrite captured failures. */
-  getSnapshotHydrationDiagnostics(): SnapshotHydrationDiagnostics {
+  /** Export independent aggregate copies. Status callers can skip copying the navigation timings. */
+  getSnapshotHydrationDiagnostics(includeNavigation = true): SnapshotHydrationDiagnostics {
     const copy = (failure: SnapshotHydrationFailure | null): SnapshotHydrationFailure | null => {
       const storage = failure?.storage;
       return failure ? { ...failure, ...(storage ? {storage: {...storage, lastFailure: storage.lastFailure ? {...storage.lastFailure} : null}} : {}) } : null;
     };
     const diagnostics = this.snapshotHydrationDiagnostics;
-    return { ...diagnostics, firstFailure: copy(diagnostics.firstFailure), retryFailure: copy(diagnostics.retryFailure) };
+    return { ...diagnostics, firstFailure: copy(diagnostics.firstFailure), retryFailure: copy(diagnostics.retryFailure),
+      ...(includeNavigation && this.snapshotNavigation ? {navigation: this.snapshotNavigation.snapshot()} : {}) };
   }
 
   /** Inspect recent local index decisions without exposing vault paths or note content. */
@@ -7983,7 +8035,7 @@ export class GraphIndex {
       this.hostPreviewScopes.delete(center);
       this.hostPreviewRequests.set(center, (this.hostPreviewRequests.get(center) ?? 0) + 1);
     }
-    this.retirePublishedRelationshipPairs();
+    this.retirePublishedRelationshipPairs(commit.sourcePath);
     if (commit.semanticChanged) this.emit();
     else this.emitPresentation();
   };
@@ -8959,6 +9011,8 @@ export class GraphIndex {
    * Final numerical coverage invalidates relation views even when page identity is retained.
    * The full read certificate covers the captured source observation only; later host events
    * require the coordinator's current per-file reconciliation before previews can retire.
+   * Keep bounded startup folder observations through private construction. A native move can
+   * cancel this attempt before it has published any replacement for the existing preview.
    *
    * @param seedPaths Ordered startup center candidates; the first graph path that exists wins.
    * @param options `prewarmBodyCache` preserves the large-iOS body pass and
@@ -8978,7 +9032,6 @@ export class GraphIndex {
     }
     this.cancelPendingPersistence();
     this.building = true;
-    this.sourceAcquisition.releaseHydratingFolders();
     this.retirePhysicalFolderInventory();
     this.semanticPreparationDiagnostics = { ...this.semanticPreparationDiagnostics,
       fullBuilds: this.semanticPreparationDiagnostics.fullBuilds + 1 };
@@ -9016,6 +9069,7 @@ export class GraphIndex {
       if (!isCurrent()) return false;
       this.plugin.notifyStartupProgress?.(true);
       const resuming = this.resumableCheckpointPaths !== null;
+      if (resuming) this.sourceAcquisition.releaseHydratingFolders();
       const nextFingerprints = resuming ? this.semanticFingerprints : new Map<string, string>();
       this.sourceAcquisition.start();
       const builder = new GraphBuilder(
@@ -9108,6 +9162,7 @@ export class GraphIndex {
           return false;
         }
         this.acceptPresentation(prepared);
+        this.sourceAcquisition.releaseHydratingFolders();
         this.retirePhysicalFolderInventory();
         this.state = next;
         this.synchronizePublishedUrlFacets();
@@ -9636,12 +9691,16 @@ export class GraphIndex {
       || provisionalTarget.isFolder || provisionalTarget.isTag || provisionalTarget.neighbours.size)) return false;
     const original = [this.get(sourcePath), this.get(targetPath) ?? provisionalTarget];
     if (original.some(page => !page)) return false;
+    const absent = original.flatMap(/** A ghost must not silently acquire a replacement while its peer is being read. */
+      page => page && isMaterializablePage(page) && !this.app.vault.getFileByPath(page.path) ? [page.path] : []);
     const originalPhysical = original.filter((page): page is GraphPage => Boolean(page?.file)).map(
       /** Preserve the selected observation across retries; only unrelated source churn may restart. */
       page => ({ path: page.path, file: page.file!, revision: captureFileRevision(page.file!),
         cache: page.file!.extension === "md" ? this.app.metadataCache.getFileCache(page.file!) : null }));
     /** The caller's selected physical identity and policy cannot silently become a replacement file/action. */
     const requestedCurrent = (): boolean => this.semanticPolicyRevision === requestedPolicy
+      && absent.every(/** Publication and any later write require the original negative observation. */
+        path => !this.app.vault.getFileByPath(path))
       && originalPhysical.every(token => this.app.vault.getFileByPath(token.path) === token.file
         && fileRevisionMatches(token.file, token.revision)
         && (token.file.extension !== "md" || this.app.metadataCache.getFileCache(token.file) === token.cache));
@@ -9711,6 +9770,11 @@ export class GraphIndex {
       if (!current() || this.relationshipPairBytes - (previous?.bytes ?? 0) + bytes > MAX_CACHED_SCOPE_RETAINED_BYTES) return false;
       // No await below: both directed relations and exact provenance/negative coverage publish once.
       const pair: PreparedRelationshipPair = { paths: [sourcePath, targetPath], settings, evidence,
+        /** Reuse the exact observation without retaining another copy of file metadata. */
+        ownsInput: path => physical.some(/** An unchanged surviving Markdown input is sufficient for a read only. */
+          token => token.path === path && token.file.extension === "md" && token.file.path === path
+            && this.app.vault.getFileByPath(path) === token.file && fileRevisionMatches(token.file, token.revision)
+            && this.app.metadataCache.getFileCache(token.file) === token.cache),
         files: new Map(physical.map(/** Bind negative as well as positive reads to the captured native endpoints. */ token => [token.path, token.file])),
         relations: new Map([[sourcePath, pages.get(sourcePath)!.neighbours.get(targetPath)], [targetPath, pages.get(targetPath)!.neighbours.get(sourcePath)]]),
         policyRevision, sourceRevision, maintenanceRevision, bytes,
@@ -9874,8 +9938,18 @@ export class GraphIndex {
     return true;
   }
 
-  /** Reflect one startup file event in temporary Find/preview owners without changing canonical evidence. */
+  /** Reflect one startup file event in Find and preview owners. The pre-restore listener
+   * can be the only observer of a selected file disappearing before reactive registration. */
   updateHostFileAvailability(previousPath: string, replacement?: TFile): void {
+    if (!replacement && !this.hasPhysicalBaseline() && !this.app.vault.getAbstractFileByPath(previousPath)
+      && (this.semanticDemandCounts.has(previousPath) || this.visiblePresentation.has(previousPath)
+        || [...this.relationshipPairs.values()].some(/** Match the selected physical owner, never a placeholder. */
+          pair => pair.files.has(previousPath)))) {
+      const touched = new Set<string>(), started = performance.now();
+      this.dematerializeFile(previousPath, touched);
+      if (touched.size) this.publishDeletedEndpoints(touched, started, false);
+      return;
+    }
     this.retireHostEndpoint(previousPath, replacement);
   }
 
@@ -9888,6 +9962,7 @@ export class GraphIndex {
   /** Reconcile captured filename descendants for one folder event without rebuilding canonical membership. */
   async updateHostFolderAvailability(previousPath: string, replacement?: TFolder): Promise<void> {
     if (!replacement && this.app.vault.getAbstractFileByPath(previousPath)) return;
+    if (!replacement && !this.hasPhysicalBaseline()) this.retireDeletedFolderReads(previousPath);
     this.hostFolderSearchEvents.set(`folder:${previousPath}`, null);
     this.retireHostEndpoint(`folder:${previousPath}`);
     if (replacement?.path === previousPath) {
@@ -10351,9 +10426,59 @@ export class GraphIndex {
     } while (!this.diagnosticsClosed && folder.path !== targetPath);
   }
 
+  /** Count native event routing independently of retries and child removals synthesized by a folder.
+   * Early notifications retain the conservative graph recovery request. Recheck once after the
+   * host turn so an actual removal need not wait for that recovery to retire visible reads. */
+  observeDeletion(item: TFile | TFolder, occupant: TAbstractFile | null): void {
+    if (item instanceof TFolder) this.deletionDiagnostics.folderEvents++;
+    else this.deletionDiagnostics.fileEvents++;
+    if (occupant !== item) {
+      if (occupant) this.deletionDiagnostics.replacedEvents++;
+      return;
+    }
+    this.deletionDiagnostics.earlyEvents++;
+    const path = item.path;
+    this.deferredFolderDeletes.push({
+      path,
+      /** An early event is never authority for a moved item or its replacement. */
+      apply: () => {
+        if (!this.diagnosticsClosed && !this.persistentCachePurged && item.path === path
+          && !this.app.vault.getAbstractFileByPath(path)) {
+          if (item instanceof TFolder) this.retireDeletedFolderReads(path);
+          else this.dematerializeFile(path);
+        }
+        return Promise.resolve(0);
+      },
+      /** The main listener already scheduled conservative recovery. */
+      resolve: () => undefined,
+      /** A failed opportunistic read cleanup leaves the scheduled recovery in charge. */
+      reject: () => undefined,
+    });
+    this.folderDeleteCheck ??= this.applyDeferredFolderDeletes();
+  }
+
+  /** Before structural publication there may be no folder evidence or detached children.
+   * Retire only absent endpoints of mounted views and prepared relationships. Global recovery
+   * still owns all other descendants and the complete physical membership proof. */
+  retireDeletedFolderReads(path: string): void {
+    if (this.diagnosticsClosed || this.persistentCachePurged || !path || this.app.vault.getAbstractFileByPath(path)) return;
+    this.deletionDiagnostics.previewFolders++;
+    const started = performance.now(), prefix = path + "/";
+    const candidates = new Set([...this.semanticDemandCounts.keys(), ...this.visiblePresentation.keys()]);
+    for (const pair of this.relationshipPairs.values()) for (const filePath of pair.files.keys()) candidates.add(filePath);
+    const touched = new Set<string>();
+    for (const candidate of candidates) {
+      if (!candidate.startsWith(prefix) || this.app.vault.getAbstractFileByPath(candidate)) continue;
+      const file = this.semanticPage(candidate)?.file;
+      if (!file || file.path !== candidate) continue;
+      this.dematerializeFile(candidate, touched);
+    }
+    if (touched.size) this.publishDeletedEndpoints(touched, started, false);
+  }
+
   /** Remove a known deleted folder tree locally; return Markdown endpoints not already dematerialized by child events. */
   async removeDeletedFolder(folder: TFolder, onMarkdownRemoved?: (file: TFile) => void): Promise<number> {
-    const path = folder.path;
+    const path = folder.path, started = performance.now();
     /** A queued deletion cannot retire a replacement or a folder moved to another path. */
     const isAbsent = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged && folder.path === path
       && !this.sourceAcquisition.hasRetiredNativePath(folder) && !this.app.vault.getAbstractFileByPath(path);
@@ -10364,12 +10489,12 @@ export class GraphIndex {
       // Obsidian can remove the folder from its lookup before removing its descendants.
       // Check those callbacks after the native turn, from detached descendants to ancestors.
       const result = new Promise<number>((resolve, reject) => this.deferredFolderDeletes.push({ path, resolve, reject,
-        apply: () => isAbsent() ? this.applyDeletedFolder(folder,
+        apply: () => isAbsent() ? this.applyDeletedFolder(folder, started,
           this.canApplyLocalPhysicalCreate() ? this.captureDeletedFolderMembers(folder) : null, onMarkdownRemoved) : Promise.resolve(0) }));
       this.folderDeleteCheck ??= this.applyDeferredFolderDeletes();
       return result;
     }
-    return this.applyDeletedFolder(folder, entries, onMarkdownRemoved);
+    return this.applyDeletedFolder(folder, started, entries, onMarkdownRemoved);
   }
 
   private async applyDeferredFolderDeletes(): Promise<void> {
@@ -10387,7 +10512,7 @@ export class GraphIndex {
     } finally { this.folderDeleteCheck = null; }
   }
 
-  private async applyDeletedFolder(folder: TFolder, entries: (TFolder | TFile)[] | null,
+  private async applyDeletedFolder(folder: TFolder, started: number, entries: (TFolder | TFile)[] | null,
     onMarkdownRemoved?: (file: TFile) => void): Promise<number> {
     const epoch = this.physicalFolderCoverageEpoch;
     /** Only the graph incarnation which supplied and applied this exact subtree may close the wave. */
@@ -10410,7 +10535,7 @@ export class GraphIndex {
             this.dematerializeFile(item.path, touched);
           }
         }
-        this.publishDeletedEndpoints(touched);
+        this.publishDeletedEndpoints(touched, started);
         return markdown;
       } catch (error) {
         this.retirePhysicalFolderInventory();
@@ -10438,7 +10563,7 @@ export class GraphIndex {
           this.dematerializeFile(item.path, touched);
         }
         if (touched.size >= SOURCE_MAX_BATCH_RECORDS || performance.now() - sliceStarted >= 8) {
-          if (touched.size) { this.publishDeletedEndpoints(touched); touched.clear(); }
+          if (touched.size) { this.publishDeletedEndpoints(touched, started); touched.clear(); }
           await yieldToHostTask(); sliceStarted = performance.now();
         }
       }
@@ -10446,7 +10571,7 @@ export class GraphIndex {
     } finally {
       this.pendingStructuralTasks = Math.max(0, this.pendingStructuralTasks - 1);
       this.retryDemandedSemanticScopes();
-      if (touched.size && !this.diagnosticsClosed) this.publishDeletedEndpoints(touched);
+      if (touched.size && !this.diagnosticsClosed) this.publishDeletedEndpoints(touched, started);
       else this.emit();
     }
   }
@@ -10540,11 +10665,14 @@ export class GraphIndex {
   }
 
   /** Publish once after a group of exact deletions, preserving existing snapshot save scheduling. */
-  private publishDeletedEndpoints(touched: Set<string>): void {
+  private publishDeletedEndpoints(touched: Set<string>, started?: number, persist = true): void {
     this.invalidatePatchedPages(touched); this.patchSearchIndex(touched);
     this.suggestionCatalogCache = null;
     this.relationViewCache = new WeakMap<GraphPage, CachedRelationView>();
-    this.emit(); this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS);
+    this.emit();
+    if (started !== undefined) this.deletionDiagnostics.maxPublicationMs = Math.max(
+      this.deletionDiagnostics.maxPublicationMs, Math.ceil(performance.now() - started));
+    if (persist) this.scheduleSnapshotPersist(SNAPSHOT_EDIT_IDLE_MS);
   }
 
   /**
@@ -10554,7 +10682,8 @@ export class GraphIndex {
    * GraphPage object itself is important when the deleted note is the active Plex center.
    */
   dematerializeFile(path: string, batch?: Set<string>): GraphPage | null {
-    this.retireHostEndpoint(path, undefined, {notify: !batch});
+    const started = batch ? undefined : performance.now();
+    const retiredHost = this.retireHostEndpoint(path, undefined, {notify: false});
     const canonical = this.state.pages.get(path) ?? this.state.pages.get(this.state.lowercasePathMap.get(path.toLowerCase()) ?? path);
     if (canonical?.isFolder || canonical?.isTag || canonical?.url) return canonical;
     path = canonical?.path ?? path;
@@ -10575,7 +10704,27 @@ export class GraphIndex {
       page ??= owner.pages.get(path) ?? null;
       this.dematerializePublishedFile(owner, path, affected);
     }
-    if (!page) return null;
+    // Both positive and negative exact reads captured the former native identity. Their
+    // facades must stop overriding the surviving declarations in each published graph.
+    for (const [key, pair] of this.relationshipPairs) {
+      if (!pair.files.has(path)) continue;
+      const peer = pair.paths[0] === path ? pair.paths[1] : pair.paths[0];
+      affected.add(peer);
+      this.relationshipPairs.delete(key);
+      this.relationshipPairBytes -= pair.bytes;
+      this.relationshipPairRevision++;
+      this.deletionDiagnostics.retiredPairs++;
+      if (page && pair.policyRevision === this.semanticPolicyRevision && pair.ownsInput?.(peer)) {
+        this.retainSurvivingDeclaration(key, pair, page, peer);
+      }
+    }
+    if (!page && affected.size === 1) {
+      if (retiredHost && !batch) this.emitPresentation();
+      return null;
+    }
+    if (page && this.snapshotHydrationTask && !this.fullSnapshotHydrated && this.semanticDemandCounts.has(path)) {
+      this.recoverDeletedCenterReferences(page, affected);
+    }
 
     for (const scope of deletedScopes) {
       let owners: Map<string, SelectedMetadataToken & {event: number}> | null = new Map();
@@ -10594,8 +10743,52 @@ export class GraphIndex {
     this.semanticFingerprints.delete(path);
     this.restoredModifiedMarkdownPaths = this.restoredModifiedMarkdownPaths.filter((candidate) => candidate !== path);
     if (batch) for (const target of affected) batch.add(target);
-    else this.publishDeletedEndpoints(affected);
+    else this.publishDeletedEndpoints(affected, started);
     return page;
+  }
+
+  /** A navigable snapshot can lack its declaration store. Native link counts identify
+   * candidates only. Let the existing selected-pair compiler prove the surviving declaration
+   * or its absence, without scanning unrelated sources or treating the old label as proof. */
+  private recoverDeletedCenterReferences(ghost: GraphPage, affected: ReadonlySet<string>): void {
+    const path = ghost.path, cache = this.app.metadataCache;
+    // Bound opportunistic reads even on a hub. Normal recovery owns the remaining incidence.
+    let remaining = 8;
+    for (const peer of affected) {
+      if (peer === path || ghost.neighbours.has(peer) || this.relationshipPairs.has(relationshipPairKey(path, peer))
+        || !cache.unresolvedLinks[peer]?.[path] && !cache.resolvedLinks[peer]?.[path]) continue;
+      const owner = this.app.vault.getFileByPath(peer);
+      if (!owner || owner.extension !== "md") continue;
+      void this.prepareRelationshipPair(peer, path).catch(
+        /** Normal startup recovery still owns any missing source or superseded selection. */ () => false);
+      if (--remaining === 0) break;
+    }
+  }
+
+  /** A just-saved inverse declaration or its removal may be newer than every published graph.
+   * Rebuild only that survivor's read, never its write authority. Release the old pair's
+   * native file captures and let the next publication of the survivor take over. */
+  private retainSurvivingDeclaration(key: string, pair: PreparedRelationshipPair, ghost: GraphPage, peer: string): void {
+    const surviving = this.semanticPage(peer);
+    if (!surviving?.file || surviving.file !== pair.files.get(peer)) return;
+    const path = ghost.path, evidence = new RelationEvidenceStore();
+    for (const item of pair.evidence.declarationsForPair(path, peer)) {
+      if (item.declaredByPath === peer) evidence.addDeclaration(peer, path, item.declaredRole, item.relationType, item.direction, item);
+    }
+    if (!evidence.declarationsForPair(path, peer).length && !ghost.neighbours.has(peer) && !surviving.neighbours.has(path)) return;
+    const pages = new Map([[path, { ...ghost, neighbours: new Map<string, Relation>() }],
+      [peer, { ...surviving, neighbours: new Map<string, Relation>() }]]);
+    resolveEvidencePair(pages, evidence, path, peer);
+    resolveEvidencePair(pages, evidence, peer, path);
+    const read: PreparedRelationshipPair = {
+      paths: pair.paths, settings: pair.settings, evidence, files: new Map([[peer, surviving.file]]),
+      relations: new Map([[path, pages.get(path)!.neighbours.get(peer)], [peer, pages.get(peer)!.neighbours.get(path)]]),
+      policyRevision: pair.policyRevision, sourceRevision: -1, maintenanceRevision: -1, bytes: pair.bytes,
+      survivingOwner: peer, current: /** Neither endpoint has fresh write proof. */ () => false,
+    };
+    if (this.relationshipPairMatchesPublishedState(read)) return;
+    this.relationshipPairs.set(key, read);
+    this.relationshipPairBytes += read.bytes;
   }
 
   /** Keep deletion within each already published read owner's page/evidence boundary. */
@@ -10603,6 +10796,12 @@ export class GraphIndex {
     const page = state.pages.get(path);
     if (!page || page.isFolder || page.isTag || page.url) return;
     const touched = new Set<string>([path]);
+    // Navigable pages can precede evidence hydration. Retire both directions of those
+    // published links too, then let surviving evidence reconstruct the genuine references.
+    for (const target of page.neighbours.keys()) {
+      touched.add(target);
+      affected.add(target);
+    }
     const membershipParents = new Set<string>();
     for (const item of state.evidence.declarationsTouching(path)) {
       touched.add(item.declaredByPath);
@@ -10639,9 +10838,14 @@ export class GraphIndex {
     page.neighbours.clear();
 
     for (const rawPath of touched) {
-      if (rawPath === page.path) continue;
       const target = state.pages.get(rawPath);
       if (!target) continue;
+      this.relationshipPairViews.delete(target);
+      this.onDemandPresentationPages.delete(target);
+      this.onDemandGateCounts.delete(target);
+      const info = this.preparedPageInfo.get(target);
+      if (info?.gates) this.preparedPageInfo.set(target, { ...info, gates: undefined });
+      if (rawPath === page.path) continue;
       target.neighbours.delete(page.path);
       resolveEvidencePair(state.pages, state.evidence, page.path, target.path);
       resolveEvidencePair(state.pages, state.evidence, target.path, page.path);
@@ -11392,9 +11596,10 @@ export class GraphIndex {
   }
 
   /** Retire only pair updates absorbed by a real full-state publication, retaining unmatched edits across swaps. */
-  private retirePublishedRelationshipPairs(): void {
+  private retirePublishedRelationshipPairs(publishedPath?: string): void {
     for (const [key, pair] of this.relationshipPairs) {
-      if (!this.relationshipPairMatchesPublishedState(pair)) continue;
+      const replaced = pair.survivingOwner && (pair.survivingOwner === publishedPath || this.hasCurrentFullSemanticGraph());
+      if (!replaced && !this.relationshipPairMatchesPublishedState(pair)) continue;
       this.relationshipPairBytes -= pair.bytes;
       this.relationshipPairs.delete(key);
       this.relationshipPairRevision++;
@@ -11472,17 +11677,69 @@ export class GraphIndex {
       item => item.sourceKind !== "body-url" && item.sourceKind !== "property-url" && item.sourceKind !== "url-origin"), ...urls] } : canonical;
   }
 
-  explainRelationship(sourcePath: string, targetPath: string): RelationshipExplanation | null {
+  /**
+   * During deletion handover the selected ghost can be lent by a local cover still keyed by
+   * the old filename. Only its exact displayed relation can identify that owner. Searching by
+   * spelling or combining declarations from other scopes would revive expired contributors.
+   * This read never supplies mutation evidence or changes the original endpoint identities.
+   */
+  private previewRelationshipRead(source: GraphPage, target: GraphPage): Readonly<{
+    source: GraphPage; evidence: RelationEvidence[]; settings: GraphCompilerSettings;
+  }> | undefined {
+    if ((!this.onDemandHostScopes.size && !this.hostPreviewScopes.size) || source.url || target.url
+      || source.isFolder || source.isTag || target.isFolder || target.isTag) return;
+    // Both endpoints can already be visible through a filename-based preview. When the old
+    // filename is retired, the replacement ghost's selected incidence identifies its lender.
+    const selected = source.file && isMaterializablePage(target) && !source.neighbours.has(target.path) ? target : source;
+    if (!this.hostPreviewSettings.has(selected)
+      || (this.relationshipPairs.size && this.relationshipPairs.has(relationshipPairKey(source.path, target.path)))) return;
+    const other = selected === target ? source : target;
+    const relation = selected.neighbours.get(other.path);
+    if (!relation) return;
+    for (const owners of [this.onDemandHostScopes, this.hostPreviewScopes]) for (const scope of owners.values()) {
+      const page = scope.pages.get(selected.path), peer = scope.pages.get(other.path);
+      if (page?.neighbours.get(other.path) !== relation || page.file !== selected.file || !peer || peer.file !== other.file) continue;
+      return { source: source === selected ? page : peer,
+        evidence: scope.evidence.between(source.path, target.path),
+        settings: this.hostPreviewSettings.get(page) ?? this.hostPreviewSettings.get(peer) ?? this.fullSemanticSettings };
+    }
+    return undefined;
+  }
+
+  /** Resolve the selected pair. Only a mounted inspector checks for transient disagreement
+   * between its visible ontology and its evidence. Ordinary captions require no extra replay. */
+  explainRelationship(sourcePath: string, targetPath: string, inspection?: { wasPending: boolean }): (RelationshipExplanation & { evidencePending?: true }) | null {
     const source = this.get(sourcePath);
     const target = this.get(targetPath);
     if (!source || !target) return null;
-    const semantic = this.semanticEvidence(source.path, target.path);
-    return explainResolvedRelationship(
-      source,
+    const preview = this.previewRelationshipRead(source, target);
+    const semantic = preview ?? this.semanticEvidence(source.path, target.path);
+    const selected = preview?.source ?? source;
+    const explanation = explainResolvedRelationship(
+      selected,
       target,
       semantic.evidence,
       semantic.settings.inferAllLinksAsFriends,
     );
+    if (inspection && (source.file || isMaterializablePage(source)) && (target.file || isMaterializablePage(target))) {
+      const visible = selected.neighbours.get(target.path);
+      if (visible) {
+        // Compare physical role definitions before any directional caption swaps. A paired
+        // inverse label can legitimately differ from the field name stored in the note.
+        const supported: Relation = { ...emptyRelation<GraphPage>(), target };
+        applyEvidenceDecisionsToRelation(supported, explanation.decisions);
+        if (visible.parentType !== supported.parentType || visible.parentTypeDefinition !== supported.parentTypeDefinition
+          || visible.childType !== supported.childType || visible.childTypeDefinition !== supported.childTypeDefinition
+          || visible.leftFriendType !== supported.leftFriendType || visible.leftFriendTypeDefinition !== supported.leftFriendTypeDefinition
+          || visible.rightFriendType !== supported.rightFriendType || visible.rightFriendTypeDefinition !== supported.rightFriendTypeDefinition
+          || visible.nextFriendType !== supported.nextFriendType || visible.nextFriendTypeDefinition !== supported.nextFriendTypeDefinition
+          || visible.previousFriendType !== supported.previousFriendType || visible.previousFriendTypeDefinition !== supported.previousFriendTypeDefinition) {
+          if (!inspection.wasPending) this.deletionDiagnostics.evidenceMismatches++;
+          return { ...explanation, evidencePending: true, decisions: [], resolvedRoles: [], summary: "no-active-evidence" };
+        }
+      }
+    }
+    return explanation;
   }
 
   /** Apply ordinary visibility, allowing explicit tag-center traversal without changing saved filters. */

@@ -2,7 +2,7 @@
  * Public per-file resolve and exact native file-topology events attribute their following all-files
  * resolver close without a timing guess. Unknown topology remains global; each close consumes once.
  * A complete graph or the captured native startup inventory must prove pre-insertion absence.
- * During eager hydration and the handoff from an interrupted preview, exact original and live
+ * During eager hydration and private recovery from an interrupted preview, exact original and live
  * subtree membership can route a mutation through the restart headers or their verified local
  * dependents. Missing membership keeps the ordinary global audit.
  * Bounded native membership never replaces source or graph validation.
@@ -54,6 +54,9 @@
  * repairs without adding a scheduler, changing repository fences or retaining another work queue.
  * Restart comparisons reacquire a newly observed revision of their current native owner without
  * repeating validated unrelated owners; topology/global drift still retires the complete pass.
+ * A cancelled global resolver comparison can leave a bounded set of equal intrinsic inputs.
+ * Matching them again requires a fresh dependency selection and current host facts. The later
+ * source sweep still checks the actual stored families and all resolver inputs.
  * An explicit inventory pass consumes its queued debounce; newer events remain requested and are
  * scheduled by that pass's existing finally owner, avoiding duplicate unchanged readiness signals.
  * A broad sweep distinguishes lost storage from missing owners. One bounded reconnect can
@@ -130,11 +133,14 @@ type FileObservation = { identity: string | null; observation?: SourceObservatio
 type SourceCoordinates = Readonly<{ order: number; markdownOrder: number }>;
 /** One compact SHA input and its digest, scoped to a single observation pass. */
 type HostDigestMemo = {text: string; digest: string};
+/** A previous global comparison can supply only an exact equality test. No native object,
+ * cache, body or decoded family remains reachable through the weak file key. */
+type RestartMetadata = {remaining: number; owners: WeakMap<TFile, {selection: string; facts: string}>};
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
   folderProofFailure?: FolderProofFailure;
   endCause: SourceInventoryEndCause | null; phase: string; outcome: string; visited: number; total: number;
   firstProofMiss?: SourceInventoryProofMiss; storageUnavailable?: number; unsavedRepairs?: number;
-  storageWaits?: number; storageRecoveries?: number; resolverReuses?: number;
+  storageWaits?: number; storageRecoveries?: number; resolverReuses?: number; metadataReused?: number;
   attempt: number; metadataCompared: number; readTransactions: number; writeTransactions: number; familyVisits: number; familyComparisons: number;
   sourceChanges: number; scopeChanges: number; hostChanges: number;
   sourceSweepMs: {pacing: number; inspection: number; dependencies: number; hostObservations: number; acquisition: number;
@@ -206,7 +212,7 @@ type SourceInventoryAdmission = {
 };
 
 /** Borrow the existing maps. An interrupted preview may transfer this bounded observation to
- * source recovery until graph construction. No snapshot pages or file bodies are retained. */
+ * source recovery until structural publication. No snapshot pages or file bodies are retained. */
 type HydratingFolders = {
   filesByPath: ReadonlyMap<string, TFile>;
   folderPaths: ReadonlySet<string>;
@@ -301,6 +307,8 @@ export class ObsidianSourceAcquisition {
   private warmMaintenanceRevision: number | null = null;
   /** One restart comparison discovers offline target/alias/path drift without rereading unchanged bodies. */
   private restartInventoryChecked = false;
+  /** Shared only across interrupted preliminary comparisons. Never consumed by graph reads. */
+  private restartMetadata: RestartMetadata | null = null;
   /** After a deletion can commit, a fresh header pass alone cannot rediscover its former aliases.
    * Preserve already queued referrers through ordinary recovery if that handoff is interrupted. */
   private restartRetirementPending = false;
@@ -784,7 +792,7 @@ export class ObsidianSourceAcquisition {
   observedNewFolderMember(file: TFile): boolean { return this.emptyFolderCreateWave?.members.get(file) === file.path; }
 
   /** Borrow only the live restore's observation. A superseded preview can transfer the original
-   * maps by reference until graph construction. Bound retained native entries, never copy or
+   * maps by reference until structural publication. Bound retained native entries, never copy or
    * rewalk them, and reject a late transfer after any supersession or broad invalidation. */
   borrowHydratingFolders(inventory: Pick<HydratingFolders, "filesByPath" | "folderPaths">, folders: HydratingFolders["folders"]): (transfer?: boolean) => void {
     const token = Symbol();
@@ -805,7 +813,7 @@ export class ObsidianSourceAcquisition {
     };
   }
 
-  /** The next restore, graph builder or broad verifier cannot inherit an old native witness. */
+  /** A replacement publication, new restore or broad verifier cannot inherit an old native witness. */
   releaseHydratingFolders(): void { this.hydratingFolders = null; }
 
   /** A note can be named between moves of its parent. Retain the original coordinate only
@@ -1289,6 +1297,7 @@ export class ObsidianSourceAcquisition {
   private markContributorHostChange(kind: ContributorHostChange["kind"], global = kind === "resolution", activityReason: ActivityReason = "unknown", knownSource = false, knownFile = knownSource): void {
     if (kind === "topology" || global) this.startupFolderNames = null;
     if (global || kind === "environment") this.hydratingFolders = null;
+    if (kind === "environment") this.restartMetadata = null;
     if (kind === "topology" && (this.activeInventoryReceipt !== null || !this.localDependencyAuthorityReady || this.uncertainResolution)) {
       this.deferTopologyInventory();
     }
@@ -1356,6 +1365,7 @@ export class ObsidianSourceAcquisition {
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
     this.restartExamined = undefined;
+    this.restartMetadata = null;
     this.initialResolverObservation = false;
     this.cancelInventoryAdmission();
     this.cancelNativeResolutionWait?.();
@@ -2102,12 +2112,20 @@ export class ObsidianSourceAcquisition {
    * foreground work admitted during that I/O must finish its current body before restart fencing.
    * The caller protects inventory scope; each awaited owner comparison additionally keeps its
    * native revision/incarnation fence so a local edit cannot authorize stale metadata or upgrades.
+   * Keep small exact matches during an interrupted global resolver audit. A retry rereads the
+   * selected owner and compares the current intrinsic facts synchronously. A hit saves one
+   * metadata replay only. The global sweep must still validate all source families on use.
    */
   private async reconcileRestartHostInventory(markdown: readonly TFile[], structuralOrder: ReadonlyMap<string, number>,
     current: () => boolean, selectedMarkdownOrders?: ReadonlyMap<string, number>): Promise<boolean> {
     if (this.restartInventoryChecked) return true;
     const receipt = this.activeInventoryReceipt;
     this.startupDiagnostics?.phase("source", "host-metadata-comparison", markdown.length);
+    // At most 2 MiB of estimated entries on desktop, 256 KiB on mobile. No retention on the
+    // normal restart header route, a changed-owner check or an initial cold build.
+    const retained: RestartMetadata | null = !selectedMarkdownOrders && this.hostRevision > 0
+      ? this.restartMetadata ??= {remaining: SOURCE_DECODE_BUDGET_BYTES / (Platform.isMobile ? 32 : 4), owners: new WeakMap()}
+      : null;
     const keys = new Set<string>(), changedPaths = new Set<string>();
     const checkpoint = inventoryCheckpoint();
     /** Keep each owner's exact capture through its last await. Only the serial path admits writes,
@@ -2190,6 +2208,28 @@ export class ObsidianSourceAcquisition {
         this.startupDiagnostics?.processed("source", file.path);
         return "skipped";
       }
+      // Reuse only a durable activation from an earlier session which still needs the global
+      // resolver check. A current-session confirmation could take the clean shortcut instead.
+      // Native events, alternate heads and silent cache mutations all retire equality.
+      const previous = retained?.owners.get(file);
+      const selection = retained && (previous || retained.remaining > 192) && inspection.saved
+        && inspection.expected.kind === "head" && head.observation.epoch !== this.epoch
+        && capture.state.validatedHostRevision !== this.hostRevision && !capture.state.bodyDirty
+        && !capture.state.created && !capture.state.oldPath && physicalMatches(head.physical, capture.physical)
+        ? JSON.stringify([capture.revision, capture.physical.path, capture.physical.mtime, capture.physical.ctime,
+          capture.physical.size, head.sourceRevision, inspection.sequence, head.families.metadata?.digest])
+        : null;
+      if (previous && selection === previous.selection && JSON.stringify(this.currentHostInventory(file, cache)) === previous.facts) {
+        if (!ownerCurrent() || this.app.metadataCache.getFileCache(file) !== cache) return retireOwner();
+        if (receipt) {
+          receipt.metadataCompared++;
+          receipt.metadataReused = (receipt.metadataReused ?? 0) + 1;
+        }
+        this.startupDiagnostics?.count("source", "physicalRevisionComparisons");
+        this.startupDiagnostics?.processed("source", file.path);
+        this.inventoryProgress?.();
+        return "compared";
+      }
       const durable = await this.durableHostInventory(file.path, ownerCurrent, inspection.saved ? inspection.expected : undefined, cleanOnly ? "only" : true);
       await this.backgroundCheckpoint?.();
       if (!ownerCurrent() || this.app.metadataCache.getFileCache(file) !== cache) return retireOwner();
@@ -2201,7 +2241,16 @@ export class ObsidianSourceAcquisition {
       // The current host can be much larger than the selected family. Expand it only during this
       // synchronous comparison so a paused background wave never retains several native arrays.
       const now = this.currentHostInventory(file, cache);
-      const sameFacts = durable.reason === "ready" && JSON.stringify(durable.facts) === JSON.stringify(now);
+      const facts = durable.reason === "ready" ? JSON.stringify(now) : null;
+      const sameFacts = facts !== null && JSON.stringify(durable.facts) === facts;
+      if (retained && selection && facts && sameFacts) {
+        // Charge even overwritten entries. Repeated changes cannot renew the budget.
+        const bytes = 192 + 2 * (selection.length + facts.length);
+        if (bytes <= 4096 && bytes <= retained.remaining) {
+          retained.owners.set(file, {selection, facts});
+          retained.remaining -= bytes;
+        }
+      }
       if (receipt) receipt.metadataCompared++;
       this.startupDiagnostics?.count("source", "physicalRevisionComparisons");
       const samePhysical = physicalMatches(head.physical,
@@ -3827,6 +3876,7 @@ export class ObsidianSourceAcquisition {
    * while preserving the pending inventory request. */
   pauseInventory(): boolean {
     this.hydratingFolders = null;
+    this.restartMetadata = null;
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
     if (this.activeInventoryReceipt && this.recoveryPass?.scopeRevision === this.inventoryScopeRevision) {
@@ -4124,6 +4174,7 @@ export class ObsidianSourceAcquisition {
         const sweep = this.sourceSweep = {scope: this.inventoryScopeRevision, advancedAt: 0};
         if (!this.restartInventoryChecked) recovery.phase = "host-metadata-comparison";
         if (!(await this.reconcileRestartHostInventory(markdown, structuralOrder, current))) return false;
+        this.restartMetadata = null;
         recovery.phase = "sources";
         this.startupDiagnostics?.phase("source", "source-reconciliation", markdown.length);
         const checkpoint = inventoryCheckpoint();
@@ -4439,6 +4490,9 @@ export class ObsidianSourceAcquisition {
       throw error;
     }
     finally {
+      // Only a scope change during the preliminary comparison can carry exact matches to a
+      // replacement. Failure, closure and every completed comparison release the entire set.
+      if (activityFailed || current() || this.closed || recovery.phase !== "host-metadata-comparison") this.restartMetadata = null;
       this.inventory = null; this.inventoryCaptureRevision = null; this.sourceSweep = null;
       if (this.metadataWait) {
         if (!this.enabled || readyNotification || !current()) this.metadataWait = null;

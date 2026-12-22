@@ -1,7 +1,8 @@
 /** Host preview contracts exercise actual collectors/compiler/index readers with native metadata doubles.
  * Dense neighbors contribute only their center link after reverse lookup, with bounded candidate selection.
  * Canonical structural tags retain their hierarchy over narrower direct-member covers; normal
- * atomic source patches preserve shared tag lifetimes without navigation-driven acquisition. */
+ * atomic source patches preserve shared tag lifetimes without navigation-driven acquisition.
+ * Connection details retains the selected preview's relationship evidence through deletion. */
 import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
 import { createRequire } from "node:module";
@@ -1396,6 +1397,21 @@ test('deletion retains the host-preview center and surviving incoming roles whil
   assert.equal(center.neighbours.has('Notes/Next.md'),false,'Deleted-owned declarations disappear immediately');
   assert.equal(center.neighbours.has('folder:Notes'),false,'A placeholder immediately loses physical membership');
   assert.equal(index.isSemanticWriteReady(path,f.centerPath),false,'Read continuity cannot renew semantic write authority');
+  const inspection=index.explainRelationship(path,f.centerPath,{wasPending:false});
+  assert(inspection.decisions.some(item=>item.active&&item.evidence.fieldName==='Child'),'The selected host preview still explains the surviving relationship');
+  assert.equal(inspection.evidencePending,undefined);
+  // Model an incomplete publication by retaining only its generic evidence. The inspector
+  // must not describe a visibly defined connector as inferred or offer stale edits.
+  index.hostPreviewScopes.get(path).evidence.removeDeclarations(item=>item.sourceKind==='frontmatter-ontology');
+  assert.equal(index.getIndexRecoveryDiagnostics().deletion.evidenceMismatches,0);
+  const ordinary=index.explainRelationship(path,f.centerPath);
+  assert(ordinary.decisions.every(item=>item.evidence.sourceKind!=='frontmatter-ontology'));
+  assert.equal(index.getIndexRecoveryDiagnostics().deletion.evidenceMismatches,0,'Ordinary captions do not pay for inspector diagnostics');
+  for(const wasPending of [false,true,true]){
+    const pending=index.explainRelationship(path,f.centerPath,{wasPending});
+    assert.equal(pending.evidencePending,true);assert.deepEqual(pending.decisions,[]);
+  }
+  assert.equal(index.getIndexRecoveryDiagnostics().deletion.evidenceMismatches,1,'One mismatch episode across repeated publications');
  }finally{release();index.destroy();f.preview.dispose();globalThis.window=originalWindow}
 });
 
@@ -1493,6 +1509,20 @@ for(const mode of ['local','warm-selected','settled','settled-body-edit'])test('
   assert.equal(ghost.neighbours.get(f.centerPath)?.parentType,1,'The relationship remains defined');
   assert.equal(deletedFileNavigationTarget(f.app,path,candidate=>index.get(candidate)),ghost,'The established navigation owner finds the connected spelling');
   assert.equal(index.isSemanticWriteReady(unresolved,f.centerPath),false,'The borrowed local read never authorizes writes');
+  // The unresolved endpoint is borrowed from a cover keyed by the old filename. An older
+  // canonical fallback may still describe a generic link for this same lexical pair.
+  const previous=index.state.pages.get(f.centerPath);
+  if(!previous)index.state.pages.set(f.centerPath,{...local.pages.get(f.centerPath),neighbours:new Map()});
+  index.state.evidence.addPair(f.centerPath,unresolved,'child',2,1,{sourceKind:'unresolved-link'});
+  for(const [from,to,role] of [[unresolved,f.centerPath,'parent'],[f.centerPath,unresolved,'child']]){
+    const explanation=index.explainRelationship(from,to);
+    assert(explanation?.decisions.some(item=>item.active&&item.evidence.sourceKind==='frontmatter-ontology'
+      &&item.evidence.declaredByPath===f.centerPath&&item.evidence.fieldName==='Child'),'Borrowed ontology comes from the same publication as the displayed connection');
+    assert(explanation.resolvedRoles.some(item=>item.role===role&&item.relationType===1),'Both explanations preserve the displayed defined role');
+    assert.equal(index.isSemanticWriteReady(from,to),false,'Inspection grants no new mutation authority');
+  }
+  if(!previous)index.state.pages.delete(f.centerPath);
+  index.state.evidence.removeDeclarations(item=>item.declaredTargetPath===unresolved);
   if(mode!=='local')assert.equal(index.borrowedLocalNeighbourPage(f.centerPath),undefined,'Warm recovery does not broaden physical-neighbor borrowing');
   sourceRevision++;
   assert.equal(index.get(unresolved),undefined,'A changed source revision retires unresolved borrowing');

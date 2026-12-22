@@ -8,7 +8,8 @@
  * independently held restart comparison settles. A folder move covered by source adoption
  * leaves a reusable graph without scheduling a second full build. Mixed moves during relation
  * decoding and after a superseded page preview exercise native attachment removal, conflicting
- * basenames, exact source takeover and same-size child replacement.
+ * basenames, exact source takeover and same-size child replacement. Folder evidence must also
+ * survive a rejected physical membership check and a cancelled private progressive build.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -949,6 +950,7 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
 async function mixedFolderRecovery(view, mode, afterPages = false) {
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
+  const interruptedBuild = mode === 'reported-structural';
   const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete';
   const settings = {...view, indexingMode: 'eager', hierarchy: {hidden: [], parents: ['Parent'], children: [],
     leftFriends: [], rightFriends: [], previous: [], next: [], exclusions: []}, inferAllLinksAsFriends: false,
@@ -1155,7 +1157,12 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     const progress = index.noteSnapshotHydrationProgress.bind(index);
     index.noteSnapshotHydrationProgress = /** Supersede an already public preview, or interrupt relation decoding. */ (run, phase) => {
       progress(run, phase);
-      if (witness) {
+      if (interruptedBuild) {
+        if (phase === 'pages' && !f.files.has('Added.png')) {
+          vault.trigger('create', add('Added.png'));
+          host.trigger('resolved');
+        }
+      } else if (witness) {
         if (phase === 'pages' && witness.path === 'Witness.md') nameFile(witness, 'RenamedWitness.md');
       } else if (phase === 'relations' && branch.path === 'Old') changeFolder();
     };
@@ -1171,12 +1178,31 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
         return result;
       };
     }
+    if (interruptedBuild) {
+      const build = M.GraphBuilder.prototype.buildStructuralNodeBaseline;
+      M.GraphBuilder.prototype.buildStructuralNodeBaseline = /** Interrupt the optional physical catalog before its private publication. */ function(...args) {
+        M.GraphBuilder.prototype.buildStructuralNodeBaseline = build;
+        vault.trigger('create', add('More.png'));
+        host.trigger('resolved');
+        return build.apply(this, args);
+      };
+    }
     const preview = await restore();
     ok(preview.partial && !preview.fresh, 'Stale preview available');
     p.indexBacklogReasons.add('startup:stale-snapshot');
     await index.waitForSnapshotHydration();
     const failure = index.getSnapshotHydrationDiagnostics().firstFailure;
-    if (afterPages) {
+    if (interruptedBuild) {
+      equal([failure?.phase, failure?.reason], ['pages', 'physical-membership-changed'], 'Private candidate rejected during page decoding');
+      ok(!index.hasPhysicalBaseline() && index.size, 'Only the public preview remains');
+      const build = M.GraphBuilder.prototype.buildStructuralBaseline;
+      M.GraphBuilder.prototype.buildStructuralBaseline = /** A real root-only move cancels the first private graph builder. */ function(...args) {
+        M.GraphBuilder.prototype.buildStructuralBaseline = build;
+        changeFolder();
+        interrupt();
+        return build.apply(this, args);
+      };
+    } else if (afterPages) {
       equal([failure?.phase, failure?.reason, failure?.publicationCause], ['pages', 'publication-superseded', 'rename'],
         'An earlier live file rename supersedes the public view');
       ok(source.getRecoveryDiagnostics().localAuthorityReady && !p.initialIndexComplete, 'The restart header has closed before graph takeover');
@@ -1198,6 +1224,12 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     const persist = index.persistIndexedDbSnapshot.bind(index);
     index.persistIndexedDbSnapshot = /** Join the actual startup save without forcing it. */ (...args) => writing = persist(...args);
     await p.finishStartupIndexPreparation();
+    if (interruptedBuild) {
+      ok(changed && !p.initialIndexComplete && !index.isFullSnapshotHydrated(), 'Cancelled startup cannot publish');
+      const deadline = performance.now() + 10000;
+      while (!p.initialIndexComplete && performance.now() < deadline) await new Promise(resolve => window.setTimeout(resolve, 20));
+      await p.initialIndexTask;
+    }
     ok(changed && p.initialIndexComplete && !p.indexDirty, 'The changed inventory settled: ' + [...p.indexBacklogReasons]);
     ok(!source.hydratingFolders, 'The source listener released the restore inventory');
     checkGraph();
@@ -1219,7 +1251,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     equal(retry && [retry.pass, retry.reason], uncertain ? [2, 'scope-changed'] : null, 'Show only an actual retry');
     equal(p.startupDiagnostics.sourceRetry(), null, 'The retry label ends at source closure');
     if (!expected.length) equal([recovery.restartOutcome, recovery.restartHeaderInterruptions, work.sourceInventoryPasses],
-      ['accepted', afterPages ? 0 : 1, 0], 'Only a change during the header comparison interrupts it');
+      ['accepted', afterPages || interruptedBuild ? 0 : 1, 0], 'Only a change during the header comparison interrupts it');
     if (reported) {
       const counters = index.getSourceAcquisitionCounters();
       if (afterPages) equal([counters.vaultReads, counters.parses, counters.failures], [3, 3, 0],
@@ -1249,7 +1281,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   } finally { close(); f.close(); }
 }
 
-for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside']) test('mixed folder changes during relation hydration: ' + mode,
+for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-structural']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {

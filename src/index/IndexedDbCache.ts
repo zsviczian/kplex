@@ -23,7 +23,8 @@
  * Chunk readers accept a cheap private-record lifetime guard independently of full caller value
  * validation at storage/yield boundaries. Legacy cursors retain a full guard on every host task.
  * Finite boundary codes let the caller explain its first failed guard without exposing stored
- * records or changing admission, transaction ordering or cancellation behavior.
+ * records or changing admission, transaction ordering or cancellation behavior. During full page
+ * restoration the caller can collect aggregate read and yield durations at batch boundaries.
  * Valid queued parsed bodies are optional cache hits before and during persistence; they grant no
  * durability or neutral-source authority. A successful flush retires only its exact queued records.
  * Optional observation tokens bind complete parser records to a caller's current native receipt;
@@ -43,6 +44,8 @@
  * Cold and foreground reads never join that wait. Only the original opener can lift backoff.
  */
 import { yieldToHostTask } from "../adapters/obsidian/yieldToHostTask";
+import type { NavigationPhaseTiming } from "../application/SnapshotNavigationDiagnostics";
+import type { IndexWorkDelay } from "./ForegroundWorkScheduler";
 import {sanitizeCenterRecoveryDiagnostic, type CenterRecoveryDiagnostic} from "../core/contracts/centerRecovery";
 import { sanitizeChangedSettingKeys, type SettingDiagnosticKey } from "../core/graph/settingsPolicy";
 import { Platform } from "obsidian";
@@ -591,9 +594,9 @@ export class KplexIndexedDbCache {
       lastFailure: this.storageFailureReceipt ? {...this.storageFailureReceipt} : null};
   }
 
-  /** Share one connection owner. The injected checkpoint belongs to broad cache maintenance (P4);
-   * caller-specific URL restore overrides it with P3 and foreground point reads never borrow it. */
-  constructor(private vaultName: string, private readonly backgroundCheckpoint?: () => Promise<void>, completedWork?: () => void) {
+  /** Share one connection owner. The injected checkpoint belongs to broad cache maintenance (P4)
+   * and accepts optional caller-local wait counters. URL restore overrides it with P3. */
+  constructor(private vaultName: string, private readonly backgroundCheckpoint?: (delay?: IndexWorkDelay) => Promise<void>, completedWork?: () => void) {
     this.sources = new NeutralSourceRepository({ open: () => this.open(), failed: (db, error) => this.storageFailed(db, "source-transaction", error),
       unavailableReason: () => this.newerDatabase ? "newer-database" : "storage-unavailable",
       /** Cleanup borrows no normal writer authority and accepts only an ended reader's lease. */
@@ -1055,17 +1058,19 @@ export class KplexIndexedDbCache {
     return meta.schema >= 3 && Number.isInteger(meta.pageChunkCount) && Number.isInteger(meta.evidenceChunkCount);
   }
 
-  /** Stream pages with full boundary checks; a separate record guard is for private synchronous decoding only.
-   * Treat stored rows as read-only: two pages in a chunk may refer to the same neighbour record. */
+  /** Stream pages with full boundary checks and optional timing of existing chunk transactions.
+   * The record guard is only for private synchronous decoding. Treat stored rows as read-only
+   * because two pages in a chunk may refer to the same neighbour record. */
   async iterateSnapshotPages(
     meta: IndexedDbSnapshotMeta,
     onPage: (page: PersistedPage) => void,
     isCurrent: (operation?: SnapshotReadOperation) => boolean = () => true,
     onFailure?: (reason: SnapshotReadFailureReason) => void,
     isRecordCurrent: (operation?: SnapshotReadOperation) => boolean = isCurrent,
+    timing?: NavigationPhaseTiming,
   ): Promise<boolean> {
     if (meta.schema >= 3 && Number.isInteger(meta.pageChunkCount)) {
-      return this.iterateChunks(meta.generation, "pages", meta.pageChunkCount ?? 0, (value) => onPage(value as PersistedPage), isCurrent, onFailure, isRecordCurrent);
+      return this.iterateChunks(meta.generation, "pages", meta.pageChunkCount ?? 0, (value) => onPage(value as PersistedPage), isCurrent, onFailure, isRecordCurrent, timing);
     }
     return this.iteratePages(meta.generation, onPage, isCurrent, onFailure);
   }
@@ -1088,6 +1093,7 @@ export class KplexIndexedDbCache {
    * Decode bounded transaction batches, validating caller values after every suspension. Records
    * remain private until the caller's final full guard; callbacks that reenter public code must
    * validate there. The record guard defaults to the full guard for all other consumers.
+   * Time completed transactions separately from host yields and higher-priority holds.
    */
   private async iterateChunks(
     generation: string,
@@ -1097,7 +1103,9 @@ export class KplexIndexedDbCache {
     isCurrent: (operation?: SnapshotReadOperation) => boolean,
     onFailure?: (reason: SnapshotReadFailureReason) => void,
     isRecordCurrent: (operation?: SnapshotReadOperation) => boolean = isCurrent,
+    timing?: NavigationPhaseTiming,
   ): Promise<boolean> {
+    const streamStart = timing ? performance.now() : 0;
     const recovery = {used: false};
     let db = await this.openSnapshot(isCurrent, recovery);
     if (this.closed || !isCurrent("open")) { onFailure?.("cancelled"); return false; }
@@ -1111,7 +1119,7 @@ export class KplexIndexedDbCache {
       const readBatch = Platform.isIosApp ? 4 : Platform.isMobile ? 8 : 12;
       let sliceStartedAt = performance.now();
       for (let start = 0; start < chunkCount; start += readBatch) {
-        await this.backgroundCheckpoint?.();
+        await this.backgroundCheckpoint?.(timing);
         if (!isCurrent("checkpoint")) { onFailure?.("cancelled"); return false; }
         if (start === 0 && db !== this.connection) {
           // A source operation may retire the original handle while the first priority
@@ -1121,6 +1129,8 @@ export class KplexIndexedDbCache {
           if (!db || !db.objectStoreNames.contains(SNAPSHOT_CHUNK_STORE)) { onFailure?.("storage-unavailable"); return false; }
         }
         const end = Math.min(chunkCount, start + readBatch);
+        const readStart = timing ? performance.now() : 0;
+        if (timing) timing.firstReadAfterMs ??= Math.max(0, readStart - streamStart);
         const tx = this.openTransaction(db, SNAPSHOT_CHUNK_STORE, "readonly");
         const done = transactionDone(tx);
         const store = tx.objectStore(SNAPSHOT_CHUNK_STORE);
@@ -1128,6 +1138,10 @@ export class KplexIndexedDbCache {
           requestResult(store.get([generation, kind, start + offset])) as Promise<SnapshotChunkRecord | undefined>
         ));
         await done;
+        if (timing) {
+          timing.reads++;
+          timing.readMs += Math.max(0, performance.now() - readStart);
+        }
         if (!isCurrent("transaction")) { onFailure?.("cancelled"); return false; }
         for (const chunk of chunks) {
           if (!chunk) { onFailure?.("missing-chunk"); return false; }
@@ -1142,9 +1156,11 @@ export class KplexIndexedDbCache {
             if (processed % 128 === 0 && !isRecordCurrent("record")) { onFailure?.("cancelled"); return false; }
           }
           if (performance.now() - sliceStartedAt >= (Platform.isMobile ? 6 : 8)) {
+            const yielded = timing ? performance.now() : 0;
             await yieldToHostTask();
+            if (timing) timing.yieldMs += Math.max(0, performance.now() - yielded);
             if (!isCurrent("task")) { onFailure?.("cancelled"); return false; }
-            await this.backgroundCheckpoint?.();
+            await this.backgroundCheckpoint?.(timing);
             sliceStartedAt = performance.now();
             if (!isCurrent("checkpoint")) { onFailure?.("cancelled"); return false; }
           }

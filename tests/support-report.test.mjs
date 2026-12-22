@@ -77,7 +77,7 @@ test('work receipts include exact phase timing, finite reasons and rotation with
     folderProofFailure:privateText,
     firstProofMiss:privateText,storageWaits:0,storageUnavailable:privateText,unsavedRepairs:-1,resolverReuses:privateText,
     phase:'sources',outcome:'cancelled',visited:4,total:73,scopeChanges:1,path:privateText,
-    attempt:2,metadataCompared:0,readTransactions:56,writeTransactions:12,familyVisits:privateText,familyComparisons:32,
+    attempt:2,metadataCompared:0,metadataReused:privateText,readTransactions:56,writeTransactions:12,familyVisits:privateText,familyComparisons:32,
     sourceSweepMs:{inspection:12.5,dependencies:21,acquisition:privateText,path:privateText,storagePending:12,inventoryIdle:32,
       storageCredited:10,storageUncredited:2,validationPending:4,validationCredited:3,validationUncredited:1,
       fingerprint:21,fingerprintIdle:17,fingerprintCheckpoint:18,observationWrites:1},toJSON(){calls++;throw Error(privateText);}};
@@ -107,7 +107,7 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   assert.deepEqual([recent.attempt,recent.metadataCompared,recent.readTransactions,recent.writeTransactions,recent.familyComparisons],[2,0,56,12,32]);
   assert(!Object.hasOwn(recent,'familyVisits'));
   assert.deepEqual([source.restartFirstSequenceBlock,source.folderProofFailure,recent.firstProofMiss],Array(3).fill('unavailable'));
-  for(const key of ['storageUnavailable','unsavedRepairs','storageWaits','storageRecoveries','resolverReuses'])assert(!Object.hasOwn(recent,key));
+  for(const key of ['storageUnavailable','unsavedRepairs','storageWaits','storageRecoveries','resolverReuses','metadataReused'])assert(!Object.hasOwn(recent,key));
   for(const key of ['waitingForMetadata','staleOwnersRetired','metadataWaits','inventoryRetriesDeferred','sameRevisionRetries'])assert(!Object.hasOwn(source,key));
   assert.equal(builds.snapshot().active.cancelledBy,null,'Export cannot mutate the live recorder');
   assert.equal(calls,0);assert(!text.includes(privateText));
@@ -125,7 +125,7 @@ test('maximum environment/event/startup pressure preserves the shared activity c
     pendingMarkdown:max,totalNotes:max,processedNotes:max,phase:'presentation',phaseMs:Object.fromEntries(GRAPH_BUILD_PHASES.map(phase=>[phase,max])),outcome:'running'};
   const inventory={startMs:max,elapsedMs:max,trigger:'uncovered-non-file',resolverCause:'folder-membership-incomplete',outcome:'running',
     firstProofMiss:'dependency-completion',storageUnavailable:max,unsavedRepairs:max,storageWaits:max,storageRecoveries:max,resolverReuses:max,
-    visited:max,total:max,sourceChanges:max,scopeChanges:max,hostChanges:max};
+    visited:max,total:max,sourceChanges:max,scopeChanges:max,hostChanges:max,metadataCompared:max,metadataReused:max};
   input.indexReport.graphBuilds={active:build,recent:Array.from({length:12},()=>({...build,outcome:'complete'}))};
   input.indexReport.recovery={source:{waitingForMetadata:true,staleOwnersRetired:max,metadataWaits:max,inventoryRetriesDeferred:max,
     sameRevisionRetries:max,inventories:{active:inventory,recent:Array.from({length:12},()=>({...inventory,outcome:'cancelled'}))}}};
@@ -133,6 +133,7 @@ test('maximum environment/event/startup pressure preserves the shared activity c
   assert(Buffer.byteLength(text)<=SUPPORT_REPORT_BYTE_LIMIT);assert.deepEqual(report.indexingActivity,exportedActivity(capture));assert.equal(report.indexingActivity.lastGlobal[5],capture.lastGlobal[5]);assert.deepEqual(report.indexingActivity.totals,capture.totals);
   assert.equal(report.session.events.length,0);assert(report.truncation.activePluginsOmitted>0);assert(!/[^\u0000-\u007f]/.test(text));
   assert.equal(report.index.work.graphBuilds.active.phase,'presentation');assert.equal(report.index.work.sourceInventories.active.total,max);
+  assert.equal(report.index.work.sourceInventories.active.metadataReused,max);
   assert.equal(report.index.work.graphBuilds.recent.length+report.index.work.graphBuilds.omitted,12);
   assert.equal(report.index.work.sourceInventories.recent.length+report.index.work.sourceInventories.omitted,12);
 });

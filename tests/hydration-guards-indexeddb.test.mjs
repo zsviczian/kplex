@@ -4,7 +4,7 @@
  * cancellation ownership remain production behavior. Complete warm-cache work counts preserve exact
  * ordered records without granting new source authority. Exercise sparse structured clones,
  * chunk-local sharing, independent live relations, pair retirement and private evidence ingestion.
- * Fixtures/wrappers retire on failure.
+ * Bounded navigation timing covers only private full-graph readers. Fixtures/wrappers retire on failure.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -56,6 +56,57 @@ test('sparse restore avoids per-target vault probes and staging unchanged displa
       } finally {f.app.vault.getAbstractFileByPath=lookup;index.prepareSearchIndex=prepare;q.close();}
     })()`);
     assert.deepEqual(result, {probes:0, staged:2});
+  } finally {await browser.cleanup();}
+});
+
+test('full navigation records only its own waits, excluding targeted preview and later evidence', /** Hold only the first whole-graph read behind higher priority work. */ async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    const result = await browser.evaluate(`(async () => {
+      const q = await hydrationWorkFixture('warm-navigation',1024,8), {index:i} = q;
+      const scheduler = i.workScheduler, checkpoint = scheduler.checkpoint, reader = i.indexedDb.iterateSnapshotEvidence;
+      let held = false, release, evidenceStart;
+      try {
+        scheduler.checkpoint = /** Exercise the real priority wait after the small preview. */ function(...args) {
+          if (!held && i.snapshotHydrationDiagnostics.phase === 'pages') {
+            held = true;
+            release = this.begin(1);
+            window.setTimeout(release, 20);
+          }
+          return checkpoint.apply(this,args);
+        };
+        i.indexedDb.iterateSnapshotEvidence = /** Capture the published work before subsequent scheduling and storage. */ function(...args) {
+          evidenceStart = i.getSnapshotHydrationDiagnostics().navigation;
+          return reader.apply(this,args);
+        };
+        ok((await i.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Seed preview');
+        ok((await i.waitForSnapshotHydration()).fresh,'Fresh unchanged graph');
+        const d = i.getSnapshotHydrationDiagnostics();
+        ok(held && d.navigation, 'Navigation timings in default diagnostics');
+        ok(!('navigation' in i.getSnapshotHydrationDiagnostics(false)), 'Status updates skip timing snapshots');
+        equal(d.navigation,evidenceStart,'Provenance loading must not extend navigation measurements');
+        const saved = d.navigation.pages.reads;
+        d.navigation.pages.reads = -1;
+        equal(i.getSnapshotHydrationDiagnostics().navigation.pages.reads,saved,'Diagnostics are detached');
+        return evidenceStart;
+      } finally {
+        release?.();scheduler.checkpoint = checkpoint;i.indexedDb.iterateSnapshotEvidence = reader;q.close();
+      }
+    })()`);
+    assert(result.pages.priorityMs > 0);
+    assert(result.pages.firstReadAfterMs >= result.pages.priorityMs);
+    assert(result.pages.reads > 0);
+    assert.equal(result.relations.reads,result.pages.reads);
+    for (const stage of ['pages','relations','facets','search']) {
+      const row = result[stage];
+      assert(row.elapsedMs >= row.priorityMs + row.pacingMs + row.readMs + row.yieldMs - 0.001, stage);
+    }
+    assert(result.physicalChecks > 0);
+    assert(result.physicalCheckMs >= 0);
+    assert(result.publishMs >= 0);
+    assert(!JSON.stringify(result).includes('Hub'));
   } finally {await browser.cleanup();}
 });
 
