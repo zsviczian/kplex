@@ -1165,7 +1165,8 @@ test("global restart reuses one protected selection across body, metadata and bi
     assert.equal(await browser.evaluate(`(async()=>{
       const M=sourceModules,f=await fixture('startup-verified-components'),r=f.repository;
       const pin=r.pin,visit=r.visitFamily,read=r.readSingleFamilyChunk,visits={},pins={},chunks={};let owner,preliminaryVisits=0;
-      const digest=r.familyContentDigest;let canonicalDigests=0;
+      const digest=r.familyContentDigest,select=r.localDependencySelection,inspect=r.inspect;
+      let canonicalDigests=0,localSelections=0,headOnly=0;
       try{
         for(let i=0;i<8;i++) f.add('Note'+i+'.md','Friends:: [[Note0]] [Link](https://example.com/'+i+')',{Parents:'[[Note1]]'});
         await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
@@ -1174,6 +1175,14 @@ test("global restart reuses one protected selection across body, metadata and bi
         const files=[...f.files.values()];
         f.app.metadataCache.trigger('resolved');
         for(const file of files.slice(0,5)) f.app.metadataCache.trigger('resolve',file);
+        r.localDependencySelection=function(...args){
+          if(owner.restartInventoryChecked)localSelections++;
+          return select.apply(this,args);
+        };
+        r.inspect=function(id,families,...args){
+          if(owner.restartInventoryChecked&&families?.length===0)headOnly++;
+          return inspect.call(this,id,families,...args);
+        };
         r.pin=async function(...args){
           const result=await pin.apply(this,args);
           if(owner.restartInventoryChecked&&result.view?.leases.length) pins[args[0]]=(pins[args[0]]??0)+1;
@@ -1194,6 +1203,8 @@ test("global restart reuses one protected selection across body, metadata and bi
         ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'One audit closes');
         const receipt=owner.getRecoveryDiagnostics().inventories.recent.at(-1);
         equal(receipt.resolverReuses,5,'All initial observations retired');
+        equal([localSelections,headOnly],[files.length,files.length],
+          'Resolver-only owners share the initial dependency selection and retain their independent final head check');
         equal([receipt.familyVisits-preliminaryVisits,receipt.familyComparisons],[32,18],'Authenticated once, compare only inputs that can vary');
         equal(canonicalDigests,18,'Each one-batch canonical stored digest leaves only its fresh producer to hash');
         ok(receipt.readTransactions>0&&receipt.writeTransactions>=16&&receipt.sourceSweepMs.storagePending>=0,
@@ -1209,7 +1220,8 @@ test("global restart reuses one protected selection across body, metadata and bi
         const db=await f.cache.open(),keys=await value(db.transaction('meta').objectStore('meta').getAllKeys());
         ok(!keys.some(key=>String(key).startsWith('source-lease:')),'No durable reader leases remain');
         return true;
-      }finally{r.pin=pin;r.visitFamily=visit;r.readSingleFamilyChunk=read;r.familyContentDigest=digest;owner?.close();f.close();}
+      }finally{r.pin=pin;r.visitFamily=visit;r.readSingleFamilyChunk=read;r.familyContentDigest=digest;
+        r.localDependencySelection=select;r.inspect=inspect;owner?.close();f.close();}
     })()`), true);
   } finally { await browser.cleanup(); }
 });

@@ -4323,9 +4323,19 @@ export class ObsidianSourceAcquisition {
           // projection consumes it once and still requires its final cross-connection sequence CAS.
           let selected;
           for (;;) {
-            selected = capture.state.dirty || capture.state.resolutionDirty || capture.state.created
-              ? {inspection: await this.repository.inspect(file.path, [], ownerCurrent), dependencyReason: "ready" as const}
-              : await this.repository.inspectWithLocalDependencies(file.path, order, markdownOrder, ownerCurrent, projection);
+            const {state, revision} = capture;
+            if (state.dirty || state.resolutionDirty || state.created) {
+              // An initial resolve event still needs authenticated components and a final head check.
+              // Read the dependency owner with its initial head, deferring all repairs until after
+              // acquisition. A changed activation invalidates the borrowed selection in ensure().
+              const combined = projection && state.initialResolutionRevision === revision && !state.created
+                && !state.bodyDirty && !state.oldPath && !state.impact
+                ? await this.repository.inspectWithLocalDependencies(file.path, order, markdownOrder, ownerCurrent, projection, true)
+                : null;
+              if (!ownerCurrent()) return miss("dependency-selection");
+              selected = combined && "inspection" in combined ? combined
+                : {inspection: await this.repository.inspect(file.path, [], ownerCurrent), dependencyReason: "ready" as const};
+            } else selected = await this.repository.inspectWithLocalDependencies(file.path, order, markdownOrder, ownerCurrent, projection);
             if (!ownerCurrent()) return miss("dependency-selection");
             if (!this.cache.sourceConnectionInterrupted) break;
             if (!await recoverStorage(ownerCurrent, "dependency-selection")) return false;

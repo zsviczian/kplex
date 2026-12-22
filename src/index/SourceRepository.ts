@@ -3237,13 +3237,13 @@ export class NeutralSourceRepository {
    * Legacy authentication precedes normal dependency repair/backfill on the conservative fallback.
    * A captured broad pass may consume this same clean selection in its adjacent ensure call;
    * ordinary restart callers retain no selection and gain no additional authority. An overlapping
-   * restart probe can request only the clean path. Null requires a fresh ordinary selection before
+   * restart probe or a resolver-only inventory owner can request just the clean path. Null requires a fresh ordinary selection before
    * any family replay, dependency upgrade or repair. A failed probe keeps its original failure.
    */
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
     current?: () => boolean, projection?: SourceLocalInventoryProjection): Promise<SourceLocalDependencyInspection>;
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
-    current: () => boolean, projection: undefined, cleanOnly: boolean): Promise<RestartDependencyProbe>;
+    current: () => boolean, projection: SourceLocalInventoryProjection | undefined, cleanOnly: boolean): Promise<RestartDependencyProbe>;
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
     current: () => boolean = () => true, projection?: SourceLocalInventoryProjection, cleanOnly = false): Promise<RestartDependencyProbe> {
     const pass = projection ? this.localInventoryProjections.get(projection) : undefined;
