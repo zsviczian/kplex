@@ -90,7 +90,8 @@ const initialize=`(()=>{
     }
     const settings={...(${centerGateSettings.toString()})({renderSiblings:false}),hierarchy:{hidden:[],parents:[],children:[],leftFriends:['Friends'],rightFriends:[],previous:[],next:[]},
       inferAllLinksAsFriends:false,inverseInfer:false,showFullTagName:true,tagStyleList:[],indexingMode:options.mode??'eager',urlIndexingMode:'on-demand',lastActivePath:'Ref.md',pinnedNodes:[]};
-    let revision=0,wholePasses=0;const rebuildRequests=[];const plugin={app:f.app,settings,getIndexSourceRevision:()=>revision,
+    let revision=0,wholePasses=0;const rebuildRequests=[],confirmedDeletes=[];const plugin={app:f.app,settings,getIndexSourceRevision:()=>revision,
+      retireDeletedPaths(path,folder){confirmedDeletes.push([path,folder]);},
       startupDiagnostics:{mark(){},count(){},phase(){},processed(){},recordWork(key){if(key==='sourceInventoryPasses')wholePasses++;}},
       dirtyMarkdownPaths:new Set(),deletedMarkdownFiles:new WeakSet(),managedCreatedPaths:new Map(),initialIndexComplete:true,rebuildTask:null,
       renameMetadataSuppressions:new Map(),remapNavigationPaths(){return false;},managedMetadataWrites:new Map(),managedCreatedFiles:new WeakSet(),
@@ -227,7 +228,7 @@ const initialize=`(()=>{
       if(lateChild)for(const {item,old} of changes.slice(1)){revision++;f.app.vault.trigger('rename',item,old);}
       return index.folderRenameTasks.get(tree.imported);
     };
-    return {f,index,plugin,root,folders,established,folder,add,ref,old,other,repo,work,target,createFolder,createFile,rename,renameNativeFolder,closeWave,settle,reset,heldHydration,tree,deleteTree,createImportTree,renameTree,rebuildRequests,detach,
+    return {f,index,plugin,root,folders,established,folder,add,ref,old,other,repo,work,target,createFolder,createFile,rename,renameNativeFolder,closeWave,settle,reset,heldHydration,tree,deleteTree,createImportTree,renameTree,rebuildRequests,confirmedDeletes,detach,
       get wholePasses(){return wholePasses;},get summary(){return {wholePasses,markdownEnumerations:f.work.markdownEnumerations,headPages:work.headPages,reads:[...f.reads],parses:parseCalls};},
       close(){f.app.vault.offref(mainRef);if(renameRef)f.app.vault.offref(renameRef);if(deleteRef)f.app.vault.offref(deleteRef);index.destroy();f.close();}};
   };
@@ -265,6 +266,7 @@ async function deleteLinkedCenter({interrupted, heldHydration, order, prepared, 
     if (early) {
       f.f.app.vault.trigger('delete', imported);
       ok(index.get(source)?.file === note, 'A native file is still present');
+      equal(f.confirmedDeletes, [], 'No navigation callback while the folder still exists');
     }
     f.deleteTree(order, /** Simulate a detached subtree whose native children are no longer available. */ () => {
       if (order === 'folder-only') imported.children.length = 0;
@@ -279,6 +281,7 @@ async function deleteLinkedCenter({interrupted, heldHydration, order, prepared, 
     await index.waitForStructuralMaintenance();
     const stats = index.getIndexRecoveryDiagnostics().deletion;
     equal(stats.earlyEvents, early ? 1 : 0, 'Early events are counted only at intake');
+    equal(f.confirmedDeletes, early ? [[imported.path, true]] : [], 'Only a confirmed early folder delete needs a deferred navigation callback');
     equal(stats.folderEvents > 0, !startup, 'Only reactive folder notifications contribute to the folder count');
     ok(stats.maxPublicationMs >= 0, 'Cleanup has an aggregate timing receipt');
     equal(stats.retiredPairs, prepared ? 1 : 0, 'One exact physical relationship retired across all event orders');
