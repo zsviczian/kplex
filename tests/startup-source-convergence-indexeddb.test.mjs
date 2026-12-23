@@ -218,6 +218,17 @@ for (const {legacy,alias,discovery,ahead,rename,bookkeeping} of [{legacy:true,al
     }
     index.rebuild=()=>{throw Error('Compatible offline delta must not compile the full source graph; patch='+index.hasIncrementalRestorePatch()+' decisions='+JSON.stringify(index.getIndexDiagnostics()));};
     const source=index.sourceAcquisition,inspect=source.repository.inspectWithLocalDependencies;
+    // Sample the real evidence boundary. Repair can join an existing source owner, but a
+    // single stale note cannot renew write authority while its dependencies are unsettled.
+    let sawRepairPreview=false;
+    const evidence=index.indexedDb.iterateSnapshotEvidence;
+    index.indexedDb.iterateSnapshotEvidence=/** Observe only this index's actual reader. */ function(...args){
+     if(!${Boolean(legacy||rename||discovery||bookkeeping||ahead||alias)}){
+      sawRepairPreview=source.isInventoryEnabled()&&index.get('A.md')?.neighbours.has('B.md');
+      ok(!index.publicApiCoverage().complete,'Preview before evidence is read-only');
+     }
+     return evidence.apply(this,args);
+    };
     let entered;const reached=new Promise(done=>entered=done),held=new Promise(done=>unlock=done);
     source.repository.inspectWithLocalDependencies=async function(...args){if(${legacy}&&args[0]==='Audit.md'){entered();await held;}return inspect.apply(this,args)};
     preparation=p.startIndexPreparation(!${Boolean(bookkeeping)});if(${legacy})await reached;
@@ -314,6 +325,11 @@ for (const {legacy,alias,discovery,ahead,rename,bookkeeping} of [{legacy:true,al
       ok(['running','complete'].includes(persistence.writer.outcome),'Startup starts its required write immediately');
     }
     equal(index.getSemanticPreparationDiagnostics().fullBuilds,0,'No full source-graph compilation is hidden behind startup adoption');
+    if(!${Boolean(legacy||rename||discovery||bookkeeping||ahead||alias)}){
+     ok(sawRepairPreview,'A single offline edit starts source verification with the navigable preview before evidence');
+     const d=index.getSnapshotHydrationDiagnostics();
+     ok(d.repairAttempts===1&&d.repairSourceWaitMs>=0&&d.repairLookupMs>=0&&d.repairPatchMs>=0,'Separate source closure, lookup and application');
+    }
     if(${Boolean(discovery)}){equal(p.dirtyMarkdownPaths.size,0,'Covered native discovery does not queue every note again');ok(!p.indexBacklogReasons.has('vault:create')&&!p.indexBacklogReasons.has('vault:create-markdown'),'No discovery-only structural rebuild remains');ok(!p.indexDirty,'Startup is genuinely settled after finite repair');}
     if(!${legacy})equal(p.startupDiagnostics.snapshot().sessionWork.sourceInventoryPasses,0,'Only the changed owner and its dependents are repaired');
     oracle=await fullCenterIndex(M,f,await hostOracle(f,[...f.files.keys()],semantic,view,true),semantic,view);

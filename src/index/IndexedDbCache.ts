@@ -155,6 +155,8 @@ type StorageFailureReceipt = Readonly<{at: number; cause: StorageFailureCause;
 /** Path-free reason codes for a failed generation write. */
 export type SnapshotWriteFailureReason = "storage-unavailable" | "cancelled" | "quota-exceeded" | "write-error";
 
+/** Timings are local to the latest writer and never stored with a graph generation. */
+const emptySnapshotTimings = {pagesMs: 0, evidenceMs: 0, storageWaitMs: 0, storageCreditMs: 0, checkpointMs: 0};
 type PageRecord = { generation: string; path: string; value: PersistedPage; chunkIndex?: number };
 type SnapshotRoot = Pick<IndexedDbSnapshotMeta,
   "generation" | "createdAt" | "vaultSignature" | "settingsSignature" | "urlAliasVersion">;
@@ -571,7 +573,7 @@ export class KplexIndexedDbCache {
   private readonly snapshotWriters = new Set<string>();
   /** Latest writer only; fixed categories and counts exclude exception messages and source data. */
   private snapshotWriteReceipt = {phase: "idle", outcome: "idle", errorName: "none", pageChunks: 0, evidenceChunks: 0,
-    startedAt: 0, elapsedMs: 0, pageRefresh: false};
+    startedAt: 0, elapsedMs: 0, pageRefresh: false, ...emptySnapshotTimings};
   private snapshotWriteStartedAtMonotonic = 0;
 
   /** Read the active/last snapshot writer without opening IndexedDB or requesting a save. */
@@ -598,7 +600,7 @@ export class KplexIndexedDbCache {
    * and accepts optional caller-local wait counters. URL restore overrides it with P3. A full
    * restore credits successful native waits after dispatch, before validating or decoding rows. */
   constructor(private vaultName: string, private readonly backgroundCheckpoint?: (delay?: IndexWorkDelay) => Promise<void>,
-    completedWork?: () => void, private readonly completedHydrationRead?: (started: number) => number) {
+    completedWork?: () => void, private readonly completedGraphStorage?: (started: number, kind?: "snapshot") => number) {
     this.sources = new NeutralSourceRepository({ open: () => this.open(), failed: (db, error) => this.storageFailed(db, "source-transaction", error),
       unavailableReason: () => this.newerDatabase ? "newer-database" : "storage-unavailable",
       /** Cleanup borrows no normal writer authority and accepts only an ended reader's lease. */
@@ -1143,7 +1145,7 @@ export class KplexIndexedDbCache {
         const chunks = await pending;
         await done;
         if (timing) {
-          timing.readCreditMs += this.completedHydrationRead?.(dispatched) ?? 0;
+          timing.readCreditMs += this.completedGraphStorage?.(dispatched) ?? 0;
           timing.reads++;
           timing.readMs += Math.max(0, performance.now() - readStart);
         }
@@ -1247,7 +1249,7 @@ export class KplexIndexedDbCache {
       const result = await this.publishSnapshot(db, input, current);
       if (result === "saved" && this.snapshotWriteReceipt === previousWriter && previousWriter.outcome !== "running") {
         this.snapshotWriteReceipt = {phase: "activate", outcome: "complete", errorName: "none", pageChunks: 1,
-          evidenceChunks: 0, pageRefresh: true, startedAt, elapsedMs: Math.max(0, window.performance.now() - startedAtMonotonic)};
+          evidenceChunks: 0, pageRefresh: true, startedAt, elapsedMs: Math.max(0, window.performance.now() - startedAtMonotonic), ...emptySnapshotTimings};
       }
       return result;
     } catch {
@@ -1330,7 +1332,7 @@ export class KplexIndexedDbCache {
     const startedAtMonotonic = window.performance.now();
     this.snapshotWriteStartedAtMonotonic = startedAtMonotonic;
     const receipt = this.snapshotWriteReceipt = {phase: "open", outcome: "running", errorName: "none",
-      pageChunks: 0, evidenceChunks: 0, startedAt: Date.now(), elapsedMs: 0, pageRefresh: false};
+      pageChunks: 0, evidenceChunks: 0, startedAt: Date.now(), elapsedMs: 0, pageRefresh: false, ...emptySnapshotTimings};
     const db = await this.open();
     if (!db) { receipt.outcome = "unavailable"; receipt.elapsedMs = Math.max(0, window.performance.now() - startedAtMonotonic); onFailure?.("storage-unavailable"); return false; }
     const generation = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1349,8 +1351,16 @@ export class KplexIndexedDbCache {
     let pageChunkCount = 0;
     let evidenceChunkCount = 0;
     let previous: SnapshotBaseline | undefined;
-    const yieldBetweenBatches = async (): Promise<void> => {
+    // Measure only the native wait after every put and any metadata work. Synchronous
+    // cloning stays charged. A failed transaction neither refunds work nor advances a batch.
+    const finishBatch = async (done: Promise<void>): Promise<void> => {
+      const dispatched = performance.now();
+      await done;
+      receipt.storageCreditMs += this.completedGraphStorage?.(dispatched, "snapshot") ?? 0;
+      const committed = performance.now();
+      receipt.storageWaitMs += committed - dispatched;
       await (writeCheckpoint ?? this.backgroundCheckpoint)?.();
+      receipt.checkpointMs += performance.now() - committed;
       // IndexedDB completion is asynchronous, but serialization/structured cloning happens on the
       // caller thread. Give input/paint a real task boundary after every bounded write wave on all
       // platforms; desktop gets larger waves above, so this does not become a per-record yield.
@@ -1367,6 +1377,7 @@ export class KplexIndexedDbCache {
 
     try {
       receipt.phase = "pages";
+      const pagesStarted = performance.now();
       const pageBatch: PageRecord[] = [];
       let pageBatchBytes = 0;
       let pageChunkValues: PersistedPage[] = [];
@@ -1401,8 +1412,7 @@ export class KplexIndexedDbCache {
           // Reuse the first page transaction. No per-page history or extra round trip.
           previous = snapshotRoot(await requestUnknownResult(tx.objectStore(META_STORE).get("active")));
         }
-        await done;
-        await yieldBetweenBatches();
+        await finishBatch(done);
         return isCurrent();
       };
       for (const input of pages) {
@@ -1427,6 +1437,8 @@ export class KplexIndexedDbCache {
       // cache refresh needlessly expensive. Keep the legacy store for schema-1/2 migration only.
       let evidenceChunkValues: PersistedEvidenceDeclaration[] = [];
       receipt.phase = "evidence";
+      const evidenceStarted = performance.now();
+      receipt.pagesMs = evidenceStarted - pagesStarted;
       let evidenceChunkBytes = 0;
       let pendingEvidenceBytes = 0;
       const evidenceChunks: SnapshotChunkRecord[] = [];
@@ -1445,8 +1457,7 @@ export class KplexIndexedDbCache {
         for (const chunk of evidenceChunks) chunkStore.put(chunk);
         evidenceChunks.length = 0;
         pendingEvidenceBytes = 0;
-        await transactionDone(tx);
-        await yieldBetweenBatches();
+        await finishBatch(transactionDone(tx));
         return isCurrent();
       };
       for (const declaration of evidence) {
@@ -1463,6 +1474,7 @@ export class KplexIndexedDbCache {
       if (!(await flushEvidenceChunks()) || !isCurrent()) return await cancelAndCleanup();
 
       receipt.phase = "activate";
+      receipt.evidenceMs = performance.now() - evidenceStarted;
       // A late host acknowledgment must never hold a transaction. Keep a ready decision
       // synchronous so no later edit can slip between its guard and activation admission.
       const decision = key === "active" ? fold?.() : null;
@@ -1624,7 +1636,7 @@ export class KplexIndexedDbCache {
         const dispatched = timing ? performance.now() : 0;
         const values = await pending;
         await done;
-        if (timing) timing.readCreditMs += this.completedHydrationRead?.(dispatched) ?? 0;
+        if (timing) timing.readCreditMs += this.completedGraphStorage?.(dispatched) ?? 0;
         for (let i = 0; i < missing.length; i += 1) {
           const request = missing[i];
           const value = values[i];

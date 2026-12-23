@@ -542,6 +542,9 @@ export type SnapshotHydrationDiagnostics = {
   repairDeferrals: number;
   firstRepairAt: number | null;
   repairElapsedMs: number;
+  repairSourceWaitMs: number;
+  repairLookupMs: number;
+  repairPatchMs: number;
   firstRepairBlock: SnapshotRepairBlock | null;
   lastRepairBlock: SnapshotRepairBlock | null;
 };
@@ -552,6 +555,7 @@ type SnapshotRepairResult = { reconciled: boolean; patched: number; coveredSourc
 const emptyRestoreWork = {
   preparationPasses: 0, preparationSourceRetries: 0, repairAttempts: 0, repairDeferrals: 0,
   firstRepairAt: null, repairElapsedMs: 0, firstRepairBlock: null, lastRepairBlock: null,
+  repairSourceWaitMs: 0, repairLookupMs: 0, repairPatchMs: 0,
 };
 
 /** Rank normalized text, jumping directly between matched code units in long paths/aliases. */
@@ -1023,7 +1027,7 @@ export class GraphIndex {
         }
       },
       /** A native transaction may already have yielded to the host. Retain all prior CPU charge. */
-      started => this.workScheduler.completedStorageWait(started, true));
+      (started, kind) => this.workScheduler.completedStorageWait(started, kind ?? true));
     this.sourceAcquisition = new ObsidianSourceAcquisition(app, this.indexedDb, (text, backgroundCheckpoint) => this.metadataParser.parse(text, backgroundCheckpoint),
       /** Source closure wakes a deferred restore and retries only current visible semantic demand. */
       () => {
@@ -7047,6 +7051,16 @@ export class GraphIndex {
         expectedPublicationRevision = this.publicationRevision;
         navigation?.published(publishStart);
         onNavigable?.();
+        // A single changed Markdown note can use the same head start as a fresh graph
+        // once the complete read-only neighborhood is available. Only start the existing
+        // source owner. Closure, owner lookup and semantic authority still follow evidence.
+        const singleChange = modifiedMarkdownPaths.size === 1 ? [...modifiedMarkdownPaths][0] : undefined;
+        if (!onNavigable && initialForeground?.deferred && initialForeground.edits && singleChange
+          && !structuralMismatch && !folderDelta && !missingFileBindings.size
+          && (!initialForeground.edits.size || initialForeground.edits.size === 1 && initialForeground.edits.has(singleChange))
+          && !this.sourceAcquisition.isInventoryEnabled() && isCurrent() && patchPolicyCurrent()) {
+          this.enableGlobalSourceInventoryIfConfigured();
+        }
       }
 
       this.plugin.startupDiagnostics?.mark("evidence-hydration-start");
@@ -8247,7 +8261,10 @@ export class GraphIndex {
       // source authentication belongs to that same closing pass. Never adopt work across a
       // replaced plan, changed structure or policy, or an incomplete source flush.
       if (closesStartupSources) {
-        const closed = await this.sourceAcquisition.flush();
+        const start = performance.now();
+        let closed: boolean;
+        try { closed = await this.sourceAcquisition.flush(); }
+        finally { receipt.repairSourceWaitMs += performance.now() - start; }
         const afterFlush = admission();
         if (afterFlush) return blocked(afterFlush);
         if (!closed) return blocked("source-pending");
@@ -8277,8 +8294,12 @@ export class GraphIndex {
         const targets = endpoints ? [markdown, endpoints] : [markdown];
         for (const group of targets) {
           if (!group.size && batch) continue;
-          const impacted = await this.sourceAcquisition.snapshotResolutionSources(
-            [...group.keys()].map(path => ({path, aliases: this.state.pages.get(path)?.aliases ?? []})), policyCurrent);
+          const start = performance.now();
+          let impacted: ReadonlySet<string> | null;
+          try {
+            impacted = await this.sourceAcquisition.snapshotResolutionSources(
+              [...group.keys()].map(path => ({path, aliases: this.state.pages.get(path)?.aliases ?? []})), policyCurrent);
+          } finally { receipt.repairLookupMs += performance.now() - start; }
           const afterLookup = admission();
           if (afterLookup) return blocked(afterLookup);
           if (repairSourceRevision !== this.plugin.getIndexSourceRevision()
@@ -8327,6 +8348,7 @@ export class GraphIndex {
         else this.publishIncrementalFile(commit, publish);
       };
       if (snapshotChanged) this.cancelPendingPersistence(true);
+      const patchStart = performance.now();
       try {
         for (const path of this.restoredRemovedMarkdownPaths) this.dematerializeFile(path);
         if (!batch) for (const [path, sequence] of removedSources) {
@@ -8417,6 +8439,7 @@ export class GraphIndex {
         return { reconciled: true, patched: files.length,
           ...(closesStartupSources ? {coveredSourceRevision:repairSourceRevision} : {}) };
       } finally {
+        receipt.repairPatchMs += performance.now() - patchStart;
         this.patchingMarkdown = false;
         this.building = false;
         this.retryBuildBlockedOnDemandCenters();

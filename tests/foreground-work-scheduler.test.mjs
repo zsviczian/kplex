@@ -241,6 +241,24 @@ test('native read waits cover part of the next rest once, without increasing the
  f.fire();await last;s.close();
 });
 
+test('admitted saves credit only their own completed storage waits once and preserve CPU and host rests',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint(P.background,true);
+ f.advance(3);f.advance(8);assert.equal(s.completedStorageWait(3,'snapshot'),8);
+ f.advance(5);s.completedStorageWait(11,true);f.advance(3);
+ const first=s.checkpoint(P.background,true);
+ assert.deepEqual(f.delays,[16],'The read in a different lane cannot cover the remaining save rest');
+ f.advance(16);f.fire();await first;
+ f.advance(6);const next=s.checkpoint(P.background,true);
+ assert.deepEqual(f.delays,[16,24],'Never carry a write credit to the next wave');
+ f.advance(24);f.fire();await next;
+ f.setForeground(false);s.pacing.backgroundEffort=()=>0;
+ const start=s.pacing.now();f.advance(50);assert.equal(s.completedStorageWait(start,'snapshot'),0);
+ const last=s.checkpoint(P.background,true);
+ assert.equal(f.delays.at(-1),24,'A save continues at normal pace even after losing foreground');
+ f.fire();await last;s.close();
+});
+
 test('partial rest never crosses a priority change, a paused owner or a reduced-effort host',async()=>{
  const f=pacedScheduler(),s=f.scheduler;
  await s.checkpoint();f.advance(10);s.completedStorageWait(0,true);

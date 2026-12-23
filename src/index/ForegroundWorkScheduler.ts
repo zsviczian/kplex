@@ -79,6 +79,7 @@ export class ForegroundWorkScheduler {
   private idleDeadline = 0;
   private idleElapsed = 0;
   private nativeRestMs = 0;
+  private snapshotRestMs = 0;
   private restCredit = 0;
   private cancelIdle: (() => void) | undefined;
   private idleWait: Promise<void> | undefined;
@@ -100,7 +101,7 @@ export class ForegroundWorkScheduler {
    * Only explicitly reported native I/O gives the host time to service input toward the
    * upcoming rest. Validation and reduced-effort background work cannot shorten that rest.
    * @returns The monotonic wait credited to this work slice, or zero when disallowed. */
-  completedStorageWait(startedAt: number, nativeIo = false): number {
+  completedStorageWait(startedAt: number, nativeIo: boolean | "snapshot" = false): number {
     if (!this.pacing || this.closed || this.idleWait || this.sliceStarted === undefined
       || this.active[0] || this.active[1] || this.active[2]) return 0;
     const now = this.pacing.now();
@@ -111,6 +112,7 @@ export class ForegroundWorkScheduler {
       || sanitizeBackgroundIndexingEffort(this.pacing.backgroundEffort()) < 100)) return 0;
     this.sliceStarted += now - startedAt;
     if (nativeIo) this.nativeRestMs += now - startedAt;
+    if (nativeIo === "snapshot") this.snapshotRestMs += now - startedAt;
     return now - startedAt;
   }
 
@@ -235,10 +237,11 @@ export class ForegroundWorkScheduler {
     if (!this.idleWait) {
       this.idleWindows++;
       // The work allowance is unchanged. Deduct only confirmed native turns in this slice.
-      // Even after a long read, keep a real host rest after the final CPU burst. An admitted
-      // save or reduced inactive effort always opens a full scheduling window.
-      const credit = admittedSave || this.pacesInactiveView() ? 0
-        : Math.min(this.nativeRestMs, policy.idle - PACING_WINDOWS.faster.idle);
+      // Even after a long transaction, keep a real host rest after the final CPU burst.
+      // An admitted save can count only committed snapshot waits. Reduced effort retains
+      // the full scheduling window. Both allowances expire with this shared work slice.
+      const credit = this.pacesInactiveView() ? 0
+        : Math.min(admittedSave ? this.snapshotRestMs : this.nativeRestMs, policy.idle - PACING_WINDOWS.faster.idle);
       const idleMs = policy.idle - credit;
       this.restCredit += credit;
       if (delay?.restCreditMs !== undefined) delay.restCreditMs += credit;
@@ -273,6 +276,7 @@ export class ForegroundWorkScheduler {
     cancel?.();
     this.sliceStarted = this.pacing?.now();
     this.nativeRestMs = 0;
+    this.snapshotRestMs = 0;
     this.lastBoundary = this.sliceStarted ?? 0;
     if (this.idleWait) this.idleElapsed += Math.max(0, this.lastBoundary - this.idleStarted);
     const release = this.releaseIdle;

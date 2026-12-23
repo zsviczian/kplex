@@ -373,6 +373,33 @@ test('Sidecar startup save rechecks ownership, survives supersession and stops a
  }finally{await browser.cleanup();}
 });
 
+test('multi-wave snapshot writes account only committed native waits and preserve every point, chunk and evidence row',async()=>{
+ const browser=await chromiumHarness(bundle);
+ try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initializeHydrationWork);
+  assert.equal(await browser.evaluate(`(async()=>{
+   const q=await hydrationWorkFixture('storage-writes',2100,1),{index:i,state,settings,f}=q,M=sourceModules;
+   try{
+    const meta={createdAt:Date.now(),urlAliasVersion:2,vaultSignature:M.computeVaultSignature(f.app),settingsSignature:M.computeIndexSettingsSignature(settings),discoveredFields:[]};
+    const pages=[...state.pages.values()].map(p=>M.persistedPageFromGraphPage(p)),evidence=[...state.evidence.declarations()].map(M.persistedDeclarationFromEvidence);
+    const scheduler=i.workScheduler, checkpoint=()=>scheduler.checkpoint(4,true);
+    await checkpoint();
+    ok(await i.indexedDb.writeSnapshot(meta,pages,evidence,()=>true,'active',undefined,checkpoint),'Activate a real replacement');
+    const d=i.indexedDb.getSnapshotWriteDiagnostics(),active=await i.indexedDb.readSnapshotMeta();
+    ok(d.storageWaitMs>0&&d.storageCreditMs>0&&d.storageCreditMs<=d.storageWaitMs,'Native completion time measured independently of serialization');
+    ok(d.pagesMs>0&&d.evidenceMs>0&&d.checkpointMs>0&&d.checkpointMs<=d.elapsedMs,'Timed waves include their checkpoints');
+    const saved=[],edges=[];
+    ok(await i.indexedDb.iterateSnapshotPages(active,p=>saved.push(p)),'Read persisted chunks');
+    ok(await i.indexedDb.iterateSnapshotEvidence(active,e=>edges.push(e)),'Read persisted evidence');
+    equal(saved,pages,'Page parity');equal(edges,evidence,'Declaration parity');
+    const byPath=await i.indexedDb.getPages(active.generation,pages.map(p=>p.path));
+    equal(pages.map(p=>byPath.get(p.path)),pages,'All point records retained');
+    return true;
+   }finally{q.close();}
+  })()`),true);
+ }finally{await browser.cleanup();}
+});
+
 test('cache saves wait for focus then finish after switching away even with optional indexing paused',async()=>{
  const browser=await chromiumHarness(bundle);
  try{
