@@ -59,7 +59,8 @@
  * repairs without adding a scheduler, changing repository fences or retaining another work queue.
  * Restart comparisons reacquire a newly observed revision of their current native owner without
  * repeating validated unrelated owners; topology/global drift still retires the complete pass.
- * A cancelled global resolver comparison can leave a bounded set of equal intrinsic inputs.
+ * A cancelled global resolver comparison can leave a bounded set of equal intrinsic inputs
+ * packed as exact, short-lived UTF-8 records under the shared restart memory limit.
  * Matching them again requires a fresh dependency selection and current host facts. The later
  * source sweep still checks the actual stored families and all resolver inputs.
  * An explicit inventory pass consumes its queued debounce; newer events remain requested and are
@@ -143,12 +144,13 @@ type HostDigestMemo = {text: string; digest: string};
 type RestartDigests = {used: number; owners: WeakMap<TFile, HostDigestMemo & {revision: number; sequence: number}>};
 /** A previous global comparison can supply only an exact equality test. No native object,
  * cache, body or decoded family remains reachable through the weak file key. */
-type RestartMetadata = {used: number; owners: WeakMap<TFile, {selection: string; facts: string}>};
+type RestartMetadata = {used: number; owners: WeakMap<TFile, Uint8Array>; encoder: TextEncoder};
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
   folderProofFailure?: FolderProofFailure;
   endCause: SourceInventoryEndCause | null; phase: string; outcome: string; visited: number; total: number;
   firstProofMiss?: SourceInventoryProofMiss; storageUnavailable?: number; unsavedRepairs?: number;
   storageWaits?: number; storageRecoveries?: number; resolverReuses?: number; metadataReused?: number;
+  metadataRetained?: number; metadataOverBudget?: number; metadataOversize?: number; metadataInvalidated?: number;
   attempt: number; metadataCompared: number; readTransactions: number; writeTransactions: number; familyVisits: number; familyComparisons: number;
   sourceChanges: number; scopeChanges: number; hostChanges: number;
   sourceSweepMs: {pacing: number; inspection: number; dependencies: number; hostObservations: number; acquisition: number;
@@ -207,6 +209,9 @@ const DEFERRED_RESOLUTION_RETRY_MIN_MS = 350;
 const DEFERRED_RESOLUTION_RETRY_MAX_MS = 30000;
 /** Each concurrent metadata manifest may use only its share of one ordinary chunk and record page. */
 const RESTART_COMPARISON_WIDTH = 8;
+/** Charge each weak entry for its slot, view and backing buffer in addition to the payload. */
+const RESTART_METADATA_OVERHEAD = 192;
+const RESTART_METADATA_PAYLOAD = 4096 - RESTART_METADATA_OVERHEAD;
 
 /** One pending source admission, without any native object, path or captured source revision. */
 type SourceInventoryAdmission = {
@@ -264,6 +269,38 @@ function* metadataSteps(file: TFile, metadata: ParsedFileMetadata, cache: Cached
     yield { kind: "host-literal", ordinal: ordinal++, rawTarget: link.link,
       location: { line: link.position.start.line + 1, start: link.position.start.offset, end: link.position.end.offset } };
   }
+}
+
+/** Preserve every selected host fact and its order without repeating property names per link.
+ * JSON escapes lone surrogates before UTF-8 encoding. Never retain a digest in place of exact
+ * comparison bytes, or allow dense owners to monopolize the bounded retry allocation. */
+function packRestartMetadata(encoder: TextEncoder, selection: readonly (string | number | undefined | null)[],
+  facts: readonly StoredMetadataFact[]): Uint8Array | null {
+  // Avoid a second large serialization when a retry sees dense or newly expanded host data.
+  if (facts.length > SOURCE_MAX_BATCH_RECORDS) return null;
+  let characters = 0;
+  const rows = facts.map(/** Keep aliases, tags and folder paths distinct even with identical text. */ fact => {
+    switch (fact.kind) {
+      case "alias": case "tag":
+        characters += fact.value.length;
+        return [fact.kind === "alias" ? 0 : 1, fact.value];
+      case "file-parent":
+        characters += fact.path.length;
+        return [2, fact.path];
+      case "host-literal": {
+        characters += fact.rawTarget.length;
+        const {line, start, end} = fact.location ?? {};
+        if (typeof line !== "number" || typeof start !== "number" || typeof end !== "number") return fact;
+        return [3, fact.ordinal, fact.rawTarget, line, start, end];
+      }
+      default: return fact;
+    }
+  });
+  if (2 * characters > RESTART_METADATA_PAYLOAD) return null;
+  const text = JSON.stringify([selection, rows]);
+  if (2 * text.length > RESTART_METADATA_PAYLOAD) return null;
+  const bytes = encoder.encode(text);
+  return bytes.length <= RESTART_METADATA_PAYLOAD ? bytes : null;
 }
 
 /** Own durable acquisition/re-resolution without changing the current semantic settings route. */
@@ -2276,7 +2313,7 @@ export class ObsidianSourceAcquisition {
     // Share the interrupted header budget. No retention on the normal restart header route,
     // a changed-owner check or an initial cold build.
     const retained: RestartMetadata | null = !selectedMarkdownOrders && this.hostRevision > 0
-      ? this.restartMetadata ??= {used: 0, owners: new WeakMap()}
+      ? this.restartMetadata ??= {used: 0, owners: new WeakMap(), encoder: new TextEncoder()}
       : null;
     const keys = new Set<string>(), changedPaths = new Set<string>();
     const checkpoint = inventoryCheckpoint();
@@ -2364,14 +2401,19 @@ export class ObsidianSourceAcquisition {
       // resolver check. A current-session confirmation could take the clean shortcut instead.
       // Native events, alternate heads and silent cache mutations all retire equality.
       const previous = retained?.owners.get(file);
-      const selection = retained && (previous || this.remainingRestartBytes() > 192) && inspection.saved
+      const eligible = retained && inspection.saved
         && inspection.expected.kind === "head" && head.observation.epoch !== this.epoch
         && capture.state.validatedHostRevision !== this.hostRevision && !capture.state.bodyDirty
-        && !capture.state.created && !capture.state.oldPath && physicalMatches(head.physical, capture.physical)
-        ? JSON.stringify([capture.revision, capture.physical.path, capture.physical.mtime, capture.physical.ctime,
-          capture.physical.size, head.sourceRevision, inspection.sequence, head.families.metadata?.digest])
+        && !capture.state.created && !capture.state.oldPath && physicalMatches(head.physical, capture.physical);
+      const selection = eligible && (previous || this.remainingRestartBytes() > RESTART_METADATA_OVERHEAD)
+        ? [capture.revision, capture.physical.path, capture.physical.mtime, capture.physical.ctime,
+          capture.physical.size, head.sourceRevision, inspection.sequence, head.families.metadata?.digest]
         : null;
-      if (previous && selection === previous.selection && JSON.stringify(this.currentHostInventory(file, cache)) === previous.facts) {
+      const retry = previous && selection && retained
+        ? packRestartMetadata(retained.encoder, selection, this.currentHostInventory(file, cache))
+        : null;
+      if (previous && retry && retry.length === previous.length
+        && previous.every(/** Byte equality includes native revisions, selected owner and current facts. */ (value, i) => value === retry[i])) {
         if (!ownerCurrent() || this.app.metadataCache.getFileCache(file) !== cache) return retireOwner();
         if (receipt) {
           receipt.metadataCompared++;
@@ -2395,12 +2437,20 @@ export class ObsidianSourceAcquisition {
       const now = this.currentHostInventory(file, cache);
       const facts = durable.reason === "ready" ? JSON.stringify(now) : null;
       const sameFacts = facts !== null && JSON.stringify(durable.facts) === facts;
-      if (retained && selection && facts && sameFacts) {
+      if (receipt && previous) receipt.metadataInvalidated = (receipt.metadataInvalidated ?? 0) + 1;
+      if (retained && eligible && sameFacts) {
         // Charge even overwritten entries. Repeated changes cannot renew the budget.
-        const bytes = 192 + 2 * (selection.length + facts.length);
-        if (bytes <= 4096 && bytes <= this.remainingRestartBytes()) {
-          retained.owners.set(file, {selection, facts});
-          retained.used += bytes;
+        const remaining = this.remainingRestartBytes();
+        const packed = selection && remaining > RESTART_METADATA_OVERHEAD
+          ? packRestartMetadata(retained.encoder, selection, now) : undefined;
+        if (packed === null) {
+          if (receipt) receipt.metadataOversize = (receipt.metadataOversize ?? 0) + 1;
+        } else if (!packed || RESTART_METADATA_OVERHEAD + packed.length > remaining) {
+          if (receipt) receipt.metadataOverBudget = (receipt.metadataOverBudget ?? 0) + 1;
+        } else {
+          retained.owners.set(file, packed);
+          retained.used += RESTART_METADATA_OVERHEAD + packed.length;
+          if (receipt) receipt.metadataRetained = (receipt.metadataRetained ?? 0) + 1;
         }
       }
       if (receipt) receipt.metadataCompared++;

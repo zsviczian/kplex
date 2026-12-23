@@ -184,7 +184,8 @@ function supportSourceInventory(row: unknown) {
       folderProofFailure: supportCode(supportField(row, "folderProofFailure"), FOLDER_PROOF_FAILURES)}),
     endCause: supportField(row, "endCause") == null ? null : supportCode(supportField(row, "endCause"), SOURCE_INVENTORY_END_CAUSES),
     ...(firstProofMiss == null ? {} : {firstProofMiss: supportCode(firstProofMiss, SOURCE_INVENTORY_PROOF_MISSES)}),
-    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses", "metadataReused"].flatMap(key => {
+    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses", "metadataReused",
+      "metadataRetained", "metadataOverBudget", "metadataOversize", "metadataInvalidated"].flatMap(key => {
       const count = supportCount(supportField(row, key));
       return count ? [[key, count]] : [];
     })),

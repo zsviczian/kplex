@@ -8,7 +8,9 @@
  * foreground replacements race real IndexedDB restart validation and must retain unrelated work.
  * Superseding a selected owner or its closing count lookup cannot skip exact current validation.
  * Broad retries may avoid decoding already-compared metadata, with a fresh owner selection
- * and ordinary final source validation on every successful retry. Native folder moves retain
+ * and ordinary final source validation on every successful retry. A constrained retry with
+ * Unicode aliases and many literal locations measures actual metadata reads avoided.
+ * Native folder moves retain
  * only checksum work that can be matched against the complete current host fingerprint,
  * including through resolver progress and fallback to a full inventory. */
 import assert from 'node:assert/strict';
@@ -146,6 +148,8 @@ async function retryBroadComparison() {
     for (const i of [0, 1, 2, 4, 5]) ok(visits[1].includes(paths[i]), 'Changed, replaced and over-budget owners selected again');
     ok(visits[2].includes(paths[0]), 'Unreconciled alias changes still require old and new facts');
     equal(passes.map(/** Zeros have no optional receipt. */ row => row.metadataReused ?? 0), [0, 4, 15], 'Count only avoided repeated metadata decoding');
+    equal(passes.map(/** Count oversized aliases independently from shared capacity. */ row => row.metadataOversize),
+      [1, 1, 1], 'A large individual owner cannot consume the retry budget');
     const facts = [];
     for (const path of [paths[0], paths[3]]) equal(await r.visit(path, 'metadata',
       /** Collect repaired aliases from the new durable selections. */ rows => { facts.push(...rows); return true; }), 'ready', 'Authenticated metadata');
@@ -163,6 +167,84 @@ test('broad startup retries share only verified metadata comparisons across scop
     try {
       await browser.evaluate(contributorBrowserInitialize);
       assert(await browser.evaluate(`(${retryBroadComparison})()`));
+    } finally { await browser.cleanup(); }
+  });
+
+/** Cancel a global pass after an unchanged prefix larger than the retry budget. Reopen
+ * real selections, silently change a literal position and an alias and count the avoided
+ * metadata reads independently of the adapter. Verify that only those changes persist. */
+async function constrainedMetadataRetry() {
+  const paths = Array.from({length: 72}, /** Stable native order across all sessions. */ (_, i) => 'Próba-' + i + '.md');
+  /** Recreate the same cache facts in fresh native objects over the last saved database. */
+  const open = async (changed = false) => {
+    const f = await fixture('restart-retry-limit');
+    for (const path of paths) {
+      f.add(path, '', {aliases: ['Original', 'Kérdés 🎨 ' + path]});
+      const cache = f.metadata.get(path);
+      cache.hostTags = ['#multi/level'];
+      cache.links = Array.from({length: 6}, /** Include distinct positions even for repeated targets. */ (_, i) =>
+        ({link: 'Próba-0', position: {start: {offset: i * 24, line: i}, end: {offset: i * 24 + 20, line: i}}}));
+    }
+    if (changed) change(f);
+    return f;
+  };
+  /** Both in-place mutations preserve native object identity and source revision. */
+  const change = f => {
+    f.metadata.get(paths[0]).links[0].position.start.offset++;
+    f.metadata.get(paths[1]).frontmatter.aliases[0] = 'Üdv';
+  };
+  const seed = await open();
+  try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Seed complete selections'); }
+  finally { seed.close(); }
+  const f = await open(), a = f.acquisition, host = f.app.metadataCache, r = f.repository;
+  try {
+    a.restartRetryLimit = 24 * 1024;
+    const visits = [[], []], replay = r.visitCopiedMetadata.bind(r);
+    r.visitCopiedMetadata = /** Measure actual family reads for each attempt. */ (path, ...args) => {
+      visits[a.activeInventoryReceipt.attempt - 1].push(path);
+      return replay(path, ...args);
+    };
+    a.inventoryProgress = /** Stop the first pass only, after seven overlapped batches. */ () => {
+      const row = a.activeInventoryReceipt;
+      if (row?.attempt === 1 && row.metadataCompared === 57) host.trigger('resolved');
+    };
+    a.start();
+    host.trigger('resolved');
+    ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Interrupted comparison grants no authority');
+    const retained = paths.filter(/** Count occupied weak entries rather than trusting their reported size. */
+      path => a.restartMetadata.owners.has(f.files.get(path)));
+    ok(a.restartMetadata.used <= a.restartRetryLimit && retained.length >= 40 && retained.length < 57,
+      'Bounded overlap must retain at least 40 of 57 link-heavy selections, retained ' + retained.length);
+    change(f);
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Final authority after current validation');
+    const [first, second] = a.getRecoveryDiagnostics().inventories.recent;
+    equal([first.metadataRetained, first.metadataOverBudget, first.visited],
+      [retained.length, 57 - retained.length, 0], 'Only exact, admitted comparisons survive');
+    equal([second.metadataReused, second.metadataInvalidated, second.visited],
+      [retained.length - 2, 2, 72], 'Recheck every physical selection and all final source owners');
+    equal(visits.map(/** Count actual comparisons. */ v => v.length),
+      [57, 72 - retained.length + 2], 'Hits bypass only copied metadata reads');
+    ok(visits[1].includes(paths[0]) && visits[1].includes(paths[1]), 'A location and an alias each retire a comparison');
+    equal(f.work.writes.sort(), ['replace:' + paths[0], 'replace:' + paths[1]], 'Only silent changes persist');
+    equal([f.reads, f.parses, r.readers.size, r.decodeBytes], [[], [], 0, 0], 'No leaked readers or body work');
+    ok(!a.restartMetadata, 'The last pass releases its retry state');
+  } finally { f.close(); }
+  for (let i = 0; i < 2; i++) {
+    const warm = await open(true);
+    try {
+      ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart ' + i);
+      equal([warm.work.writes, warm.work.visits, warm.reads, warm.parses], [[], [], [], []], 'No repeated repairs');
+    } finally { warm.close(); }
+  }
+  return true;
+}
+
+test('bounded metadata retries reuse exact link-heavy selections without masking a silent host change',
+  /** Exercise real Chromium storage through a cancelled comparison and two restarts. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${constrainedMetadataRetry})()`));
     } finally { await browser.cleanup(); }
   });
 
