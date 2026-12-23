@@ -2286,7 +2286,7 @@ export class GraphIndex {
         this.dirtyFolderPresentation.clear();
         for (const path of paths) if (this.semanticDemandCounts.has(path)) await this.publishHostMetadataPreview(path, INDEX_WORK_PRIORITY.visibleNeighborhood);
       }
-    }, INDEX_WORK_PRIORITY.visibleNeighborhood, "host").finally(/** Release the coalesced batch after all awaited sort preparation. */ () => {
+    }, INDEX_WORK_PRIORITY.visibleNeighborhood).finally(/** Release the coalesced batch after all awaited sort preparation. */ () => {
       if (this.folderPresentationRefreshTask === task) this.folderPresentationRefreshTask = null;
     });
     this.folderPresentationRefreshTask = task;
@@ -2557,7 +2557,7 @@ export class GraphIndex {
       if (this.diagnosticsClosed) return;
       const centers = new Set([...this.semanticDemandCounts.keys(), this.plugin.settings.lastActivePath]);
       for (const path of centers) if (path?.startsWith("folder:")) {
-        await this.withForegroundPriority(() => this.publishHostMetadataPreview(path, INDEX_WORK_PRIORITY.visibleNeighborhood), 2, "host");
+        await this.withForegroundPriority(() => this.publishHostMetadataPreview(path, INDEX_WORK_PRIORITY.visibleNeighborhood), 2);
       }
       for (const path of centers) {
         const semantic = this.semanticScopes.get(path), preview = this.hostPreviewScopes.get(path);
@@ -2885,7 +2885,10 @@ export class GraphIndex {
       // its incidence. A capped native preview would discard second-hop counts and body roles.
       // Keep P1 recovery above and the ordinary visible file patch, both under their own fences.
       if (!retained) {
-        void this.withForegroundPriority(() => this.publishHostMetadataPreview(center, INDEX_WORK_PRIORITY.visibleNeighborhood), 2, "host");
+        // A capped folder cover ranks children with graph facets across yields. Keep
+        // the graph stable while sorting. A provisional note preview checks publication.
+        void this.withForegroundPriority(() => this.publishHostMetadataPreview(center, INDEX_WORK_PRIORITY.visibleNeighborhood),
+          2, center.startsWith("folder:") ? "other" : "host");
       }
     }
     return visible;
@@ -4976,7 +4979,7 @@ export class GraphIndex {
         const centers = [...this.semanticDemandCounts.keys()].filter(/** Only active native folder centers own this finite replacement. */
           path => path.startsWith("folder:"));
         await Promise.all(centers.map(/** Each folder compiles direct native members through its existing P2 owner. */
-          path => this.withForegroundPriority(() => this.publishHostMetadataPreview(path, INDEX_WORK_PRIORITY.visibleNeighborhood), INDEX_WORK_PRIORITY.visibleNeighborhood, "host")));
+          path => this.withForegroundPriority(() => this.publishHostMetadataPreview(path, INDEX_WORK_PRIORITY.visibleNeighborhood), INDEX_WORK_PRIORITY.visibleNeighborhood)));
       }
       return;
     }

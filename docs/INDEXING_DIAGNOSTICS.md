@@ -76,7 +76,8 @@ navigation. It stays separate so a long evidence stream cannot inflate time to n
   Within `visibleNeighborhoodMs` the counters `visibleBaselineMs`, `visiblePatchMs`,
   `visibleOtherMs`, `visibleHostMs` and `visibleGateMs` attribute each interval once in
   that order. The first three cover structural preparation, visible changes and remaining
-  foreground owners. A private restore can continue alongside host previews and gate
+  foreground owners, including sorted folder covers. A private restore can continue
+  alongside provisional note and tag previews and gate
   recounts when those are the only higher-priority requests. `sharedChecks` counts admitted
   checkpoints during that overlap. Source verification and writes retain their usual priority.
 - `decodeMs` covers synchronous processing of completed chunks, including the consumer

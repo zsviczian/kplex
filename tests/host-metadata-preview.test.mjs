@@ -1158,6 +1158,25 @@ test("caller-specific semantic runtimes preempt lower work without exact mutatio
   }finally{releaseMutation?.();f.close();}
 });
 
+/** A capped folder cover ranks children with current graph facets between compiler yields.
+ * The full graph must not change under that sort, even though a gate-only reader can overlap it. */
+test("a sorted native folder refresh keeps exclusive priority across private hydration checkpoints",async()=>{
+  const f=priorityIndexFixture(),i=f.index,path="folder:Notes";
+  let release,sorting,reading,admitted=false;
+  const held=new Promise(resolve=>{release=resolve;});
+  try{
+    i.semanticDemandCounts.set(path,1);
+    i.dirtyFolderPresentation.add(path);
+    i.publishHostMetadataPreview=()=>held;
+    sorting=i.refreshDemandedFolderPresentation();
+    reading=i.workScheduler.checkpoint(4,false,undefined,true).then(()=>{admitted=true;});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(admitted,false,"Partial folder ranks must not span two graph publications");
+    release();await Promise.all([sorting,reading]);
+    assert(admitted);
+  }finally{release();await Promise.all([sorting,reading]);f.close();}
+});
+
 for(const operation of ["build","folderGates"]){
   test(`visible folder ${operation} carries its caller checkpoint through canonical compiler slices`,{timeout:3000},async()=>{
     const f=folderFixture(),owner=priorityIndexFixture(),i=owner.index;
