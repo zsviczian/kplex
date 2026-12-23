@@ -1118,9 +1118,12 @@ for (const { cancel, retry } of [{ cancel: false, retry: false }, { cancel: true
           await wait(()=>entered);equal(index.getSnapshotHydrationDiagnostics().phase,'source-authority','Observable priority phase');
           equal(pagePasses,0,'No full page reads during source adoption');equal(evidencePasses,0,'No evidence retention during source adoption');
           ok(!index.search('RemoteGhost',10).length,'Unloaded global vocabulary not claimed early');
+          // Also cover the ordering where the finite foreground preflight wins the race
+          // against source adoption. The orphan belongs only to vault search.
+          if (!cancel && !retry) await wait(()=>index.onDemandTasks.size===0&&index.onDemandBaselineTask===null);
           index.search('Orph',10,'visible');
           equal(index.search('Orphan.png',10,'vault-files').map(p=>p.path),['Orphan.png'],'Orphan attachment searchable before full vocabulary hydration');
-          equal(index.search('Orphan.png',10,'visible'),[],'Vault prefix matches cannot leak filename-only facets into graph search');
+          equal(index.search('Orphan.png',10,'visible').map(p=>p.path),[],'Vault prefix matches cannot leak filename-only facets into graph search');
           equal(index.search('Orphan.png',10,'vault-files').map(p=>p.path),['Orphan.png'],'Alternating search scopes preserve independent prefix coverage');
           ok(index.getVaultSearchPage('Orphan.png')?.file===f.files.get('Orphan.png'),'Filename-only hit binds the exact current file');
           ok(!index.state.pages.has('Orphan.png'),'Physical search does not publish a canonical graph page');

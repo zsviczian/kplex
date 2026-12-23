@@ -24,6 +24,9 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const project=module.exports.projectIndexRecoveryDiagnostics;
   const warm={checks:4,matches:2,refreshes:1,contributorChecks:1,contributorMatches:1,baselines:1,lastBlock:'role'};
   assert.deepEqual(project({warmPreview:{...warm,path:'PRIVATE.md'}}).warmPreview,warm);
+  const detail={...warm,contributorMisses:2,contributorInterruptions:3,contributorRetries:1,contributorRecoveries:1,
+    directionMismatches:1,ontologyMismatches:2,inferenceMismatches:0,roleMismatches:3,reciprocalMismatches:4};
+  assert.deepEqual(project({warmPreview:{...detail,owner:'PRIVATE.md'}}).warmPreview,detail);
   for(const lastBlock of ['stale-center','stale-endpoint','endpoint','endpoint-unverified','endpoint-replaced','endpoint-changed']){
     const deferred={...warm,deferredChecks:2,deferredMatches:1,lastBlock};
     assert.deepEqual(project({warmPreview:{...deferred,owner:'PRIVATE.md'}}).warmPreview,deferred);
@@ -66,6 +69,11 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const progress=project({source:{restartInterruption:'known-file',restartOwnersExamined:42,restartOwnersRepeated:2,
     restartOwnersRetained:38,restartHeaderInterruptions:1}}).source;
   assert.equal(progress.restartInterruption,'known-file');
+  const timing={attempts:3,interruptedAttempts:2,coalescedEvents:12,quietMs:500,totalMs:2000,interruptedMs:1100,
+    headerReadMs:10,validationMs:1600,checkpointMs:500,idleMs:370,dependencyMs:200,maintenanceMs:140};
+  assert.deepEqual(project({source:{restartTiming:{...timing,owner:'PRIVATE.md'}}}).source.restartTiming,timing);
+  const invalidTiming=project({source:{restartTiming:{...timing,attempts:-1,idleMs:Infinity,get totalMs(){throw Error('host getter');}}}}).source.restartTiming;
+  assert.deepEqual([invalidTiming.attempts,invalidTiming.idleMs,invalidTiming.totalMs],[null,null,null]);
   assert.deepEqual([progress.restartOwnersExamined,progress.restartOwnersRepeated,progress.restartOwnersRetained,progress.restartHeaderInterruptions],[42,2,38,1]);
   const invalid=project({source:{restartInterruption:'Private/Note.md',restartOwnersExamined:Infinity,
     restartOwnersRetained:-1,get restartHeaderInterruptions(){throw new Error('host getter');}}}).source;
@@ -180,12 +188,14 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   const status=/** Copy only existing passive startup status. */ ()=>({upToDate:false,phase:'loading-cache',indexedFiles:0,totalFiles:3});
   const pages={elapsedMs:101.75,priorityMs:53.4,pacingMs:21.3,readMs:12.3,yieldMs:4,reads:7,firstReadAfterMs:55.5,file:'PRIVATE'};
   const navigation={pages,relations:{...pages,readMs:NaN,priorityMs:-4,pacingLateMs:-5,get readCreditMs(){reads++;throw Error("PRIVATE");}},
-    facets:{...pages,get reads(){reads++;throw Error('PRIVATE');}},search:{...pages,mutationMs:1,currentNodeMs:30.2,
+    facets:{...pages,bodyHotHits:1,bodyQueuedHits:2,bodyTransactions:3,bodyRequests:10,bodyStoreHits:8,bodySkipped:9,
+      get reads(){reads++;throw Error('PRIVATE');}},search:{...pages,mutationMs:1,currentNodeMs:30.2,
       visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2.9,readCreditMs:10,restCreditMs:6},
     physicalChecks:2,physicalCheckMs:2.4,publishMs:1.75,owner:'PRIVATE',custom:pages};
   const evidenceTiming={...pages,visibleBaselineMs:12.9,visiblePatchMs:9,visibleHostMs:4,visibleGateMs:0,sharedChecks:15,
     decodeMs:2.9,get visibleOtherMs(){reads++;throw Error('PRIVATE');}};
-  index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation,evidenceTiming});
+  index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation,evidenceTiming,
+    topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1});
   const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
   const support=api.createSupportReport({capturedAt:'2026-12-22T14:11:32.000Z',indexReport:api.captureIndexDiagnostics(index,status,'1.2.3')});
   const raw=JSON.parse(native).index.hydration.navigation,wrapped=JSON.parse(support.slice(support.indexOf('```json\n')+8,-5));
@@ -197,6 +207,11 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   assert.equal(raw.relations.pacingLateMs,null);assert.equal(raw.relations.readCreditMs,undefined);
   assert.deepEqual(raw.search,{...raw.pages,mutationMs:1,currentNodeMs:30,visibleNeighborhoodMs:19,urlInventoryMs:3,pacingLateMs:2,readCreditMs:10,restCreditMs:6});
   assert.equal(raw.facets.reads,null);assert.equal(reads,0);
+  assert.deepEqual(raw.facets,{...raw.pages,reads:null,bodyHotHits:1,bodyQueuedHits:2,bodyTransactions:3,
+    bodyRequests:10,bodyStoreHits:8,bodySkipped:9});
+  for (const {index:{hydration}} of [JSON.parse(native),wrapped]) {
+    assert.deepEqual([hydration.topologyRechecks,hydration.topologyRetries,hydration.topologyWaitMs],[1,0,23]);
+  }
   assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
   assert.equal(raw.custom,undefined);
   assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));

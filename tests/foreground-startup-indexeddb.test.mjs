@@ -1192,11 +1192,12 @@ for(const scenario of ['quiet','early-resolve','resolve','late-resolve','attachm
 async function warmPreviewAuthority(scenario) {
   const M = sourceModules, multiPage = scenario === 'stationary';
   const early = scenario.startsWith('early-');
+  const wave = scenario.includes('wave-');
   const matchingPreview = scenario === 'unchanged' || scenario === 'changed-role';
   const {f, settings} = await startupSeed('early-center-' + scenario, 'active', {
     ...(matchingPreview ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
       : {incomingBody: 'Parent:: [[A]]'}),
-    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : matchingPreview ? 3 : 0,
+    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : matchingPreview || wave ? 3 : 0,
   });
   const navigate = scenario === 'navigate';
   let index, observer, releasePages, releaseAudit, releaseDemand, restore;
@@ -1269,21 +1270,45 @@ async function warmPreviewAuthority(scenario) {
     if (multiPage) for (const file of f.files.values()) host.trigger('resolve', file);
     else if (!early) host.trigger('resolve', f.files.get('C.md'));
     equal(source.isInventoryEnabled(), !navigate, 'Only a live or restored center admits the earlier audit');
-    let beforeRetry, atFallback, captured;
+    let beforeRetry, atFallback, captured, peerReads = 0, peerBuilds = 0;
     const retiredRetry = scenario.includes('peer-');
-    if (retiredRetry) {
+    if (retiredRetry || wave) {
       const read = source.readBody.bind(source), build = index.hostPreview.build.bind(index.hostPreview);
       source.readBody = async (file, ...args) => {
-        const body = await read(file, ...args);
+        const pending = read(file, ...args);
+        if (file.path === 'C.md' && args[1] === true && !peerReads && scenario === 'wave-inflight') {
+          host.trigger('resolve', f.files.get('Background-0.md'));
+        }
+        const body = await pending;
         if (file.path === 'C.md' && args[1] === true) {
-          beforeRetry = index.onDemandHostScopes.get('A.md');
+          beforeRetry ??= index.onDemandHostScopes.get('A.md');
+          peerReads++;
+          if (scenario === 'peer-miss') return null;
+          if (scenario === 'peer-wave-gap') index.hostPreview.refreshSource('Background-1.md');
+          if (scenario === 'peer-wave-maintenance') source.maintenanceRevision++;
+          if (scenario === 'peer-wave-metadata') f.metadata.set('C.md', {...f.metadata.get('C.md')});
+          if (peerReads === 1 && ['wave-read', 'peer-wave-gap', 'peer-wave-maintenance', 'peer-wave-metadata'].includes(scenario)) {
+            host.trigger('resolve', f.files.get('Background-0.md'));
+          }
           if (scenario === 'peer-superseded') index.publicationRevision++;
           if (scenario === 'early-peer-ctime') file.stat.ctime++;
           if (scenario === 'early-peer-replaced') f.add('C.md', 'Parent:: [[A]]');
         }
         return body;
       };
-      index.hostPreview.build = (...args) => beforeRetry && scenario === 'peer-unavailable' ? null : build(...args);
+      index.hostPreview.build = async (...args) => {
+        if (beforeRetry && scenario === 'peer-unavailable') return null;
+        const scope = await build(...args);
+        if (beforeRetry && wave && args[0] === 'A.md') {
+          peerBuilds++;
+          if (scenario === 'wave-compile' && peerBuilds === 1 || scenario === 'peer-wave-exhausted') {
+            host.trigger('resolve', f.files.get('Background-0.md'));
+          }
+        }
+        return scope;
+      };
+    }
+    if (retiredRetry) {
       index.initializeOnDemandBaseline = async () => {
         atFallback = index.onDemandHostScopes.get('A.md');
         captured = true;
@@ -1297,10 +1322,27 @@ async function warmPreviewAuthority(scenario) {
       ok(beforeRetry === atFallback, 'A failed or superseded peer read leaves the current center intact');
       ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'A retired peer read grants no write authority');
       equal(source.getCounters().vaultReads, 0, 'No native reads for speculative peers');
+      const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+      if (scenario === 'peer-miss') equal(stats.contributorMisses, 1, 'Current cache misses differ from role changes');
+      if (wave) {
+        equal(stats.contributorRetries, scenario === 'peer-wave-exhausted' ? 1 : 0, 'Only continuously unrelated resolves permit a retry');
+        equal(stats.contributorRecoveries, 0, 'Never count a retired attempt as a recovered scope');
+        equal([peerReads, peerBuilds], [1, scenario === 'peer-wave-exhausted' ? 2 : 0],
+          'Resolver churn cannot cause repeated reads or unbounded compilation');
+      }
       return {retired: true};
     }
-    if (matchingPreview || multiPage || early) {
+    if (matchingPreview || multiPage || early || wave) {
       await deadline(Promise.all([...index.onDemandTasks.values()]), 'Local center preparation during native resolution');
+      if (wave) {
+        const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+        ok(!index.hasLocalBaseline() && stats.matches === 1, 'A verified unrelated resolver wave cannot force a structural pass');
+        equal([stats.contributorInterruptions, stats.contributorRetries, stats.contributorRecoveries], [1, 1, 1],
+          'An interrupted optional check may recover exactly once');
+        equal([peerReads, peerBuilds], [scenario === 'wave-inflight' ? 2 : 1, scenario === 'wave-compile' ? 2 : 1],
+          'A single bounded recheck reuses completed original reads');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'A recovered preview stays read only');
+      }
       if (early) {
         const stats = index.getIndexRecoveryDiagnostics().warmPreview;
         ok(!index.isSemanticWriteReady('A.md', 'C.md') && !index.onDemandCachedScopes.size,
@@ -1363,7 +1405,9 @@ async function warmPreviewAuthority(scenario) {
         await deadline(index.ensureOnDemandCenter('A.md'), 'Local check after an unobserved resolver wave');
         if (scenario === 'changed-role') {
           ok(index.hasLocalBaseline(), 'A changed role still requires the structural baseline');
-          equal(index.getIndexRecoveryDiagnostics().warmPreview.lastBlock, 'role', 'Expose a bounded refusal reason');
+          const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+          equal(stats.lastBlock, 'role', 'Expose a bounded refusal reason');
+          ok(stats.roleMismatches && stats.ontologyMismatches, 'Identify changed flags and ontology without retaining the terms');
           ok(index.getNeighborhood('A.md').children.some(row => row.page.path === 'B.md'), 'The changed role is visible');
           return {changedRole: true};
         }
@@ -1437,6 +1481,8 @@ async function warmPreviewAuthority(scenario) {
 
 for (const scenario of ['unchanged', 'changed-role', 'stationary', 'early-resolve', 'early-replaced', 'early-changed',
   'early-size', 'early-unverified', 'early-center', 'early-role', 'early-peer-ctime', 'early-peer-replaced',
+  'wave-read', 'wave-inflight', 'wave-compile', 'peer-wave-gap', 'peer-wave-exhausted', 'peer-wave-maintenance',
+  'peer-wave-metadata', 'peer-miss',
   'peer-unavailable', 'peer-superseded', 'navigate', 'released', 'disposed']) {
   test('a demanded Eager center regains source authority during the warm page decode after a resolver wave (' + scenario + ')', async t => {
     const browser = await chromiumHarness(bundle);
@@ -1500,6 +1546,13 @@ async function deferredPreviewCoverage(scenario) {
       delete frontmatter.Parent;
       frontmatter.Child = '[[B]]';
     }
+    if (scenario === 'reciprocal') {
+      // The center still agrees. A contradictory saved peer cannot certify its reverse gate.
+      const reverse = center.neighbours.get('B.md').target.neighbours.get('A.md');
+      reverse.direction = null;
+      reverse.childType = 2;
+      reverse.childTypeDefinition = 'unexpected';
+    }
     if (scenario === 'retired') {
       const source = index.sourceAcquisition, body = source.readBody.bind(source);
       source.readBody = async (file, ...args) => {
@@ -1532,10 +1585,14 @@ async function deferredPreviewCoverage(scenario) {
       return true;
     }
     const reason = {center: 'stale-center', clipped: 'stale-center', peer: 'stale-endpoint',
-      rebound: 'stale-endpoint', role: 'role', cross: 'incidence'}[scenario];
+      rebound: 'stale-endpoint', role: 'role', reciprocal: 'role', cross: 'incidence'}[scenario];
     if (reason) {
       ok(index.hasLocalBaseline(), 'A changed constituent still requires structural preparation');
       equal(stats.lastBlock, reason, 'Expose the reason for the structural pass');
+      if (scenario === 'reciprocal') {
+        equal([stats.reciprocalMismatches, stats.directionMismatches, stats.inferenceMismatches, stats.ontologyMismatches],
+          [1, 1, 1, 1], 'A reverse edge can differ in multiple ways without naming either endpoint');
+      }
       if (scenario === 'role') ok(index.getNeighborhood('A.md').children.some(row => row.page.path === 'B.md'), 'New role is visible');
       return true;
     }
@@ -1593,7 +1650,7 @@ async function deferredPreviewCoverage(scenario) {
   } finally { releasePages?.(); releaseDemand?.(); index?.destroy(); await restore; f.close(); }
 }
 
-for (const scenario of ['host', 'incoming', 'retired', 'center', 'clipped', 'peer', 'rebound', 'role', 'cross']) {
+for (const scenario of ['host', 'incoming', 'retired', 'center', 'clipped', 'peer', 'rebound', 'role', 'reciprocal', 'cross']) {
   test('stale saved preview competes with a current Eager center (' + scenario + ')', async () => {
     const browser = await chromiumHarness(bundle);
     try {
@@ -1666,6 +1723,57 @@ async function heldWarmPageAutosaves() {
     releasePages?.(); releaseDemand?.(); index?.destroy(); f.close();
   }
 }
+
+/** Hold the first full presentation. The saved preview remains readable, with its normal write fence. */
+async function warmPresentationOverlap(changed) {
+  const M = sourceModules, {f, settings} = await startupSeed('warm-facet-overlap');
+  let index, resume;
+  try {
+    if (changed) {
+      f.metadata.get('A.md').frontmatter.Parent = '[[C.md]]';
+      f.app.metadataCache.resolvedLinks['A.md'] = {'C.md': 1};
+    }
+    index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0}, f.app, true);
+    index.scheduleOrphanCleanup = () => {};
+    index.admitPreparation();
+    const source = index.sourceAcquisition;
+    let entered, warmAudits = 0;
+    const gate = new Promise(done => resume = done), held = new Promise(done => entered = done);
+    const prepare = index.preparePresentationPublication.bind(index);
+    index.preparePresentationPublication = /** Yield only outside transactions. */ async (...args) => {
+      if (index.snapshotHydrationDiagnostics.phase === 'preview-search' && args[5]) { entered(); await gate; }
+      return prepare(...args);
+    };
+    const warm = source.admitWarmMaintenance.bind(source);
+    source.admitWarmMaintenance = (...args) => { warmAudits++; return warm(...args); };
+    const preview = await index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+    await deadline(held, 'Presentation preparation');
+    ok(preview.partial && source.isInventoryEnabled(), 'Restart validation overlaps the full presentation');
+    ok(await deadline(source.flush(), 'Restart closure') && source.hasSemanticDependencies(), 'Existing verifier can finish independently');
+    if (changed) ok(source.pendingGraphSources()?.has('A.md'), 'Real native metadata change awaits graph publication');
+    ok(!index.isFullSnapshotHydrated() && !index.isSemanticWriteReady('A.md', 'B.md'), 'Source proof alone cannot grant graph authority');
+    resume();
+    ok((await deadline(index.waitForSnapshotHydration(), 'Promotion')).fresh, 'Warm snapshot promotes');
+    equal(warmAudits, 0, 'No second header walk after full source closure');
+    if (changed) {
+      await deadline((async () => {
+        while (!index.hasCurrentFullSemanticGraph()) await new Promise(resolve => setTimeout(resolve, 20));
+      })(), 'Closed source journal drains after promotion without another event');
+      ok(!source.pendingGraphSources()?.size && index.get('A.md')?.neighbours.get('C.md')?.isParent
+        && !index.get('A.md')?.neighbours.get('B.md')?.isParent, 'Only the current parent remains');
+    }
+    return true;
+  } finally { resume?.(); index?.destroy(); f.close(); }
+}
+
+for (const changed of [false, true]) test('warm source verification overlaps display preparation without repeating closed proofs ' + changed, async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert(await browser.evaluate(`(${warmPresentationOverlap.toString()})(${changed})`));
+  } finally { await browser.cleanup(); }
+});
 
 test('warm page autosaves preserve the outgoing center without starting inventory under the decoder', async () => {
   const browser = await chromiumHarness(bundle);

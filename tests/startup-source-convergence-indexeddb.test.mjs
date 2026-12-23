@@ -964,7 +964,7 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
 /** A stale persisted graph loses physical membership during relations or a page preview. Native folder
  * notifications can precede their descendant events or be the only event delivered. Exercise
  * the real source listener first, then the reactive coordinator, including the resolver close. */
-async function mixedFolderRecovery(view, mode, afterPages = false) {
+async function mixedFolderRecovery(view, mode, afterPages = false, early = false) {
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const interruptedBuild = mode === 'reported-structural';
@@ -1154,7 +1154,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
       vault.trigger('delete', branch);
       host.trigger('resolved');
     } else rename('Final');
-    edit(late, 'Parent:: [[A]]');
+    if (early !== 'temporary') edit(late, 'Parent:: [[A]]');
   };
   /** Validate displayed relationships and physical endpoints on publication and both reopens. */
   const checkGraph = () => {
@@ -1165,15 +1165,18 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     ok(index.isFullSnapshotHydrated() && !index.hasSourceBackedStartup() && proof.dependenciesReady && proof.localAuthorityReady,
       'Both the graph and its dependencies are authoritative');
     equal(scene?.parents.map(/** Read actual gate rows. */ row => row.page.path), ['folder:/', 'Other/Target.md'], 'Ambiguous target rebound');
-    ok(index.get(late.path)?.neighbours.get('A.md')?.isParent && !index.get(late.path)?.neighbours.get('B.md')?.isParent,
-      'The later body edit replaced its original relationship');
+    const [target, absent] = early === 'temporary' ? ['B.md', 'A.md'] : ['A.md', 'B.md'];
+    ok(index.get(late.path)?.neighbours.get(target)?.isParent && !index.get(late.path)?.neighbours.get(absent)?.isParent,
+      'The later relationship matches the last body');
     if (deleting) ok(!index.get(moved.path)?.file, 'No deleted child survives');
     else ok(index.get(moved.path)?.neighbours.get(mode === 'replacement' ? 'A.md' : 'B.md')?.isParent, 'Current child body');
+    if (early === 'repeat') ok(f.files.has('More.png') && index.get('More.png')?.file === f.files.get('More.png'), 'Last attachment included');
     if (survivingTransfer) ok(index.get('Final/Image.png')?.file === picture && !index.get('Other/Picture.png')?.file
       && !index.get('Old/Image.png')?.file && !index.get('Moved/Image.png')?.file && !index.get('Intermediate/Image.png')?.file,
       'A transferred attachment survives only at the final coordinate');
     if (reported) {
-      equal(scene.children.map(/** The deleted note cannot leave a stale gate count. */ row => row.page.path), ['Late.md'], 'Current children');
+      equal(scene.children.map(/** The deleted note cannot leave a stale gate count. */ row => row.page.path),
+        early === 'temporary' ? [] : ['Late.md'], 'Current children');
       ok(!index.get('folder:Renamed') && !index.get('folder:Other/Renamed') && !index.get('Renamed/Changed.md')?.file,
         'Retired intermediate coordinates are gone');
       ok(!index.get('Other/Renamed/Picture.png')?.file && !index.get('Picture.png')?.file, 'No original attachment endpoint');
@@ -1313,6 +1316,18 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
         return build.apply(this, args);
       };
     }
+    if (early) {
+      const checkpoint = index.indexedDb.backgroundCheckpoint;
+      index.indexedDb.backgroundCheckpoint = /** Move the folder before opening the first page transaction. */ async (...args) => {
+        await checkpoint?.(...args);
+        if (index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') changeFolder();
+        else if (early === 'repeat' && index.snapshotHydrationDiagnostics.phase === 'pages'
+          && index.snapshotHydrationDiagnostics.attempts === 2 && !f.files.has('More.png')) {
+          vault.trigger('create', add('More.png'));
+          host.trigger('resolved');
+        }
+      };
+    }
     const preview = await restore();
     ok(preview.partial && !preview.fresh, 'Stale preview available');
     p.indexBacklogReasons.add('startup:stale-snapshot');
@@ -1345,6 +1360,12 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
         equal(p.startupDiagnostics.snapshot().sessionWork.completeSnapshotSaves, 0, 'No private graph is activated on shutdown');
         return true;
       }
+    } else if (early) {
+      equal([failure?.phase, failure?.reason, failure?.pages], ['pages', 'physical-membership-changed', 0], 'No pages decoded yet');
+      const stats = index.getSnapshotHydrationDiagnostics();
+      equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
+        [2, 1, 1, early !== 'repeat' && early !== 'saved'], 'Recover the original generation at most once ' +
+          JSON.stringify([stats.route, stats.retryFailure, f.files.has('More.png'), index.getHostStructuralRevision()]));
     } else equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
     let writing;
     const persist = index.persistIndexedDbSnapshot.bind(index);
@@ -1359,11 +1380,14 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     ok(changed && p.initialIndexComplete && !p.indexDirty, 'The changed inventory settled: ' + [...p.indexBacklogReasons]);
     ok(!source.hydratingFolders, 'The source listener released the restore inventory');
     checkGraph();
-    ok(writing && await writing, 'One complete replacement activated');
+    if (early === 'temporary') ok(!writing && !index.getSnapshotPersistenceDiagnostics().pending, 'A vanished addition needs no writer');
+    else ok(writing && await writing, 'One complete replacement activated');
     const current = await f.cache.readSnapshotMeta();
-    ok(current.generation !== before.generation && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
+    ok((early === 'temporary' ? current.generation === before.generation : current.generation !== before.generation)
+      && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
     const work = p.startupDiagnostics.snapshot().sessionWork;
-    equal([work.completeSnapshotSaves, work.fullBuildStarts], [1, 1], 'One build and one save');
+    equal([work.completeSnapshotSaves, work.fullBuildStarts], [early === 'temporary' ? 0 : 1,
+      early === true || early === 'temporary' ? 0 : 1], 'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
     const passes = recovery.inventories.recent;
     const expected = uncertain ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
@@ -1384,7 +1408,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
       const counters = index.getSourceAcquisitionCounters();
       if (afterPages) equal([counters.vaultReads, counters.parses, counters.failures], [3, 3, 0],
         'Only the initial addition, renamed witness and late edit need bodies');
-      else equal([counters.vaultReads, counters.parses, counters.failures], [1, 1, 0], 'Only the surviving edit needs a body');
+      else equal([counters.vaultReads, counters.parses, counters.failures],
+        early === 'temporary' ? [0, 0, 0] : [1, 1, 0], 'Only the surviving edit needs a body');
     }
     const resolutions = [];
     equal(await repository.visit('A.md', 'resolution', /** Verify the durable binding, independently of the visible graph. */ rows => {
@@ -1411,6 +1436,16 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
 
 const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed',
   'reported-child-delete', 'reported-child-transfer', 'reported-child-attachment', 'reported-child-import'];
+for (const [mode, early] of [['reported-child-attachment', true], ['reported-child-delete', true],
+  ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'], ['delete', 'saved']]) {
+  test('topology changed before the first page: ' + mode + ' ' + early, async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${mixedFolderRecovery})(${JSON.stringify(centerGateSettings())}, ${JSON.stringify(mode)}, false, ${JSON.stringify(early)})`));
+    } finally { await browser.cleanup(); }
+  });
+}
 for (const mode of ['exact', 'surviving-transfer', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-root-first', ...prefixedChildren, 'reported-structural',
   'split-deletion', 'split-late-folders']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {

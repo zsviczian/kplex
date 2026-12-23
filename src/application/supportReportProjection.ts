@@ -59,8 +59,10 @@ function supportPhaseTiming(row: unknown) {
     const duration = supportField(row, key);
     if (duration != null) timing[key] = supportDuration(duration);
   }
-  const shared = supportField(row, "sharedChecks");
-  if (shared != null) timing.sharedChecks = supportCount(shared);
+  for (const key of ["sharedChecks", "bodyHotHits", "bodyQueuedHits", "bodyTransactions", "bodyRequests", "bodyStoreHits", "bodySkipped"]) {
+    const count = supportField(row, key);
+    if (count != null) timing[key] = supportCount(count);
+  }
   return timing;
 }
 
@@ -267,6 +269,10 @@ export function projectSupportIndex(input: unknown) {
     graph: { ...supportCounters(graph, ["nodes", "publishedMarkdownFiles"]), authoritative: supportBoolean(supportField(graph, "authoritative")) },
     hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts", "observedSaves", "editedFiles",
         "preparationPasses", "preparationSourceRetries", "repairAttempts", "repairDeferrals"]),
+      ...(supportField(hydration, "topologyRechecks") == null ? {} : {
+        ...supportCounters(hydration, ["topologyRechecks", "topologyRetries"]),
+        topologyWaitMs: supportDuration(supportField(hydration, "topologyWaitMs")),
+      }),
       ...supportNavigationTiming(supportField(hydration, "navigation")),
       ...(supportField(hydration, "evidenceTiming") == null ? {} : {evidenceTiming: supportPhaseTiming(supportField(hydration, "evidenceTiming"))}),
       firstRepairBlock: supportField(hydration, "firstRepairBlock") == null ? null : supportCode(supportField(hydration, "firstRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),

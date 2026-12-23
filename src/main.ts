@@ -2004,6 +2004,14 @@ export default class KplexPlugin extends Plugin {
             if (this.pendingCreateRevision <= (index.getRestoreInventorySourceRevision?.() ?? 0)) {
               this.indexBacklogReasons.delete("vault:create");
             }
+            // Only the recaptured tree and the owners that were actually repaired can
+            // retire these native observations. Preserve newer edits and failed operations.
+            if (patched.coveredTopology && patched.coveredSourceRevision === this.indexDirtyRevision
+              && patched.coveredTopology.revision === index.getHostStructuralRevision() && !index.hasPendingStructuralMaintenance()) {
+              for (const reason of ["vault:rename", "vault:rename-folder", "vault:delete"]) this.indexBacklogReasons.delete(reason);
+              for (const path of patched.coveredTopology.owners) this.dirtyMarkdownPaths.delete(path);
+              this.pruneMissingDirtyMarkdownPaths();
+            }
             this.retireCoveredMarkdownBacklog();
             this.preRestoreUncoveredChanges = this.indexBacklogReasons.size > 0 || this.dirtyMarkdownPaths.size > 0;
           }

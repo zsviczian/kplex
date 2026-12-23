@@ -1,7 +1,7 @@
 /**
  * Fixed-size timing for one lifetime of full snapshot navigation preparation and the later
- * evidence stream. Only private readers and presentation work receive counters. The caller supplies the
- * monotonic clock and owns retries, cancellation and publication. There is no event log.
+ * evidence stream. Private facet preparation records cache counts without retaining input data.
+ * The caller supplies the monotonic clock and owns retries, cancellation and publication.
  */
 export const SNAPSHOT_NAVIGATION_PHASES = ["pages", "relations", "facets", "search"] as const;
 type Phase = typeof SNAPSHOT_NAVIGATION_PHASES[number] | "evidence";
@@ -30,6 +30,14 @@ export type NavigationPhaseTiming = {
   /** Native storage time already excluded from the scheduler's work allowance. */
   readCreditMs: number;
   reads: number;
+  /** Facets only. Count Markdown pages with no useful body lookup, or a valid hot entry. */
+  bodySkipped?: number;
+  bodyHotHits?: number;
+  /** Queued hits avoid a native request. Store hits require parser, identity and shape validation. */
+  bodyQueuedHits?: number;
+  bodyTransactions?: number;
+  bodyRequests?: number;
+  bodyStoreHits?: number;
   firstReadAfterMs?: number;
   yieldMs: number;
 };
@@ -50,14 +58,15 @@ export class SnapshotNavigationDiagnostics {
   /** Use the graph's renderer clock without scheduling work or sampling individual records. */
   constructor(private readonly now: () => number) {}
 
-  /** Repeated private attempts accumulate under the same phase without retaining old owners. */
+  /** Repeated attempts accumulate under one phase. Only facets need the body-cache counters. */
   begin(phase: Phase): NavigationPhaseTiming {
     this.end();
     this.active = phase;
     this.started = this.now();
     return this.totals[phase] ??= {elapsedMs: 0, priorityMs: 0, mutationMs: 0, currentNodeMs: 0, visibleNeighborhoodMs: 0,
       visibleBaselineMs: 0, visiblePatchMs: 0, visibleHostMs: 0, visibleGateMs: 0, visibleOtherMs: 0, sharedChecks: 0, decodeMs: 0,
-      urlInventoryMs: 0, pacingMs: 0, pacingLateMs: 0, restCreditMs: 0, readMs: 0, readCreditMs: 0, reads: 0, yieldMs: 0};
+      urlInventoryMs: 0, pacingMs: 0, pacingLateMs: 0, restCreditMs: 0, readMs: 0, readCreditMs: 0, reads: 0, yieldMs: 0,
+      ...(phase === "facets" ? {bodySkipped: 0, bodyHotHits: 0, bodyQueuedHits: 0, bodyTransactions: 0, bodyRequests: 0, bodyStoreHits: 0} : {})};
   }
 
   /** Detach the finished row so a timed-out read or wait cannot rewrite the terminal receipt. */

@@ -5,8 +5,8 @@
  * Unknown facets are omitted so pending input cannot erase known-good shared page values.
  * Missing inputs remain explicitly pending and never cause Markdown acquisition or graph work.
  * Facet batches release CPU slices through host event tasks while keeping captured metadata,
- * settings and cancellation fences independent of dispatch. A full snapshot can measure
- * existing cache and host waits without individual page observations.
+ * settings and cancellation fences independent of dispatch. Private desktop restores pack small
+ * notes and count cache inputs per batch. Missing host metadata stays pending without a body read.
  * Revocable image permission remains live at rendering boundaries even while a policy save is pending.
  */
 import {matchesStyleTag} from "../core/contracts/tagStyle";
@@ -24,6 +24,9 @@ import type { KplexIndexedDbCache } from "./IndexedDbCache";
 
 export type PresentationStatus = Readonly<{ noteType: "ready" | "pending"; styleTags: "ready" | "pending" }>;
 const READY_STATUS: PresentationStatus = Object.freeze({ noteType: "ready", styleTags: "ready" });
+const FACET_BATCH_SIZE = 64;
+// Source bytes are a proxy for decoded size. Only extend a normal batch while notes are small.
+const PACKED_SOURCE_BYTES = 1024 * 1024;
 export type FacetSelection = Readonly<{ names: boolean; limits: boolean; noteType: boolean; styleTags: boolean }>;
 export const ALL_PRESENTATION_FACETS: FacetSelection = { names: true, limits: true, noteType: true, styleTags: true };
 export type PreparedPageFacets = Partial<Pick<GraphPage, "name" | "noteType" | "primaryStyleTag" | "styleTags" | "maxLabelLength">> & {
@@ -82,8 +85,10 @@ function needsStyleBody(page: GraphPage, settings: KplexSettings, cache: CachedM
 
 /** Determine whether selected facets need inline input, never treating unavailable body input as empty. */
 function needsBody(page: GraphPage, settings: KplexSettings, selection: FacetSelection, cache: CachedMetadata | null): boolean {
+  // Neither selected field can become ready from inline values alone without host metadata.
+  if (!cache) return false;
   return (selection.noteType && Boolean(normalizeFieldName(settings.noteTypeField))
-    && fieldValues(cache?.frontmatter ?? {}, normalizeFieldName(settings.noteTypeField))[0] == null)
+    && fieldValues(cache.frontmatter ?? {}, normalizeFieldName(settings.noteTypeField))[0] == null)
     || (selection.styleTags && needsStyleBody(page, settings, cache));
 }
 
@@ -157,11 +162,13 @@ function selectedPolicySignature(settings: KplexSettings, selection: FacetSelect
  * Stage lightweight facets without acquisition. File/metadata identity, selected lexical values,
  * tags, cached body inputs and caller policy/source lifetime survive every await and final apply.
  * Pending statuses preserve published fields. Ready empty replacements still clear them.
- * Optional timings cover completed body-cache batches and explicit host yields only.
+ * Desktop storage can opt into larger private batches within the source size allowance. Optional
+ * timings distinguish memory, queued and durable hits and never determine scheduling or readiness.
  */
 export async function prepareGraphPresentation(
   pages: Iterable<GraphPage>, settings: KplexSettings, selection: FacetSelection,
-  app: App, hot: ReadonlyMap<string, FieldCacheEntry>, storage: Pick<KplexIndexedDbCache, "getBodies">,
+  app: App, hot: ReadonlyMap<string, FieldCacheEntry>,
+  storage: Pick<KplexIndexedDbCache, "getBodies"> & Partial<Pick<KplexIndexedDbCache, "privateFacetBatchLimit">>,
   isCurrent: () => boolean, onProgress?: () => void,
   backgroundCheckpoint?: () => Promise<void>,
   privateRestore = false,
@@ -169,12 +176,16 @@ export async function prepareGraphPresentation(
 ): Promise<PreparedGraphPresentation | null> {
   const facets = new Map<GraphPage, PreparedPageFacets>();
   const unchanged = privateRestore && selection === ALL_PRESENTATION_FACETS ? [] as GraphPage[] : undefined;
+  const batchLimit = unchanged ? storage.privateFacetBatchLimit ?? FACET_BATCH_SIZE : FACET_BATCH_SIZE;
   const policySignature = selectedPolicySignature(settings, selection);
   const revisions: Array<{ page: GraphPage; file: TFile; path: string; mtime: number; size: number;
     cache: CachedMetadata | null; hotEntry?: FieldCacheEntry; signature: string }> = [];
   let pending = 0;
   let started = Date.now();
   let batch: GraphPage[] = [];
+  let batchBytes = 0;
+  /** A completed native transaction has already yielded to the host. Count validation from here. */
+  const resumeSlice = (): void => { started = Date.now(); };
   /** Reject renamed/deleted/modified files as well as a superseded policy or repository lifetime. */
   const inputsCurrent = (inputs: typeof revisions): boolean => isCurrent() && selectedPolicySignature(settings, selection) === policySignature
     && inputs.every(({ page, file, path, mtime, size, cache, hotEntry, signature }) =>
@@ -191,6 +202,7 @@ export async function prepareGraphPresentation(
     const inputs: typeof revisions = [];
     const bodies = new Map<string, ParsedBodyMetadata>();
     const requests: Array<{ path: string; mtime: number }> = [];
+    let hotHits = 0;
     for (const page of batch) {
       const file = page.file;
       if (!selection.noteType && !selection.styleTags) continue;
@@ -207,11 +219,16 @@ export async function prepareGraphPresentation(
         revision.hotEntry = entry;
         revision.signature = selectedInputSignature(page, cache, entry.body, settings, selection);
         bodies.set(file.path, entry.body);
+        hotHits++;
       } else requests.push({ path: file.path, mtime: file.stat.mtime });
+    }
+    if (timing) {
+      timing.bodyHotHits = (timing.bodyHotHits ?? 0) + hotHits;
+      timing.bodySkipped = (timing.bodySkipped ?? 0) + inputs.length - requests.length - hotHits;
     }
     if (requests.length) {
       const readStart = timing ? performance.now() : 0;
-      const loaded = await storage.getBodies(requests, timing);
+      const loaded = await storage.getBodies(requests, timing, privateRestore ? resumeSlice : undefined);
       if (timing) {
         timing.reads++;
         timing.readMs += Math.max(0, performance.now() - readStart);
@@ -228,6 +245,7 @@ export async function prepareGraphPresentation(
       facets.set(page, values);
     }
     batch = [];
+    batchBytes = 0;
     onProgress?.();
     if (Date.now() - started >= 8) {
       const yielded = timing ? performance.now() : 0;
@@ -259,8 +277,15 @@ export async function prepareGraphPresentation(
       }
       continue;
     }
+    if (batchLimit > FACET_BATCH_SIZE) {
+      const size = page.file?.extension === "md" ? page.file.stat.size : 0;
+      const bytes = Number.isSafeInteger(size) && size >= 0 ? size : PACKED_SOURCE_BYTES;
+      if (batch.length >= FACET_BATCH_SIZE && batchBytes + bytes > PACKED_SOURCE_BYTES && !(await flush())) return null;
+      batchBytes += bytes;
+    }
     batch.push(page);
-    if (batch.length >= 64 && !(await flush())) return null;
+    if ((batch.length >= batchLimit || (batch.length >= FACET_BATCH_SIZE && batchBytes >= PACKED_SOURCE_BYTES))
+      && !(await flush())) return null;
   }
   if (batch.length && !(await flush())) return null;
   return current() ? { facets, unchanged, pending, isCurrent: current } : null;

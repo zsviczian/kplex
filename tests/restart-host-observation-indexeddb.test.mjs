@@ -10,9 +10,9 @@
  * Broad retries may avoid decoding already-compared metadata, with a fresh owner selection
  * and ordinary final source validation on every successful retry. A constrained retry with
  * Unicode aliases and many literal locations measures actual metadata reads avoided.
- * Native folder moves retain
- * only checksum work that can be matched against the complete current host fingerprint,
- * including through resolver progress and fallback to a full inventory. */
+ * Native folder moves retain only checksum work that can be matched against the complete
+ * current host fingerprint, including through resolver progress and fallback to a full inventory.
+ * Closely spaced folder waves after repeated interruptions must share one restart admission. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -255,7 +255,10 @@ async function retryFolderHeaders(mode) {
   /** Recreate fresh host objects over the same Chromium database. */
   const open = async (folder, edited = false) => {
     const f = await fixture('restart-folder-headers'), vault = f.app.vault;
-    for (const path of paths) f.add(path, '', {aliases: [edited && path === paths[3] ? 'Edited' : path]});
+    // Field names participate in the exact checksum input, including a literal line break
+    // and a lone surrogate. A lossy UTF-8 conversion would force unnecessary new digests.
+    const fields = mode === 'unicode' ? {['Város\n标签🧭' + String.fromCharCode(0xd800)]: 'value'} : {};
+    for (const path of paths) f.add(path, '', {...fields, aliases: [edited && path === paths[3] ? 'Edited' : path]});
     const root = vault.getRoot(), parent = new window.ContributorFolder(), child = new window.ContributorFolder();
     Object.assign(parent, {path: folder, name: folder, parent: root, children: [child]});
     Object.assign(child, {path: folder + '/Nested', name: 'Nested', parent});
@@ -274,10 +277,26 @@ async function retryFolderHeaders(mode) {
   const {root, parent, child} = f;
   const fallback = mode === 'fallback' || mode === 'bounded';
   let moves = 0, checksums = 0, sweepChecksums = 0;
+  const burst = mode === 'burst', compact = mode === 'compact', rearm = mode === 'rearm', global = mode === 'global';
+  const interruptions = rearm ? [12, 22, 8] : [12, 22];
+  const M = window.sourceModules;
+  const scheduler = burst && new M.ForegroundWorkScheduler({now: () => performance.now(), throttle: () => 'responsive',
+    setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: id => window.clearTimeout(id)});
   let retainedBytes = 0, digestBytes = 0;
   try {
     a.start();
-    if (mode === 'bounded') {
+    if (rearm) a.enableInventory();
+    if (scheduler) {
+      let held = false;
+      a.backgroundCheckpoint = /** Force a real foreground hold during the first header page. */ delay => {
+        if (delay && !held) {
+          held = true;
+          window.setTimeout(scheduler.begin(M.INDEX_WORK_PRIORITY.currentNode), 15);
+        }
+        return scheduler.checkpoint(M.INDEX_WORK_PRIORITY.background, false, delay);
+      };
+    }
+    if (mode === 'bounded' || compact) {
       equal(a.restartRetryLimit, 2 * 1024 * 1024, 'Desktop retry budget in bytes');
       a.restartRetryLimit = 8192;
       a.inventoryProgress = /** Force both maps to fill in this small real inventory. */ () => {
@@ -285,9 +304,10 @@ async function retryFolderHeaders(mode) {
         retainedBytes = Math.max(retainedBytes, (a.restartDigests?.used ?? 0) + (a.restartMetadata?.used ?? 0));
       };
     }
-    const release = a.borrowHydratingFolders({filesByPath: f.files, folderPaths: new Set(['', parent.path, child.path])},
+    const borrow = () => a.borrowHydratingFolders({filesByPath: f.files, folderPaths: new Set(['', parent.path, child.path])},
       new Map([root, parent, child].map(/** Capture native membership before the first move. */ folder =>
         [folder, {path: folder.path, children: folder.children.length}])));
+    let release = borrow();
     const digest = r.observationDigest.bind(r), observe = a.hostObservationDigest.bind(a);
     r.observationDigest = /** Count actual host checksum requests separately from the adapter counters. */ input => {
       if (input.startsWith('[1,[')) {
@@ -297,7 +317,7 @@ async function retryFolderHeaders(mode) {
       return digest(input);
     };
     a.hostObservationDigest = /** Fire after an initial prefix, then after a longer overlapping prefix. */ (file, ...args) => {
-      if (file.path === paths[[12, 22][moves]]) {
+      if (file.path === paths[interruptions[moves]]) {
         if (mode === 'resolve') {
           // A fresh resolver wave bumps every native revision even though the input may agree.
           for (const path of paths.slice(0, paths.indexOf(file.path))) host.trigger('resolve', f.files.get(path));
@@ -305,7 +325,7 @@ async function retryFolderHeaders(mode) {
         // Force actual uncovered membership. A digest hit cannot restore header authority.
         if (fallback && moves === 1) release();
         const oldPath = parent.path;
-        parent.path = parent.name = ++moves === 1 ? 'Middle' : 'Final';
+        parent.path = parent.name = ++moves === 1 ? 'Middle' : moves === 2 && (burst || rearm) ? 'Later' : 'Final';
         child.path = parent.path + '/Nested';
         f.app.vault.trigger('rename', parent, oldPath);
         host.trigger('resolved');
@@ -315,13 +335,80 @@ async function retryFolderHeaders(mode) {
     for (let i = 0; i < 2; i++) {
       ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Moving tree retires the captured proof');
       equal(moves, i + 1, 'Real folder move interrupted the comparison');
-      if (!i) f.metadata.get(paths[3]).frontmatter.aliases[0] = 'Edited';
-      else host.trigger('changed', f.files.get(paths[5]));
+      if (!i) {
+        equal(a.inventoryAdmission.quietMs, 1000, 'An isolated interruption retains the ordinary delay');
+        f.metadata.get(paths[3]).frontmatter.aliases[0] = 'Edited';
+      } else host.trigger('changed', f.files.get(paths[5]));
     }
-    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Fresh native scope closes');
+    if (global) {
+      const deadline = a.inventoryAdmission.deadline;
+      equal(a.inventoryAdmission.quietMs, 2000, 'Awaiting the second retry');
+      const closing = a.reconcile();
+      host.trigger('resolve', undefined);
+      host.trigger('resolved');
+      equal([a.inventoryAdmission.quietMs, a.inventoryAdmission.deadline, a.hasSemanticDependencies()],
+        [1000, deadline, false], 'An unexplained resolver wave restores the ordinary global delay and fences sources');
+      ok(await closing && a.hasSemanticDependencies(), 'Current global verification closes');
+      equal(a.getRecoveryDiagnostics().inventories.recent.map(row => row.visited), [32], 'One full current verification');
+      release();
+      return true;
+    }
+    if (rearm) {
+      equal(a.inventoryAdmission.quietMs, 2000, 'Second header interruption allows another related move');
+      const closing = a.flush(), joined = a.reconcile();
+      const enabled = a.pauseInventory();
+      equal(await Promise.all([closing, joined]), [false, false], 'Pause releases both waiting callers');
+      ok(enabled && !a.inventoryAdmission && !a.restartDigests && !a.hasSemanticDependencies(), 'No stale authority');
+      release();
+      a.resumeInventory(enabled);
+      release = borrow();
+      ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Resumed source remains fenced across a new move');
+      equal([moves, a.inventoryAdmission.quietMs], [3, 1000], 'Prior interruptions do not delay the new series');
+    }
+    if (burst) {
+      // Extend the third comparison if it opens too early, so the baseline deterministically
+      // retires a real prefix even in a small vault. Never block the current replacement.
+      const owner = a.hostObservationDigest.bind(a);
+      let resume;
+      const barrier = new Promise(done => {resume = done;});
+      a.hostObservationDigest = async (file, ...args) => {
+        if (file.path === paths[18] && parent.path === 'Later') await barrier;
+        return owner(file, ...args);
+      };
+      const deadline = a.inventoryAdmission.deadline;
+      ok(deadline <= performance.now() + 4000, 'Unchanged upper bound');
+      const closing = a.flush(), joined = a.reconcile();
+      ok(await a.readBody(f.files.get(paths[6])), 'Local access during a retry');
+      await new Promise(done => window.setTimeout(done, 1200));
+      const before = a.getRecoveryDiagnostics().restartOwnersExamined;
+      const old = parent.path;
+      parent.path = parent.name = 'Final';
+      child.path = 'Final/Nested';
+      f.app.vault.trigger('rename', parent, old);
+      host.trigger('resolved');
+      const extended = a.inventoryAdmission?.deadline;
+      resume();
+      equal(await Promise.all([closing, joined]), [true, true], 'Both callers obtain the final proof');
+      equal(before, 36, 'The late move does not restart another prefix');
+      equal(extended, deadline, 'Coalescing does not extend the hard deadline');
+    } else ok(await a.reconcile(), 'Fresh native scope closes');
+    ok(a.hasSemanticDependencies(), 'Final authority');
     release();
     const d = a.getRecoveryDiagnostics();
-    if (fallback) {
+    if (burst) {
+      const ms = d.restartTiming;
+      equal([ms.attempts, ms.interruptedAttempts, ms.coalescedEvents], [3, 2, 1], 'One wait shared by both callers');
+      ok(ms.quietMs > 0 && ms.totalMs >= ms.interruptedMs && ms.interruptedMs > 0, 'Bounded retry timing');
+      ok(ms.headerReadMs > 0 && ms.validationMs > 0 && ms.dependencyMs > 0 && ms.validationMs >= ms.checkpointMs
+        && ms.checkpointMs > ms.idleMs && ms.idleMs > 0, 'Independent storage, dependency and host measurements');
+      ok(Math.abs(ms.totalMs - ms.headerReadMs - ms.validationMs - ms.dependencyMs) < 0.001, 'No time counted twice');
+      ms.attempts = -1;
+      equal(a.getRecoveryDiagnostics().restartTiming.attempts, 3, 'Returned timing is detached');
+    }
+    if (rearm) {
+      equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.inventories.recent.length], [77, 45, 0],
+        'The new admission independently verifies every owner');
+    } else if (fallback) {
       equal(d.inventories.recent.map(row => [row.trigger, row.metadataCompared, row.visited]),
         [['uncovered-non-file', 32, 32]], 'Only the current broad sweep can restore authority after membership was lost');
       equal([d.restartOwnersExamined, d.restartOwnersRepeated], [36, 13], 'Both interrupted prefixes were rechecked');
@@ -337,22 +424,27 @@ async function retryFolderHeaders(mode) {
     } else {
       equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.inventories.recent.length], [68, 36, 0],
         'Every selected owner and interrupted owner is still checked');
-      equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
+      if (compact) {
+        equal(checksums + d.restartDigestReuses, 66, 'Budget cannot skip owner verification');
+        ok(digestBytes <= 6144 && d.restartDigestReuses >= 24, 'At least 24 exact reuses within the digest share');
+      } else equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
     }
     equal([f.reads, f.parses, f.work.writes], [[], [], ['replace:' + paths[3]]], 'The silent alias edit survives without body reads');
     ok(!a.restartDigests && !a.restartMetadata, 'No retained memo after header or inventory handoff');
-  } finally { f.close(); }
+  } finally { if (scheduler) scheduler.close(); f.close(); }
   for (let i = 0; i < 2; i++) {
     const warm = await open('Final', true);
     try {
       ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart ' + i);
+      const ms = warm.acquisition.getRecoveryDiagnostics().restartTiming;
+      equal([ms.attempts, ms.interruptedAttempts, ms.coalescedEvents, ms.quietMs], [1, 0, 0, 0], 'Clean restart does not wait');
       equal([warm.work.writes, warm.work.visits, warm.reads, warm.parses], [[], [], [], []], 'The selected owners stay current');
     } finally { warm.close(); }
   }
   return true;
 }
 
-for (const mode of ['ordinary', 'resolve', 'fallback', 'bounded']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
+for (const mode of ['ordinary', 'resolve', 'fallback', 'bounded', 'burst', 'compact', 'unicode', 'rearm', 'global']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
   /** Exercise real storage and the native folder event owner through two supersessions. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {

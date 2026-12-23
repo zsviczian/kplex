@@ -91,10 +91,17 @@ navigation. It stays separate so a long evidence stream cannot inflate time to n
   scheduled rest still leaves at least four milliseconds for the host.
 - `yieldMs` measures explicit yields to the host event loop.
 - `reads` and `readMs` cover completed IndexedDB transaction batches for chunked page and
-  relationship streams. For facets they measure batches of cached body lookups, including
-  memory hits. `readCreditMs` is the part of completed native transaction waits credited
-  as idle time by the scheduler. Memory hits receive no credit. Legacy cursor reads are
-  outside these counters.
+  relationship streams. For facets they cover completed body-cache batches, including
+  lookups served by queued writes. A hot in-memory field cache hit bypasses those batches.
+  `readCreditMs` measures the part of native transaction waits credited as idle time by
+  the scheduler. Memory hits receive no credit. Legacy cursor reads are outside these counters.
+- In `facets`, `bodySkipped` counts Markdown inputs where the selected display fields
+  need no body or must await host metadata. `bodyHotHits` and `bodyQueuedHits` count
+  lookups satisfied by the field cache and write queue before a storage request.
+  `bodyTransactions` counts native read transactions, `bodyRequests` counts individual
+  key lookups and `bodyStoreHits` counts records that pass validation. A later queued
+  replacement can still take precedence over a validated record. A lower transaction
+  count with the same number of requests means more lookups shared each transaction.
 - `firstReadAfterMs` measures the time from entering a chunk stream until it issues its first
   read. It includes connection setup and any priority or pacing waits. A stream interrupted
   before the first read contributes to the row totals but does not set this field.
@@ -125,6 +132,30 @@ For an initially fresh preview, `endpoint-unverified` indicates a missing physic
 observation, `endpoint-changed` a differing file stamp and `endpoint-replaced` a changed
 native binding. An unchanged peer can still qualify after a resolver notification.
 Its captured file identity and stamps remain valid only for this scheduling decision.
+
+For a `role` fallback, inspect `directionMismatches`, `ontologyMismatches`,
+`inferenceMismatches`, `roleMismatches` and `reciprocalMismatches`. Several differences
+can apply to one check. `contributorMisses` counts unavailable cached inputs.
+`contributorInterruptions` counts interrupted reads or local comparisons.
+`contributorRetries` and `contributorRecoveries` show how often a single retry after
+unrelated resolver activity was attempted and succeeded. Changed owners, gaps in
+observations and a second interruption still require the usual structural checks.
+
+On an unchanged Eager restart with a saved preview, source verification can start
+after private relations have loaded, while the full display and search are prepared.
+The verifier and navigation timings can overlap. If verification finishes first,
+promotion drains any pending graph repairs. Each relationship write still requires
+current evidence. A completed source check avoids a second warm header walk.
+
+When a move interrupts a compatible snapshot before any page is decoded,
+`index.hydration.topologyRechecks` counts attempts to recheck the native tree.
+`topologyWaitMs` includes the source check, background scheduling and rereading
+the active generation. `topologyRetries` counts actual reopenings of the page
+stream. The original interruption remains in `firstFailure`. Compare the final
+route, repair result, full builds and saves to see whether recovery succeeded.
+Only one retry is available. A changed policy, replaced owner, deletion from the
+saved graph or another move can require normal recovery. Temporary additions
+that disappear before recovery need no replacement generation on their own.
 
 For a compatible snapshot with one modified Markdown note and unchanged structure, source
 verification can begin when the read-only graph is published, alongside evidence loading.
@@ -589,8 +620,39 @@ reads the current fingerprint and checks the selected header again after a move.
 `restartDigestReuses` counts asynchronous checksums avoided on an exact match across
 interrupted attempts and a fallback sweep. Each reuse requires a current fingerprint,
 the same file and the same selected sequence. A checksum cannot authorize a graph or
-cache write. Digest entries and metadata retries share an estimated 2 MiB budget on
-desktop and 256 KiB on mobile. Completion, cancellation or disposal releases the memo.
+cache write. Each short-lived receipt stores the full checksum, the exact UTF-8 input,
+the native revision and the selected sequence. Digest entries and metadata retries
+share an estimated 2 MiB budget on desktop and 256 KiB on mobile. At most three
+quarters can hold digest entries. Completion, cancellation or disposal releases them.
+
+Clean restarts have no extra quiet period. When an attributed file or folder
+operation interrupts the checks, the usual one-second quiet period applies. A second
+interruption allows two seconds for related changes, a third allows three seconds,
+and subsequent interruptions allow four. Each pending retry has a fixed deadline
+four seconds after the event that opened it. Further changes cannot extend that
+deadline. Foreground reads remain available. A pause resets the sequence, and loss
+of resolver attribution restores the ordinary global verification interval.
+
+`index.recovery.source.restartTiming` reports aggregate elapsed milliseconds for
+the current plugin lifetime. Each completed attempt contributes one measurement,
+including an attempt that lost its captured state. These fields add no IndexedDB rows.
+
+| Fields | Interpretation |
+|---|---|
+| `attempts`, `interruptedAttempts`, `interruptedMs` | Header attempts that ended, the subset interrupted by a changed scope or a superseded selection, and the time spent on that subset. |
+| `totalMs` | Elapsed time in header attempts. It includes `interruptedMs` and divides into the following three parts, subject to rounding. |
+| `headerReadMs` | Paged and individual header reads. |
+| `dependencyMs` | Dependency root checks, coordinate repairs, pending referrer lookups, changed-owner reconciliation and retirements. |
+| `validationMs` | Remaining time in those attempts, including native comparisons, fingerprints, checksums and scheduler waits. |
+| `checkpointMs`, `idleMs` | Scheduler waits within validation and the subset spent pacing. Subtract `idleMs` from `checkpointMs` to estimate time yielding to higher priority work. |
+| `coalescedEvents` | Additional topology changes after the interrupted inventory has exited and before the pending retry starts. Events while an inventory is still running or unwinding are excluded. |
+| `quietMs` | Actual time callers spent waiting for a header retry to start. Joined callers share one wait. |
+| `maintenanceMs` | Local source maintenance immediately after the restart checks. |
+
+`quietMs` and `maintenanceMs` fall outside `totalMs`. Initial native resolver waits,
+other graph work and any fallback inventory have their own lifetimes. Renderer
+suspension or background throttling can lengthen elapsed times. Compare attempt
+and owner counts across runs before attributing a delay to extra work.
 
 `folderProofFailure` can distinguish a missing, empty or moved origin, an unverified
 parent, an occupied destination, a duplicate coordinate or an inconsistent child.

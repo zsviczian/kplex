@@ -174,10 +174,14 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const counters = (object: unknown, keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, supportCount(supportField(object, key))]));
   const deletion = supportField(input, "deletion");
   const warm = supportField(input, "warmPreview");
+  const restartTiming = supportField(source, "restartTiming");
   return {version: 1,
     ...(warm == null ? {} : {warmPreview: {
       ...counters(warm, ["checks", "matches", "refreshes", "contributorChecks", "contributorMatches", "baselines"]),
       ...(supportField(warm, "deferredChecks") == null ? {} : counters(warm, ["deferredChecks", "deferredMatches"])),
+      ...(supportField(warm, "contributorMisses") == null ? {} : counters(warm, ["contributorMisses", "contributorInterruptions",
+        "contributorRetries", "contributorRecoveries", "directionMismatches", "ontologyMismatches", "inferenceMismatches",
+        "roleMismatches", "reciprocalMismatches"])),
       lastBlock: supportCode(supportField(warm, "lastBlock"), WARM_PREVIEW_BLOCKS),
     }}),
     ...(deletion == null ? {} : { deletion: {
@@ -193,6 +197,11 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       "restartRootSequenceReuses", "restartRootSequenceRechecks", "restartRootSequenceUnproven"]),
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
       restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
+      ...(restartTiming == null ? {} : {restartTiming: {
+        ...counters(restartTiming, ["attempts", "interruptedAttempts", "coalescedEvents"]),
+        ...Object.fromEntries(["quietMs", "totalMs", "interruptedMs", "headerReadMs", "validationMs", "checkpointMs",
+          "idleMs", "dependencyMs", "maintenanceMs"].map(key => [key, supportDuration(supportField(restartTiming, key))])),
+      }}),
       ...(boolean(source, "waitingForMetadata") ? {waitingForMetadata: true} : {}),
       ...Object.fromEntries(["staleOwnersRetired", "metadataWaits", "inventoryRetriesDeferred", "sameRevisionRetries",
         "folderRechecks", "folderRecheckSuccesses"].flatMap(key => {

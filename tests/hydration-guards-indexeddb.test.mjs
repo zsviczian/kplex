@@ -4,7 +4,8 @@
  * cancellation ownership remain production behavior. Complete warm-cache work counts preserve exact
  * ordered records without granting new source authority. Exercise sparse structured clones,
  * chunk-local sharing, independent live relations, pair retirement and private evidence ingestion.
- * Bounded navigation timing covers only private full-graph readers. Fixtures/wrappers retire on failure.
+ * Bounded navigation timing and body lookup counts cover only private full-graph readers.
+ * Fixtures and wrappers retire on failure.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -109,6 +110,10 @@ test('full navigation records only its own waits, excluding targeted preview and
     }
     assert(result.pages.readCreditMs + result.relations.readCreditMs > 0, 'Real chunk transaction waits are credited');
     assert(result.facets.reads > 0 && result.facets.readCreditMs > 0, 'Real body-cache transactions are credited');
+    assert.deepEqual([result.facets.bodyTransactions,result.facets.bodyRequests,result.facets.bodyStoreHits],
+      [1,1,1], 'Only the physical hub requires a body. The targeted preview and unresolved links are excluded.');
+    assert.deepEqual([result.facets.bodyHotHits,result.facets.bodyQueuedHits,result.facets.bodySkipped],[0,0,0]);
+    for (const stage of ['pages','relations','search']) assert(!('bodyRequests' in result[stage]));
     assert(result.physicalChecks > 0);
     assert(result.physicalCheckMs >= 0);
     assert(result.publishMs >= 0);

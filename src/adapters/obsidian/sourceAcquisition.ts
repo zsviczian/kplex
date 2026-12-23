@@ -41,6 +41,9 @@
  * A fallback sweep can settle an initial per-file resolve once, without acknowledging graph work
  * or consuming a later edit, dependent lookup or unsaved acquisition. Completed owners advance
  * the startup preview's inactivity deadline for the lifetime of that sweep only.
+ * Repeated topology interruptions of restart headers share the bounded admission timer.
+ * The first interruption and broad fallback keep their own policies. Passive timings separate
+ * native checks, scheduler waits, durable reads and dependencies without recording any paths.
  * Matching Date/Daily Notes environments and compact observation inputs may share their exact
  * digest within one inventory. Interrupted restart headers and a fallback sweep can share only
  * the checksum of an identical input under the same file and selected sequence. Initial resolver
@@ -144,12 +147,18 @@ type FileObservation = { identity: string | null; observation?: SourceObservatio
 type SourceCoordinates = Readonly<{ order: number; markdownOrder: number }>;
 /** One compact SHA input and its digest, scoped to a single observation pass. */
 type HostDigestMemo = {text: string; digest: string};
-/** A checksum can survive native scope loss. Neither source authority nor a native object
- * survives through the value. The fingerprints contain no raw property values or body text. */
-type RestartDigests = {used: number; owners: WeakMap<TFile, HostDigestMemo & {revision: number; sequence: number}>};
 /** A previous global comparison can supply only an exact equality test. No native object,
  * cache, body or decoded family remains reachable through the weak file key. */
 type RestartMetadata = {used: number; owners: WeakMap<TFile, Uint8Array>; encoder: TextEncoder};
+/** Keep the complete checksum input and its digest in one byte buffer. Neither source
+ * authority nor a native object survives through the value. */
+type RestartDigests = RestartMetadata & {decoder: TextDecoder};
+type RestartDigestReceipt = [revision: number, sequence: number];
+/** The scheduler adds only completed waits. Publish the entire interval together when the
+ * attempt ends, so a report during a retry never mixes two different measurement windows. */
+function restartHeaderWork() {
+  return {headerReadMs: 0, dependencyMs: 0, priorityMs: 0, pacingMs: 0};
+}
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
   folderProofFailure?: FolderProofFailure;
   endCause: SourceInventoryEndCause | null; phase: string; outcome: string; visited: number; total: number;
@@ -218,10 +227,12 @@ const RESTART_COMPARISON_WIDTH = 8;
 /** Charge each weak entry for its slot, view and backing buffer in addition to the payload. */
 const RESTART_METADATA_OVERHEAD = 192;
 const RESTART_METADATA_PAYLOAD = 4096 - RESTART_METADATA_OVERHEAD;
+const RESTART_DIGEST_BYTES = 32;
 
 /** One pending source admission, without any native object, path or captured source revision. */
 type SourceInventoryAdmission = {
   kind: "startup-rename" | "topology";
+  restart?: boolean;
   deadline: number;
   quietMs: number;
   quietUntil: number;
@@ -288,6 +299,19 @@ function* metadataSteps(file: TFile, metadata: ParsedFileMetadata, cache: Cached
     yield { kind: "host-literal", ordinal: ordinal++, rawTarget: link.link,
       location: { line: link.position.start.line + 1, start: link.position.start.offset, end: link.position.end.offset } };
   }
+}
+
+/** Store all 32 digest bytes and two single-line JSON values. Keep the existing checksum
+ * input verbatim to avoid re-escaping metadata keys and nested Date/Daily Notes settings.
+ * The comparison always recaptures this input. A packet is never a validation certificate. */
+function packRestartDigest(encoder: TextEncoder, receipt: RestartDigestReceipt, memo: HostDigestMemo, room: number): Uint8Array | null {
+  if (memo.text.length + RESTART_DIGEST_BYTES >= room || !/^[a-f0-9]{64}$/.test(memo.digest)) return null;
+  const body = encoder.encode(JSON.stringify(receipt) + "\n" + memo.text);
+  if (body.byteLength + RESTART_DIGEST_BYTES > room) return null;
+  const bytes = new Uint8Array(RESTART_DIGEST_BYTES + body.byteLength);
+  for (let i = 0; i < RESTART_DIGEST_BYTES; i++) bytes[i] = Number.parseInt(memo.digest.slice(2 * i, 2 * i + 2), 16);
+  bytes.set(body, RESTART_DIGEST_BYTES);
+  return bytes;
 }
 
 /** Preserve every selected host fact and its order without repeating property names per link.
@@ -383,6 +407,12 @@ export class ObsidianSourceAcquisition {
   /** After a deletion can commit, a fresh header pass alone cannot rediscover its former aliases.
    * Preserve already queued referrers through ordinary recovery if that handoff is interrupted. */
   private restartRetirementPending = false;
+  /** One count per interrupted header window, independent of the number of native events. */
+  private restartTopologyAttempts = 0;
+  /** Fixed lifetime totals. Checkpoint and idle time are nested within validation. */
+  private readonly restartTiming = {attempts: 0, interruptedAttempts: 0, coalescedEvents: 0,
+    quietMs: 0, totalMs: 0, interruptedMs: 0, headerReadMs: 0, validationMs: 0, checkpointMs: 0, idleMs: 0,
+    dependencyMs: 0, maintenanceMs: 0};
   /** Passive restart receipts never authorize a source or select the recovery path. */
   private restartOutcome: SourceRestartOutcome = "none";
   private restartCoordinateRetirements = 0;
@@ -535,7 +565,7 @@ export class ObsidianSourceAcquisition {
     private readonly inventoryReady?: () => void,
     private readonly inventoryProgress?: (statusOnly?: boolean) => void,
     private readonly startupDiagnostics?: StartupDiagnostics,
-    private readonly backgroundCheckpoint?: () => Promise<void>,
+    private readonly backgroundCheckpoint?: (delay?: {priorityMs: number; pacingMs: number}) => Promise<void>,
     private readonly runBackgroundWork?: (work: () => Promise<boolean>) => Promise<boolean>,
     private readonly onPresentationInputsAvailable?: (path: string) => void,
     private readonly deferAutomaticTopologyInventory?: () => boolean,
@@ -586,6 +616,7 @@ export class ObsidianSourceAcquisition {
       restartOwnersExamined: this.restartOwnersExamined, restartOwnersRepeated: this.restartOwnersRepeated,
       restartOwnersRetained: this.restartOwnersRetained, restartDigestReuses: this.restartDigestReuses,
       restartHeaderInterruptions: this.restartHeaderInterruptions,
+      restartTiming: {...this.restartTiming},
       restartInterruption: this.restartInterruption,
       restartRootUnavailable: this.restartRootUnavailable, restartRootSequenceChanges: this.restartRootSequenceChanges,
       restartRootSequenceUnproven: this.restartRootSequenceUnproven,
@@ -1553,12 +1584,25 @@ export class ObsidianSourceAcquisition {
    */
   private markContributorHostChange(kind: ContributorHostChange["kind"], global = kind === "resolution", activityReason: ActivityReason = "unknown", knownSource = false, knownFile = knownSource): void {
     if (kind === "topology" || global) this.startupFolderNames = null;
-    if (global || kind === "environment") this.hydratingFolders = null;
+    if (global || kind === "environment") {
+      this.hydratingFolders = null;
+      this.restartTopologyAttempts = 0;
+      // Loss of attribution can arrive during an already scheduled header retry. Restore
+      // the ordinary topology interval from its last event, keeping the original deadline.
+      const admission = this.inventoryAdmission;
+      if (admission?.restart) {
+        admission.restart = false;
+        admission.quietUntil -= admission.quietMs - TOPOLOGY_INVENTORY_QUIET_MS;
+        admission.quietMs = TOPOLOGY_INVENTORY_QUIET_MS;
+        admission.wait?.wake();
+      }
+    }
     if (kind === "environment") {
       this.restartDigests = null;
       this.restartMetadata = null;
     }
     if (kind === "topology" && (this.activeInventoryReceipt !== null || !this.localDependencyAuthorityReady || this.uncertainResolution)) {
+      if (this.inventoryAdmission?.restart && !this.inventory) this.restartTiming.coalescedEvents++;
       this.deferTopologyInventory();
     }
     const retainDateScope = !global && kind !== "environment" && knownFile
@@ -1691,13 +1735,19 @@ export class ObsidianSourceAcquisition {
    * original four-second topology limit. No quiet wait applies to foreground source reads. */
   private deferInventoryAdmission(kind: SourceInventoryAdmission["kind"] = "topology"): void {
     const now = window.performance.now();
+    // Repeated native moves can also interrupt the paged restart comparison, with no global
+    // sweep at all. Count only the opening event of each such admission. Do not promote an
+    // isolated move, an unqualified startup rename or a global recovery to a longer wait.
+    const restart = kind === "topology" && !this.inventoryAdmission && !!this.restartWriterWindow
+      && !this.restartInventoryChecked && !this.uncertainResolution && !this.environmentMaintenancePending;
+    if (restart) this.restartTopologyAttempts++;
     // Isolated startup renames and their first interruption retain their shorter deadline.
     // A move interrupting an already retried sweep starts a regular topology window.
-    const repeated = this.sourceSweep && !this.localDependencyAuthorityReady
+    const repeated = restart ? this.restartTopologyAttempts : this.sourceSweep && !this.localDependencyAuthorityReady
       && this.inventoryRetry?.reason === "scope-changed" ? this.inventoryRetry.pass : 0;
     const startupRename = kind === "startup-rename" && !repeated;
     const admission = this.inventoryAdmission ??= {
-      kind: startupRename ? "startup-rename" : "topology",
+      kind: startupRename ? "startup-rename" : "topology", restart,
       deadline: now + (startupRename ? STARTUP_FOLDER_RENAME_MAX_WAIT_MS : TOPOLOGY_INVENTORY_MAX_WAIT_MS),
       quietMs: startupRename && !this.inventory ? SOURCE_INVENTORY_DELAY_MS
         : Math.min(TOPOLOGY_INVENTORY_MAX_WAIT_MS, TOPOLOGY_INVENTORY_QUIET_MS * Math.max(1, repeated)),
@@ -1711,6 +1761,7 @@ export class ObsidianSourceAcquisition {
   /** Spend no index-work priority or source reads while the native resolver is settling. */
   private waitForInventoryAdmission(admission: SourceInventoryAdmission): Promise<boolean> {
     if (admission.wait) return admission.wait.result;
+    const started = admission.restart ? performance.now() : undefined;
     let timer: number | null = null, settled = false;
     let resolve!: (ready: boolean) => void;
     const result = new Promise<boolean>(done => { resolve = done; });
@@ -1723,6 +1774,7 @@ export class ObsidianSourceAcquisition {
       if (settled) return;
       settled = true;
       clearTimer();
+      if (started !== undefined) this.restartTiming.quietMs += performance.now() - started;
       if (!ready) admission.wait = null;
       resolve(ready);
     };
@@ -1776,11 +1828,16 @@ export class ObsidianSourceAcquisition {
    * only to the same physical owner and durable selection. The caller must recapture all native
    * inputs, including the link maps, and match the exact checksum input before using the digest. */
   private restartDigestCandidate(capture: Capture, physical: SourcePhysical, sequence: number): HostDigestMemo | undefined {
-    const prior = this.restartDigests?.owners.get(capture.file), state = capture.state;
-    if (!prior || prior.sequence !== sequence || !physicalMatches(physical, capture.physical)
-      || state.bodyDirty || state.created || state.oldPath
-      || prior.revision !== capture.revision && state.initialResolutionRevision !== capture.revision) return;
-    return prior;
+    const saved = this.restartDigests, prior = saved?.owners.get(capture.file), state = capture.state;
+    if (!saved || !prior || !physicalMatches(physical, capture.physical)
+      || state.bodyDirty || state.created || state.oldPath) return;
+    // Only the private encoder below can produce these bytes. JSON preserves every JS code unit
+    // even in names with unpaired surrogates, and neither hash nor fingerprint is truncated.
+    const packet = saved.decoder.decode(prior.subarray(RESTART_DIGEST_BYTES)), end = packet.indexOf("\n");
+    const [revision, selected] = JSON.parse(packet.slice(0, end)) as RestartDigestReceipt;
+    if (selected !== sequence || revision !== capture.revision && state.initialResolutionRevision !== capture.revision) return;
+    const digest = Array.from(prior.subarray(0, RESTART_DIGEST_BYTES), byte => byte.toString(16).padStart(2, "0")).join("");
+    return {digest, text: packet.slice(end + 1)};
   }
 
   /** Checksum only Obsidian's cached inputs using the existing bounded canonical value walker.
@@ -1817,7 +1874,8 @@ export class ObsidianSourceAcquisition {
    * publish restart coverage. An attributed foreground source commit must also prove unchanged
    * dependency membership and renew that owner's exact header. Family readers retain every check. */
   private async restoreRestartHostObservations(current: () => boolean,
-    seal?: (observed: number) => boolean, coordinates?: SourceCoordinateWindow): Promise<boolean | "superseded"> {
+    seal?: (observed: number) => boolean, coordinates?: SourceCoordinateWindow,
+    timing = restartHeaderWork()): Promise<boolean | "superseded"> {
     if (this.restartInventoryChecked) return false;
     const openingChanges = this.restartRootSequenceChanges;
     /** Retain the first failed interval cause even if a later header pass succeeds. */
@@ -1850,7 +1908,10 @@ export class ObsidianSourceAcquisition {
       interrupted(this.closed ? "closed" : this.environmentMaintenancePending ? "environment" : !current() ? "scope-changed" : reason);
       return reject(reason === "root-changed" ? "root-changed" : "input-changed", reason === "capacity" ? "capacity" : block);
     };
-    const key = sourceLocalDependencyKey("node", markdown[0].path), before = await this.repository.lookupLocalDependencyCounts([key], current, true);
+    const key = sourceLocalDependencyKey("node", markdown[0].path);
+    let started = performance.now();
+    const before = await this.repository.lookupLocalDependencyCounts([key], current, true);
+    timing.dependencyMs += performance.now() - started;
     if (!current()) return invalid();
     if (before.outcome !== "ready") {
       this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
@@ -1863,7 +1924,8 @@ export class ObsidianSourceAcquisition {
     const replacements = new Map<TFile, SourceRestartActivation>();
     const daily = JSON.stringify(this.metadataHost.dailyNotesSettings());
     const memo: HostDigestMemo = {text: "", digest: ""};
-    const digests: RestartDigests = this.restartDigests ??= {used: 0, owners: new WeakMap()};
+    const digests: RestartDigests = this.restartDigests ??= {used: 0, owners: new WeakMap(),
+      encoder: new TextEncoder(), decoder: new TextDecoder()};
     let after: string | null = null;
     const seen = new Set<string>(), changed = new Set<TFile>(), coordinateChanges = new Set<TFile>(), removed: SourceHead[] = [];
     // One temporary slot per existing Markdown ordinal. Keep only native references and scalars
@@ -1899,7 +1961,7 @@ export class ObsidianSourceAcquisition {
       const precedingDigest = memo.digest;
       const digest = await this.hostObservationDigest(file, cache, ownerCurrent,
         /** A checksum hit still observes background priority and native cancellation. */
-        async () => {await this.backgroundCheckpoint?.(); return ownerCurrent();}, memo, matching);
+        async () => { await this.backgroundCheckpoint?.(timing); return ownerCurrent(); }, memo, matching);
       if (capture.state.revision !== capture.revision) return revisit(file);
       if (!digest || !ownerCurrent()) return invalid();
       if (!this.observeEnvironment(cache)) return invalid("environment");
@@ -1915,10 +1977,12 @@ export class ObsidianSourceAcquisition {
         // Large inputs leave the compact memo untouched. For runs of identical inputs only
         // the first owner needs a slot, since the adjacent-owner memo serves all successors.
         if (!matching && memo.digest === digest && precedingDigest !== digest) {
-          const bytes = 192 + 2 * (memo.text.length + digest.length);
-          if (digests.used + bytes <= this.restartRetryLimit * 0.75 && bytes <= this.remainingRestartBytes()) {
-            digests.used += bytes;
-            digests.owners.set(file, {text: memo.text, digest, revision: capture.revision, sequence: head.sequence});
+          const room = Math.min(this.restartRetryLimit * 0.75 - digests.used, this.remainingRestartBytes()) - RESTART_METADATA_OVERHEAD;
+          const encoded = room > 0 && packRestartDigest(digests.encoder, [capture.revision, head.sequence], memo,
+            Math.min(room, RESTART_METADATA_PAYLOAD));
+          if (encoded) {
+            digests.used += RESTART_METADATA_OVERHEAD + encoded.byteLength;
+            digests.owners.set(file, encoded);
           }
         }
         capture.state.identity ??= head.physical.identity;
@@ -1934,8 +1998,10 @@ export class ObsidianSourceAcquisition {
       return true;
     };
     do {
-      await this.backgroundCheckpoint?.(); if (!current()) return invalid();
+      await this.backgroundCheckpoint?.(timing); if (!current()) return invalid();
+      started = performance.now();
       const page = await this.repository.headPage(after, undefined, {hostObservations: true});
+      timing.headerReadMs += performance.now() - started;
       if (!current()) return invalid();
       if (!page.available || page.invalid) return reject("unavailable");
       const observations = new Map(page.hostObservations?.map(row => [row.sourceId, row]));
@@ -2019,7 +2085,9 @@ export class ObsidianSourceAcquisition {
     };
     let repair: {start: number; verified: boolean} | false = false;
     for (;;) {
+      started = performance.now();
       const final = await this.repository.lookupLocalDependencyCounts([key], current, true);
+      timing.dependencyMs += performance.now() - started;
       if (!current()) return repair ? retired() : invalid();
       if (final.outcome !== "ready") {
         this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
@@ -2106,7 +2174,9 @@ export class ObsidianSourceAcquisition {
         creditedRenewals = renewals;
         const owners = [...coordinateChanges].filter(file => !changed.has(file));
         if (!owners.length) break;
+        started = performance.now();
         repair = await repairCoordinates(owners);
+        timing.dependencyMs += performance.now() - started;
         if (!repair) return false;
         // Close the durable projection before accepting any progress, including the final wave.
         continue;
@@ -2117,7 +2187,11 @@ export class ObsidianSourceAcquisition {
       }
       if (++repairRounds > SOURCE_MAX_BATCH_RECORDS || this.knownImpactTasks > SOURCE_MAX_BATCH_RECORDS
         || this.knownImpactTasks !== this.knownFanoutTasks.size) return invalid("capacity");
-      if (this.knownImpactTasks) await Promise.all(this.knownFanoutTasks.values());
+      if (this.knownImpactTasks) {
+        started = performance.now();
+        await Promise.all(this.knownFanoutTasks.values());
+        timing.dependencyMs += performance.now() - started;
+      }
       if (!current()) return invalid();
       for (const file of this.pendingKnownFiles) {
         const ordinal = markdownOrders.get(file.path);
@@ -2135,7 +2209,9 @@ export class ObsidianSourceAcquisition {
         if (!current()) return invalid();
         const replacement = replacements.get(file);
         if (replacement) this.restartRootSequenceRechecks = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootSequenceRechecks + 1);
+        started = performance.now();
         const page = await this.repository.headPage(null, 1, {hostObservations: true, sourceId: file.path});
+        timing.headerReadMs += performance.now() - started;
         if (!current()) return invalid();
         const head = page.heads[0], receipt = page.hostObservations?.[0];
         if (!page.available || page.invalid || head?.state !== "complete" || head.sourceId !== file.path || head.physical.path !== file.path
@@ -2192,7 +2268,10 @@ export class ObsidianSourceAcquisition {
     if (changed.size || removed.length) {
       // Reuse the canonical host-fact comparison and dependency fan-out, restricted to the
       // changed owners. The unchanged certificates above cover the rest of the captured root.
-      if (!await this.reconcileRestartHostInventory([...changed], structural, current, markdownOrders) || !current()) return reject("changes-failed");
+      started = performance.now();
+      const reconciled = await this.reconcileRestartHostInventory([...changed], structural, current, markdownOrders);
+      timing.dependencyMs += performance.now() - started;
+      if (!reconciled || !current()) return reject("changes-failed");
       for (const file of changed) {
         const state = this.state(file);
         state.dirty = true; state.resolutionDirty = true; state.revision++;
@@ -2200,7 +2279,9 @@ export class ObsidianSourceAcquisition {
       }
       if (removed.length) this.restartRetirementPending = true;
       for (const head of removed) {
+        started = performance.now();
         const result = await this.repository.tombstone(head.sourceId, () => current() && !this.hasNativeMarkdownPath(head.physical.path));
+        timing.dependencyMs += performance.now() - started;
         if (result.outcome !== "activated" || !current()) return reject("changes-failed");
         // Physical snapshot deltas/native deletion own removal from the graph. Only the current
         // referrers discovered above need source catch-up; an obsolete lookup is not a new file.
@@ -4195,6 +4276,7 @@ export class ObsidianSourceAcquisition {
    * while preserving the pending inventory request. */
   pauseInventory(): boolean {
     this.hydratingFolders = null;
+    this.restartTopologyAttempts = 0;
     this.restartDigests = null;
     this.restartMetadata = null;
     this.startupFolderNames = null;
@@ -4353,15 +4435,31 @@ export class ObsidianSourceAcquisition {
           await new Promise<void>(resolve => window.setTimeout(resolve, 0));
         }
         if (!current()) return false;
+        const restarting = !this.restartInventoryChecked;
         while (!this.restartInventoryChecked && current()) {
           comparingHeaders = true;
           let restored;
           this.restartWriterWindow = Symbol();
           const coordinates = this.repository.observeCoordinateChanges(this.restartWriterWindow);
           const changes = this.restartRootSequenceChanges, reuses = this.restartRootSequenceReuses;
-          try { restored = await this.restoreRestartHostObservations(current, seal, coordinates); }
+          const sample = restartHeaderWork(), started = performance.now();
+          try { restored = await this.restoreRestartHostObservations(current, seal, coordinates, sample); }
           finally {
             this.restartWriterWindow = undefined; coordinates.close(); comparingHeaders = false;
+            const timing = this.restartTiming, elapsed = performance.now() - started;
+            timing.attempts++;
+            timing.totalMs += elapsed;
+            timing.headerReadMs += sample.headerReadMs;
+            timing.dependencyMs += sample.dependencyMs;
+            // Header reads and dependency operations are serial with the native comparison.
+            // The remainder includes host fingerprinting, digests and cooperative checkpoints.
+            timing.validationMs += Math.max(0, elapsed - sample.headerReadMs - sample.dependencyMs);
+            timing.checkpointMs += sample.priorityMs + sample.pacingMs;
+            timing.idleMs += sample.pacingMs;
+            if (!current() || restored === "superseded") {
+              timing.interruptedAttempts++;
+              timing.interruptedMs += elapsed;
+            }
             // Count interrupted intervals, not activations. One interval can cover many saves.
             if (reuses === this.restartRootSequenceReuses && this.restartRootSequenceChanges > changes) {
               this.restartRootSequenceUnproven = Math.min(Number.MAX_SAFE_INTEGER,
@@ -4397,7 +4495,9 @@ export class ObsidianSourceAcquisition {
             if (!current() || this.hydratingFolders?.token !== token) return false;
             if (saved) this.hydratingFolders.retirements = false;
           }
+          const started = restarting ? performance.now() : 0;
           const ready = await this.reconcileKnownImpacts(current);
+          if (restarting) this.restartTiming.maintenanceMs += performance.now() - started;
           if (ready) {
             // Field/referrer lookup can coalesce a request into this same task. Its final current
             // proof consumed that work; later native events still set requested after this boundary.
@@ -4831,7 +4931,10 @@ export class ObsidianSourceAcquisition {
       // Retry only after an interrupted scope. A quiet failure, pause or promotion releases the
       // entire checksum budget. No cancelled comparison can republish a detached memo.
       if (activityFailed || this.closed || this.restartInventoryChecked
-        || this.environmentMaintenancePending || scopeRevision === this.inventoryScopeRevision) this.restartDigests = null;
+        || this.environmentMaintenancePending || scopeRevision === this.inventoryScopeRevision) {
+        this.restartDigests = null;
+        this.restartTopologyAttempts = 0;
+      }
       // A follow-up topology event can retire the next header probe before another broad
       // comparison starts. Preserve the earlier bounded memo across that interruption only.
       // No failure, completed comparison, paused owner or policy change can revive it.

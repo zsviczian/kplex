@@ -27,6 +27,7 @@
  * restoration the caller can collect aggregate read and yield durations at batch boundaries.
  * Valid queued parsed bodies are optional cache hits before and during persistence; they grant no
  * durability or neutral-source authority. A successful flush retires only its exact queued records.
+ * Private facet reads distinguish queued hits, dispatched point requests and validated storage hits.
  * Optional observation tokens bind complete parser records to a caller's current native receipt;
  * they do not authenticate arbitrary stored content. Runtime write guards are never serialized.
  * The coalescing body queue is bounded by count and estimated parser DTO bytes, with weak numeric
@@ -1616,18 +1617,26 @@ export class KplexIndexedDbCache {
     }
   }
 
+  /** Desktop can pack small notes during private restore. Keep mobile working sets unchanged. */
+  get privateFacetBatchLimit(): 64 | 256 {
+    return Platform.isMobile || Platform.isIosApp ? 64 : 256;
+  }
+
   /** Read optional complete parser records in one transaction. Exact-token requests reject other
    * equal-stat records; native lifetime checks remain with the source owner after this await.
-   * Only full navigation facet batches can credit waits. Queued and hot hits receive no credit. */
-  async getBodies(requests: ReadonlyArray<BodyCacheRequest>, timing?: NavigationPhaseTiming): Promise<Map<string, ParsedBodyMetadata>> {
+   * Only full navigation facet batches can credit waits. Notify the CPU slice owner only after
+   * a real transaction completes. Queued and hot hits receive no credit or host turn. */
+  async getBodies(requests: ReadonlyArray<BodyCacheRequest>, timing?: NavigationPhaseTiming,
+    onStorageTurn?: () => void): Promise<Map<string, ParsedBodyMetadata>> {
     const result = new Map<string, ParsedBodyMetadata>();
     if (this.closed || !requests.length) return result;
-    const missing = requests.filter(({ path, mtime, inputToken }) => {
+    const missing = requests.filter(/** Avoid dispatch for current write-behind records. */ ({ path, mtime, inputToken }) => {
       const body = this.getQueuedBody(path, mtime, inputToken);
       if (!body) return true;
       result.set(path, body);
       return false;
     });
+    if (timing) timing.bodyQueuedHits = (timing.bodyQueuedHits ?? 0) + requests.length - missing.length;
     if (!missing.length) return result;
     const db = await this.open();
     if (db && !this.closed) {
@@ -1635,17 +1644,28 @@ export class KplexIndexedDbCache {
         const tx = this.openTransaction(db, BODY_STORE, "readonly");
         const done = transactionDone(tx);
         const store = tx.objectStore(BODY_STORE);
-        const pending = Promise.all(missing.map(({ path }) => requestResult(store.get(path)) as Promise<BodyRecord | undefined>));
+        const pending = Promise.all(missing.map(/** Dispatch all keys before the first transaction await. */
+          ({ path }) => requestResult(store.get(path)) as Promise<BodyRecord | undefined>));
+        if (timing) {
+          timing.bodyTransactions = (timing.bodyTransactions ?? 0) + 1;
+          timing.bodyRequests = (timing.bodyRequests ?? 0) + missing.length;
+        }
         const dispatched = timing ? performance.now() : 0;
         const values = await pending;
         await done;
         if (timing) timing.readCreditMs += this.completedGraphStorage?.(dispatched) ?? 0;
+        onStorageTurn?.();
+        let hits = 0;
         for (let i = 0; i < missing.length; i += 1) {
           const request = missing[i];
           const value = values[i];
           if (value && value.path === request.path && value.mtime === request.mtime && value.parserVersion === BODY_CACHE_VERSION
-            && (request.inputToken === undefined || value.inputToken === request.inputToken) && validCachedBody(value.body)) result.set(request.path, value.body);
+            && (request.inputToken === undefined || value.inputToken === request.inputToken) && validCachedBody(value.body)) {
+            result.set(request.path, value.body);
+            hits++;
+          }
         }
+        if (timing) timing.bodyStoreHits = (timing.bodyStoreHits ?? 0) + hits;
       } catch { /* Queued parser data remains reusable when optional persistence is unavailable. */ }
     }
     if (this.closed) return new Map();
