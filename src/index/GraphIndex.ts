@@ -203,7 +203,7 @@ import { iterateLinkReferencesFromValue, normalizeFieldName, type ParsedBodyMeta
 import { extractLinksFromValue, iterateFrontmatterAliasSteps } from "./fieldParser";
 import { MAX_CACHED_SCOPE_RETAINED_BYTES } from "./CachedSourceSemantics";
 import { KplexIndexedDbCache, URL_ALIAS_FACET_VERSION, sanitizeIndexDiagnostics, type IndexedDbSnapshotMeta, type IndexDiagnosticEntry,
-  type SnapshotWriteFailureReason, type SnapshotReadOperation, type SnapshotReadFailureReason } from "./IndexedDbCache";
+  type SnapshotWriteFailureReason, type SnapshotReadOperation, type SnapshotReadFailureReason, type UrlPageTiming } from "./IndexedDbCache";
 import { createGraphState, getGraphPage, type GraphState } from "./GraphState";
 import { captureFolderAdditions, compareSnapshotFolders, currentFolderAdditions,
   type FolderCounts, type SnapshotFolderAdditions } from "./SnapshotFolderDelta";
@@ -493,9 +493,20 @@ type AdmittedSnapshotRun = {
 const SNAPSHOT_MAINTENANCE_IDLE_MS = 5 * 60 * 1000;
 const SNAPSHOT_HYDRATION_STALL_MS = 90 * 1000;
 const SNAPSHOT_HYDRATION_WATCHDOG_POLL_MS = 5 * 1000;
+/** A fast cache reader can otherwise accumulate tens of thousands of changed URL pages
+ * in a single five-second display window. Publish only at a completed page boundary. */
+const URL_RESTORE_FLUSH_PATHS = 8192;
+
+/** One aggregate per shared URL restore. Scheduler and flush intervals can overlap page replay. */
+type UrlRestoreTiming = UrlPageTiming & {
+  elapsedMs: number; priorityMs: number; pacingMs: number; pacingLateMs: number; restCreditMs: number;
+  ownersBefore: number; ownersAfter: number; skipped: number; pathMismatches: number; alreadyPresent: number;
+  emptyOwners: number; compiledOwners: number; flushes: number; flushMs: number; maxFlushMs: number;
+};
 
 /** One shared cache attempt can retire its publications without cancelling independent URL work. */
 type UrlRestoreLifetime = Readonly<{
+  timing: UrlRestoreTiming;
   isCurrent: () => boolean;
   stopped: Promise<void>;
   progress: () => void;
@@ -701,6 +712,7 @@ export class GraphIndex {
   private urlReadWaiters: Array<Readonly<{ size: number; ready: (admitted: boolean) => void }>> = [];
   private urlCheckedOwners = 0;
   private urlRestoreMs = 0;
+  private urlRestoreTiming?: UrlRestoreTiming;
   private urlDiscoveryMs = 0;
   private onDemandBaselineReady = false;
   /** Finite saved-preview arbitration; never retains a foreground scheduler priority. */
@@ -3038,7 +3050,9 @@ export class GraphIndex {
       startupJoin: this.plugin.initialIndexJoinDiagnostics?.(),
       waitingForSources: incompleteCenters > 0 && !source.dependenciesReady && activeCenterTasks === 0,
       source, url: {...this.getUrlPublicationDiagnostics(), ...this.getUrlIndexProgress(),
-        restoreMs: this.urlRestoreMs, discoveryMs: this.urlDiscoveryMs}, snapshot: this.indexedDb.getSnapshotWriteDiagnostics()};
+        restoreMs: this.urlRestoreMs, discoveryMs: this.urlDiscoveryMs,
+        ...(this.urlRestoreTiming && {restoreTiming: {...this.urlRestoreTiming}, liveOwners: this.urlOwners.size})},
+      snapshot: this.indexedDb.getSnapshotWriteDiagnostics()};
   }
   /** Aggregate acquisition counters for restart/selective-repair validation; never source contents. */
   getSourceAcquisitionCounters() { return this.sourceAcquisition.getCounters(); }
@@ -5804,6 +5818,14 @@ export class GraphIndex {
   restoreUrlIndex(): Promise<boolean> {
     if (this.urlRestoreTask) return this.urlRestoreTask;
     if (this.diagnosticsClosed || this.persistentCachePurged) return Promise.resolve(false);
+    const started = performance.now();
+    const timing: UrlRestoreTiming = {
+      elapsedMs: 0, pageReads: 0, records: 0, invalid: 0, readMs: 0, readCreditMs: 0, replayMs: 0,
+      priorityMs: 0, pacingMs: 0, pacingLateMs: 0, restCreditMs: 0, flushes: 0, flushMs: 0, maxFlushMs: 0,
+      ownersBefore: this.urlOwners.size, ownersAfter: 0, skipped: 0, pathMismatches: 0, alreadyPresent: 0,
+      emptyOwners: 0, compiledOwners: 0,
+    };
+    this.urlRestoreTiming = timing;
     let active = true, lastProgressAt = Date.now(), timer: number | null = null;
     const releases = new Set<() => void>();
     let resolveStopped!: () => void;
@@ -5819,7 +5841,7 @@ export class GraphIndex {
       resolveStopped();
     };
     const lifetime: UrlRestoreLifetime = {
-      isCurrent: current, stopped,
+      isCurrent: current, stopped, timing,
       /** Real completed work advances inactivity; waiting or retrying does not. */
       progress: (): void => { if (current()) lastProgressAt = Date.now(); },
       /** Each cache stage releases synchronously on retirement and again safely on completion. */
@@ -5848,14 +5870,22 @@ export class GraphIndex {
         const file = this.app.vault.getFileByPath(record.path);
         if (!file || file.extension !== "md" || file.stat.mtime !== record.mtime || file.stat.size !== record.size
           || (this.urlOwnerEvents.get(record.path) ?? 0) !== 0) {
+          timing.skipped++;
           void this.indexedDb.deleteUrlOwner(record.path); continue;
         }
+        if (file.path !== record.path) timing.pathMismatches++;
+        if (this.urlOwners.has(file.path)) timing.alreadyPresent++;
         await this.publishUrlOwner(file, { urls: record.urls, inlineFieldOccurrences: record.inlineFieldOccurrences, inlineFields: {} }, 0, record.frontmatter, true, lifetime);
         if (!current()) return;
         if (this.urlOwners.has(record.path)) this.urlRestoredOwners++;
         lifetime.progress();
       }
-    }, current, () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.urlInventory), lifetime.progress).then(available => {
+      if (this.pendingUrlPaths.size >= URL_RESTORE_FLUSH_PATHS) {
+        await this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.urlInventory, false, timing);
+        // A foreground request or the ordinary timer may already have drained this batch.
+        if (current() && this.pendingUrlPaths.size >= URL_RESTORE_FLUSH_PATHS) this.flushUrlPublication(true);
+      }
+    }, current, () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.urlInventory, false, timing), lifetime.progress, timing).then(available => {
       if (!current()) return false;
       this.urlCacheAvailable = available;
       this.flushUrlPublication();
@@ -5866,6 +5896,8 @@ export class GraphIndex {
     });
     this.urlRestoreTask = Promise.race([reading, stopped.then(() => false)]).finally(() => {
       stop();
+      // A late cursor or lease completion after cancellation cannot change this receipt.
+      this.urlRestoreTiming = {...timing, elapsedMs: performance.now() - started, ownersAfter: this.urlOwners.size};
       if (this.cancelUrlRestore === stop) this.cancelUrlRestore = null;
       this.notifyUrlSettlement();
     });
@@ -5882,7 +5914,7 @@ export class GraphIndex {
    */
   private async prepareUrlAliasOwners(owner: string, urls: ParsedBodyMetadata["urls"], current: () => boolean,
     priority: IndexWorkPriority = INDEX_WORK_PRIORITY.urlInventory, onProgress?: () => void,
-    frontmatter: Readonly<Record<string, unknown>> = {}): Promise<Map<string, PreparedUrlAliasTarget> | null> {
+    frontmatter: Readonly<Record<string, unknown>> = {}, timing?: UrlRestoreTiming): Promise<Map<string, PreparedUrlAliasTarget> | null> {
     const next = new Map<string, PreparedUrlAliasTarget>();
     const ownerLabels = new Map<string, Set<string>>();
     const previousTargets = this.urlOwnerTargets.get(owner);
@@ -5890,13 +5922,13 @@ export class GraphIndex {
     /** Alias derivation stays private and respects foreground admission before releasing CPU slices. */
     const checkpoint = async (): Promise<boolean> => {
       if ((++processed & 31) !== 0 || performance.now() - sliceStarted < 6) return current();
-      await this.workScheduler.checkpoint(priority);
+      await this.workScheduler.checkpoint(priority, false, timing);
       await yieldToHostTask();
       if (current()) onProgress?.();
       sliceStarted = performance.now();
       return current();
     };
-    await this.workScheduler.checkpoint(priority);
+    await this.workScheduler.checkpoint(priority, false, timing);
     if (!current()) return null;
     for (const target of previousTargets ?? []) {
       next.set(target, { labels: null });
@@ -6015,6 +6047,7 @@ export class GraphIndex {
           const frontmatter = this.urlFrontmatterProjection(cache?.frontmatter ?? cachedFrontmatter ?? {});
           const urls = body.urls;
           if (!urls.length && !body.inlineFieldOccurrences.length && !Object.keys(frontmatter).length && !this.urlState.pages.has(revision.path)) {
+            if (restore) restore.timing.emptyOwners++;
             this.urlOwners.set(revision.path, { file, mtime: revision.mtime, size: revision.size, event });
             this.urlOwnerBodies.set(revision.path, body); this.urlOwnerFrontmatter.set(revision.path, frontmatter);
             this.urlMetadataCaches.set(revision.path, cache);
@@ -6023,7 +6056,7 @@ export class GraphIndex {
           }
           const builder = new GraphBuilder(this.plugin, this.app, new Map(), this.metadataParser,
             this.indexedDb, current, new Map(), undefined, async () => {
-              await this.workScheduler.checkpoint(priority);
+              await this.workScheduler.checkpoint(priority, false, restore?.timing);
               progress();
             });
           if (this.urlReferencePolicy?.revision !== policy) {
@@ -6032,10 +6065,11 @@ export class GraphIndex {
           }
           const referencePolicy = this.urlReferencePolicy.selector;
           const adjacencyPrivacy = this.captureUrlAdjacencyPrivacy();
-          const aliases = await this.prepareUrlAliasOwners(revision.path, urls, current, priority, progress, frontmatter);
+          const aliases = await this.prepareUrlAliasOwners(revision.path, urls, current, priority, progress, frontmatter, restore?.timing);
           if (!aliases) { if (alive()) continue; return; }
           const touched = await builder.patchUrlReferences(this.urlState, file, body, (commit, publish) => {
             publish();
+            if (restore) restore.timing.compiledOwners++;
             this.urlWorkingRevision++;
             this.urlOwners.set(revision.path, { file, mtime: revision.mtime, size: revision.size, event });
             this.urlOwnerBodies.set(revision.path, body); this.urlOwnerFrontmatter.set(revision.path, frontmatter);
@@ -6046,7 +6080,7 @@ export class GraphIndex {
           }, frontmatter, /** Only the current unpublished URL layer is exclusively writable at commit. */
           evidence => evidence !== this.publishedUrlState.evidence, adjacencyPrivacy, referencePolicy);
           if (touched || current()) return;
-          await this.workScheduler.checkpoint(priority);
+          await this.workScheduler.checkpoint(priority, false, restore?.timing);
         }
       } finally { releaseWork(); }
     });
@@ -6105,6 +6139,8 @@ export class GraphIndex {
     const coverageChanged = this.publishedUrlComplete !== this.urlDiscoveryComplete
       || this.publishedUrlCachedMetadata !== Boolean(this.urlCachedMetadataOwners.size);
     if (!this.pendingUrlPaths.size && !(forceCoverage && coverageChanged)) return;
+    const timing = this.cancelUrlRestore ? this.urlRestoreTiming : undefined;
+    const started = timing ? performance.now() : 0;
     if (this.urlFlushTimer !== null) window.clearTimeout(this.urlFlushTimer);
     this.urlFlushTimer = null;
     const touched = this.pendingUrlPaths;
@@ -6145,6 +6181,12 @@ export class GraphIndex {
     this.relationViewCache = new WeakMap(); this.patchSearchIndex(touched, true); this.suggestionCatalogCache = null;
     this.pendingUrlPaths = new Set(); this.pendingUrlOwners.clear();
     this.urlPresentationFlushes++;
+    if (timing) {
+      const elapsed = performance.now() - started;
+      timing.flushes++;
+      timing.flushMs += elapsed;
+      timing.maxFlushMs = Math.max(timing.maxFlushMs, elapsed);
+    }
     this.emitPresentation();
   }
 

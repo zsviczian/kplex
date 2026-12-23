@@ -861,6 +861,32 @@ export class GraphBuilder {
   }
 
   /**
+   * Prove a small owner has no external property candidates. Both supported external
+   * forms in iterateLinkReferencesFromValue require a literal :// in the raw value.
+   * Keep map-only inline input, nested values and large records on the cooperative
+   * collector. A positive result is only a request to run that collector.
+   */
+  private mayHaveUrlProperties(frontmatter: Record<string, unknown> | undefined, body: ParsedBodyMetadata): boolean {
+    if (body.inlineFieldOccurrences.length > 32) return true;
+    for (const field in body.inlineFields) if (Object.prototype.hasOwnProperty.call(body.inlineFields, field)) return true;
+    let remaining = 32, chars = 8192;
+    const candidate = (value: unknown): boolean => {
+      if (--remaining < 0) return true;
+      if (typeof value !== "string") return value !== null && typeof value === "object";
+      chars -= value.length;
+      return chars < 0 || value.includes("://");
+    };
+    for (const field in frontmatter) {
+      if (field === "position" || !Object.prototype.hasOwnProperty.call(frontmatter, field)) continue;
+      const value = frontmatter[field];
+      if (Array.isArray(value)) {
+        if (--remaining < 0 || value.length > remaining || value.some(candidate)) return true;
+      } else if (candidate(value)) return true;
+    }
+    return body.inlineFieldOccurrences.some(item => candidate(item.value));
+  }
+
+  /**
    * Replace one owner's URL-only contribution in an independent disposable graph. The canonical
    * patch preparer and origin-lifetime reconciliation are shared with ordinary Markdown patches;
    * existing inline/property grammar is restricted to external targets; unrelated note relations and source inventory are not acquired here.
@@ -878,7 +904,19 @@ export class GraphBuilder {
     if (!this.isCurrent() || !(await this.compactPublishedPatchLayers(state))) return null;
     const staged = this.createPatchState(state, true, true, Boolean(canAdoptAdjacency));
     try {
-      if (!staged.pages.has(sourcePath)) this.addPage(staged, this.createPage({ path: sourcePath, name: file.basename, file }));
+      if (!staged.pages.has(sourcePath)) {
+        this.addPage(staged, this.createPage({ path: sourcePath, name: file.basename, file }));
+        // Inline text alone used to run a complete empty evidence patch. Keep the
+        // materialized document and the normal atomic publication, including indexes.
+        // Replacements must still retire any prior incidence, aliases and origins.
+        if (!body.urls.length && !this.mayHaveUrlProperties(this.app.metadataCache.getFileCache(file)?.frontmatter ?? cachedFrontmatter, body)
+          && staged.evidence.declarationsTouchingIterator(sourcePath).next().done) {
+          if (!this.isCurrent() || !this.fileRevisionMatches(file, revision)) return null;
+          const affected = new Set([sourcePath]);
+          this.publishUrlPatch(state, staged, sourcePath, affected, publisher, canAdoptEvidence, canAdoptAdjacency);
+          return affected;
+        }
+      }
       const source = entityFactForFile(file);
       const preparer = new NormalizedSourcePatchPreparer(nodeId(sourcePath), this.fullCompilerSettings(),
         this.patchCompilerRuntime(), this.patchReadPort(staged), referencePolicy);
@@ -893,11 +931,14 @@ export class GraphBuilder {
         if (!(await preparer.acceptBatch(read, { boundary, sequence, final: start + 256 >= body.urls.length, records }))) return null;
       }
       if (!preparer.completeRead(read, boundary)) return null;
-      const references = new ObsidianReferenceSourceCollector(
-        { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
-        { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => 0 }, file,
-        mergeFileMetadata(this.app.metadataCache.getFileCache(file) ?? (cachedFrontmatter ? { frontmatter: cachedFrontmatter } : null), body), { externalOnly: true });
-      if (!(await this.collectPatchFinalSource(preparer, references))) return null;
+      const cache = this.app.metadataCache.getFileCache(file) ?? (cachedFrontmatter ? { frontmatter: cachedFrontmatter } : null);
+      if (this.mayHaveUrlProperties(cache?.frontmatter, body)) {
+        const references = new ObsidianReferenceSourceCollector(
+          { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
+          { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => 0 }, file,
+          mergeFileMetadata(cache, body), { externalOnly: true });
+        if (!(await this.collectPatchFinalSource(preparer, references))) return null;
+      }
       const result = await preparer.finishForMerge();
       if (result.outcome !== "prepared" || !this.fileRevisionMatches(file, revision)) return null;
       const affected = new Set<string>([sourcePath]), urls = new Set<string>();

@@ -654,6 +654,27 @@ and native metadata. A change to an input can force a fresh range read. Full
 pages share the retry memory budget and use at most one quarter of it. No
 header progress is persisted across plugin lifetimes.
 
+When any entries are discarded, `index.recovery.source.restartHeaderDiscards`
+attributes each discarded owner slot to one reason. Sum the values to check
+`restartHeadersDiscarded`. A slot is one entry in a retained page. A file can
+contribute more than once if different attempts each abandon a page containing it.
+
+| Reason | What prevented reuse |
+| --- | --- |
+| `sequence` | The durable source sequence changed **between** attempts. This takes precedence if the projection also changed. |
+| `projection` | The projection changed between attempts with the same sequence. |
+| `connection` | The observer no longer covered the same open database connection. |
+| `rootUnavailable` | The required dependency root could not be read. |
+| `ineligible`, `noRetry` | The next comparison could not reuse whole pages, or the interrupted work had no eligible retry. |
+| `resolver`, `environment` | Link resolution or the interpretation environment invalidated the comparison. |
+| `lifecycle` | The comparison was paused or disposed. |
+| `nativeMismatch` | A deferred page failed revalidation against the current files or metadata. |
+| `proofRejected` | Another verification condition failed, including supersession during an attempt. |
+
+Use the existing root change counts for changes **during** each attempt.
+A restart can have zero such changes even if edits in the gaps prevent all
+page reuse. Discarding a page alone does not imply a source audit or rebuild.
+
 `index.recovery.source.restartOwnersRepeated` counts repeated examinations of native
 owners. Obsidian can change metadata in place without replacing a file. K-Plex therefore
 reads the current fingerprint and checks the selected header again after a move.
@@ -695,11 +716,45 @@ other graph work and any fallback inventory have their own lifetimes. Renderer
 suspension or background throttling can lengthen elapsed times. Compare attempt
 and owner counts across runs before attributing a delay to extra work.
 
-`index.recovery.url` distinguishes cached URL restoration (`restoreMs`) from
+## Background URL inventory
+
+`index.recovery.url` distinguishes time awaiting cached URL restoration (`restoreMs`) from
 the subsequent check of current Markdown owners (`discoveryMs`). These are
 recorded when each phase ends. `restored`, `checked`, `reads`, `cacheAvailable`
 and `cacheWritesFailed` use the existing URL owner counters. A checked owner
 can reuse cached data and require no file read.
+
+`restoreTiming` measures the shared cache operation from its own start. It can
+begin before a background caller joins it. The counters are independent of
+graph readiness. They are collected at existing cursor, owner and publication
+boundaries without an additional database query, per-file log or timer.
+
+| Field | How to interpret it |
+| --- | --- |
+| `elapsedMs`, `pageReads`, `records` | Total shared restore duration on completion, completed cursor pages and records delivered for validation. A terminal page can be empty. |
+| `readMs` | Elapsed time in completed page reads, including cursor callbacks, cloning and size checks. |
+| `replayMs` | Time validating and applying completed pages, including waits inside owner processing. |
+| `priorityMs`, `pacingMs`, `pacingLateMs` | Time waiting for higher-priority work, scheduled rests including late wakes, and the late portion. These can overlap replay. |
+| `readCreditMs`, `restCreditMs` | Completed native cursor waits credited by the scheduler and shared credit applied at restore checkpoints. Neither value adds to elapsed time. |
+| `flushes`, `flushMs`, `maxFlushMs` | Count, total and longest synchronous URL publication during restoration, up to downstream notification. These intervals can overlap reads, replay or waits. |
+| `invalid`, `skipped` | Records rejected by cache validation and valid records skipped due to missing or changed files or new events. |
+| `emptyOwners`, `compiledOwners` | Accepted empty records and owners published through the URL graph patch path. A patch can retain a document page without emitting a relationship. |
+| `ownersBefore`, `ownersAfter` | Distinct owner map size at the beginning and end of cache restoration. |
+| `pathMismatches`, `alreadyPresent` | Current matching records resolving to a different native path, and records whose native owner already existed before processing. These counts can overlap. |
+
+Compare these map sizes with `url.liveOwners` at export and `url.checked` from
+the later Markdown enumeration. `url.restored` counts accepted records. The
+counts can differ across native events and do not by themselves establish
+duplicate database reads. Durations include host scheduling and are not CPU
+measurements. None of these diagnostics contain paths, URLs or labels.
+
+The five-second background publication timer stays in effect. During a fast
+restore, the reader also checks for at least 8,192 pending paths after a
+completed database page. It yields to foreground work and checks the batch
+again before publishing. A single owner or page can exceed this threshold.
+Foreground edits and the first useful requested URL retain immediate publication.
+
+## Folder recovery
 
 `folderProofFailure` can distinguish a missing, empty or moved origin, an unverified
 parent, an occupied destination, a duplicate coordinate or an inconsistent child.

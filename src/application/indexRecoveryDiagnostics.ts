@@ -176,6 +176,8 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const warm = supportField(input, "warmPreview");
   const join = supportField(input, "startupJoin");
   const restartTiming = supportField(source, "restartTiming");
+  const discards = supportField(source, "restartHeaderDiscards");
+  const replay = supportField(url, "restoreTiming");
   return {version: 1,
     ...(join == null ? {} : {startupJoin: {
       outcome: supportCode(supportField(join, "outcome"), ["inactive", "preview", "native", "waiting", "ready",
@@ -205,6 +207,9 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
       ...(supportField(source, "restartHeaderResumes") == null ? {} :
         counters(source, ["restartHeaderResumes", "restartHeadersReused", "restartHeadersDiscarded"])),
+      ...(discards == null ? {} : {restartHeaderDiscards: counters(discards,
+        ["sequence", "projection", "connection", "rootUnavailable", "ineligible", "noRetry", "resolver",
+          "environment", "lifecycle", "nativeMismatch", "proofRejected"])}),
       ...(restartTiming == null ? {} : {restartTiming: {
         ...counters(restartTiming, ["attempts", "interruptedAttempts", "coalescedEvents"]),
         ...(supportField(restartTiming, "headerCreditMs") == null ? {} : {
@@ -246,6 +251,12 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       ...(supportField(url, "restoreMs") == null ? {} : {
         ...counters(url, ["restored", "checked", "reads", "cacheWritesFailed"]), cacheAvailable: boolean(url, "cacheAvailable"),
         restoreMs: supportDuration(supportField(url, "restoreMs")), discoveryMs: supportDuration(supportField(url, "discoveryMs")),
+        ...(replay == null ? {} : {liveOwners: supportCount(supportField(url, "liveOwners")), restoreTiming: {
+          ...counters(replay, ["pageReads", "records", "invalid", "skipped", "pathMismatches", "alreadyPresent",
+            "ownersBefore", "ownersAfter", "emptyOwners", "compiledOwners", "flushes"]),
+          ...Object.fromEntries(["elapsedMs", "readMs", "readCreditMs", "replayMs", "priorityMs", "pacingMs",
+            "pacingLateMs", "restCreditMs", "flushMs", "maxFlushMs"].map(key => [key, supportDuration(supportField(replay, key))])),
+        }}),
       })},
     snapshot: projectSnapshotWriteDiagnostics(snapshot, true)};
 }

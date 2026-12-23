@@ -291,6 +291,33 @@ for (const mode of ['eager', 'on-demand']) {
     i.destroy();
   });
 
+  test(`${mode}: large URL batches publish once between completed cursor pages and yield to navigation`, async () => {
+    const f=fixture(mode),i=f.index,held=deferred();
+    let reads=0,release;
+    try {
+      // The next owner reaches the threshold before the five-second timer is due.
+      i.queueUrlPublication(Array.from({length:8191},(_,n)=>'Retired-'+n+'.md'),'Retired.md',false);
+      i.indexedDb.readUrlOwnerPage=async()=>{
+        if(++reads===1){
+          release=i.workScheduler.begin(1);
+          return {values:[f.record],exhausted:false,lastKey:f.file.path};
+        }
+        await held.promise;return {values:[],exhausted:true};
+      };
+      const restore=i.restoreUrlIndex();
+      await f.settle();
+      assert.equal(i.pendingUrlPaths.size,8192);
+      assert.equal(i.urlPresentationFlushes,0,'Current node work preempts publication');
+      release();await f.settle();
+      assert.equal(reads,2);assert.equal(i.urlPresentationFlushes,1);
+      assert.equal(i.pendingUrlPaths.size,0);
+      assert.equal(i.publishedUrlOwners.get(f.file.path).file,f.file);
+      await f.advance(5100);assert.equal(i.urlPresentationFlushes,1,'Original timer retired');
+      held.resolve();assert.equal(await restore,true);
+      assert.equal(i.getIndexRecoveryDiagnostics().url.restoreTiming.flushes,1);
+    } finally {release?.();held.resolve();i.destroy();}
+  });
+
   test(`${mode}: completed URL pages/owners renew inactivity beyond total 90 seconds`, async () => {
     const f = fixture(mode), i = f.index, first = deferred(), second = deferred(); let reads = 0;
     i.indexedDb.readUrlOwnerPage = async () => { const page = ++reads; await (page === 1 ? first.promise : second.promise); return { values: page === 1 ? [f.record] : [], exhausted: page === 2, lastKey: 'Owned.md' }; };

@@ -51,7 +51,8 @@
  * the checksum of an identical input under the same file and selected sequence. A known topology
  * interruption may defer a complete, unchanged page until unseen headers have been checked.
  * The original connection and exact dependency root must still be current. Every deferred page
- * must reproduce its full cached-input digest or reread all its headers. Initial resolver
+ * must reproduce its full cached-input digest or reread all its headers. Count discarded
+ * owner slots once at release, separately from root changes inside a comparison. Initial resolver
  * progress requires a fresh native fingerprint. It cannot certify links, metadata or source facts.
  * A known-file event during restart headers reopens only that owner's comparison. A complete
  * interval of local order-only writes may renew the projection by rechecking every affected
@@ -166,10 +167,17 @@ type RestartPage = {after: string | null; next: string; files: TFile[]; orders: 
  * Its lifetime cannot survive an unknown scope change, shutdown or a fallback source inventory. */
 type RestartPages = {coordinates: SourceCoordinateWindow; writer: symbol; sequence: number; revision: number;
   held: Map<string | null, RestartPage>; used: number};
+/** Count slots, never paths, old/new revisions or per-page histories. One reason owns each release. */
+function restartHeaderDiscards() {
+  return {sequence: 0, projection: 0, connection: 0, rootUnavailable: 0, ineligible: 0, noRetry: 0,
+    resolver: 0, environment: 0, lifecycle: 0, nativeMismatch: 0, proofRejected: 0};
+}
+type RestartHeaderDiscard = keyof ReturnType<typeof restartHeaderDiscards>;
 /** The scheduler adds only completed waits. Publish the entire interval together when the
- * attempt ends, so a report during a retry never mixes two different measurement windows. */
-function restartHeaderWork() {
-  return {headerReadMs: 0, headerCreditMs: 0, dependencyMs: 0, priorityMs: 0, pacingMs: 0, restCreditMs: 0};
+ * attempt ends. A parked range can be rejected before reaching the next catalog read. */
+function restartHeaderWork(): {headerReadMs: number; headerCreditMs: number; dependencyMs: number; priorityMs: number;
+  pacingMs: number; restCreditMs: number; discard: RestartHeaderDiscard} {
+  return {headerReadMs: 0, headerCreditMs: 0, dependencyMs: 0, priorityMs: 0, pacingMs: 0, restCreditMs: 0, discard: "ineligible"};
 }
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
   folderProofFailure?: FolderProofFailure;
@@ -421,6 +429,7 @@ export class ObsidianSourceAcquisition {
   private restartHeaderResumes = 0;
   private restartHeadersReused = 0;
   private restartHeadersDiscarded = 0;
+  private readonly restartHeaderDiscards = restartHeaderDiscards();
   /** After a deletion can commit, a fresh header pass alone cannot rediscover its former aliases.
    * Preserve already queued referrers through ordinary recovery if that handoff is interrupted. */
   private restartRetirementPending = false;
@@ -642,6 +651,7 @@ export class ObsidianSourceAcquisition {
       restartOwnersRetained: this.restartOwnersRetained, restartDigestReuses: this.restartDigestReuses,
       restartHeaderResumes: this.restartHeaderResumes, restartHeadersReused: this.restartHeadersReused,
       restartHeadersDiscarded: this.restartHeadersDiscarded,
+      ...(this.restartHeadersDiscarded ? {restartHeaderDiscards: {...this.restartHeaderDiscards}} : {}),
       restartHeaderInterruptions: this.restartHeaderInterruptions,
       restartTiming: {...this.restartTiming},
       restartInterruption: this.restartInterruption,
@@ -1612,7 +1622,7 @@ export class ObsidianSourceAcquisition {
   private markContributorHostChange(kind: ContributorHostChange["kind"], global = kind === "resolution", activityReason: ActivityReason = "unknown", knownSource = false, knownFile = knownSource): void {
     if (kind === "topology" || global) this.startupFolderNames = null;
     if (global || kind === "environment") {
-      this.releaseRestartPages(true);
+      this.releaseRestartPages(kind === "environment" ? "environment" : "resolver");
       this.hydratingFolders = null;
       this.restartTopologyAttempts = 0;
       // Loss of attribution can arrive during an already scheduled header retry. Restore
@@ -1697,7 +1707,7 @@ export class ObsidianSourceAcquisition {
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
     this.restartExamined = undefined;
-    this.releaseRestartPages(true);
+    this.releaseRestartPages("lifecycle");
     this.restartDigests = null;
     this.restartMetadata = null;
     this.initialResolverObservation = false;
@@ -1854,13 +1864,19 @@ export class ObsidianSourceAcquisition {
     return this.restartRetryLimit - (this.restartDigests?.used ?? 0) - (this.restartMetadata?.used ?? 0)
       - (this.restartPages?.used ?? 0);
   }
+  /** Count only discarded slots that were still held, either one rejected range or the entire
+   * remaining selection. A subsequent cleanup cannot count an already retired range twice. */
+  private noteRestartHeaderDiscard(reason: RestartHeaderDiscard, count: number): void {
+    this.restartHeaderDiscards[reason] += count;
+    this.restartHeadersDiscarded += count;
+  }
   /** Release the connection observer between attempts. A still-running comparison closes
    * its own observer when it exits and cannot republish any detached page receipts. */
-  private releaseRestartPages(discarded: boolean): void {
+  private releaseRestartPages(reason: RestartHeaderDiscard | null): void {
     const pages = this.restartPages;
     if (!pages) return;
     this.restartPages = undefined;
-    if (discarded) this.restartHeadersDiscarded += pages.held.size * SOURCE_MAX_BATCH_RECORDS;
+    if (reason) this.noteRestartHeaderDiscard(reason, pages.held.size * SOURCE_MAX_BATCH_RECORDS);
     pages.held.clear();
     if (pages.writer !== this.restartWriterWindow) pages.coordinates.close();
   }
@@ -1951,7 +1967,10 @@ export class ObsidianSourceAcquisition {
     // The restart shortcut needs a closed resolver wave. Without its final membership check
     // use normal broad verification, even if this host has no native readiness probe.
     if (this.uncertainResolution || this.environmentMaintenancePending
-      || this.startupTopologyImpacts && this.nativeFolderMutationWave.size) return reject("input-changed");
+      || this.startupTopologyImpacts && this.nativeFolderMutationWave.size) {
+      timing.discard = this.environmentMaintenancePending ? "environment" : "resolver";
+      return reject("input-changed");
+    }
     const markdown = this.app.vault.getMarkdownFiles(); if (!markdown.length) return reject("unavailable");
     this.startupDiagnostics?.phase("source", "source-coordinates", markdown.length);
     const files = new Map(markdown.map(file => [file.path, file]));
@@ -1968,6 +1987,7 @@ export class ObsidianSourceAcquisition {
     };
     /** Scope loss always wins over a simultaneous file-local event. */
     const invalid = (reason: SourceRestartInterruption = "input-changed", block?: SourceRestartSequenceBlock): false => {
+      if (reason === "environment") timing.discard = "environment";
       interrupted(this.closed ? "closed" : this.environmentMaintenancePending ? "environment" : !current() ? "scope-changed" : reason);
       return reject(reason === "root-changed" ? "root-changed" : "input-changed", reason === "capacity" ? "capacity" : block);
     };
@@ -1977,6 +1997,7 @@ export class ObsidianSourceAcquisition {
     timing.dependencyMs += performance.now() - started;
     if (!current()) return invalid();
     if (before.outcome !== "ready") {
+      timing.discard = "rootUnavailable";
       this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
       return reject("unavailable");
     }
@@ -1992,11 +2013,17 @@ export class ObsidianSourceAcquisition {
     // A restart is a new root selection. The former observer must still span this lookup,
     // and both durable counters must agree before it can defer any covered ranges.
     const previous = this.restartPages;
-    if (previous && (!previous.coordinates.active() || previous.coordinates !== coordinates
-      || previous.sequence !== sequence || previous.revision !== projectedRevision)) this.releaseRestartPages(true);
+    if (previous) {
+      // Reopening storage loses the window even if the numeric counters happen to match.
+      // A new activation usually advances both counters. Charge it to the sequence once.
+      if (!previous.coordinates.active() || previous.coordinates !== coordinates) this.releaseRestartPages("connection");
+      else if (previous.sequence !== sequence) this.releaseRestartPages("sequence");
+      else if (previous.revision !== projectedRevision) this.releaseRestartPages("projection");
+    }
     const pages = seal && coordinates?.active() && this.restartWriterWindow && markdown.length > SOURCE_MAX_BATCH_RECORDS
       ? this.restartPages ??= {coordinates, writer: this.restartWriterWindow, sequence, revision: projectedRevision,
         held: new Map<string | null, RestartPage>(), used: 0} : undefined;
+    if (pages) timing.discard = "proofRejected";
     let writing: {files: TFile[]; orders: Float64Array; inputs: string[]; chars: number} | undefined;
     const seen = new Set<string>(), changed = new Set<TFile>(), coordinateChanges = new Set<TFile>(), removed: SourceHead[] = [];
     // One temporary slot per existing Markdown ordinal. Keep only native references and scalars
@@ -2191,7 +2218,9 @@ export class ObsidianSourceAcquisition {
       if (await resumePage(page)) continue;
       if (!current()) return invalid();
       // The local deferred list still holds the old receipts. Keep charging their bytes.
-      if (pages?.held.delete(page.after)) this.restartHeadersDiscarded += page.files.length;
+      if (pages?.held.delete(page.after)) {
+        this.noteRestartHeaderDiscard(pages.coordinates.active() ? "nativeMismatch" : "connection", page.files.length);
+      }
       if (!await readPage(page.after, page.next)) return false;
     }
     for (const file of markdown) if (!seen.has(file.path)) changed.add(file);
@@ -2279,6 +2308,7 @@ export class ObsidianSourceAcquisition {
             continue;
           }
         }
+        timing.discard = "rootUnavailable";
         return invalid("root-changed", "root-unavailable");
       }
       if (final.value.fence.sequence < requiredSequence) return invalid("root-changed", "interval-gap");
@@ -4452,7 +4482,7 @@ export class ObsidianSourceAcquisition {
   /** Yield storage bandwidth to a complete graph rebuild. Release any waiting inventory opener
    * while preserving the pending inventory request. */
   pauseInventory(): boolean {
-    this.releaseRestartPages(true);
+    this.releaseRestartPages("lifecycle");
     this.hydratingFolders = null;
     this.restartTopologyAttempts = 0;
     this.restartDigests = null;
@@ -4629,7 +4659,16 @@ export class ObsidianSourceAcquisition {
             const retain = !current() && this.inventoryAdmission?.restart && this.restartPages?.held.size
               && coordinates.active() && !this.uncertainResolution && !this.environmentMaintenancePending && !this.closed;
             if (!retain) {
-              this.releaseRestartPages(!current() || !restored || restored === "superseded");
+              // No diagnostic can admit or prolong a retry. The ordinary handoff closes its
+              // observer deliberately, so loss of connection applies only before sealing.
+              let reason: RestartHeaderDiscard | null = sample.discard;
+              if (this.closed) reason = "lifecycle";
+              else if (this.environmentMaintenancePending) reason = "environment";
+              else if (this.uncertainResolution) reason = "resolver";
+              else if (comparingHeaders && !coordinates.active()) reason = "connection";
+              else if (!current()) reason = "noRetry";
+              else if (restored === true && reason !== "ineligible") reason = null;
+              this.releaseRestartPages(reason);
               coordinates.close();
             }
             this.restartWriterWindow = undefined;
@@ -5122,7 +5161,8 @@ export class ObsidianSourceAcquisition {
       // entire checksum budget. No cancelled comparison can republish a detached memo.
       if (activityFailed || this.closed || this.restartInventoryChecked
         || this.environmentMaintenancePending || scopeRevision === this.inventoryScopeRevision) {
-        this.releaseRestartPages(!this.restartInventoryChecked);
+        this.releaseRestartPages(this.restartInventoryChecked ? null : this.closed ? "lifecycle"
+          : this.environmentMaintenancePending ? "environment" : "ineligible");
         this.restartDigests = null;
         this.restartTopologyAttempts = 0;
       }

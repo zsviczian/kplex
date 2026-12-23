@@ -186,6 +186,11 @@ function validCachedBody(body: ParsedBodyMetadata | undefined): body is ParsedBo
       (reference) => validSourceFact({ kind: "body-url", ...reference }, "body-urls")));
 }
 
+/** Completed URL cursor pages and consumer intervals. Never retain a cursor or individual record here. */
+export type UrlPageTiming = {
+  pageReads: number; records: number; invalid: number; readMs: number; readCreditMs: number; replayMs: number;
+};
+
 /** URL-only derived facts retain native revision and parser provenance independently of graph settings. */
 export type UrlOwnerRecord = Readonly<{
   path: string; mtime: number; size: number; version: number; parserVersion: number; urls: ParsedBodyMetadata["urls"];
@@ -1799,7 +1804,8 @@ export class KplexIndexedDbCache {
    * shared P4 maintenance checkpoint, which would wait for its own active P3 owner forever.
    * Completed page acquisition reports progress outside transactions, never while awaiting I/O. */
   async readUrlOwners(consume: (records: readonly UrlOwnerRecord[]) => Promise<void>, isCurrent: () => boolean,
-    operationCheckpoint: (() => Promise<void>) | undefined = this.backgroundCheckpoint, onProgress?: () => void): Promise<boolean> {
+    operationCheckpoint: (() => Promise<void>) | undefined = this.backgroundCheckpoint, onProgress?: () => void,
+    timing?: UrlPageTiming): Promise<boolean> {
     const db = await this.open();
     if (!db || !isCurrent()) return false;
     let after: IDBValidKey | undefined;
@@ -1808,10 +1814,23 @@ export class KplexIndexedDbCache {
       while (isCurrent()) {
         await operationCheckpoint?.();
         if (!isCurrent()) return false;
-        const page = await this.readUrlOwnerPage(db, after, countLimit, byteLimit, isCurrent);
+        const started = timing ? performance.now() : 0;
+        const page = await this.readUrlOwnerPage(db, after, countLimit, byteLimit, isCurrent, !!timing);
         if (!isCurrent()) return false;
+        const decoded = timing ? performance.now() : 0;
+        if (timing) {
+          timing.pageReads++;
+          timing.records += page.values.length;
+          timing.readMs += decoded - started;
+          timing.readCreditMs += page.creditMs ?? 0;
+        }
         onProgress?.();
-        if (page.values.length) await consume(page.values.filter(validUrlOwner));
+        if (page.values.length) {
+          const valid = page.values.filter(validUrlOwner);
+          if (timing) timing.invalid += page.values.length - valid.length;
+          await consume(valid);
+          if (timing && isCurrent()) timing.replayMs += performance.now() - decoded;
+        }
         if (page.exhausted) return true;
         if (page.lastKey === undefined) return false;
         after = page.lastKey;
@@ -1827,22 +1846,29 @@ export class KplexIndexedDbCache {
    * Cursor callbacks never await, and transaction completion precedes the returned page.
    */
   private async readUrlOwnerPage(db: IDBDatabase, after: IDBValidKey | undefined, countLimit: number, byteLimit: number,
-    isCurrent: () => boolean): Promise<{ values: unknown[]; lastKey?: IDBValidKey; exhausted: boolean }> {
+    isCurrent: () => boolean, measure = false): Promise<{ values: unknown[]; lastKey?: IDBValidKey; exhausted: boolean; creditMs: number }> {
     const tx = this.openTransaction(db, URL_STORE, "readonly"), done = transactionDone(tx);
     const values: unknown[] = []; let bytes = 0, lastKey: IDBValidKey | undefined, exhausted = false;
     const request = tx.objectStore(URL_STORE).openCursor(after === undefined ? undefined : IDBKeyRange.lowerBound(after, true));
+    let dispatched = measure ? performance.now() : 0, creditMs = 0;
     request.onsuccess = /** Decode only one owner at a time and stop admitting records when either page bound is met. */ () => {
       if (!isCurrent()) { tx.abort(); return; }
+      // Only a completed native turn earns credit. Measuring the entire transaction
+      // would refund structured cloning, byte accounting and every cursor callback.
+      if (measure) creditMs += this.completedGraphStorage?.(dispatched) ?? 0;
       const cursor = request.result;
       if (!cursor) { exhausted = true; return; }
       const value: unknown = cursor.value, measured = estimatedStoredValueBytes(value);
       if (measured === null || typeof cursor.key !== "string") { tx.abort(); return; }
       if (values.length && bytes + measured > byteLimit) return;
       values.push(value); bytes += measured; lastKey = cursor.key;
-      if (values.length < countLimit && bytes < byteLimit) cursor.continue();
+      if (values.length < countLimit && bytes < byteLimit) {
+        cursor.continue();
+        if (measure) dispatched = performance.now();
+      }
     };
     await done;
-    return { values, ...(lastKey === undefined ? {} : { lastKey }), exhausted };
+    return { values, ...(lastKey === undefined ? {} : { lastKey }), exhausted, creditMs };
   }
 
   /** Persist a small URL-only batch; recheck the caller fence after opening storage and before starting its transaction. */

@@ -11,6 +11,8 @@
  * and ordinary final source validation on every successful retry. A constrained retry with
  * Unicode aliases and many literal locations measures actual metadata reads avoided.
  * Attributed moves can resume complete catalog pages with fresh in-place input checks.
+ * Count discarded slots at the actual selection boundary, including between attempts when
+ * foreground activations change the root without interrupting an in-flight lookup.
  * Smaller folder moves retain only checksum work that can be matched against the complete
  * current host fingerprint, including through resolver progress and fallback to a full inventory.
  * Closely spaced folder waves after repeated interruptions must share one restart admission. */
@@ -252,7 +254,7 @@ test('bounded metadata retries reuse exact link-heavy selections without masking
 /** Interrupt two real catalog passes with root-only native moves. Every owner has a distinct
  * alias, so a last-input digest memo alone cannot share any asynchronous checksums. */
 async function retryFolderHeaders(mode) {
-  const paged = mode.startsWith('paged');
+  const paged = mode.startsWith('paged'), sequence = mode === 'paged-sequence';
   const paths = Array.from({length: paged ? 520 : 32}, /** Keep the catalog order deterministic. */
     (_, i) => 'Header' + String(i).padStart(paged ? 3 : 2, '0') + '.md');
   /** Recreate fresh host objects over the same Chromium database. */
@@ -261,7 +263,7 @@ async function retryFolderHeaders(mode) {
     // Field names participate in the exact checksum input, including a literal line break
     // and a lone surrogate. A lossy UTF-8 conversion would force unnecessary new digests.
     const fields = mode === 'unicode' ? {['Város\n标签🧭' + String.fromCharCode(0xd800)]: 'value'} : {};
-    for (const path of paths) f.add(path, '', {...fields, aliases: [edited && path === paths[3] ? 'Edited' : path]});
+    for (const path of paths) f.add(path, '', {...fields, aliases: [edited && path === paths[sequence ? 519 : 3] ? 'Edited' : path]});
     const root = vault.getRoot(), parent = new window.ContributorFolder(), child = new window.ContributorFolder();
     Object.assign(parent, {path: folder, name: folder, parent: root, children: [child]});
     Object.assign(child, {path: folder + '/Nested', name: 'Nested', parent});
@@ -295,6 +297,20 @@ async function retryFolderHeaders(mode) {
   const scheduler = burst && new M.ForegroundWorkScheduler({now: () => performance.now(), throttle: () => 'responsive',
     setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: id => window.clearTimeout(id)});
   let retainedBytes = 0, digestBytes = 0;
+  /** Count actual discarded owners once per reason, with no mutable diagnostics alias. */
+  const verifyDiscards = expected => {
+    const report = a.getRecoveryDiagnostics(), detail = report.restartHeaderDiscards;
+    if (!report.restartHeadersDiscarded) {
+      equal([detail, Object.keys(expected).length], [undefined, 0], 'Omit breakdown without discarded work');
+      return;
+    }
+    ok(!!detail, 'Record the reason for discarded headers');
+    equal(Object.fromEntries(Object.entries(detail).filter(([, value]) => value)), expected, 'Exclusive reason counts');
+    equal(Object.values(detail).reduce((sum, value) => sum + value, 0), report.restartHeadersDiscarded,
+      'Every discarded slot explained once');
+    detail.sequence = -1;
+    ok(a.getRecoveryDiagnostics().restartHeaderDiscards.sequence >= 0, 'Detached discard statistics');
+  };
   try {
     a.start();
     if (rearm) a.enableInventory();
@@ -354,8 +370,17 @@ async function retryFolderHeaders(mode) {
           a.pauseInventory();
           ok(!a.restartPages && !a.restartDigests && !r.coordinateWindow && !a.hasQueuedRestartRetry(), 'Pause releases parked progress');
           equal(a.getRecoveryDiagnostics().restartHeadersDiscarded, 256, 'One paused page discarded');
+          verifyDiscards({lifecycle: 256});
           return true;
         }
+      }
+      if (sequence) {
+        const path = paths[519], file = f.files.get(path);
+        f.metadata.get(path).frontmatter.aliases[0] = i ? 'Edited' : 'Intermediate';
+        host.trigger('changed', file);
+        ok((await a.acquire(file, M.parseBodyMetadata(''), () => true, true)).saved,
+          'Foreground source activation advances the root while the comparison is parked');
+        continue;
       }
       if (!i) {
         equal(a.inventoryAdmission.quietMs, 1000, 'An isolated interruption retains the ordinary delay');
@@ -432,7 +457,16 @@ async function retryFolderHeaders(mode) {
       ms.attempts = -1;
       equal(a.getRecoveryDiagnostics().restartTiming.attempts, 3, 'Returned timing is detached');
     }
-    if (steady) {
+    if (sequence) {
+      equal(ranges, [null, paths[255], null, paths[255], paths[511], null, paths[255], paths[511], paths[519]],
+        'Each new source selection reads the header ranges under its own root');
+      equal([d.restartHeaderResumes, d.restartHeadersReused, d.restartHeadersDiscarded,
+        d.restartRootSequenceChanges, d.restartRootProjectionChanges, d.restartOwnersRepeated], [0, 0, 768, 0, 0, 787],
+        'Between-attempt writes are distinct from supersessions within an attempt');
+      verifyDiscards({sequence: 768});
+      ok(!a.restartPages && !r.coordinateWindow && !d.inventories.recent.length, 'Release all page and connection observers');
+    } else if (steady) {
+      verifyDiscards({});
       equal(ranges, [null, paths[255], paths[255], paths[511], paths[511], paths[511], paths[519]],
         'Three moves continue the unseen catalog suffix');
       equal([d.restartHeaderResumes, d.restartHeadersReused, d.restartHeadersDiscarded,
@@ -445,6 +479,7 @@ async function retryFolderHeaders(mode) {
         'Finish unseen pages first, reselect the silently edited page and keep unrelated headers');
       equal([d.restartHeaderResumes, d.restartHeadersReused, d.restartHeadersDiscarded],
         [root ? 1 : 2, 256, root ? 512 : 256], 'Only proven headers resume under the same dependency root');
+      verifyDiscards(root ? {projection: 256, nativeMismatch: 256} : {nativeMismatch: 256});
       ok(!a.restartPages && !r.coordinateWindow && !d.inventories.recent.length, 'Release all page and connection observers');
     } else if (rearm) {
       equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.inventories.recent.length], [77, 45, 0],
@@ -470,7 +505,8 @@ async function retryFolderHeaders(mode) {
         ok(digestBytes <= 6144 && d.restartDigestReuses >= 24, 'At least 24 exact reuses within the digest share');
       } else equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
     }
-    equal([f.reads, f.parses, f.work.writes], [[], [], steady ? [] : ['replace:' + paths[3]]], 'Only a silent alias edit needs a write');
+    const writes = sequence ? ['replace:' + paths[519], 'replace:' + paths[519]] : steady ? [] : ['replace:' + paths[3]];
+    equal([f.reads, f.parses, f.work.writes], [[], [], writes], 'Only actual alias changes need writes');
     ok(!a.restartDigests && !a.restartMetadata, 'No retained memo after header or inventory handoff');
   } finally { if (scheduler) scheduler.close(); f.close(); }
   for (let i = 0; i < 2; i++) {
@@ -486,12 +522,74 @@ async function retryFolderHeaders(mode) {
 }
 
 for (const mode of ['ordinary', 'resolve', 'fallback', 'bounded', 'burst', 'compact', 'unicode', 'rearm', 'global',
-  'paged', 'paged-root', 'paged-steady', 'paged-pause']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
+  'paged', 'paged-root', 'paged-steady', 'paged-pause', 'paged-sequence']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
   /** Exercise real storage and the native folder event owner through two supersessions. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);
       assert(await browser.evaluate(`(${retryFolderHeaders})('${mode}')`));
+    } finally { await browser.cleanup(); }
+  });
+
+test('header ranges report lost retry and connection context separately from native mismatches',
+  /** Interrupt the first unseen range using actual native events or an independently opened
+   * database handle. Cancellation must discard each fully compared page exactly once. */
+  async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(async () => {
+        const name = 'restart-header-context', M = sourceModules;
+        const open = async () => {
+          const f = await fixture(name);
+          for (let i = 0; i < 260; i++) f.add('Note-' + i + '.md');
+          return {...f, image: f.add('Image.png')};
+        };
+        const seed = await open();
+        try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Seed current durable heads'); }
+        finally { seed.close(); }
+        for (const reason of ['noRetry', 'resolver', 'connection', 'environment', 'rootUnavailable', 'proofRejected']) {
+          const f = await open(), a = f.acquisition, r = f.repository;
+          const peer = reason === 'connection' ? new M.KplexIndexedDbCache(name) : null;
+          const fallback = reason === 'rootUnavailable' || reason === 'proofRejected';
+          try {
+            const read = r.headPage.bind(r);
+            let interrupted = false;
+            r.headPage = async (after, limit, options) => {
+              if (!after || !options?.hostObservations || interrupted) return read(after, limit, options);
+              interrupted = true;
+              equal(a.restartPages.held.size, 1, 'Real complete page before interruption');
+              const open = r.storage.open;
+              if (peer) r.storage.open = () => peer.open();
+              let result;
+              try { result = await read(after, limit, options); }
+              finally { r.storage.open = open; }
+              if (reason === 'rootUnavailable') {
+                // Lose only the closing count selection. The ordinary broad fallback still
+                // uses the real database and must establish its own complete proof.
+                const lookup = r.lookupLocalDependencyCounts;
+                r.lookupLocalDependencyCounts = async () => {
+                  r.lookupLocalDependencyCounts = lookup;
+                  return {outcome: 'unavailable', reason: 'superseded'};
+                };
+              } else if (reason === 'proofRejected') return {...result, hostObservations: []};
+              else if (reason === 'resolver') f.app.metadataCache.trigger('resolve', undefined);
+              else if (reason === 'environment') a.markContributorHostChange('environment');
+              else f.app.vault.trigger('modify', f.image);
+              return result;
+            };
+            const ready = await a.reconcile();
+            const report = a.getRecoveryDiagnostics();
+            equal([interrupted, ready, a.hasSemanticDependencies(), report.inventories.recent.length],
+              [true, fallback, fallback, Number(fallback)], 'Only a new proof can close the interrupted scope');
+            equal([report.restartHeadersDiscarded, report.restartHeaderDiscards?.[reason], report.restartHeaderResumes],
+              [256, 256, 0], 'Explain the actual discard for ' + reason + ' ' + JSON.stringify(report.restartHeaderDiscards));
+            ok(!a.restartPages && !r.coordinateWindow, 'All discarded state released');
+            equal([f.reads, f.parses, f.work.writes], [[], [], []], 'No body acquisition or extra disk mutation');
+          } finally { peer?.close(); f.close(); }
+        }
+        return true;
+      })()`));
     } finally { await browser.cleanup(); }
   });
 

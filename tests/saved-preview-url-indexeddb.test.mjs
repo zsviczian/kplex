@@ -15,6 +15,33 @@ test('saved preview does not join shared URL cache replay',async t=>{
   const browser=await chromiumHarness(bundle);
   try{
     assert(await browser.evaluate(contributorBrowserInitialize));assert(await browser.evaluate(initializeSavedPreviewUrl));
+    await t.test('URL restoration separates cursor waits, stale entries and publication without rereading notes',async()=>{
+      assert(await browser.evaluate(`(async()=>{
+        const q=await savedPreviewUrlFixture('url-owner-costs','eager'),i=q.index,db=i.indexedDb;
+        const nativeWait=db.completedGraphStorage;
+        let turns=0;
+        try{
+          q.f.add('Empty.md','');
+          const other=q.f.files.get('Empty.md');
+          const empty={path:other.path,mtime:other.stat.mtime,size:other.stat.size,urls:[],frontmatter:{},inlineFieldOccurrences:[]};
+          ok(await db.putUrlOwners([empty,{...empty,path:'Retired.md'},{...empty,path:'Invalid.md',urls:[null]}]),'Mixed cache page');
+          db.completedGraphStorage=function(...args){turns++;return nativeWait.apply(this,args);};
+          const reading=i.restoreUrlIndex();await savedPreviewDeadline(q.entered,'Completed cursor page');
+          ok(turns>=1,'Successful native cursor waits reach the scheduler');
+          q.release();ok(await savedPreviewDeadline(reading,'Finish real URL publication'),'Warm replay');
+          const url=i.getIndexRecoveryDiagnostics().url,stats=url.restoreTiming;
+          equal([stats.pageReads,stats.records,stats.invalid,stats.skipped],[1,4,1,1],'Only current valid owners are admitted');
+          equal([stats.ownersBefore,stats.ownersAfter,stats.emptyOwners,stats.compiledOwners,url.restored],[0,2,1,1,2],'All URL owners accounted for');
+          ok(stats.elapsedMs>=stats.readMs+stats.replayMs-0.01&&stats.flushes>=1,'Serial page intervals and real flush');
+          ok(stats.readCreditMs>=0&&stats.readCreditMs<=stats.readMs+0.01,'No owner replay is credited as storage');
+          equal(i.get(q.target).aliases,['Saved body URL'],'Canonical title');
+          equal(q.f.reads.length+q.f.parses.length,0,'No body acquisition');
+          stats.records=0;await i.restoreUrlIndex();
+          equal(i.getIndexRecoveryDiagnostics().url.restoreTiming.records,4,'Reports are detached and a second observer shares the first restore');
+          return true;
+        }finally{db.completedGraphStorage=nativeWait;q.close();}
+      })()`));
+    });
     await t.test('early foreground publications retry ahead of held URL replay while preview and visible work remain usable',/** Exercise a genuine shared URL task and both fresh-attempt publication fences. */ async()=>{
       assert(await browser.evaluate(`(/** Hold real completed storage work without changing scheduler admission. */ async()=>{
         const q=await savedPreviewUrlFixture('preview-fresh-attempt-url','eager','page',true),i=q.index,open=i.indexedDb.open;

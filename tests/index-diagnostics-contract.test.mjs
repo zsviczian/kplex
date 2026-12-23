@@ -73,6 +73,10 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
     headerReadMs:10,validationMs:1600,checkpointMs:500,idleMs:370,dependencyMs:200,maintenanceMs:140};
   assert.deepEqual(project({source:{restartTiming:{...timing,owner:'PRIVATE.md'}}}).source.restartTiming,timing);
   const resumed={restartHeaderResumes:2,restartHeadersReused:512,restartHeadersDiscarded:256};
+  const discarded={sequence:256,projection:0,connection:0,rootUnavailable:0,ineligible:0,noRetry:0,
+    resolver:0,environment:0,lifecycle:0,nativeMismatch:0,proofRejected:0};
+  assert.deepEqual(project({source:{...resumed,restartHeaderDiscards:{...discarded,path:'PRIVATE.md'}}}).source.restartHeaderDiscards,discarded);
+  assert.equal(project({source:{...resumed}}).source.restartHeaderDiscards,undefined);
   const credited={...timing,headerCreditMs:8,restCreditMs:3};
   const proof=project({source:{...resumed,restartTiming:credited}}).source;
   for(const [key,value] of Object.entries(resumed))assert.equal(proof[key],value);
@@ -106,6 +110,15 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const metrics={restoreMs:131,discoveryMs:18,restored:123,checked:124,reads:1,cacheAvailable:true,cacheWritesFailed:0};
   assert.deepEqual(project({url:{...url,...metrics}}).url,
     {policyPreparations:1,flushes:3,pendingPaths:0,maxPendingPaths:20,timerPending:false,...metrics});
+  const replay={pageReads:3,records:129,invalid:2,skipped:4,pathMismatches:1,alreadyPresent:3,ownersBefore:4,ownersAfter:124,
+    emptyOwners:30,compiledOwners:93,flushes:2,elapsedMs:132,readMs:14,readCreditMs:8,replayMs:112,priorityMs:22,
+    pacingMs:39,pacingLateMs:2,restCreditMs:6,flushMs:9,maxFlushMs:5};
+  const observed=project({url:{...url,...metrics,liveOwners:124,restoreTiming:{...replay,origin:'PRIVATE'}}}).url;
+  assert.deepEqual(observed.restoreTiming,replay);assert.equal(observed.liveOwners,124);
+  const guarded=project({source:{restartHeaderDiscards:{get sequence(){reads++;throw Error('Private value');}}},
+    url:{...metrics,restoreTiming:{get readMs(){reads++;throw Error('Private value');},compiledOwners:-1,maxFlushMs:Infinity}}});
+  assert.equal(guarded.source.restartHeaderDiscards.sequence,null);
+  for(const key of ['readMs','compiledOwners','maxFlushMs'])assert.equal(guarded.url.restoreTiming[key],null);
   Object.defineProperty(url,'policyPreparations',{get(){reads++;throw Error('Private value')}});
   assert.equal(project({url}).url.policyPreparations,null);assert.equal(reads,0);
 });
