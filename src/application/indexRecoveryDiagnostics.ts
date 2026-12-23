@@ -31,7 +31,7 @@ export const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-
   "startup-child-parent", "startup-child-name", "startup-child-path"] as const;
 export type FolderProofFailure = typeof FOLDER_PROOF_FAILURES[number];
 /** The last decision to start a structural baseline while a saved graph was being decoded. */
-const WARM_PREVIEW_BLOCKS = ["none", "window", "edits", "publication", "structure", "source", "demand",
+const WARM_PREVIEW_BLOCKS = ["none", "window", "stale-center", "stale-endpoint", "edits", "publication", "structure", "source", "demand",
   "saved-center", "local-center", "pending-body", "certificate", "endpoint", "incidence", "role", "budget", "refresh"] as const;
 export type WarmPreviewBlock = typeof WARM_PREVIEW_BLOCKS[number];
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
@@ -167,6 +167,7 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   return {version: 1,
     ...(warm == null ? {} : {warmPreview: {
       ...counters(warm, ["checks", "matches", "refreshes", "contributorChecks", "contributorMatches", "baselines"]),
+      ...(supportField(warm, "deferredChecks") == null ? {} : counters(warm, ["deferredChecks", "deferredMatches"])),
       lastBlock: supportCode(supportField(warm, "lastBlock"), WARM_PREVIEW_BLOCKS),
     }}),
     ...(deletion == null ? {} : { deletion: {

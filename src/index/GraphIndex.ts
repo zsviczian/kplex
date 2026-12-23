@@ -385,6 +385,9 @@ type PreparedPhysicalAliases = Readonly<{ reason: "ready"; byPath: ReadonlyMap<s
 
 const captureFileRevision = (file: TFile): FileRevision => ({ mtime: file.stat.mtime, size: file.stat.size });
 type SnapshotFileToken = { file: TFile; revision: FileRevision; ctime: number };
+/** Short-lived scheduling hints for a compatible, physically stale preview. They never enter
+ * the read certificates or grant authority to cached relations, counts, or writes. */
+type DeferredPreview = WeakMap<GraphPage, {complete: boolean; physical?: SnapshotFileToken}>;
 type PhysicalEdit = SnapshotFileToken & { previous: FileRevision; path: string; signature: string };
 /** One confirmed saved root, optionally followed by edits to a single native Markdown file.
  * Never retain the page's neighbours or discovery table while waiting for the edit deadline. */
@@ -767,8 +770,8 @@ export class GraphIndex {
   private relationshipPairs = new Map<string, PreparedRelationshipPair>();
   /** Session totals only. Never retain the names, identities or contents of removed notes. */
   private readonly warmPreviewDiagnostics = {
-    checks: 0, matches: 0, refreshes: 0, contributorChecks: 0, contributorMatches: 0, baselines: 0,
-    lastBlock: "none" as WarmPreviewBlock,
+    checks: 0, matches: 0, deferredChecks: 0, deferredMatches: 0, refreshes: 0,
+    contributorChecks: 0, contributorMatches: 0, baselines: 0, lastBlock: "none" as WarmPreviewBlock,
   };
   private readonly deletionDiagnostics = {
     fileEvents: 0, folderEvents: 0, earlyEvents: 0, replacedEvents: 0, previewFolders: 0,
@@ -939,7 +942,7 @@ export class GraphIndex {
   private snapshotForegroundWindow: {
     run: number; publication: number; commits: number; baselines: number; paths: Set<string>;
     structure: number;
-    deferred: boolean;
+    deferred: DeferredPreview | null;
     previewHostRevision: number | null;
     edits: Map<string, SnapshotFileToken> | null;
     editCount: number;
@@ -1555,6 +1558,8 @@ export class GraphIndex {
       if (!this.isOnDemandMode() && !this.onDemandBaselineReady && !this.onDemandBaselineTask) {
         const stats = this.warmPreviewDiagnostics, contributors: TFile[] = [];
         stats.checks++;
+        const deferred = this.snapshotForegroundWindow?.deferred;
+        if (deferred) stats.deferredChecks++;
         let coverage = this.warmPreviewCoverage(centerPath, contributors);
         if (coverage === "refresh") {
           // A resolver wave may leave the center-only preview short of an incoming body role.
@@ -1566,7 +1571,11 @@ export class GraphIndex {
           coverage = this.warmPreviewCoverage(centerPath);
           if (contributors.length && coverage === "current") stats.contributorMatches++;
         }
-        if (coverage === "current") { stats.matches++; return; }
+        if (coverage === "current") {
+          stats.matches++;
+          if (deferred && deferred === this.snapshotForegroundWindow?.deferred) stats.deferredMatches++;
+          return;
+        }
         if (!this.onDemandBaselineReady && !this.onDemandBaselineTask) {
           stats.baselines++;
           stats.lastBlock = coverage;
@@ -1672,9 +1681,20 @@ export class GraphIndex {
         && Boolean(this.snapshotFileRevisions.get(page) && fileRevisionMatches(page.file, this.snapshotFileRevisions.get(page)!))));
   }
 
+  /** The saved center must cover its entire first hop. A peer can be clipped beyond that hop.
+   * Bind both to the initial native inventory and reject any rebound or changed file. */
+  private deferredPreviewCurrent(preview: DeferredPreview, page: GraphPage, center: boolean): boolean {
+    const hint = preview.get(page);
+    if (!hint || center && !hint.complete) return false;
+    const file = page.file, physical = hint.physical;
+    if (!file) return !physical && (page.isTag || page.isFolder || !!page.url || !this.app.vault.getFileByPath(page.path));
+    return physical?.file === file && file.path === page.path && this.app.vault.getFileByPath(page.path) === file
+      && page.mtime === physical.revision.mtime && physical.ctime === file.stat.ctime && fileRevisionMatches(file, physical.revision);
+  }
+
   /**
-   * Resolver progress can retire a saved preview's read certificate without changing any input
-   * to the displayed center. If its independent P1 cover reproduces every saved relationship,
+   * Resolver progress or an unrelated offline edit can leave a saved graph unverified without
+   * changing the displayed center. If its independent P1 cover reproduces every saved relationship,
    * the existing Eager restore and source proof can take over directly. Avoid starting a second
    * all-vault structural build at P2 ahead of both. No cached read or write proof is renewed.
    * Never treat an extra edge as missing input. A few absent or differently classified direct
@@ -1683,14 +1703,17 @@ export class GraphIndex {
    */
   private warmPreviewCoverage(path: string, contributors?: TFile[]): "current" | WarmPreviewBlock {
     const candidate = this.snapshotForegroundWindow;
-    if (!candidate?.edits || candidate.deferred) return "window";
+    if (!candidate?.edits) return "window";
     if (candidate.editCount) return "edits";
     if (candidate.publication !== this.publicationRevision) return "publication";
     if (candidate.structure !== this.hostStructuralRevision) return "structure";
     if (this.restoreInventorySourceRevision !== this.plugin.getIndexSourceRevision()) return "source";
     if (this.onDemandBaselineReady || this.onDemandBaselineTask || !this.semanticDemandCounts.has(path)) return "demand";
     const saved = this.state.pages.get(path), scope = this.ordinaryHostScope(path), local = scope?.pages.get(path);
-    if (!saved || !this.cachedSnapshotPages.has(saved) || saved.file?.extension !== "md") return "saved-center";
+    if (!saved || saved.file?.extension !== "md") return "saved-center";
+    if (candidate.deferred) {
+      if (!this.deferredPreviewCurrent(candidate.deferred, saved, true)) return "stale-center";
+    } else if (!this.cachedSnapshotPages.has(saved)) return "saved-center";
     if (!scope || !local || local.file !== saved.file) return "local-center";
     if (this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return "pending-body";
     const proof = this.localScopeCertificates.get(scope);
@@ -1701,14 +1724,17 @@ export class GraphIndex {
     let bytes = 0, missing = 0;
     for (const [target, relation] of saved.neighbours) {
       const current = local.neighbours.get(target), file = relation.target.file;
+      if (candidate.deferred && !this.deferredPreviewCurrent(candidate.deferred, relation.target, false)) return "stale-endpoint";
       if (current && file !== current.target.file) return "endpoint";
       if (file && this.sourceAcquisition.needsBodyRead(file)) return "pending-body";
       // Optional role fields can be absent or explicitly undefined after snapshot decoding.
       if (current && this.sameWarmRoles(relation, current)) continue;
       if (!contributors || file?.extension !== "md") return current ? "role" : "incidence";
       if (!current) missing++;
-      const stamp = this.snapshotFileRevisions.get(relation.target);
-      if (!stamp || !fileRevisionMatches(file, stamp) || this.app.vault.getFileByPath(target) !== file) return "endpoint";
+      if (!candidate.deferred) {
+        const stamp = this.snapshotFileRevisions.get(relation.target);
+        if (!stamp || !fileRevisionMatches(file, stamp) || this.app.vault.getFileByPath(target) !== file) return "endpoint";
+      }
       if (contributors.length >= 8 || (bytes += file.stat.size) > 1024 * 1024) return "budget";
       contributors.push(file);
     }
@@ -1815,7 +1841,7 @@ export class GraphIndex {
       const observationCurrent = (): boolean => current() && this.app.vault.getFileByPath(centerPath) === file
         && source === this.plugin.getIndexSourceRevision() && host === this.hostPreview.observationRevision()
         && maintenance === this.sourceAcquisition.getMaintenanceRevision()
-        && (!warm || warm === this.snapshotForegroundWindow && !warm.editCount && !warm.deferred
+        && (!warm || warm === this.snapshotForegroundWindow && !warm.editCount
           && warm.publication === this.publicationRevision && warm.structure === this.hostStructuralRevision
           && !this.onDemandBaselineReady && !this.onDemandBaselineTask);
       /** Check each native file, event and cache identity during reads and again before publication. */
@@ -6594,7 +6620,8 @@ export class GraphIndex {
   /** Publish the bounded saved neighborhood only after current facets/search pass the restore fence. */
   private async publishSnapshotPreview(meta: IndexedDbSnapshotMeta, seedPaths: readonly string[], isCurrent: () => boolean,
     cachedCurrent?: () => boolean, retainRestoreWork?: (priority: IndexWorkPriority) => () => void,
-    recordCurrent: () => boolean = isCurrent): Promise<boolean> {
+    recordCurrent: () => boolean = isCurrent,
+    deferred?: {inventory: ReadonlyMap<string, SnapshotFileToken>; pages: DeferredPreview}): Promise<boolean> {
     if (meta.schema < 2) return false;
     const seeds = [...new Set([
       ...seedPaths,
@@ -6657,12 +6684,19 @@ export class GraphIndex {
     this.retireRestoredPatchPlan();
     // A complete saved neighbor list may carry a cached numeric count before broad hydration.
     // A clipped first-hop cover cannot assert a total for its partial neighboring pages.
-    if (cachedCurrent?.()) for (const saved of savedByPath.values()) {
+    if (deferred || cachedCurrent?.()) for (const saved of savedByPath.values()) {
       const page = next.pages.get(saved.path);
       if (!page) continue;
-      const completeCover = currentRelationPaths.has(saved.path)
-        && (saved.relations ?? []).every(relation => next.pages.has(relation.targetPath));
-      if (completeCover) this.cachedSnapshotPages.add(page);
+      // Hydration inserts one entry per distinct bound target. Missing or duplicate targets
+      // reduce the size, so there is no need to walk a high-degree neighbor list a second time.
+      const completeCover = currentRelationPaths.has(saved.path) && page.neighbours.size === saved.relations?.length;
+      if (deferred) {
+        // Compare only the independently prepared local view. The whole snapshot remains
+        // unverified, including any page that could not be rebound exactly as persisted.
+        if (saved.filePath === (page.file?.path ?? null)) {
+          deferred.pages.set(page, {complete: completeCover, physical: deferred.inventory.get(page.path)});
+        }
+      } else if (completeCover) this.cachedSnapshotPages.add(page);
       else this.preparedPageInfo.set(page, { entityId: this.semanticSourceRef(page).id,
         policyRevision: this.semanticPolicyRevision, settings: this.fullSemanticSettings, completeRelations: false });
     }
@@ -7438,8 +7472,10 @@ export class GraphIndex {
             fresh ? "complete-snapshot-fresh" : "complete-snapshot-stale");
           this.setSnapshotHydrationPhase(run, "preview");
           enterRestorePriority(INDEX_WORK_PRIORITY.currentNode);
+          const deferred: DeferredPreview | null = deferredCandidate ? new WeakMap() : null;
           const previewPublished = await this.publishSnapshotPreview(meta, seedPaths, isCurrent,
-            trustedWarmSnapshot ? physicalCurrent : undefined, retainRestoreWork, isLifetimeCurrent);
+            trustedWarmSnapshot ? physicalCurrent : undefined, retainRestoreWork, isLifetimeCurrent,
+            deferred ? {inventory: physicalTokens, pages: deferred} : undefined);
           if (!isCurrent()) return { restored: false, fresh: false, createdAt };
           if (previewPublished && semanticCurrent() && meta.vaultSignature === inventory.signature
             && compatibility.get(meta)?.reason === "compatible") {
@@ -7497,7 +7533,7 @@ export class GraphIndex {
               this.enableGlobalSourceInventoryIfConfigured();
             } : undefined;
           const foregroundWindow = (trustedWarmSnapshot || deferredCandidate) && meta === active
-            ? { run, publication: this.publicationRevision, structure: physicalFoldersRevision, commits: 0, baselines: 0, paths: new Set<string>(), deferred: deferredCandidate,
+            ? { run, publication: this.publicationRevision, structure: physicalFoldersRevision, commits: 0, baselines: 0, paths: new Set<string>(), deferred,
               previewHostRevision: previewPublished && trustedWarmSnapshot && deferEagerVocabulary ? snapshotHostPresentationRevision : null,
               editCount: 0, edits: deferEagerVocabulary && decision.compatible && !this.isOnDemandMode()
                 ? new Map<string, SnapshotFileToken>() : null } : null;
