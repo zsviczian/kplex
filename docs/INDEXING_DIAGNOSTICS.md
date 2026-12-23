@@ -103,10 +103,12 @@ for differing direct Markdown relationships. One attempt examines at most eight 
 with a combined physical size of at most 1 MiB. It never reads their Markdown files.
 `lastBlock` records the last reason for structural fallback. For example, `role` means
 that a relationship still differed, while `budget` means the local limit was reached.
-These decisions only affect scheduling. Editing still requires current source authority.
+Editing still requires current source authority.
 `deferredChecks` and `deferredMatches` count the subset using a compatible snapshot that
 still needs source verification. A locally matching first hop can avoid a competing structural
-pass. A missing or changed center, incomplete first hop or unconfirmed neighbor can produce
+pass. During this check Markdown neighbors must also match their reciprocal roles and
+cross-links so their gates can use the same local graph. A missing or changed center,
+clipped Markdown neighbor or unconfirmed endpoint can produce
 `stale-center` or `stale-endpoint`. `window` refers to unavailable startup tracking.
 
 For a compatible snapshot with one modified Markdown note and unchanged structure, source

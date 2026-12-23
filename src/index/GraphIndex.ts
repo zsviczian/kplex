@@ -681,9 +681,11 @@ export class GraphIndex {
   private localScopeCertificates = new WeakMap<ReturnType<typeof createGraphState>, Readonly<{
     sourceRevision: number; policyRevision: number; demandRevision: number; hostRevision: number;
     files: ReadonlyMap<TFile, FileRevision>;
+    /** A local peer can outrank an inferred host preview during this restore only. */
+    deferredRun?: number;
   }>>();
-  /** Last consecutive unrelated resolve for a displayed warm scope. Used solely to avoid
-   * duplicate structural work. Never renew a local read, count, source or write certificate. */
+  /** Last consecutive unrelated resolve for a displayed warm scope. Used to keep a matching
+   * presentation. Never renew a local read, count, source or write certificate. */
   private readonly unrelatedWarmResolves = new WeakMap<ReturnType<typeof createGraphState>, number>();
   /** A deleted demanded center may keep its existing compiled read during resolution maintenance.
    * These native witnesses never renew the scope's stale semantic/write/completeness certificate. */
@@ -1685,11 +1687,11 @@ export class GraphIndex {
         && Boolean(this.snapshotFileRevisions.get(page) && fileRevisionMatches(page.file, this.snapshotFileRevisions.get(page)!))));
   }
 
-  /** The saved center must cover its entire first hop. A peer can be clipped beyond that hop.
-   * Bind both to the initial native inventory and reject any rebound or changed file. */
-  private deferredPreviewCurrent(preview: DeferredPreview, page: GraphPage, center: boolean): boolean {
+  /** A clipped Markdown peer can hide an incoming declaration or an outward-facing gate.
+   * Bind the center and its endpoints to the initial inventory and reject rebound files. */
+  private deferredPreviewCurrent(preview: DeferredPreview, page: GraphPage): boolean {
     const hint = preview.get(page);
-    if (!hint || center && !hint.complete) return false;
+    if (!hint || page.file?.extension === "md" && !hint.complete) return false;
     const file = page.file, physical = hint.physical;
     if (!file) return !physical && (page.isTag || page.isFolder || !!page.url || !this.app.vault.getFileByPath(page.path));
     return physical?.file === file && file.path === page.path && this.app.vault.getFileByPath(page.path) === file
@@ -1716,7 +1718,7 @@ export class GraphIndex {
     const saved = this.state.pages.get(path), scope = this.ordinaryHostScope(path), local = scope?.pages.get(path);
     if (!saved || saved.file?.extension !== "md") return "saved-center";
     if (candidate.deferred) {
-      if (!this.deferredPreviewCurrent(candidate.deferred, saved, true)) return "stale-center";
+      if (!this.deferredPreviewCurrent(candidate.deferred, saved)) return "stale-center";
     } else if (!this.cachedSnapshotPages.has(saved)) return "saved-center";
     if (!scope || !local || local.file !== saved.file) return "local-center";
     if (this.pendingBodyReadOwnerIsPresent(scope) || this.sourceAcquisition.needsBodyRead(saved.file)) return "pending-body";
@@ -1728,7 +1730,7 @@ export class GraphIndex {
     let bytes = 0, missing = 0;
     for (const [target, relation] of saved.neighbours) {
       const current = local.neighbours.get(target), file = relation.target.file;
-      if (candidate.deferred && !this.deferredPreviewCurrent(candidate.deferred, relation.target, false)) return "stale-endpoint";
+      if (candidate.deferred && !this.deferredPreviewCurrent(candidate.deferred, relation.target)) return "stale-endpoint";
       if (current && file !== current.target.file) return "endpoint";
       if (file && this.sourceAcquisition.needsBodyRead(file)) return "pending-body";
       // Optional role fields can be absent or explicitly undefined after snapshot decoding.
@@ -1744,8 +1746,43 @@ export class GraphIndex {
     }
     if (local.neighbours.size + missing !== saved.neighbours.size) return "incidence";
     if (contributors?.length) return "refresh";
-    return (this.unrelatedWarmResolves.get(scope) ?? proof.hostRevision) === this.hostPreview.observationRevision()
-      ? "current" : "refresh";
+    if ((this.unrelatedWarmResolves.get(scope) ?? proof.hostRevision) !== this.hostPreview.observationRevision()) return "refresh";
+    if (candidate.deferred && proof.deferredRun !== candidate.run) {
+      // Check reciprocal roles and cross-links once per scope, after the optional incoming
+      // body retry. The center alone cannot establish what a peer's other gates should show.
+      for (const [target, {target: peer}] of saved.neighbours) {
+        if (peer.file?.extension !== "md") continue;
+        const counterpart = scope.pages.get(target);
+        if (!counterpart || counterpart.file !== peer.file || counterpart.neighbours.size !== peer.neighbours.size) return "incidence";
+        for (const [other, edge] of peer.neighbours) {
+          const current = counterpart.neighbours.get(other);
+          if (!current || edge.target.file !== current.target.file || !this.sameWarmRoles(edge, current)) return "role";
+        }
+      }
+      this.localScopeCertificates.set(scope, {...proof, deferredRun: candidate.run});
+    }
+    return "current";
+  }
+
+  /** Keep peer gates and connectors on the same live local graph as the displayed center.
+   * Its task publishes the match on completion. No saved page gains read or write authority. */
+  private deferredPreviewPeer(saved: GraphPage): GraphPage | undefined {
+    const window = this.snapshotForegroundWindow;
+    if (!window?.deferred || window.editCount || this.fullSnapshotHydrated || this.onDemandBaselineReady
+      || window.publication !== this.publicationRevision || window.structure !== this.hostStructuralRevision
+      || this.semanticDemandCounts.has(saved.path) || !this.deferredPreviewCurrent(window.deferred, saved)) return;
+    for (const [center, scope] of this.onDemandHostScopes) {
+      const proof = this.localScopeCertificates.get(scope);
+      if (proof?.deferredRun !== window.run || !this.semanticDemandCounts.has(center)
+        || (this.unrelatedWarmResolves.get(scope) ?? proof.hostRevision) !== this.hostPreview.observationRevision()
+        || proof.sourceRevision !== this.plugin.getIndexSourceRevision() || proof.policyRevision !== this.semanticPolicyRevision
+        || proof.demandRevision !== this.semanticDemandRevision.get(center)) continue;
+      const owner = this.state.pages.get(center);
+      if (owner?.neighbours.get(saved.path)?.target === saved && this.deferredPreviewCurrent(window.deferred, owner)) {
+        return scope.pages.get(saved.path);
+      }
+    }
+    return undefined;
   }
 
   /** Compare both shapes so optional fields omitted by snapshot encoding compare as undefined. */
@@ -4517,6 +4554,10 @@ export class GraphIndex {
     // Complete current incidence outranks an earlier native preview after a full publication or
     // a drained host patch. Otherwise navigation can resurrect the sparse preview indefinitely.
     if (cached && this.hasCurrentCanonicalCenter(path)) return cached;
+    if (this.snapshotForegroundWindow?.deferred && cached?.file?.extension === "md") {
+      const peer = this.deferredPreviewPeer(cached);
+      if (peer) return peer;
+    }
     const provisional = this.hostPreviewScopes.get(path)?.pages.get(path);
     if (provisional) return provisional;
     // Host repair closes writes immediately, but a last coherent view remains readable until a

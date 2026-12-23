@@ -1401,6 +1401,7 @@ for (const scenario of ['unchanged', 'changed-role', 'stationary', 'peer-unavail
 async function deferredPreviewCoverage(scenario) {
   const M = sourceModules, incoming = scenario === 'incoming' || scenario === 'retired';
   const {f, settings} = await startupSeed('deferred-preview-' + scenario, 'active', {
+    ...(scenario === 'cross' ? {otherBody: 'Parent:: [[C]]'} : {}),
     ...(incoming ? {incomingBody: 'Parent:: [[A]]'}
       : {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}),
     backgroundNotes: 3,
@@ -1454,8 +1455,18 @@ async function deferredPreviewCoverage(scenario) {
     index.refreshVisibleHostMetadataPreviews('C.md');
     const host = f.app.metadataCache, getMetadata = host.getFileCache.bind(host), touched = new Set();
     host.getFileCache = file => { touched.add(file.path); return getMetadata(file); };
+    const directions = () => {
+      const peers = index.captureSemanticGateRead();
+      return ['B.md', 'C.md'].map(path => peers.read(index.get(path), new Set(['A.md']))?.get('A.md'));
+    };
+    const expected = [['bottom'], ['top']];
+    const frames = [];
+    const stop = index.subscribePresentation(() => {
+      if (index.getIndexRecoveryDiagnostics().warmPreview?.deferredMatches) frames.push(directions());
+    });
     releaseDemand = index.acquireSemanticDemand('A.md');
     await deadline(Promise.all([...index.onDemandTasks.values()]), 'Finite stale preview');
+    stop();
     host.getFileCache = getMetadata;
     const stats = index.getIndexRecoveryDiagnostics().warmPreview;
     ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'No writes before source closure');
@@ -1464,7 +1475,8 @@ async function deferredPreviewCoverage(scenario) {
       ok(!stats.matches && !index.hasLocalBaseline() && !index.onDemandHostScopes.has('A.md'), 'Retired cover cannot publish');
       return true;
     }
-    const reason = {center: 'stale-center', clipped: 'stale-center', peer: 'stale-endpoint', rebound: 'stale-endpoint', role: 'role'}[scenario];
+    const reason = {center: 'stale-center', clipped: 'stale-center', peer: 'stale-endpoint',
+      rebound: 'stale-endpoint', role: 'role', cross: 'incidence'}[scenario];
     if (reason) {
       ok(index.hasLocalBaseline(), 'A changed constituent still requires structural preparation');
       equal(stats.lastBlock, reason, 'Expose the reason for the structural pass');
@@ -1477,10 +1489,14 @@ async function deferredPreviewCoverage(scenario) {
       [1, 1, incoming ? 1 : 0, 0], 'Only bounded local checks are admitted');
     const local = index.getNeighborhood('A.md');
     equal(local.parents.map(row => row.page.path), ['B.md'], 'Center parent preserved');
+    ok(frames.length, 'A verified preview reaches subscribers');
+    for (const frame of frames) equal(frame, expected, 'Both gates point back toward the center on publication');
+    equal(directions(), expected, 'Reciprocal roles before page decoding');
     equal(local.children.find(row => row.page.path === 'C.md')?.typeDefinition, 'parent', 'Incoming role preserved');
     ok(local.children.some(row => row.page.path === 'https://example.com/startup-evidence'), 'Body-defined URL preserved');
     for (let n = 0; n < 3; n++) index.refreshVisibleHostMetadataPreviews('Background-' + n + '.md');
     await deadline(index.ensureOnDemandCenter('A.md'), 'Recheck after unrelated resolver observations');
+    equal(directions(), expected, 'Reciprocal roles after unrelated observations');
     ok(!index.hasLocalBaseline() && !index.cachedSnapshotPages.has(center) && !index.onDemandCachedScopes.size,
       'Scheduling preserves the independent local cover without upgrading the saved one');
     equal(index.getSourceAcquisitionCounters().vaultReads, 0, 'No early Markdown reads');
@@ -1491,7 +1507,9 @@ async function deferredPreviewCoverage(scenario) {
     releasePages();
     const ready = await deadline(index.waitForSnapshotHydration(), 'Stale candidate promotion');
     ok(ready.restored && !ready.fresh && index.hasIncrementalRestorePatch(), 'Unrelated offline edit remains a repair obligation');
+    equal(directions(), expected, 'Reciprocal roles after page decoding');
     ok((await deadline(index.reconcileRestoredSnapshot(), 'Local recovery')).reconciled, 'Offline edit repaired');
+    equal(directions(), expected, 'Reciprocal roles after repair');
     equal(index.getNeighborhood('A.md').children.find(row => row.page.path === 'C.md')?.typeDefinition, 'parent', 'Repaired role preserved');
     equal(diagnostics.snapshot().sessionWork.sourceInventoryPasses, 0, 'No inventory for an unrelated offline edit');
     equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full compiler');
@@ -1519,7 +1537,7 @@ async function deferredPreviewCoverage(scenario) {
   } finally { releasePages?.(); releaseDemand?.(); index?.destroy(); await restore; f.close(); }
 }
 
-for (const scenario of ['host', 'incoming', 'retired', 'center', 'clipped', 'peer', 'rebound', 'role']) {
+for (const scenario of ['host', 'incoming', 'retired', 'center', 'clipped', 'peer', 'rebound', 'role', 'cross']) {
   test('stale saved preview competes with a current Eager center (' + scenario + ')', async () => {
     const browser = await chromiumHarness(bundle);
     try {
