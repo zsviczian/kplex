@@ -1,7 +1,8 @@
 /** Folder-wave admission through the actual create callback, complete GraphIndex and real IDB.
  * These host fixtures model event order/tree identity; native timing and resource savings are
  * separate acceptance lanes. Center deletion checks retained pairs through navigation, late
- * events and held evidence loading. A rejected snapshot exercises a native folder burst while the
+ * events and held evidence loading. Rename coverage includes independent note names followed by
+ * delayed child events for a parent move. A rejected snapshot exercises a native folder burst while the
  * structural builder is private. No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -562,6 +563,58 @@ test('root-first folder moves recheck exact membership once at resolver close', 
     for (const mode of ['exact','children','unresolved','replaced','reused','removed','superseded','disposed']) {
       await t.test(mode, /** Exercise one startup lifetime in isolation. */ async () => {
         assert(await browser.evaluate(`(${rootFirstFolderMove.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** A late prefix notification may corroborate a filename change only for the exact prior move.
+ * A third move consumes this mapping through the ordinary source listener and resolver close. */
+async function nestedRenameReceipt(mode) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {vault, metadataCache: host}, files} = f.f;
+  const {nested, note} = f.tree;
+  try {
+    f.index.destroy();
+    source.start();
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    f.rename(note, nested.path + '/Changed.md');
+    host.trigger('resolved');
+    const original = note.path;
+    f.renameTree('Journal/First');
+    host.trigger('resolved');
+    const prior = note.path;
+    f.renameTree('Journal/Second');
+    host.trigger('resolved');
+    ok(!source.getRecoveryDiagnostics().resolutionUncertain, 'Two verified parent moves');
+    if (mode === 'reused') files.set(prior, new window.ContributorFile(prior));
+    if (mode === 'parent') f.folders.set(nested.path, new window.ContributorFolder());
+    if (mode === 'replacement') files.set(note.path, new window.ContributorFile(note.path));
+    vault.trigger('rename', note, mode === 'stale' ? original : prior);
+    files.delete(prior);
+    files.set(note.path, note);
+    f.folders.set(nested.path, nested);
+    host.trigger('resolved');
+    f.renameTree('Journal/Third');
+    host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    equal(d.resolutionUncertain, mode !== 'exact', 'Only a proven prefix change can preserve the original file');
+    if (mode !== 'exact') equal(d.folderProofFailure, 'startup-file-origin', 'A lost filename proof requires recovery');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Drive the actual native rename and resolution listeners against nested live objects. */
+test('a late child callback preserves only the latest verified parent move', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'stale', 'reused', 'parent', 'replacement']) {
+      await t.test(mode, /** Isolate the native coordinate defect under test. */ async () => {
+        assert(await browser.evaluate(`(${nestedRenameReceipt.toString()})(${JSON.stringify(mode)})`));
       });
     }
   } finally { await browser.cleanup(); }

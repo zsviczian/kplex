@@ -25,6 +25,7 @@ export type SourceRestartSequenceBlock = typeof RESTART_SEQUENCE_BLOCKS[number];
 export const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-unqualified", "create-invalidated",
   "mutation-unqualified", "mutation-invalidated", "startup-missing", "startup-retired", "startup-sweep",
   "startup-busy", "startup-capacity", "startup-path", "startup-membership", "startup-identity",
+  "startup-file-origin", "startup-folder-origin", "startup-root-lookup", "startup-member-lookup", "startup-final-check",
   "startup-origin-missing", "startup-origin-empty", "startup-origin-moved", "startup-parent",
   "startup-destination", "startup-duplicate", "startup-child", "startup-child-type",
   "startup-child-parent", "startup-child-name", "startup-child-path"] as const;

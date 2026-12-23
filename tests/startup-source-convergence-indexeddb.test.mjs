@@ -8,8 +8,9 @@
  * independently held restart comparison settles. A folder move covered by source adoption
  * leaves a reusable graph without scheduling a second full build. Mixed moves during relation
  * decoding and after a superseded page preview exercise native attachment removal, conflicting
- * basenames, exact source takeover and same-size child replacement. Folder evidence must also
- * survive a rejected physical membership check and a cancelled private progressive build.
+ * basenames, overlapping parent and child notifications, exact source takeover and same-size
+ * child replacement. Folder evidence must also survive a rejected physical membership check
+ * and a cancelled private progressive build.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -1033,7 +1034,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     vault.trigger('rename', file, prior);
     host.trigger('resolved');
   };
-  /** The root-only event carries no proof of the previous child identities. */
+  /** A populated move can announce a descendant's changed prefix before or after its parent.
+   * Exercise this only on the second move, where the Markdown file has a new name. */
   const rename = to => {
     const from = branch.path;
     if (to.startsWith('Other/')) {
@@ -1047,17 +1049,24 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     folders.set(to, branch);
     // Obsidian may deliver the actual parent event before the child paths and lookup
     // reflect its new prefix. No independent child callback is needed to finish the move.
-    const rootFirst = mode === 'reported-root-first';
+    const rootFirst = mode === 'reported-root-first' || mode === 'reported-child-delayed';
     if (rootFirst) vault.trigger('rename', branch, from);
-    remap(moved, to + '/' + moved.name);
+    const prior = remap(moved, to + '/' + moved.name);
+    const prefixed = from === 'Renamed' && mode.startsWith('reported-child-');
+    if (prefixed && mode === 'reported-child-before') vault.trigger('rename', moved, prior);
     if (mode === 'replacement' && from === 'Old') {
       branch.children = [];
       moved = add('Target.md', 'Parent:: [[A]]', branch);
     }
     if (!rootFirst) vault.trigger('rename', branch, from);
+    if (prefixed && (mode === 'reported-child-after' || rootFirst)) vault.trigger('rename', moved, prior);
     // An inconsistent child list at resolver close still has the expected size and path lookup.
     if (mode === 'unconfirmed' && from === 'Old') branch.children = [Object.assign(new window.ContributorFile(moved.path), {parent: branch})];
     host.trigger('resolved');
+    if (prefixed && mode === 'reported-child-late') {
+      vault.trigger('rename', moved, prior);
+      host.trigger('resolved');
+    }
     if (mode === 'unconfirmed' && from === 'Old') branch.children = [moved];
   };
   /** Delete only from the synthetic host, sending the notifications after native detachment. */
@@ -1213,7 +1222,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     else add('Added.md', 'Parent:: [[B]]');
     open();
     p.registerReactiveIndexListeners();
-    /** Reproduce the same root-only events before or after recovery takes over. */
+    /** Reproduce the same sequence of native moves before or after recovery takes over. */
     const changeFolder = () => {
       if (reported) {
         edit(moved, 'Parent:: [[A]]');
@@ -1314,14 +1323,14 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
       expected, 'Only an unproven subtree needs broad recovery ' + JSON.stringify([recovery.restartOutcome, recovery.restartFirstSequenceBlock,
         recovery.folderProofFailure, passes.map(/** Include the admission evidence in a failed assertion. */ row => row.trigger)]));
     if (expected.length) equal(passes[0].folderProofFailure,
-      mode === 'replacement' ? 'startup-identity' : mode === 'unconfirmed' ? 'mutation-invalidated' : 'startup-membership',
+      mode === 'replacement' ? 'startup-file-origin' : mode === 'unconfirmed' ? 'mutation-invalidated' : 'startup-membership',
       'Preserve the rejected membership proof on the pass it admitted');
     if (uncertain) equal(passes[1].folderProofFailure, 'startup-sweep', 'Broad validation retires the native observation');
     equal(retry && [retry.pass, retry.reason], uncertain ? [2, 'scope-changed'] : null, 'Show only an actual retry');
     equal(p.startupDiagnostics.sourceRetry(), null, 'The retry label ends at source closure');
     if (!expected.length) equal([recovery.restartOutcome, recovery.restartHeaderInterruptions, work.sourceInventoryPasses],
       ['accepted', afterPages || interruptedBuild ? 0 : 1, 0], 'Only a change during the header comparison interrupts it');
-    if (mode === 'reported-root-first') equal([recovery.folderRechecks, recovery.folderRecheckSuccesses], [2, 2],
+    if (mode === 'reported-root-first' || mode === 'reported-child-delayed') equal([recovery.folderRechecks, recovery.folderRecheckSuccesses], [2, 2],
       'One final membership check per delayed rename covers both the initial move and the later move of the renamed child');
     if (reported) {
       const counters = index.getSourceAcquisitionCounters();
@@ -1352,7 +1361,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   } finally { close(); f.close(); }
 }
 
-for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-root-first', 'reported-structural',
+const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed'];
+for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-root-first', ...prefixedChildren, 'reported-structural',
   'split-deletion', 'split-late-folders']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {
     const browser = await chromiumHarness(bundle);
@@ -1362,7 +1372,7 @@ for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-i
     } finally { await browser.cleanup(); }
   });
 
-for (const mode of ['reported-outside', 'reported-inside', 'reported-root-first', 'reported-queued', 'reported-shutdown', 'reported-policy']) test('folder changes after superseded page hydration: ' + mode,
+for (const mode of ['reported-outside', 'reported-inside', 'reported-root-first', ...prefixedChildren, 'reported-queued', 'reported-shutdown', 'reported-policy']) test('folder changes after superseded page hydration: ' + mode,
   /** Interrupt ordinary retirements or their durable drain, including explicit unload before graph takeover. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {

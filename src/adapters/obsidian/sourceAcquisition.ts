@@ -5,8 +5,9 @@
  * During eager hydration and private recovery from an interrupted preview, exact original and live
  * subtree membership can route a mutation through the restart headers or their verified local
  * dependents. A parent rename may precede its descendants. Preserve only a bounded set
- * of verified original identities for one recheck at resolver close. Missing membership
- * keeps the ordinary global audit.
+ * of verified original identities for one recheck at resolver close. A descendant prefix
+ * notification preserves an independently proven filename change only for the same live
+ * parent and file. Missing membership keeps the ordinary global audit.
  * Bounded native membership never replaces source or graph validation.
  * Obsidian-owned neutral acquisition and inventory reconciliation. Physical parser inputs and lexical
  * references have a different lifetime from host target resolution. This adapter uses the existing
@@ -224,7 +225,7 @@ type HydratingFolders = {
   filesByPath: ReadonlyMap<string, TFile>;
   folderPaths: ReadonlySet<string>;
   folders: ReadonlyMap<TFolder, {path: string; children: number; movedTo?: string}>;
-  renamed: Map<TFile, {original: string; destination: string}>;
+  renamed: Map<TFile, {original: string; destination: string; movedFrom?: string}>;
   retirements?: boolean;
   token: symbol;
 };
@@ -850,8 +851,9 @@ export class ObsidianSourceAcquisition {
   /** A replacement publication, new restore or broad verifier cannot inherit an old native witness. */
   releaseHydratingFolders(): void { this.hydratingFolders = null; }
 
-  /** A note can be named between moves of its parent. Retain the original coordinate only
-   * for an exact, collision-free rename inside that same observed parent. The ordinary file
+  /** A note can be named between moves of its parent. Only a collision-free rename inside
+   * that same parent can establish a filename mapping. A callback for the parent's move can
+   * preserve this mapping but never establish it or qualify a subtree. The ordinary file
    * event still owns the old aliases, dependent lookup, body and publication fences. */
   private observeHydratingChildRename(file: TFile, oldPath: string): void {
     const borrowed = this.hydratingFolders;
@@ -859,18 +861,30 @@ export class ObsidianSourceAcquisition {
     const previous = borrowed.renamed.get(file);
     borrowed.renamed.delete(file);
     const parent = file.parent && borrowed.folders.get(file.parent);
-    if (!parent || !parent.path || !file.parent || (parent.movedTo ?? parent.path) !== file.parent.path
+    if (!parent || !parent.path || !file.parent || !file.name || file.name.includes("/")
       || file.extension !== "md" || !oldPath.toLowerCase().endsWith(".md")
       || borrowed.renamed.size >= SOURCE_MAX_BATCH_RECORDS) return;
-    const prefix = file.parent.path + "/", oldName = oldPath.slice(prefix.length);
-    if (!oldPath.startsWith(prefix) || !oldName || oldName.includes("/") || file.name.includes("/")
-      || file.path !== prefix + file.name) return;
-    const prior = parent.path + "/" + oldName, destination = parent.path + "/" + file.name;
-    const original = previous?.destination === prior ? previous.original : prior;
     const vault = this.app.vault;
-    if (borrowed.filesByPath.get(original) !== file || borrowed.filesByPath.has(destination)
-      || borrowed.folderPaths.has(destination) || vault.getAbstractFileByPath(oldPath) || vault.getFileByPath(oldPath)
+    const prefix = file.parent.path + "/", destination = parent.path + "/" + file.name;
+    if (file.path !== prefix + file.name || vault.getAbstractFileByPath(oldPath) || vault.getFileByPath(oldPath)
       || vault.getAbstractFileByPath(file.path) !== file || vault.getFileByPath(file.path) !== file) return;
+    const observed = parent.movedTo ?? parent.path;
+    const oldName = oldPath.startsWith(prefix) ? oldPath.slice(prefix.length) : "";
+    if (observed !== file.parent.path || !oldName || oldName.includes("/")) {
+      // The child's callback can precede the parent event or follow its resolver close.
+      // Match the exact earlier prefix in each order. Releasing the borrowed inventory
+      // retires both coordinates. An unrelated move still discards the filename mapping.
+      if (previous?.destination === destination && borrowed.filesByPath.get(previous.original) === file
+        && vault.getFolderByPath(file.parent.path) === file.parent
+        && oldPath === (observed !== file.parent.path ? observed + "/" + file.name : previous.movedFrom)) {
+        borrowed.renamed.set(file, previous);
+      }
+      return;
+    }
+    const prior = parent.path + "/" + oldName;
+    const original = previous?.destination === prior ? previous.original : prior;
+    if (borrowed.filesByPath.get(original) !== file || borrowed.filesByPath.has(destination)
+      || borrowed.folderPaths.has(destination)) return;
     borrowed.renamed.set(file, {original, destination});
   }
 
@@ -926,10 +940,10 @@ export class ObsidianSourceAcquisition {
       if (item instanceof TFile) {
         const expected = origin.path + suffix, renamed = borrowed.renamed.get(item);
         const original = renamed?.destination === expected ? renamed.original : expected;
-        if (borrowed.filesByPath.get(original) !== item) return reject("startup-identity");
+        if (borrowed.filesByPath.get(original) !== item) return reject("startup-file-origin");
       } else {
         const row = borrowed.folders.get(item);
-        if (!row || row.path !== origin.path + suffix || (row.movedTo ?? row.path) !== member.prior) return reject("startup-identity");
+        if (!row || row.path !== origin.path + suffix || (row.movedTo ?? row.path) !== member.prior) return reject("startup-folder-origin");
         if (item.children.length !== row.children) return reject("startup-membership");
         if (members.size + row.children > SOURCE_MAX_BATCH_RECORDS) return reject("startup-capacity");
         for (const child of item.children) {
@@ -974,12 +988,12 @@ export class ObsidianSourceAcquisition {
       // At intake only the verified original child may own either coordinate. At close the
       // ordinary current() check requires every new lookup and absence at every old lookup.
       const vault = this.app.vault;
-      if (!oldPath || vault.getFolderByPath(path) !== root || vault.getAbstractFileByPath(oldPath)) return reject("startup-identity");
+      if (!oldPath || vault.getFolderByPath(path) !== root || vault.getAbstractFileByPath(oldPath)) return reject("startup-root-lookup");
       for (const [item, row] of members) {
         const from = vault.getAbstractFileByPath(row.prior), to = vault.getAbstractFileByPath(row.path);
-        if (from && from !== item || to && to !== item || !from && !to) return reject("startup-identity");
+        if (from && from !== item || to && to !== item || !from && !to) return reject("startup-member-lookup");
       }
-    } else if (!current()) return reject("startup-identity");
+    } else if (!current()) return reject("startup-final-check");
     this.nativeFolderMutationWave.set(root, {path, oldPath, current});
     const locallyOwned = this.restartInventoryChecked && this.localDependencyAuthorityReady;
     if (locallyOwned) borrowed.retirements = true;
@@ -1002,6 +1016,9 @@ export class ObsidianSourceAcquisition {
         else borrowed.folders.get(item)!.movedTo = item.path;
       } else if (removing) this.retireDeletedNativeFile(item);
       else {
+        // Keep only the last confirmed prefix change on previously renamed notes.
+        const renamed = borrowed.renamed.get(item);
+        if (renamed) renamed.movedFrom = prior;
         if (item.extension !== "md") this.attachmentTopologyWave.set(item, item.path);
         // Before header closure, retain old durable aliases for the restart comparison. Once
         // sealed, use normal local referrer capture and serial retirement of each old path.
