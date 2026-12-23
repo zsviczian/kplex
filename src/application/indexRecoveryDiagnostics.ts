@@ -26,13 +26,16 @@ export const FOLDER_PROOF_FAILURES = ["membership", "source-authority", "create-
   "mutation-unqualified", "mutation-invalidated", "startup-missing", "startup-retired", "startup-sweep",
   "startup-busy", "startup-capacity", "startup-path", "startup-membership", "startup-identity",
   "startup-file-origin", "startup-folder-origin", "startup-root-lookup", "startup-member-lookup", "startup-final-check",
+  "startup-markdown-missing", "startup-markdown-replaced", "startup-markdown-mapping",
+  "startup-attachment-missing", "startup-attachment-replaced", "startup-attachment-mapping",
   "startup-origin-missing", "startup-origin-empty", "startup-origin-moved", "startup-parent",
   "startup-destination", "startup-duplicate", "startup-child", "startup-child-type",
   "startup-child-parent", "startup-child-name", "startup-child-path"] as const;
 export type FolderProofFailure = typeof FOLDER_PROOF_FAILURES[number];
 /** The last decision to start a structural baseline while a saved graph was being decoded. */
 const WARM_PREVIEW_BLOCKS = ["none", "window", "stale-center", "stale-endpoint", "edits", "publication", "structure", "source", "demand",
-  "saved-center", "local-center", "pending-body", "certificate", "endpoint", "incidence", "role", "budget", "refresh"] as const;
+  "saved-center", "local-center", "pending-body", "certificate", "endpoint", "endpoint-unverified", "endpoint-replaced",
+  "endpoint-changed", "incidence", "role", "budget", "refresh"] as const;
 export type WarmPreviewBlock = typeof WARM_PREVIEW_BLOCKS[number];
 export const SNAPSHOT_REPAIR_BLOCKS = ["busy", "source-pending", "no-plan", "structure-changed", "policy-changed",
   "plan-replaced", "dependency-lookup", "file-changed", "patch-interrupted"] as const;

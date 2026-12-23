@@ -1,11 +1,118 @@
 /** Real IndexedDB event convergence through production acquisition; only native host facts are doubled.
- * A second, slower folder burst can supersede an expensive admitted startup comparison. */
+ * Later folder bursts can supersede admitted startup comparisons. Recovery must avoid
+ * premature ordinal writes and repeated starts while preserving current local reads. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { contributorBrowserBundle, contributorBrowserInitialize } from './support/contributorBrowserFixture.mjs';
 import { chromiumHarness } from './support/browserTypeScript.mjs';
 
 const bundle = await contributorBrowserBundle();
+
+/** Reverse the native order of a complete durable inventory. A cancelled preliminary
+ * comparison may discover moved owners but must not write an obsolete order or repeat
+ * conservative head probes. The full projection still owns the actual ordinal repairs. */
+async function shiftedMetadataRecovery() {
+  const paths = Array.from({length: 32}, /** Keep names and metadata stable across restarts. */ (_, i) => 'Shifted' + i + '.md');
+  /** Build a fresh host with stable identities during each admission and genuine persisted input. */
+  const open = async (reversed, changed = false) => {
+    const f = await fixture('broad-metadata-order');
+    for (const path of reversed ? [...paths].reverse() : paths) {
+      f.add(path, '', {aliases: [changed && path === paths.at(-1) ? 'Changed' : path]});
+    }
+    return f;
+  };
+  const seed = await open(false);
+  try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Seed complete current source heads'); }
+  finally { seed.close(); }
+  const f = await open(true), a = f.acquisition, host = f.app.metadataCache, r = f.repository;
+  try {
+    let cancelled = false;
+    a.start();
+    a.inventoryProgress = /** A real unmatched resolver close cancels the comparison at a complete batch. */ () => {
+      if (!cancelled && a.activeInventoryReceipt?.metadataCompared === 17) {
+        cancelled = true;
+        host.trigger('resolved');
+      }
+    };
+    host.trigger('resolved');
+    ok(!await a.reconcile() && cancelled && !a.hasSemanticDependencies(), 'No obsolete projection can publish');
+    const first = a.getRecoveryDiagnostics().inventories.recent[0];
+    equal([first.endCause, first.visited, first.metadataCompared, first.writeTransactions],
+      ['scope-changed', 0, 17, 0], 'Only authenticate metadata before the final coordinate sweep');
+    equal(first.deferredCoordinates, 17, 'Whole verified prefix has moved');
+    ok(first.readTransactions <= 3 * first.metadataCompared, 'No serial reselection for moved metadata');
+    f.metadata.get(paths.at(-1)).frontmatter.aliases[0] = 'Changed';
+    ok(await a.reconcile() && a.hasSemanticDependencies(), 'Replacement sweep restores current dependency authority');
+    const second = a.getRecoveryDiagnostics().inventories.recent[1];
+    equal([second.deferredCoordinates, second.metadataReused, second.visited], [32, 16, 32],
+      'Current native facts still revalidate all receipts and supersede the silent edit');
+    for (const [ordinal, file] of f.app.vault.getMarkdownFiles().entries()) {
+      const probe = await r.inspectWithLocalDependencies(file.path, ordinal, ordinal,
+        /** Inspect after closure with no ordinary fallback that could repair the result. */ () => true, undefined, true);
+      ok(probe?.dependencyReason === 'ready', 'Current durable position for ' + file.path);
+    }
+    equal([f.work.writes, f.reads, f.parses, r.readers.size, r.decodeBytes],
+      [['replace:' + paths.at(-1)], [], [], 0, 0], 'Only the changed alias needs a source write');
+  } finally { f.close(); }
+  for (let i = 0; i < 2; i++) {
+    const warm = await open(true, true);
+    try {
+      ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart ' + i);
+      equal([warm.work.writes, warm.work.visits, warm.reads, warm.parses, warm.acquisition.getRecoveryDiagnostics().inventories.recent],
+        [[], [], [], [], []], 'Reordered owners remain reusable');
+    } finally { warm.close(); }
+  }
+  return true;
+}
+
+test('shifted metadata comparisons leave all coordinate work to the closing projection',
+  /** Use actual IndexedDB stores and production acquisition through two further restarts. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert.equal(await browser.evaluate(`(${shiftedMetadataRecovery})()`), true);
+    } finally { await browser.cleanup(); }
+  });
+
+test('a later topology event before the retry starts keeps exact metadata comparisons available',
+  /** Interrupt both the original comparison and its replacement header selection using real events. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert.equal(await browser.evaluate(`(async () => {
+        const f = await fixture('broad-metadata-retry-before-headers');
+        let a;
+        try {
+          for (let i = 0; i < 16; ++i) f.add('Note' + i + '.md', '', {aliases: ['Name ' + i]});
+          await f.acquire(); ok(await f.acquisition.reconcile(), 'Seed complete selections');
+          f.acquisition.close();
+          a = new sourceModules.ObsidianSourceAcquisition(f.app, f.cache, async text => sourceModules.parseBodyMetadata(text));
+          a.start();
+          a.inventoryProgress = /** Stop at a batch boundary. */ () => {
+            const row = a.activeInventoryReceipt;
+            if (row?.attempt === 1 && row.metadataCompared === 9) f.app.metadataCache.trigger('resolved');
+          };
+          f.app.metadataCache.trigger('resolved');
+          ok(!await a.reconcile() && a.restartMetadata, 'The first broad comparison was interrupted');
+          const restore = a.restoreRestartHostObservations;
+          a.restoreRestartHostObservations = /** Change scope before the retry can even inspect a source. */ function(...args) {
+            this.restoreRestartHostObservations = restore;
+            f.app.vault.trigger('create', f.add('First.png'));
+            return restore.apply(this, args);
+          };
+          ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'No early closure');
+          f.metadata.get('Note0.md').frontmatter.aliases[0] = 'New';
+          ok(await a.reconcile() && a.hasSemanticDependencies(), 'Final comparison completes');
+          const rows = a.getRecoveryDiagnostics().inventories.recent;
+          equal(rows.map(/** Separate header attempts from admitted inventories. */ row =>
+            [row.attempt, row.metadataCompared, row.metadataReused ?? 0, row.visited]),
+            [[1, 9, 0, 0], [2, 16, 8, 16]], 'Only the changed owner retired its previous comparison');
+          ok(!a.restartMetadata, 'Closure released the bounded metadata retry cache');
+          return true;
+        } finally { a?.close(); f.close(); }
+      })()`), true);
+    } finally { await browser.cleanup(); }
+  });
 
 /** Reopen durable source authority and deliver real Vault-shaped folder/descendant rename waves. */
 async function startupFolderRenameScenario(mode) {
@@ -15,7 +122,7 @@ async function startupFolderRenameScenario(mode) {
   let source, releaseComparison;
   try {
     parent.children = [];
-    for (let n = 0; n < 3; n++) {
+    for (let n = 0; n < (mode === 'overlap' ? 5 : 3); n++) {
       const name = 'Folder' + n, folder = new ContributorFolder(), file = f.add(name + '/Note.md', 'Value:: ' + n);
       Object.assign(folder, {path: name, name, parent, children: [file]});
       file.parent = folder;
@@ -53,6 +160,38 @@ async function startupFolderRenameScenario(mode) {
     };
     source.enableInventory();
     rename(0);
+
+    if (mode === 'overlap') {
+      let interrupted = 0;
+      source.inventoryProgress = /** Each move interrupts a genuine preliminary metadata selection. */ () => {
+        const row = source.activeInventoryReceipt;
+        if (row && interrupted < 2 && row.attempt === interrupted + 1 && row.metadataCompared === 1) rename(++interrupted);
+      };
+      for (let i = 1; i <= 2; i++) {
+        ok(!await source.reconcile() && !source.hasSemanticDependencies(), 'Interrupted scan cannot publish');
+        equal(interrupted, i, 'A real move superseded this attempt');
+      }
+      const deadline = source.inventoryAdmission?.deadline, waiting = source.flush(), joined = source.reconcile();
+      ok(deadline <= performance.now() + 4000, 'Repeating changes keep the ordinary four-second upper bound');
+      ok(await source.readBody(branches[4].file), 'A foreground body lookup completes during coalescing');
+      equal(inventories, 2, 'The local reader did not join the deferred inventory');
+      await sleep(1200);
+      const before = inventories;
+      rename(3);
+      equal(before, 2, 'An overlapping move beyond the original quiet period must join the waiting retry');
+      equal(source.inventoryAdmission?.deadline, deadline, 'More changes cannot extend the hard deadline');
+      equal(await Promise.all([waiting, joined]), [true, true], 'Both callers obtain the final proof');
+      const rows = source.getRecoveryDiagnostics().inventories.recent;
+      equal(rows.map(/** Count admissions independently of the notification count. */ row => row.outcome),
+        ['cancelled', 'cancelled', 'complete'], 'One current replacement after both interruptions');
+      equal(rows[2].retryQuietMs, 2000, 'The third attempt reports its longer quiet interval');
+      ok(source.hasSemanticDependencies(), 'Correct global closure');
+      for (const {file, original} of branches.slice(0, 4)) {
+        ok((await f.repository.inspect(file.path, [])).head && !(await f.repository.inspect(original, [])).head,
+          'A single final pass reconciles every changed file');
+      }
+      return true;
+    }
 
     if (mode === 'late' || mode === 'late-burst') {
       let reached;
@@ -134,7 +273,7 @@ async function startupFolderRenameScenario(mode) {
   }
 }
 
-for (const mode of ['burst', 'no-readiness', 'busy', 'late', 'late-burst', 'pause', 'close']) test('startup populated-folder verification admission ('+mode+')', async()=>{
+for (const mode of ['burst', 'no-readiness', 'busy', 'late', 'late-burst', 'overlap', 'pause', 'close']) test('startup populated-folder verification admission ('+mode+')', async()=>{
   const browser = await chromiumHarness(bundle);
   try {
     assert.equal(await browser.evaluate(contributorBrowserInitialize), true);

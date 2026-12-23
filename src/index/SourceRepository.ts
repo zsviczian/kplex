@@ -28,6 +28,8 @@
  * prompt a new lookup. Only a complete interval can renew proof, and gaps require a fresh pass.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
+ * A preliminary metadata comparison may inspect a valid dependency owner at its saved ordinal.
+ * Changed positions stay pending until the full projection applies its ordinary coordinate CAS.
  * Selected family comparisons treat native link count maps as maps within a bounded digest
  * batch. Authenticated disk records and their replay order are never rearranged.
  * A cached inventory owner can decode body inputs and check canonical output under one
@@ -219,6 +221,7 @@ export type SourceInspection = Readonly<{
 export type SourceLocalDependencyInspection = Readonly<{
   inspection: SourceInspection;
   dependencyReason: SourceReason;
+  deferredCoordinates?: true;
 }>;
 
 /** A clean-only probe never takes a legacy lease. Null defers normal work, failure retires the pass. */
@@ -3239,13 +3242,18 @@ export class NeutralSourceRepository {
    * ordinary restart callers retain no selection and gain no additional authority. An overlapping
    * restart probe or a resolver-only inventory owner can request just the clean path. Null requires a fresh ordinary selection before
    * any family replay, dependency upgrade or repair. A failed probe keeps its original failure.
+   * The broad metadata preflight can also authenticate a shifted owner's intrinsic facts.
+   * It cannot grant current coordinates or count a completed projection slot. Unknown
+   * membership, stale versions, overlays and pending repairs retain their ordinary path.
    */
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
     current?: () => boolean, projection?: SourceLocalInventoryProjection): Promise<SourceLocalDependencyInspection>;
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
-    current: () => boolean, projection: SourceLocalInventoryProjection | undefined, cleanOnly: boolean): Promise<RestartDependencyProbe>;
+    current: () => boolean, projection: SourceLocalInventoryProjection | undefined, cleanOnly: boolean,
+    preflight?: "metadata"): Promise<RestartDependencyProbe>;
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
-    current: () => boolean = () => true, projection?: SourceLocalInventoryProjection, cleanOnly = false): Promise<RestartDependencyProbe> {
+    current: () => boolean = () => true, projection?: SourceLocalInventoryProjection, cleanOnly = false,
+    preflight?: "metadata"): Promise<RestartDependencyProbe> {
     const pass = projection ? this.localInventoryProjections.get(projection) : undefined;
     if (pass) pass.selection = undefined;
     let probeFailure: SourceReason | undefined;
@@ -3258,9 +3266,13 @@ export class NeutralSourceRepository {
           // A broad pass may observe a sound owner whose ordinals need changing. Reuse its copied
           // head, then let ensure perform the original durable coordinate CAS. Only the captured
           // projection's final proof may publish readiness after a shifted native enumeration.
+          const shifted = selected.owner && (selected.owner.order !== order || selected.owner.markdownOrder !== markdownOrder);
+          const defer = shifted && !projection && preflight === "metadata";
+          const observed = pass || defer ? selected.owner : null;
           const inspection = this.cleanLocalDependencyInspection(sourceId, selected, activationRevision,
-            pass ? selected.owner?.order ?? order : order, pass ? selected.owner?.markdownOrder ?? markdownOrder : markdownOrder, current);
+            observed?.order ?? order, observed?.markdownOrder ?? markdownOrder, current);
           if (inspection) {
+            if (defer) return {inspection, dependencyReason: "dependency-pending", deferredCoordinates: true};
             if (pass?.current() && pass.next === markdownOrder) pass.selection = {sourceId, selected, activationRevision};
             return { inspection, dependencyReason: "ready" };
           }

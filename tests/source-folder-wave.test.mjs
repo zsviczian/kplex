@@ -2,8 +2,8 @@
  * These host fixtures model event order/tree identity; native timing and resource savings are
  * separate acceptance lanes. Center deletion checks retained pairs through navigation, late
  * events and held evidence loading. Rename coverage includes independent note names followed by
- * delayed child events for a parent move. An emptied folder must account for each retired child in
- * one native wave. A rejected snapshot exercises a native folder burst while the
+ * delayed child events for a parent move, live file transfers and replacements. An emptied folder
+ * must account for each retired child in one native wave. A rejected snapshot exercises a native folder burst while the
  * structural builder is private. No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -602,7 +602,7 @@ async function nestedRenameReceipt(mode) {
     host.trigger('resolved');
     const d = source.getRecoveryDiagnostics();
     equal(d.resolutionUncertain, mode !== 'exact', 'Only a proven prefix change can preserve the original file');
-    if (mode !== 'exact') equal(d.folderProofFailure, 'startup-file-origin', 'A lost filename proof requires recovery');
+    if (mode !== 'exact') equal(d.folderProofFailure, 'startup-markdown-mapping', 'A lost filename proof requires recovery');
     return true;
   } finally { f.close(); }
 }
@@ -673,6 +673,82 @@ test('child-first deletion covers only an exactly emptied startup folder', async
       await t.test(mode, /** Isolate the missing proof without manufacturing authority. */ async () => {
         assert(await browser.evaluate(`(${emptiedFolderDeletion.toString()})(${JSON.stringify(mode)})`));
       });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** Move a native file independently before moving its original folder. A missing child can
+ * only be credited to that transfer while both its destination and old coordinates are exact. */
+async function movedFileProof(kind, change) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {vault, metadataCache: host}, files} = f.f;
+  const {nested, note, attachment} = f.tree;
+  const file = kind === 'markdown' ? note : attachment, original = file.path;
+  const target = f.folder('Journal/Target', f.established);
+  try {
+    f.index.destroy();
+    source.start();
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    if (change === 'missing' || change === 'replaced') {
+      // Preserve the child count while replacing the physical object without a rename event.
+      nested.children.splice(nested.children.indexOf(file), 1);
+      files.delete(original);
+      f.add(change === 'missing' ? nested.path + '/New.' + file.extension : original);
+    } else if (change === 'mapping') {
+      f.rename(file, nested.path + '/First.' + file.extension);
+      host.trigger('resolved');
+      vault.trigger('rename', file, 'Unobserved/' + file.name);
+      host.trigger('resolved');
+    } else {
+      nested.children.splice(nested.children.indexOf(file), 1);
+      file.parent = target;
+      target.children.push(file);
+      f.rename(file, target.path + '/First.' + file.extension);
+      host.trigger('resolved');
+      f.rename(file, target.path + '/Second.' + file.extension);
+      host.trigger('resolved');
+    }
+    f.renameTree('Journal/New');
+    if (change === 'late-replacement') files.set(file.path, new window.ContributorFile(file.path));
+    if (change === 'late-parent') f.folders.set(target.path, new window.ContributorFolder());
+    if (change === 'late-reuse') files.set(original, new window.ContributorFile(original));
+    if (change === 'late-name' || change === 'late-folder') {
+      // The old paths remain absent and object identities stay the same, but no callback
+      // established this new location between the folder event and resolver close.
+      files.delete(file.path);
+      if (change === 'late-name') file.name = 'Unobserved.' + file.extension;
+      else {
+        f.folders.delete(target.path);
+        target.name = 'Unobserved';
+        target.path = 'Journal/' + target.name;
+        f.folders.set(target.path, target);
+      }
+      file.path = target.path + '/' + file.name;
+      files.set(file.path, file);
+    }
+    host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    equal(d.resolutionUncertain, change !== 'exact', 'Only a proven transfer counts toward the new membership');
+    if (change !== 'exact') equal(d.folderProofFailure, change.startsWith('late-') ? 'mutation-invalidated' : 'startup-' + kind + '-' + change,
+      'Preserve the specific failure without recording a file or folder name');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Drive the actual observed source and folder changes, including late destination loss. */
+test('a transferred child still needs the same live identity when its original folder moves', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const kind of ['markdown', 'attachment']) {
+      for (const change of ['exact', 'missing', 'replaced', 'mapping', 'late-replacement', 'late-parent', 'late-reuse', 'late-name', 'late-folder']) {
+        await t.test(kind + ' ' + change, /** Isolate same-count corruption and late supersession. */ async () => {
+          assert(await browser.evaluate(`(${movedFileProof.toString()})(${JSON.stringify(kind)}, ${JSON.stringify(change)})`));
+        });
+      }
     }
   } finally { await browser.cleanup(); }
 });

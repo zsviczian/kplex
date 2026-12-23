@@ -7,7 +7,8 @@
  * dependents. A parent rename may precede its descendants. Preserve only a bounded set
  * of verified original identities for one recheck at resolver close. A descendant prefix
  * notification preserves an independently proven filename change only for the same live
- * parent and file. An emptied folder can also close against individual native file deletions
+ * parent and file. Moves between two captured parents adjust the expected child counts
+ * only while both ends remain verifiable. An emptied folder can close against native file deletions
  * in the same resolver wave. Missing membership keeps the ordinary global audit.
  * Bounded native membership never replaces source or graph validation.
  * Obsidian-owned neutral acquisition and inventory reconciliation. Physical parser inputs and lexical
@@ -61,9 +62,12 @@
  * Restart comparisons reacquire a newly observed revision of their current native owner without
  * repeating validated unrelated owners; topology/global drift still retires the complete pass.
  * A cancelled global resolver comparison can leave a bounded set of equal intrinsic inputs
- * packed as exact, short-lived UTF-8 records under the shared restart memory limit.
+ * packed as exact, short-lived UTF-8 records under the shared restart memory limit. A later
+ * scope change before a replacement scan starts need not discard that comparison work.
  * Matching them again requires a fresh dependency selection and current host facts. The later
- * source sweep still checks the actual stored families and all resolver inputs.
+ * source sweep still checks the actual stored families and all resolver inputs. It alone
+ * needs current ordinals for otherwise unchanged selections during broad verification.
+ * Repeated overlapping topology changes share a bounded quiet period before another scan.
  * An explicit inventory pass consumes its queued debounce; newer events remain requested and are
  * scheduled by that pass's existing finally owner, avoiding duplicate unchanged readiness signals.
  * A broad sweep distinguishes lost storage from missing owners. One bounded reconnect can
@@ -152,6 +156,7 @@ type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: Acti
   firstProofMiss?: SourceInventoryProofMiss; storageUnavailable?: number; unsavedRepairs?: number;
   storageWaits?: number; storageRecoveries?: number; resolverReuses?: number; metadataReused?: number;
   metadataRetained?: number; metadataOverBudget?: number; metadataOversize?: number; metadataInvalidated?: number;
+  deferredCoordinates?: number; retryQuietMs?: number;
   attempt: number; metadataCompared: number; readTransactions: number; writeTransactions: number; familyVisits: number; familyComparisons: number;
   sourceChanges: number; scopeChanges: number; hostChanges: number;
   sourceSweepMs: {pacing: number; inspection: number; dependencies: number; hostObservations: number; acquisition: number;
@@ -231,14 +236,25 @@ type HydratingFolders = {
   filesByPath: ReadonlyMap<string, TFile>;
   folderPaths: ReadonlySet<string>;
   folders: ReadonlyMap<TFolder, {path: string; children: number; movedTo?: string}>;
-  renamed: Map<TFile, {original: string; destination: string; movedFrom?: string}>;
+  /** Null marks a broken chain. A later callback cannot restore a lost old coordinate. */
+  renamed: Map<TFile, HydratingRename | null>;
   /** Direct file deletions only. Null disables reuse for a mixed or interrupted wave. */
   deleted?: {scope: number; paths: Map<TFile, string>} | null;
   retirements?: boolean;
   token: symbol;
 };
+/** Source and destination use the parents' original coordinates. The two previous paths are
+ * native coordinates of the last independent file change and the latest parent move. */
+type HydratingRename = {
+  original: string; destination: string; from: TFolder; parent: TFolder; prior: string; movedFrom?: string;
+};
 /** One original native subtree with explicit old and expected paths. Never holds a vault catalog. */
 type HydratingMembers = Map<TFolder | TFile, {path: string; prior: string; parent: TFolder | null; children: number}>;
+
+/** Match both native representations of the vault root without introducing a leading slash. */
+function childCoordinate(parent: string, name: string): string {
+  return parent && parent !== "/" ? parent + "/" + name : name;
+}
 
 /** Apply producer backpressure to a canonical generator, including its cooperative null steps. */
 function producer(steps: () => Iterable<StoredSourceFact | null>): SourceFamilyProducer {
@@ -731,7 +747,7 @@ export class ObsidianSourceAcquisition {
         // Retain only the callbacks that already ran the individual retirement path.
         if (borrowed && borrowed === this.hydratingFolders && borrowed.deleted !== null) {
           const wave = borrowed.deleted ??= {scope, paths: new Map()};
-          if (file.extension !== "md" || wave.scope !== scope || wave.paths.size + 1 >= SOURCE_MAX_BATCH_RECORDS) {
+          if (wave.scope !== scope || wave.paths.size + 1 >= SOURCE_MAX_BATCH_RECORDS) {
             borrowed.deleted = null;
           } else {
             wave.scope = this.inventoryScopeRevision;
@@ -903,41 +919,47 @@ export class ObsidianSourceAcquisition {
   /** A replacement publication, new restore or broad verifier cannot inherit an old native witness. */
   releaseHydratingFolders(): void { this.hydratingFolders = null; }
 
-  /** A note can be named between moves of its parent. Only a collision-free rename inside
-   * that same parent can establish a filename mapping. A callback for the parent's move can
-   * preserve this mapping but never establish it or qualify a subtree. The ordinary file
-   * event still owns the old aliases, dependent lookup, body and publication fences. */
+  /** Resolve the exact native parent of a file at its current or immediately previous path. */
+  private nativeFolderAt(path: string): TFolder | null {
+    const vault = this.app.vault;
+    return path && path !== "/" ? vault.getFolderByPath(path) : vault.getRoot();
+  }
+
+  /** Preserve a rename or move only between captured native parents, with the same extension,
+   * the original file and an unused destination. A descendant prefix callback can preserve
+   * this proof but never establish it. File events still retire paths and dependent aliases. */
   private observeHydratingChildRename(file: TFile, oldPath: string): void {
     const borrowed = this.hydratingFolders;
     if (!borrowed || this.restartInventoryChecked && !this.localDependencyAuthorityReady) return;
     const previous = borrowed.renamed.get(file);
-    borrowed.renamed.delete(file);
+    if (previous === null || !previous && borrowed.renamed.size >= SOURCE_MAX_BATCH_RECORDS) return;
+    if (previous) borrowed.renamed.set(file, null);
     const parent = file.parent && borrowed.folders.get(file.parent);
-    if (!parent || !parent.path || !file.parent || !file.name || file.name.includes("/")
-      || file.extension !== "md" || !oldPath.toLowerCase().endsWith(".md")
-      || borrowed.renamed.size >= SOURCE_MAX_BATCH_RECORDS) return;
+    if (!parent || !file.parent || !file.name || file.name.includes("/") || !file.extension
+      || !oldPath.endsWith("." + file.extension) || !file.name.endsWith("." + file.extension)) return;
     const vault = this.app.vault;
-    const prefix = file.parent.path + "/", destination = parent.path + "/" + file.name;
-    if (file.path !== prefix + file.name || vault.getAbstractFileByPath(oldPath) || vault.getFileByPath(oldPath)
+    if (this.nativeFolderAt(file.parent.path) !== file.parent || file.path !== childCoordinate(file.parent.path, file.name)
+      || vault.getAbstractFileByPath(oldPath) || vault.getFileByPath(oldPath)
       || vault.getAbstractFileByPath(file.path) !== file || vault.getFileByPath(file.path) !== file) return;
-    const observed = parent.movedTo ?? parent.path;
-    const oldName = oldPath.startsWith(prefix) ? oldPath.slice(prefix.length) : "";
-    if (observed !== file.parent.path || !oldName || oldName.includes("/")) {
-      // The child's callback can precede the parent event or follow its resolver close.
-      // Match the exact earlier prefix in each order. Releasing the borrowed inventory
-      // retires both coordinates. An unrelated move still discards the filename mapping.
-      if (previous?.destination === destination && borrowed.filesByPath.get(previous.original) === file
-        && vault.getFolderByPath(file.parent.path) === file.parent
-        && oldPath === (observed !== file.parent.path ? observed + "/" + file.name : previous.movedFrom)) {
-        borrowed.renamed.set(file, previous);
-      }
+    const observed = parent.movedTo ?? parent.path, destination = childCoordinate(parent.path, file.name);
+    // The child's callback can precede the parent event or follow its resolver close.
+    if (previous && previous.parent === file.parent && previous.destination === destination
+      && borrowed.filesByPath.get(previous.original) === file
+      && oldPath === (observed !== file.parent.path ? childCoordinate(observed, file.name) : previous.movedFrom)) {
+      borrowed.renamed.set(file, previous);
       return;
     }
-    const prior = parent.path + "/" + oldName;
-    const original = previous?.destination === prior ? previous.original : prior;
+    if (observed !== file.parent.path) return;
+    const slash = oldPath.lastIndexOf("/"), name = oldPath.slice(slash + 1);
+    const from = this.nativeFolderAt(slash < 0 ? "" : oldPath.slice(0, slash));
+    const source = from && borrowed.folders.get(from);
+    if (!source || !from || (source.movedTo ?? source.path) !== from.path || childCoordinate(from.path, name) !== oldPath) return;
+    const prior = childCoordinate(source.path, name);
+    if (previous && (previous.parent !== from || previous.destination !== prior)) return;
+    const original = previous?.original ?? prior;
     if (borrowed.filesByPath.get(original) !== file || borrowed.filesByPath.has(destination)
       || borrowed.folderPaths.has(destination)) return;
-    borrowed.renamed.set(file, {original, destination});
+    borrowed.renamed.set(file, {original, destination, from: previous?.from ?? from, parent: file.parent, prior: oldPath});
   }
 
   /** Do not apply a delayed descendant callback twice. Only this source listener can defer it.
@@ -951,24 +973,54 @@ export class ObsidianSourceAcquisition {
       && this.app.vault.getAbstractFileByPath(row.path) === item && !this.app.vault.getAbstractFileByPath(oldPath);
   }
 
-  /** Prove every original child of an emptied folder using only exact, individually retired
-   * Markdown identities. Obsidian may detach the parent pointer before the file notification.
+  /** Distinguish a missing coordinate, a replacement at a known key and a broken rename chain.
+   * Never infer an original owner from a basename, timestamp or file contents. */
+  private hydratingFileFailure(borrowed: HydratingFolders, file: TFile, parent: TFolder | null, expected: string): FolderProofFailure | null {
+    const renamed = borrowed.renamed.get(file), markdown = file.extension === "md";
+    if (renamed === null || renamed && (renamed.parent !== parent || renamed.destination !== expected)) {
+      return markdown ? "startup-markdown-mapping" : "startup-attachment-mapping";
+    }
+    const original = borrowed.filesByPath.get(renamed?.original ?? expected);
+    if (!original) return markdown ? "startup-markdown-missing" : "startup-attachment-missing";
+    if (original !== file) return markdown ? "startup-markdown-replaced" : "startup-attachment-replaced";
+    return null;
+  }
+
+  /** A moved-out child can explain a missing member only while the same file is live under
+   * the proven destination. For a moved-in child the subtree itself checks current membership.
+   * Neither case can reuse an occupied old coordinate. */
+  private hydratingRenameCurrent(file: TFile, move: HydratingRename, members: HydratingMembers, emptied: boolean): boolean {
+    const vault = this.app.vault, borrowed = this.hydratingFolders;
+    if (!borrowed || borrowed.renamed.get(file) !== move) return false;
+    for (const coordinate of [move.original, move.prior, move.movedFrom]) {
+      if (coordinate && (vault.getAbstractFileByPath(coordinate) || vault.getFileByPath(coordinate))) return false;
+    }
+    const from = borrowed.folders.get(move.from);
+    if (!members.has(move.from) && (!from || (from.movedTo ?? from.path) !== move.from.path
+      || this.nativeFolderAt(move.from.path) !== move.from)) return false;
+    if (members.has(move.parent)) return emptied || members.has(file);
+    const target = borrowed.folders.get(move.parent);
+    return !!target && (target.movedTo ?? target.path) === move.parent.path
+      && move.destination === childCoordinate(target.path, file.name)
+      && file.parent === move.parent && this.nativeFolderAt(move.parent.path) === move.parent
+      && file.path === childCoordinate(move.parent.path, file.name)
+      && vault.getFileByPath(file.path) === file && vault.getAbstractFileByPath(file.path) === file;
+  }
+
+  /** Prove every expected child of an emptied folder using only exact, individually retired
+   * identities. Obsidian may detach the parent pointer before the file notification.
    * Recheck the current and original coordinates both at intake and at resolver close. */
-  private emptiedFolderCurrent(root: TFolder): boolean {
+  private emptiedFolderCurrent(root: TFolder, expectedCount: number): boolean {
     const borrowed = this.hydratingFolders, wave = borrowed?.deleted, origin = borrowed?.folders.get(root);
     if (!borrowed || !origin || !wave || wave.scope !== this.inventoryScopeRevision || root.children.length
-      || (origin.movedTo ?? origin.path) !== root.path || wave.paths.size !== origin.children) return false;
+      || (origin.movedTo ?? origin.path) !== root.path || wave.paths.size !== expectedCount) return false;
     const vault = this.app.vault;
     for (const [file, path] of wave.paths) {
       if (file.path !== path || file.parent && file.parent !== root || !file.name || file.name.includes("/")
         || path !== root.path + "/" + file.name || this.retiredNativePaths.get(file) !== path) return false;
-      const expected = origin.path + "/" + file.name, renamed = borrowed.renamed.get(file);
-      if (renamed && renamed.destination !== expected) return false;
-      const original = renamed?.original ?? expected;
-      if (borrowed.filesByPath.get(original) !== file) return false;
-      for (const coordinate of [path, original, expected, renamed?.movedFrom]) {
-        if (coordinate && (vault.getAbstractFileByPath(coordinate) || vault.getFileByPath(coordinate))) return false;
-      }
+      const expected = origin.path + "/" + file.name;
+      if (this.hydratingFileFailure(borrowed, file, root, expected) || vault.getAbstractFileByPath(path)
+        || vault.getFileByPath(path) || vault.getAbstractFileByPath(expected) || vault.getFileByPath(expected)) return false;
     }
     return true;
   }
@@ -994,7 +1046,16 @@ export class ObsidianSourceAcquisition {
     const origin = borrowed.folders.get(root), removing = oldPath === undefined;
     const parent = root.parent && borrowed.folders.get(root.parent);
     if (!origin) return reject("startup-origin-missing");
-    if (!origin.children) return reject("startup-origin-empty");
+    // Account only for the net parent change per live file, without altering the captured
+    // counts. A chain of moves cancels its intermediate parents. No vault scan is involved.
+    const shifts = new Map<TFolder, number>();
+    for (const move of borrowed.renamed.values()) {
+      if (!move || move.from === move.parent) continue;
+      shifts.set(move.from, (shifts.get(move.from) ?? 0) - 1);
+      shifts.set(move.parent, (shifts.get(move.parent) ?? 0) + 1);
+    }
+    const expectedCount = origin.children + (shifts.get(root) ?? 0);
+    if (!origin.children && !expectedCount) return reject("startup-origin-empty");
     if ((origin.movedTo ?? origin.path) !== (oldPath ?? root.path)) return reject("startup-origin-moved");
     if (!removing) {
       if (!parent || !root.parent || (parent.movedTo ?? parent.path) !== root.parent.path) return reject("startup-parent");
@@ -1002,7 +1063,7 @@ export class ObsidianSourceAcquisition {
       if (borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path)) return reject("startup-destination");
     }
     const token = borrowed.token, path = root.path;
-    const emptied = removing && root.children.length === 0;
+    const emptied = removing && expectedCount > 0 && root.children.length === 0;
     const members: HydratingMembers = new Map([[root, {path, prior: oldPath ?? path, parent: root.parent, children: root.children.length}]]);
     const seen = new Set<string>();
     let delayed = false;
@@ -1013,14 +1074,14 @@ export class ObsidianSourceAcquisition {
       if (seen.has(member.path)) return reject("startup-duplicate");
       seen.add(member.path);
       if (item instanceof TFile) {
-        const expected = origin.path + suffix, renamed = borrowed.renamed.get(item);
-        const original = renamed?.destination === expected ? renamed.original : expected;
-        if (borrowed.filesByPath.get(original) !== item) return reject("startup-file-origin");
+        const failure = this.hydratingFileFailure(borrowed, item, member.parent, origin.path + suffix);
+        if (failure) return reject(failure);
       } else {
         const row = borrowed.folders.get(item);
         if (!row || row.path !== origin.path + suffix || (row.movedTo ?? row.path) !== member.prior) return reject("startup-folder-origin");
-        if (item.children.length !== row.children && !emptied) return reject("startup-membership");
-        if (members.size + row.children > SOURCE_MAX_BATCH_RECORDS) return reject("startup-capacity");
+        const count = row.children + (shifts.get(item) ?? 0);
+        if (item.children.length !== count && !emptied) return reject("startup-membership");
+        if (members.size + count > SOURCE_MAX_BATCH_RECORDS) return reject("startup-capacity");
         for (const child of item.children) {
           if (!(child instanceof TFile || child instanceof TFolder)) return reject("startup-child-type");
           if (child.parent !== item) return reject("startup-child-parent");
@@ -1035,10 +1096,15 @@ export class ObsidianSourceAcquisition {
         }
       }
     }
-    /** The witness owns only a bounded subtree and token. It cannot extend the snapshot's map lifetime. */
+    const related = new Map<TFile, HydratingRename>();
+    for (const [file, move] of borrowed.renamed) {
+      if (move && (members.has(move.parent) || members.has(move.from))) related.set(file, move);
+    }
+    /** Retain only the bounded subtree and matching changes through one resolver close. */
     const current = (): boolean => {
       if (this.hydratingFolders?.token !== token || root.path !== path) return false;
       const vault = this.app.vault;
+      for (const [file, move] of related) if (!this.hydratingRenameCurrent(file, move, members, emptied)) return false;
       if (!removing && (!root.parent || (root.parent.path && root.parent.path !== "/"
         ? vault.getFolderByPath(root.parent.path) : vault.getRoot()) !== root.parent
         || path !== (root.parent.path && root.parent.path !== "/" ? root.parent.path + "/" : "") + root.name)) return false;
@@ -1057,7 +1123,7 @@ export class ObsidianSourceAcquisition {
           }
         }
       }
-      return expected.size === 1 && expected.has(root) && (!emptied || this.emptiedFolderCurrent(root));
+      return expected.size === 1 && expected.has(root) && (!emptied || this.emptiedFolderCurrent(root, expectedCount));
     };
     if (delayed) {
       // At intake only the verified original child may own either coordinate. At close the
@@ -1093,7 +1159,7 @@ export class ObsidianSourceAcquisition {
         else borrowed.folders.get(item)!.movedTo = item.path;
       } else if (removing) this.retireDeletedNativeFile(item);
       else {
-        // Keep only the last confirmed prefix change on previously renamed notes.
+        // Keep only the last confirmed prefix change on previously renamed files.
         const renamed = borrowed.renamed.get(item);
         if (renamed) renamed.movedFrom = prior;
         if (item.extension !== "md") this.attachmentTopologyWave.set(item, item.path);
@@ -1620,17 +1686,21 @@ export class ObsidianSourceAcquisition {
     if (this.enabled || this.initialResolverObservation || this.inventory !== null) this.deferInventoryAdmission();
   }
 
-  /** Extend the quiet boundary without rearming a timer for every descendant notification. */
+  /** Extend only the quiet boundary, never the deadline of an existing admission. A second
+   * interruption of a broad verification gives related events more time to arrive, up to the
+   * original four-second topology limit. No quiet wait applies to foreground source reads. */
   private deferInventoryAdmission(kind: SourceInventoryAdmission["kind"] = "topology"): void {
     const now = window.performance.now();
-    // Keep an isolated startup rename responsive. Once a move has interrupted live comparison,
-    // allow the ordinary topology quiet window for the remaining resolver closes, still within
-    // the original startup deadline. No later notification moves that deadline.
-    const isolatedRename = kind === "startup-rename" && !this.inventory;
+    // Isolated startup renames and their first interruption retain their shorter deadline.
+    // A move interrupting an already retried sweep starts a regular topology window.
+    const repeated = this.sourceSweep && !this.localDependencyAuthorityReady
+      && this.inventoryRetry?.reason === "scope-changed" ? this.inventoryRetry.pass : 0;
+    const startupRename = kind === "startup-rename" && !repeated;
     const admission = this.inventoryAdmission ??= {
-      kind,
-      deadline: now + (kind === "startup-rename" ? STARTUP_FOLDER_RENAME_MAX_WAIT_MS : TOPOLOGY_INVENTORY_MAX_WAIT_MS),
-      quietMs: isolatedRename ? SOURCE_INVENTORY_DELAY_MS : TOPOLOGY_INVENTORY_QUIET_MS,
+      kind: startupRename ? "startup-rename" : "topology",
+      deadline: now + (startupRename ? STARTUP_FOLDER_RENAME_MAX_WAIT_MS : TOPOLOGY_INVENTORY_MAX_WAIT_MS),
+      quietMs: startupRename && !this.inventory ? SOURCE_INVENTORY_DELAY_MS
+        : Math.min(TOPOLOGY_INVENTORY_MAX_WAIT_MS, TOPOLOGY_INVENTORY_QUIET_MS * Math.max(1, repeated)),
       quietUntil: now, cancelled: false, nativeBusy: false, wait: null,
     };
     admission.quietUntil = now + admission.quietMs;
@@ -2351,6 +2421,11 @@ export class ObsidianSourceAcquisition {
     if (this.restartInventoryChecked) return true;
     const receipt = this.activeInventoryReceipt;
     this.startupDiagnostics?.phase("source", "host-metadata-comparison", markdown.length);
+    // Only the preliminary stage of an active full sweep can defer ordinal-only changes.
+    // Its referrer lookup consumes source IDs, never ordinals. The following projection
+    // still ensures every actual position. A header-only repair has no such sweep.
+    const preflight = !selectedMarkdownOrders && this.sourceSweep?.scope === this.inventoryScopeRevision
+      ? "metadata" : undefined;
     // Share the interrupted header budget. No retention on the normal restart header route,
     // a changed-owner check or an initial cold build.
     const retained: RestartMetadata | null = !selectedMarkdownOrders && this.hostRevision > 0
@@ -2384,23 +2459,24 @@ export class ObsidianSourceAcquisition {
       };
       /** A local event retires this owner's result even when unrelated inventory work remains valid. */
       const ownerCurrent = (): boolean => this.current(capture, current);
-      // A clean dependency check already selects this head. Exceptional/legacy owners retain normal
-      // inspection and repair; metadata still acquires its own authenticated exact-head family read.
-      // Dependency upgrades also precede missing MetadataCache and deferred referrer fan-out.
+      // Exceptional and legacy owners retain serial repair. Metadata still acquires its
+      // own authenticated family read under the exact selected activation.
       const selected = await this.repository.inspectWithLocalDependencies(file.path, order,
-        selectedMarkdownOrders?.get(file.path) ?? markdownOrder, ownerCurrent, undefined, cleanOnly);
+        selectedMarkdownOrders?.get(file.path) ?? markdownOrder, ownerCurrent, undefined, cleanOnly, preflight);
       if (!ownerCurrent()) return retireOwner();
       if (!selected) return "retry";
       if ("failure" in selected) return "cancelled";
       const inspection = selected.inspection;
       const head = inspection.head;
       if (inspection.saved && head?.state === "complete") {
-        if (selected.dependencyReason !== "ready") return "cancelled";
+        const deferred = preflight && selected.deferredCoordinates && selected.dependencyReason === "dependency-pending";
+        if (selected.dependencyReason !== "ready" && !deferred) return "cancelled";
         const metadata = head.families.metadata;
         if (cleanOnly && (!metadata || metadata.chunks !== 1 || metadata.bytes > SOURCE_CHUNK_TARGET_BYTES / RESTART_COMPARISON_WIDTH
           || metadata.records > SOURCE_MAX_BATCH_RECORDS / RESTART_COMPARISON_WIDTH)) return "retry";
         if (!cleanOnly) await checkpoint();
         if (!ownerCurrent()) return retireOwner();
+        if (receipt && deferred) receipt.deferredCoordinates = (receipt.deferredCoordinates ?? 0) + 1;
       }
       const cache = this.app.metadataCache.getFileCache(file);
       if (!cache) {
@@ -4339,6 +4415,7 @@ export class ObsidianSourceAcquisition {
           storageCredited: 0, storageUncredited: 0, validationPending: 0, validationCredited: 0, validationUncredited: 0, inventoryIdle: 0, inventoryRestCredit: 0};
         const receipt: SourceInventoryReceipt = {startMs: performance.now(), elapsedMs: 0, trigger, sourceSweepMs,
           attempt: this.inventoryRetry?.pass ?? 1, metadataCompared: 0, readTransactions: 0, writeTransactions: 0, familyVisits: 0, familyComparisons: 0,
+          ...(admission && admission.quietMs > TOPOLOGY_INVENTORY_QUIET_MS ? {retryQuietMs: admission.quietMs} : {}),
           resolverCause: trigger === "uncovered-non-file" ? this.uncoveredResolverCause : null, endCause: null,
           ...(trigger === "uncovered-non-file" && this.uncoveredResolverCause === "incomplete-folder-proof" && this.folderProofFailure
             ? {folderProofFailure: this.folderProofFailure} : {}),
@@ -4755,9 +4832,11 @@ export class ObsidianSourceAcquisition {
       // entire checksum budget. No cancelled comparison can republish a detached memo.
       if (activityFailed || this.closed || this.restartInventoryChecked
         || this.environmentMaintenancePending || scopeRevision === this.inventoryScopeRevision) this.restartDigests = null;
-      // Only a scope change during the preliminary comparison can carry exact matches to a
-      // replacement. Failure, closure and every completed comparison release the entire set.
-      if (activityFailed || current() || this.closed || recovery.phase !== "host-metadata-comparison") this.restartMetadata = null;
+      // A follow-up topology event can retire the next header probe before another broad
+      // comparison starts. Preserve the earlier bounded memo across that interruption only.
+      // No failure, completed comparison, paused owner or policy change can revive it.
+      if (activityFailed || this.closed || this.restartInventoryChecked || this.environmentMaintenancePending
+        || scopeRevision === this.inventoryScopeRevision || broad && recovery.phase !== "host-metadata-comparison") this.restartMetadata = null;
       this.inventory = null; this.inventoryCaptureRevision = null; this.sourceSweep = null;
       if (this.metadataWait) {
         if (!this.enabled || readyNotification || !current()) this.metadataWait = null;
