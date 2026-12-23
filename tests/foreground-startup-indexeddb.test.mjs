@@ -2058,16 +2058,28 @@ test('center watchdog repaints a canonical stationary view without semantic/sour
  }finally{await browser.cleanup()}
 });
 
-test('center watchdog refreshes late host relationships while global source authority is held',async()=>{
+for (const baselineFirst of [false, true]) test('center watchdog refreshes late host relationships while global source authority is held'
+  + (baselineFirst ? ' (structural graph published first)' : ''), async()=>{
  const browser=await chromiumHarness(bundle);try{
   assert.equal(await browser.evaluate(contributorBrowserInitialize),true);assert.equal(await browser.evaluate(initialize),true);
   assert.equal(await browser.evaluate(`(async()=>{
-   const M=sourceModules,{f,settings}=await startupSeed('center-watchdog-pending');let index,release,unblock;
+   const M=sourceModules,{f,settings}=await startupSeed('center-watchdog-pending-${baselineFirst}');let index,release,unblock;
    try{
     settings.hierarchy={...settings.hierarchy,rightFriends:['Changed challenger policy']};
     const gate=new Promise(resolve=>unblock=resolve);index=new M.GraphIndex({app:f.app,settings,getIndexSourceRevision:()=>0},f.app);index.scheduleOrphanCleanup=()=>{};
     const reconcile=index.sourceAcquisition.reconcile.bind(index.sourceAcquisition);index.sourceAcquisition.reconcile=async(...args)=>{await gate;return reconcile(...args)};
-    release=index.acquireSemanticDemand('A.md');ok((await deadline(index.restorePersistedSnapshot(['A.md']),'preview')).restored,'Saved preview');
+    if (${baselineFirst}) {
+      // The local graph can finish before a changed ontology's source inventory opens.
+      // The saved one-hop preview only contains B. It must not evict physical target C.
+      const start=index.startPersistedSourceInventory.bind(index);
+      index.startPersistedSourceInventory=async()=>{
+        await deadline((async()=>{while(index.onDemandTasks.size)await Promise.all([...index.onDemandTasks.values()])})(),'foreground publication');
+        ok(index.hasLocalBaseline() && index.state.pages.get('C.md')?.file === f.files.get('C.md'),'Current physical target before restore');
+        return start();
+      };
+    }
+    release=index.acquireSemanticDemand('A.md');ok((await deadline(index.restorePersistedSnapshot(['A.md']),'preview')).restored,'Startup preview');
+    if (${baselineFirst}) ok(index.state.pages.get('C.md')?.file === f.files.get('C.md'),'Keep physical target through competing snapshot preview');
     // Restored native parents can precede the independent finite cached-body preview. Establish
     // that real owner before capturing counts, so this test changes only the Parent endpoint.
     await deadline(index.publishHostMetadataPreview('A.md'),'initial finite host/body cover');

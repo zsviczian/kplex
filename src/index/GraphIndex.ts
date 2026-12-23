@@ -7528,7 +7528,13 @@ export class GraphIndex {
           this.setSnapshotHydrationPhase(run, "preview");
           enterRestorePriority(INDEX_WORK_PRIORITY.currentNode);
           const deferred: DeferredPreview | null = deferredCandidate ? new WeakMap() : null;
-          const previewPublished = await this.publishSnapshotPreview(meta, seedPaths, isCurrent,
+          // Source inventory releases local demand before reading a policy-stale snapshot.
+          // A completed structural graph already owns every physical target. Replacing it
+          // with one saved hop would leave baseline readiness set on a clipped graph, so a
+          // later parent change could no longer patch the new target or retain body links.
+          const keepBaseline = (): boolean => persistedSources && this.onDemandBaselineReady;
+          const previewCurrent = (): boolean => isCurrent() && !keepBaseline();
+          const previewPublished = !keepBaseline() && await this.publishSnapshotPreview(meta, seedPaths, previewCurrent,
             trustedWarmSnapshot ? physicalCurrent : undefined, retainRestoreWork, isLifetimeCurrent,
             deferred ? {inventory: physicalTokens, pages: deferred} : undefined);
           if (!isCurrent()) return { restored: false, fresh: false, createdAt };
@@ -7540,8 +7546,10 @@ export class GraphIndex {
           }
           this.eagerPreviewArbitration?.release();
           enterRestorePriority(INDEX_WORK_PRIORITY.background);
-          if (previewPublished) {
-            this.setSnapshotHydrationRoute(run, "saved-preview");
+          if (previewPublished || keepBaseline()) {
+            // The full candidate still owns hydration and authority. Only the actual saved
+            // preview above may install cached scopes. Freshness describes physical inventory.
+            this.setSnapshotHydrationRoute(run, previewPublished ? "saved-preview" : "source-recovery");
             this.plugin.startupDiagnostics?.mark("preview-available");
             reportPreview({ restored: true, fresh, createdAt, partial: true });
           }
