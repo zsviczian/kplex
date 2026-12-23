@@ -1,7 +1,8 @@
 /**
  * Automatic rebuild ownership while source-backed startup is still adopting. Production interval,
  * rebuild and backlog methods are extracted intact; host effects/builders are counted capabilities.
- * A controlled clock verifies retry coalescing, progress resets, bounded source waits and native event ownership.
+ * A controlled clock verifies retry coalescing, progress resets, bounded source waits across
+ * interrupted header handoffs and native event ownership.
  * Source adoption must consume a covered move without dropping later topology or Markdown work.
  * This event-order regression is not a storage, native-interaction or CPU measurement.
  */
@@ -149,6 +150,8 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
     /** The coherent physical baseline remains navigable. */ hasPhysicalBaseline: () => true,
     /** This test observes ordinary full-builder admission, not progressive compilation. */ isFullSnapshotHydrated: () => true, hasReusableSourceInventory: () => false,
     hasActiveSourcePreparation: () => false, hasPendingSourceAuthority: () => false, getHostStructuralRevision: () => 0,
+    /** A cold start has neither a retained rename preview nor a queued topology retry. */
+    hasInterruptedRenamePreview: () => false, hasQueuedRestartRetry: () => false,
     /** Count admission only; a false result here is not evidence of a real incomplete build. */ rebuild: async () => { counts.full++; return published; },
     /** Preserve the on-demand branch's own local refresh. */ refreshOnDemandGraph: async () => { counts.local++; return false; },
     /** Decision formatting is outside this admission test. */ noteBuildDecision() {},
@@ -262,11 +265,105 @@ for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'pro
         finish(true);
         await f.advance(100_000);
         assert.equal(p.initialIndexSourceRelease, null, 'Release the observer on every exit');
+        if (state === 'cold') assert.equal(p.initialIndexJoinDiagnostics(), undefined);
+        else {
+          const observation = p.initialIndexJoinDiagnostics();
+          const outcomes = {native:'native', damaged:'preview', idle:'inactive', ready:'ready', progress:'ready', failed:'failed',
+            revoked:'incomplete', incomplete:'incomplete', stalled:'deadline', 'then-stalled':'deadline', replacement:'deadline',
+            unload:'cancelled', manual:'cancelled', hidden:'cancelled'};
+          assert.equal(observation.outcome, outcomes[state]);
+          assert.equal(observation.handoffs, 0, 'No successor on a quiet or unrelated source change');
+          assert.equal(observation.waits, joins);
+          observation.handoffs++;
+          assert.equal(p.initialIndexJoinDiagnostics().handoffs, 0, 'Export receives a detached receipt');
+        }
         const retired = state === 'unload' || state === 'hidden';
         assert.equal(p.initialIndexComplete, !retired);
         assert.deepEqual(builds, retired ? [] : [['ready', 'progress'].includes(state) ? 'reuse' : state === 'manual' ? 'manual' : 'progressive'],
           'Late source completion cannot launch another builder');
       } finally { finish(false); f.close(); }
+    });
+}
+
+for (const state of ['remapped', 'fresh', 'queued', 'active', 'repeated', 'deadline', 'unchanged', 'native', 'revoked', 'sweep']) {
+  test('rename during page hydration retains the source owner across ' + state + ' handoff',
+    /** A second structural notification can change the preview before the previous source owner
+     * settles. While the replacement proof is queued, a speculative writer would pause it. */
+    async () => {
+      const f = fixture({sourceBacked: false, reasons: state === 'fresh' ? ['metadata:changed'] : undefined}), {p} = f, builds = [];
+      let topology = 1, hydrated = false, reusable = false, preview = true;
+      let active = state !== 'queued', queued = !active, native = false;
+      const pass = Promise.withResolvers(), follow = Promise.withResolvers(), last = Promise.withResolvers();
+      const passes = state === 'repeated' ? [pass, follow, last] : [pass, follow];
+      let joins = 0;
+      p.metadataStabilized = true;
+      p.rebuildTimer = null;
+      Object.assign(p.index, {
+        isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+        hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+        /** The old preview's exact publication revision survives only until another local edit. */
+        hasRejectedStructuralPreview: () => !['remapped', 'fresh'].includes(state) && topology === 1,
+        hasInterruptedRenamePreview: () => preview,
+        getHostStructuralRevision: () => topology,
+        hasQueuedRestartRetry: () => queued,
+        isWaitingForNativeResolution: () => native,
+        hasActiveSourcePreparation: () => active, hasReusableSourceInventory: () => reusable,
+        /** A full sweep cannot transfer its extended deadline to a replacement. */
+        activeSourceSweep: () => state === 'sweep' ? {advancedAt: 0} : null,
+        /** Every additional flush must join real work. An unchanged failure cannot poll itself. */
+        flushSourceRepository: () => {
+          assert(joins < passes.length, 'Each topology change can hand off only once');
+          return passes[joins++].promise;
+        },
+        /** Distinguish an early speculative writer from the single settled rebuild. */
+        rebuildProgressively: async () => { builds.push('progressive'); hydrated = true; return true; },
+        rebuild: async options => { builds.push(options.retainSourceInventory ? 'reuse' : 'ordinary'); hydrated = true; return true; },
+      });
+      try {
+        const startup = p.ensureInitialIndex();
+        assert.deepEqual(builds, [], 'No structure pass while the restart owner can close');
+        assert.equal(joins, 1);
+        await f.advance(12_000);
+        topology++;
+        active = state === 'active';
+        queued = !active;
+        native = state === 'native';
+        preview = state !== 'revoked';
+        pass.resolve(false);
+        await new Promise(/** Drain both continuations before moving the controlled clock. */ done => setImmediate(done));
+        const bypass = native || !preview || state === 'sweep';
+        assert.equal(joins, bypass ? 1 : 2);
+        if (!bypass) {
+          assert.deepEqual(builds, [], 'The admitted restart retains its quiet window');
+          assert.equal(f.pendingTimers(), 1);
+          if (state === 'deadline') {
+            await f.advance(77_999);
+            assert.deepEqual(builds, []);
+            await f.advance(1);
+          } else {
+            if (state === 'repeated') {
+              topology++;
+              follow.resolve(false);
+              await new Promise(/** The next native move can hand off without another timer. */ done => setImmediate(done));
+              assert.equal(joins, 3);
+              assert.equal(f.pendingTimers(), 1);
+            }
+            reusable = state !== 'unchanged';
+            active = false;
+            queued = !reusable;
+            passes.at(-1).resolve(reusable);
+          }
+        }
+        await startup;
+        assert.deepEqual(builds, [reusable ? 'reuse' : 'progressive']);
+        assert.equal(joins, bypass ? 1 : passes.length, 'No polling on unchanged incomplete inputs');
+        assert.equal(f.pendingTimers(), 0);
+        assert.equal(p.initialIndexSourceRelease, null);
+        assert.deepEqual(p.initialIndexJoinDiagnostics(), {
+          outcome: native ? 'native' : !preview ? 'preview' : state === 'deadline' ? 'deadline' : reusable ? 'ready' : 'incomplete',
+          waits: 1, handoffs: joins - 1, elapsedMs: state === 'deadline' ? 90_000 : 12_000,
+        });
+      } finally { for (const owner of passes) owner.resolve(false); f.close(); }
     });
 }
 

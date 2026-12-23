@@ -578,6 +578,8 @@ export type SnapshotHydrationDiagnostics = {
   topologyRechecks: number;
   topologyRetries: number;
   topologyWaitMs: number;
+  topologyRecovery?: "ineligible" | "saved-endpoint" | "waiting" | "source" | "generation" | "unsettled" |
+    "delta" | "proof" | "reopened" | "rejected" | "restored";
   repairAttempts: number;
   repairDeferrals: number;
   firstRepairAt: number | null;
@@ -698,6 +700,8 @@ export class GraphIndex {
   private urlReadBytes = 0;
   private urlReadWaiters: Array<Readonly<{ size: number; ready: (admitted: boolean) => void }>> = [];
   private urlCheckedOwners = 0;
+  private urlRestoreMs = 0;
+  private urlDiscoveryMs = 0;
   private onDemandBaselineReady = false;
   /** Finite saved-preview arbitration; never retains a foreground scheduler priority. */
   private eagerPreviewArbitration: { task: Promise<void>; release: () => void } | null = null;
@@ -999,6 +1003,8 @@ export class GraphIndex {
     edits: Map<string, SnapshotFileToken> | null;
     editCount: number;
     resolutionOwners?: Set<string>;
+    /** A native publication during private decoding. A saved endpoint needs ordinary recovery. */
+    pageRename?: {count: number; saved: boolean};
   } | null = null;
   private navigableSnapshotSourceRevision: number | null = null;
   /** Full saved adjacency can back peer counts while the stale snapshot still needs repair.
@@ -1493,6 +1499,11 @@ export class GraphIndex {
    */
   initializeOnDemandBaseline(seedPaths: readonly string[] = []): Promise<boolean> {
     if (this.preparationDeferred || this.diagnosticsClosed || this.persistentCachePurged) return Promise.resolve(false);
+    // A complete Eager snapshot may still be waiting for the host resolver and its
+    // source journal. A local preview can serve the center meanwhile, but publishing
+    // a structural baseline here would erase the graph the pending repair must certify.
+    const mayBootstrap = (): boolean => this.isOnDemandMode() || !this.fullSnapshotHydrated;
+    if (!mayBootstrap()) return Promise.resolve(false);
     if (this.onDemandBaselineReady) return Promise.resolve(true);
     if (this.onDemandBaselineTask) return this.onDemandBaselineTask;
     this.onDemandPartialState = true;
@@ -1502,7 +1513,7 @@ export class GraphIndex {
     const run = ++this.generation, baselineRevision = this.onDemandBaselineRevision, policyRevision = this.semanticPolicyRevision;
     const current = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged && run === this.generation
       && baselineRevision === this.onDemandBaselineRevision && policyRevision === this.semanticPolicyRevision
-      && this.usesLocalForeground();
+      && mayBootstrap() && this.usesLocalForeground();
     /** Keep each private attempt unchanged; only observed host/source supersession admits another. */
     const prepare = async (): Promise<boolean> => {
       const physicalFoldersRevision = this.hostStructuralRevision;
@@ -3024,8 +3035,10 @@ export class GraphIndex {
     return {demandedCenters, incompleteCenters, activeCenterTasks, dependencyPendingCenters, foregroundLeases,
       deletion: { ...this.deletionDiagnostics },
       warmPreview: { ...this.warmPreviewDiagnostics },
+      startupJoin: this.plugin.initialIndexJoinDiagnostics?.(),
       waitingForSources: incompleteCenters > 0 && !source.dependenciesReady && activeCenterTasks === 0,
-      source, url: this.getUrlPublicationDiagnostics(), snapshot: this.indexedDb.getSnapshotWriteDiagnostics()};
+      source, url: {...this.getUrlPublicationDiagnostics(), ...this.getUrlIndexProgress(),
+        restoreMs: this.urlRestoreMs, discoveryMs: this.urlDiscoveryMs}, snapshot: this.indexedDb.getSnapshotWriteDiagnostics()};
   }
   /** Aggregate acquisition counters for restart/selective-repair validation; never source contents. */
   getSourceAcquisitionCounters() { return this.sourceAcquisition.getCounters(); }
@@ -3177,6 +3190,17 @@ export class GraphIndex {
       && !this.hasPhysicalBaseline() && !this.hasRestoredCheckpoint() && !this.hasPendingSnapshotHydration()
       && !this.diagnosticsClosed && !this.persistentCachePurged;
   }
+
+  /** Timing only. A later live edit can replace the preview revision while the startup
+   * comparison is still running. Neither revision is evidence for graph or write reuse. */
+  hasInterruptedRenamePreview(): boolean {
+    return this.movedPreviewRevision !== null && this.previewSnapshotPublished && this.size > 0
+      && !this.hasPhysicalBaseline() && !this.hasRestoredCheckpoint() && !this.hasPendingSnapshotHydration()
+      && !this.diagnosticsClosed && !this.persistentCachePurged;
+  }
+
+  /** The source owner alone decides whether there is an admitted replacement check to join. */
+  hasQueuedRestartRetry(): boolean { return this.sourceAcquisition.hasQueuedRestartRetry(); }
 
   /** Exact native topology observation for startup graph retry admission. */
   getHostStructuralRevision(): number { return this.hostStructuralRevision; }
@@ -6168,7 +6192,10 @@ export class GraphIndex {
     const task = this.workScheduler.run(priority, async () => {
       // Measure cached-link restoration too; placing this after restore hides most warm-start work.
       this.plugin.startupDiagnostics?.mark("url-background-start");
+      const restoreStarted = performance.now();
       await this.restoreUrlIndex();
+      const restoredAt = performance.now();
+      this.urlRestoreMs += restoredAt - restoreStarted;
       if (this.diagnosticsClosed || this.persistentCachePurged) return false;
       const files = this.app.vault.getMarkdownFiles();
       this.urlDiscoveryTotal = files.length;
@@ -6208,6 +6235,7 @@ export class GraphIndex {
       this.urlDiscoveryComplete = this.urlOwnerFailures.size === 0 && currentFiles.every(/** Closed URL discovery requires exact current owners, including zero-link notes. */
         file => { const owner = this.urlOwners.get(file.path); return owner?.file === file && owner.mtime === file.stat.mtime
           && owner.size === file.stat.size && owner.event === (this.urlOwnerEvents.get(file.path) ?? 0); });
+      this.urlDiscoveryMs += performance.now() - restoredAt;
       this.plugin.startupDiagnostics?.mark("url-background-complete");
       this.flushUrlPublication(true);
       return this.urlDiscoveryComplete;
@@ -6910,7 +6938,8 @@ export class GraphIndex {
     eagerGraphMaintenanceRevision?: number,
     patchPolicyCurrent: () => boolean = semanticCurrent,
     retainForegroundPatches: boolean | "topology-retry" = false,
-  ): Promise<{ restored: boolean; fresh: boolean; createdAt: number | null; interruptedBeforePages?: boolean; emptyPageStream?: boolean }> {
+  ): Promise<{ restored: boolean; fresh: boolean; createdAt: number | null; interruptedBeforePages?: boolean;
+    emptyPageStream?: boolean; interruptedRename?: boolean }> {
     const releaseWork = retainRestoreWork?.(INDEX_WORK_PRIORITY.background) ?? this.workScheduler.begin(INDEX_WORK_PRIORITY.background);
     const navigation = this.isSnapshotHydrationRunning(run) ? this.snapshotNavigation ??=
       new SnapshotNavigationDiagnostics(/** Monotonic renderer elapsed time. */ () => performance.now()) : undefined;
@@ -7021,9 +7050,22 @@ export class GraphIndex {
         if (isCurrent()) this.recordIndexDiagnostic("restore", `${meta.key}-pages-${reason}`);
       }, isRecordCurrent, pageTiming);
       navigation?.end();
-      if (!pagesOk || !isCurrent() || !physicalCurrent()) return { restored: false, fresh: false, createdAt: meta.createdAt,
-        emptyPageStream: !pagesOk && pageFailure === "cancelled" && next.pages.size === 0,
-        interruptedBeforePages: !pagesOk && pageFailure === "cancelled" && publicationSuperseded && next.pages.size === 0 };
+      if (!pagesOk || !isCurrent() || !physicalCurrent()) {
+        const cancelled = !pagesOk && pageFailure === "cancelled";
+        const move = initialForeground?.pageRename;
+        // A native rename can arrive with child remaps and already published edits.
+        // Every intervening public revision must belong to this window. A storage
+        // error or an unrelated publication can never justify another full decode.
+        const interruptedRename = (pagesOk || cancelled) && next.pages.size > 0 && initialForeground?.run === run
+          && !!move && initialForeground.baselines <= 1
+          && move.count + initialForeground.commits + initialForeground.baselines <= SOURCE_MAX_BATCH_RECORDS
+          && this.publicationRevision - initialForeground.publication === move.count + initialForeground.commits + initialForeground.baselines
+          && patchPolicyCurrent();
+        if (interruptedRename) this.movedPreviewRevision = this.publicationRevision;
+        return { restored: false, fresh: false, createdAt: meta.createdAt, interruptedRename,
+          emptyPageStream: cancelled && next.pages.size === 0,
+          interruptedBeforePages: cancelled && publicationSuperseded && next.pages.size === 0 };
+      }
       // A current authoritative replacement still needs exact signature equality. A compatible
       // stale candidate may instead retain a finite mismatch as a read-only repair obligation;
       // source closure and per-file compilation must finish before it can grant authority.
@@ -7405,7 +7447,7 @@ export class GraphIndex {
       // A subscriber may have advanced the tree while the cached presentation was published.
       const patchStructuralRevision = folders ? physicalFoldersRevision : this.hostStructuralRevision;
       this.restoredPatchPolicyCurrent = this.restoredPatchPlanAvailable ? () => patchPolicyCurrent()
-        && patchStructuralRevision === this.hostStructuralRevision : null;
+        && this.fullSnapshotHydrated && patchStructuralRevision === this.hostStructuralRevision : null;
       this.restoredPatchNeedsSourceClosure = this.restoredPatchPlanAvailable && !currentSemantics;
       this.restoredAttachments = this.restoredPatchNeedsSourceClosure ? attachments : null;
       this.restoredFolders = this.restoredPatchNeedsSourceClosure ? folders : null;
@@ -7442,13 +7484,20 @@ export class GraphIndex {
       inventory: VaultInventory; proof: Map<string, string>; edits: Map<string, SnapshotFileToken>; resolutionOwners: Set<string>;
     } | null {
     const window = this.snapshotForegroundWindow, journal = this.sourceAcquisition.pendingGraphSources();
+    const receipt = this.snapshotHydrationDiagnostics;
+    receipt.topologyRecovery = "generation";
     if (!root || root.generation !== meta.generation || root.vaultSignature !== meta.vaultSignature
-      || root.settingsSignature !== meta.settingsSignature || this.activeSnapshotGeneration !== meta.generation
-      || this.building || this.hasPendingStructuralMaintenance() || !this.sourceAcquisition.hasSemanticDependencies()
+      || root.settingsSignature !== meta.settingsSignature || this.activeSnapshotGeneration !== meta.generation) return null;
+    receipt.topologyRecovery = "unsettled";
+    if (this.building || this.hasPendingStructuralMaintenance() || !this.sourceAcquisition.hasSemanticDependencies()
       || !journal || journal.size > SOURCE_MAX_BATCH_RECORDS || !window?.edits || window.run !== run
-      || window.baselines > 1 || window.commits + window.baselines > SOURCE_MAX_BATCH_RECORDS) return null;
+      || window.baselines > 1 || window.commits + window.baselines + (window.pageRename?.count ?? 0) > SOURCE_MAX_BATCH_RECORDS
+      || window.pageRename && (window.pageRename.saved
+        || this.publicationRevision - window.publication !== window.commits + window.baselines + window.pageRename.count)) return null;
+    receipt.topologyRecovery = "delta";
     const inventory = captureVaultInventory(this.app);
     if (!boundedStartupDelta(before, folders, inventory, this.app.vault)) return null;
+    receipt.topologyRecovery = "proof";
     const proof = new Map<string, string>(), edits = new Map<string, SnapshotFileToken>();
     for (const path of window.paths) {
       if (!inventory.filesByPath.has(path)) continue;
@@ -7839,21 +7888,28 @@ export class GraphIndex {
                 }
               }
             }
-            // A move before the first page did not discard any decoded work. Join the live
-            // source owner once so a burst of child events can finish before taking new tokens.
-            // Never reopen a partially decoded stream, a checkpoint or an obsolete generation.
-            if (!retried && result.emptyPageStream && membershipChanged && previewPublished && foregroundWindow?.edits
+            // Share one retry across early membership loss and an attributed rename. A
+            // partially decoded candidate is gone before we wait. Never resume its cursor,
+            // reuse its bindings or allow those pages to certify the replacement.
+            const topologyLoss = result.emptyPageStream && membershipChanged || result.interruptedRename;
+            const savedMove = result.interruptedRename && foregroundWindow?.pageRename?.saved;
+            if (topologyLoss && !retried && this.isSnapshotHydrationRunning(run)) {
+              this.snapshotHydrationDiagnostics.topologyRecovery = savedMove ? "saved-endpoint" : "ineligible";
+            }
+            if (!retried && topologyLoss && !savedMove && previewPublished && foregroundWindow?.edits
               && folders?.size === inventory.folderPaths.size && meta === active && meta.schema === 3
               && decision.reason === "compatible" && !decision.retiredFilepath && isCurrent() && !this.building) {
               const receipt = this.snapshotHydrationDiagnostics, started = performance.now();
               receipt.topologyRechecks++;
+              receipt.topologyRecovery = "waiting";
               this.setSnapshotHydrationPhase(run, "source-authority");
               this.enableGlobalSourceInventoryIfConfigured();
               const closed = this.sourceAcquisition.isInventoryEnabled() && await this.awaitStartupSourceAuthority(isCurrent);
               if (closed) await this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background);
               const root = closed && isCurrent() ? await this.indexedDb.readSnapshotMeta() : null;
               receipt.topologyWaitMs += performance.now() - started;
-              const next = isCurrent() ? this.recaptureStartupTopology(run, meta, root, physicalTokens, folders) : null;
+              receipt.topologyRecovery = "source";
+              const next = closed && isCurrent() ? this.recaptureStartupTopology(run, meta, root, physicalTokens, folders) : null;
               if (next && isCurrent()) {
                 recapturedStructure = physicalFoldersRevision = this.hostStructuralRevision;
                 inventory = next.inventory;
@@ -7864,6 +7920,7 @@ export class GraphIndex {
                 deferredCandidate = retried = true;
                 fresh = false;
                 receipt.topologyRetries++;
+                receipt.topologyRecovery = "reopened";
                 this.snapshotForegroundWindow = foregroundWindow = {run, publication: this.publicationRevision,
                   structure: recapturedStructure, commits: 0, baselines: 0, paths: new Set<string>(), bindings: null,
                   deferred: null, previewHostRevision: null, edits: next.edits, editCount: foregroundWindow.editCount,
@@ -7872,6 +7929,7 @@ export class GraphIndex {
                 result = await this.restoreFullIndexedDbSnapshot(meta, false, run, inventory, candidateCurrent, upgradePaths,
                   undefined, candidateSemanticsCurrent, physicalCurrent, retainRestoreWork, candidateRecordCurrent,
                   next.proof, physicalFoldersRevision, undefined, patchPolicyCurrent, "topology-retry");
+                receipt.topologyRecovery = result.restored ? "restored" : "rejected";
                 if (result.restored && this.hasIncrementalRestorePatch() && patchPolicyCurrent()) {
                   this.restoredTopology = {revision: recapturedStructure, resolutionOwners: next.resolutionOwners};
                 }
@@ -10668,6 +10726,19 @@ export class GraphIndex {
     return changed;
   }
 
+  /** Count successful remaps only. The publication number ties a live native move to
+   * exactly one preview. A materialized placeholder cannot stand in for a rename. */
+  private publishTreeRename(page: GraphPage | undefined, materialize: boolean): void {
+    this.publicationRevision++;
+    this.snapshotPublicationCause = "rename";
+    const foreground = this.snapshotForegroundWindow;
+    if (!materialize && foreground?.edits) {
+      const moves = foreground.pageRename ??= {count: 0, saved: false};
+      moves.count++;
+      moves.saved ||= !!page && !!foreground.bindings?.has(page);
+    }
+  }
+
   /** Remap one known physical endpoint using the same evidence/search/identity boundary for files and folders. */
   private renameTreeEndpoint(oldPath: string, file: TFile | TFolder, materialize = false, notify = true): boolean {
     const isFolder = file instanceof TFolder;
@@ -10682,8 +10753,7 @@ export class GraphIndex {
     if (!page || page.isFolder !== isFolder || page.isTag || page.url) {
       const remapped = !isFolder && this.remapPublishedFileReads(oldPath, file, materialize);
       if (materialize && !isFolder) {
-        this.publicationRevision += 1;
-        this.snapshotPublicationCause = "rename";
+        this.publishTreeRename(page, materialize);
         this.insertCreatedFile(file, [], true);
         return true;
       }
@@ -10691,7 +10761,7 @@ export class GraphIndex {
         this.titleCache.delete(oldPath); this.titleCache.delete(newPath);
         this.nodeVisualCache.delete(oldPath); this.nodeVisualCache.delete(newPath);
         this.invalidateSearchCatalog(); this.relationViewCache = new WeakMap();
-        this.publicationRevision += 1; this.snapshotPublicationCause = "rename";
+        this.publishTreeRename(page, materialize);
         if (notify) this.emit();
       } else if (retiredHost && notify) this.emitPresentation();
       return remapped || retiredHost;
@@ -10760,8 +10830,7 @@ export class GraphIndex {
     this.nodeVisualCache.delete(newPath);
     this.suggestionCatalogCache = null;
     this.relationViewCache = new WeakMap<GraphPage, CachedRelationView>();
-    this.publicationRevision += 1;
-    this.snapshotPublicationCause = "rename";
+    this.publishTreeRename(page, materialize);
     if (notify) {
       this.emit();
       // Persist the remapped semantic snapshot soon, but outside the rename interaction itself.

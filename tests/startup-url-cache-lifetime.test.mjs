@@ -257,6 +257,10 @@ for (const mode of ['eager', 'on-demand']) {
     assert.equal(i.getIndexDiagnostics().filter(d => d.reason === 'url-cache-stalled').length, 1);
     assert.equal(await discovery, true, 'Uncached discovery passes abandoned cache publication');
     assert.equal(i.getUrlIndexProgress().complete, true);
+    const url = i.getIndexRecoveryDiagnostics().url;
+    assert(url.restoreMs >= 0 && url.discoveryMs >= 0);
+    assert.equal(url.reads, i.getUrlIndexProgress().reads);
+    assert.equal(url.checked, 1);
     assert.equal(i.urlOwners.size, 1);
     const owner = i.urlOwners.get(f.file.path), restored = i.urlRestoredOwners;
     gate.resolve(); await f.settle();

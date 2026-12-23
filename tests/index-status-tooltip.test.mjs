@@ -65,6 +65,21 @@ function statusOwner() {
  return {owner,transitions};
 }
 
+test('diagnostics distinguish missing semantic coverage from unavailable counts and clear the reason on recovery',()=>{
+ const {owner}=statusOwner();
+ Object.assign(owner,{initialIndexComplete:true,indexDirty:false});
+ const facts=()=>owner.computeIndexStatusFacts(12538,false);
+ owner.index.hasPendingSemanticPreparation=()=>true;
+ assert.equal(facts().incompleteReason,'semantic-scope');
+ assert.equal(owner.getIndexStatus().label,'index.statusRelationshipIncomplete');
+ owner.index.hasPendingSemanticPreparation=()=>false;
+ owner.index.hasUnavailableLocalCounts=()=>true;
+ assert.equal(facts().incompleteReason,'local-counts');
+ owner.index.hasUnavailableLocalCounts=()=>false;
+ assert.equal(facts().phase,'ready');
+ assert.equal(facts().incompleteReason,undefined);
+});
+
 test('a retired change cannot strand a current index behind a leftover debounce',()=>{
  const {owner,transitions}=statusOwner();
  Object.assign(owner,{initialIndexComplete:true,rebuildTimer:42});

@@ -174,8 +174,14 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const counters = (object: unknown, keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, supportCount(supportField(object, key))]));
   const deletion = supportField(input, "deletion");
   const warm = supportField(input, "warmPreview");
+  const join = supportField(input, "startupJoin");
   const restartTiming = supportField(source, "restartTiming");
   return {version: 1,
+    ...(join == null ? {} : {startupJoin: {
+      outcome: supportCode(supportField(join, "outcome"), ["inactive", "preview", "native", "waiting", "ready",
+        "incomplete", "failed", "deadline", "cancelled"]),
+      ...counters(join, ["waits", "handoffs"]), elapsedMs: supportDuration(supportField(join, "elapsedMs")),
+    }}),
     ...(warm == null ? {} : {warmPreview: {
       ...counters(warm, ["checks", "matches", "refreshes", "contributorChecks", "contributorMatches", "baselines"]),
       ...(supportField(warm, "deferredChecks") == null ? {} : counters(warm, ["deferredChecks", "deferredMatches"])),
@@ -197,8 +203,14 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       "restartRootSequenceReuses", "restartRootSequenceRechecks", "restartRootSequenceUnproven"]),
       restartOutcome: supportCode(supportField(source, "restartOutcome"), SOURCE_RESTART_OUTCOMES),
       restartInterruption: supportCode(supportField(source, "restartInterruption"), SOURCE_RESTART_INTERRUPTIONS),
+      ...(supportField(source, "restartHeaderResumes") == null ? {} :
+        counters(source, ["restartHeaderResumes", "restartHeadersReused", "restartHeadersDiscarded"])),
       ...(restartTiming == null ? {} : {restartTiming: {
         ...counters(restartTiming, ["attempts", "interruptedAttempts", "coalescedEvents"]),
+        ...(supportField(restartTiming, "headerCreditMs") == null ? {} : {
+          headerCreditMs: supportDuration(supportField(restartTiming, "headerCreditMs")),
+          restCreditMs: supportDuration(supportField(restartTiming, "restCreditMs")),
+        }),
         ...Object.fromEntries(["quietMs", "totalMs", "interruptedMs", "headerReadMs", "validationMs", "checkpointMs",
           "idleMs", "dependencyMs", "maintenanceMs"].map(key => [key, supportDuration(supportField(restartTiming, key))])),
       }}),
@@ -230,6 +242,10 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
         outcome: supportCode(supportField(pass, "outcome"), SOURCE_PASS_OUTCOMES),
         elapsedMs: supportDuration(supportField(pass, "elapsedMs")),
         ...counters(pass, ["visited", "total", "sourceChanges", "scopeChanges", "hostChanges"])}},
-    url: {...counters(url, ["policyPreparations", "flushes", "pendingPaths", "maxPendingPaths"]), timerPending: boolean(url, "timerPending")},
+    url: {...counters(url, ["policyPreparations", "flushes", "pendingPaths", "maxPendingPaths"]), timerPending: boolean(url, "timerPending"),
+      ...(supportField(url, "restoreMs") == null ? {} : {
+        ...counters(url, ["restored", "checked", "reads", "cacheWritesFailed"]), cacheAvailable: boolean(url, "cacheAvailable"),
+        restoreMs: supportDuration(supportField(url, "restoreMs")), discoveryMs: supportDuration(supportField(url, "discoveryMs")),
+      })},
     snapshot: projectSnapshotWriteDiagnostics(snapshot, true)};
 }

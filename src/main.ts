@@ -1,7 +1,8 @@
 /**
  * Cold Eager builds track native Markdown changes until their own source receipts publish.
  * A saved preview rejected for structural drift can remain navigable while startup joins an
- * active source comparison. Failed or stalled comparison retains the progressive fallback.
+ * active source comparison and its queued topology handoffs under one deadline.
+ * Failed or stalled comparison retains the progressive fallback.
  * Repeated interruptions share one adaptive retry deadline until the writer makes progress.
  * Visible file commits share the ordinary reactive backlog so a completed priority edit
  * does not trigger a second file patch when the background debounce expires.
@@ -288,6 +289,15 @@ type RecentIndexedNavigationTarget = {
   file: TFile | null;
 };
 
+/** Path-free admission of the latest interrupted warm preview. Only the live source
+ * inventory determines compiler readiness, independently of this diagnostic receipt. */
+type StartupJoinReceipt = {
+  outcome: "inactive" | "preview" | "native" | "waiting" | "ready" | "incomplete" | "failed" | "deadline" | "cancelled";
+  waits: number;
+  handoffs: number;
+  elapsedMs: number;
+};
+
 /** Finite appearance intents cross the same settings queue; initialization/import never add another writer. */
 type StyleCommitOptions = Readonly<{themeAction?: appearanceThemes.AppearanceThemeAction; legacyImport?: unknown; initializeThemes?: {existing: boolean; adoptNativeBase?: boolean; notifyMigration?: boolean};
   /** Optional node details share a durable Save with appearance, while remaining outside themes. */
@@ -439,6 +449,7 @@ export default class KplexPlugin extends Plugin {
   private initialIndexTask: Promise<void> | null = null;
   /** Release only the startup observer. The source owner retains its independent lifetime. */
   private initialIndexSourceRelease: (() => void) | null = null;
+  private initialIndexJoin: StartupJoinReceipt | undefined;
   /** One intact cache repair can wait for its current writer or retry a stalled source closure. */
   private initialIndexDeferred: Readonly<{ index: GraphIndex; revision: number; reason: "busy" | "source-pending" }> | null = null;
   private initialIndexComplete = false;
@@ -2241,15 +2252,27 @@ export default class KplexPlugin extends Plugin {
     }, 0);
   }
 
-  /** Join the current source pass once, outside any compiler or foreground priority lease.
-   * Its result never grants authority. Builder selection rechecks the live inventory. While a
+  /** Expose one passive receipt, without retaining paths or asking the source owner for work. */
+  initialIndexJoinDiagnostics(): StartupJoinReceipt | undefined {
+    return this.initialIndexJoin && {...this.initialIndexJoin};
+  }
+
+  /** Observe the current source pass outside any compiler or foreground priority lease.
+   * Known moves can replace the pass while its flush is unwinding. Join at most one queued
+   * or active successor per topology revision, sharing the initial deadline. A flush result
+   * never grants authority. Builder selection rechecks the live inventory. While a
    * clipped preview remains useful, one finite sweep can extend the 90-second inactivity budget
    * by completing owners. Disposal and explicit rebuilds still release this observer immediately. */
-  private async initialIndexAwaitActiveSources(index: GraphIndex): Promise<void> {
+  private async initialIndexAwaitActiveSources(index: GraphIndex, receipt: StartupJoinReceipt): Promise<void> {
     let release!: () => void;
-    const interrupted = new Promise<void>(/** Retain a single cancellation handle for this observer. */
+    let cancelled = false, deadline = false;
+    const interrupted = new Promise<void>(/** Retain only the observer's cancellation handle. */
       resolve => { release = resolve; });
-    this.initialIndexSourceRelease = release;
+    /** Retire the observer even when the owner settled earlier in this turn. */
+    const cancel = (): void => { cancelled = true; release(); };
+    this.initialIndexSourceRelease = cancel;
+    receipt.outcome = "waiting";
+    receipt.waits++;
     const started = perfNow(), budget = 90_000;
     let sweep = index.activeSourceSweep();
     /** A header comparison may hand off to a sweep after the join starts. Never follow a second
@@ -2265,16 +2288,45 @@ export default class KplexPlugin extends Plugin {
           return;
         }
       }
+      deadline = true;
       release();
     };
     let timer = window.setTimeout(expire, budget);
     try {
-      await Promise.race([index.flushSourceRepository(), interrupted]);
+      let handoffRevision: number | undefined;
+      for (;;) {
+        const topology = index.getHostStructuralRevision();
+        await Promise.race([index.flushSourceRepository(), interrupted]);
+        if (deadline) { receipt.outcome = "deadline"; return; }
+        if (cancelled || this.unloading || this.index !== index || this.initialIndexComplete
+          || Platform.isIosApp && !this.hasIndexMaintenanceDemand()) {
+          receipt.outcome = "cancelled";
+          return;
+        }
+        if (index.hasReusableSourceInventory()) { receipt.outcome = "ready"; return; }
+        if (index.isWaitingForNativeResolution()) { receipt.outcome = "native"; return; }
+        if (!index.hasRejectedStructuralPreview() && !index.hasInterruptedRenamePreview()) {
+          receipt.outcome = "preview";
+          return;
+        }
+        // The retiring flush can resolve before the replacement's short admission timer.
+        // A quiet failure, a repeated revision or a new full sweep cannot prolong this wait.
+        const revision = index.getHostStructuralRevision();
+        if (sweep || revision === handoffRevision || !(index.hasQueuedRestartRetry()
+          || revision !== topology && index.hasActiveSourcePreparation())) {
+          receipt.outcome = "incomplete";
+          return;
+        }
+        sweep = index.activeSourceSweep();
+        handoffRevision = revision;
+        receipt.handoffs++;
+      }
     } catch {
-      // Source storage is optional. The ordinary cold builder remains available on failure.
+      receipt.outcome = "failed";
     } finally {
+      receipt.elapsedMs = Math.max(0, perfNow() - started);
       window.clearTimeout(timer);
-      if (this.initialIndexSourceRelease === release) this.initialIndexSourceRelease = null;
+      if (this.initialIndexSourceRelease === cancel) this.initialIndexSourceRelease = null;
     }
   }
 
@@ -2322,22 +2374,27 @@ export default class KplexPlugin extends Plugin {
       } else await this.ensureInitialIndex();
       if (this.unloading) return;
     }
-    // A structural rejection can leave both a navigable preview and a running source comparison
-    // after the optional physical baseline is interrupted. Let that comparison select the batched
-    // compiler before spending a progressive structural pass. Cold starts, checkpoints and
-    // unresolved native metadata keep their ordinary first-publication path.
+    // A rename can invalidate private hydration while a later edit remaps the public preview.
+    // Its exact publication proof has retired, but a usable preview can still wait for source
+    // comparison. This scheduling decision never certifies it for a patch or grants authority.
     if (allowClosed && !force && !showNotice && reason === "startup:initial-index"
       && !this.incompleteAutomaticBuild && !this.rebuildTask && this.isInterruptedGraphStartup()
-      && this.indexBacklogReasons.has("startup:stale-snapshot") && !this.index.isOnDemandMode()
-      && this.index.hasActiveSourcePreparation() && this.index.hasRejectedStructuralPreview()
-      && !this.index.isWaitingForNativeResolution()) {
+      && (this.indexBacklogReasons.has("startup:stale-snapshot") || this.index.hasInterruptedRenamePreview?.())
+      && !this.index.isOnDemandMode()) {
       const index = this.index;
-      await this.initialIndexAwaitActiveSources(index);
-      if (this.unloading || this.index !== index || this.initialIndexComplete) return;
-      if (index.hasPendingStructuralMaintenance()) await index.waitForStructuralMaintenance();
-      // On iOS the last surface may have closed before there was a builder to cancel.
-      if (this.unloading || this.index !== index || this.initialIndexComplete
-        || Platform.isIosApp && !this.hasIndexMaintenanceDemand()) return;
+      const receipt: StartupJoinReceipt = {outcome: "inactive", waits: 0, handoffs: 0, elapsedMs: 0};
+      this.initialIndexJoin = receipt;
+      if (!index.hasActiveSourcePreparation() && !index.hasQueuedRestartRetry()) receipt.outcome = "inactive";
+      else if (!index.hasRejectedStructuralPreview() && !index.hasInterruptedRenamePreview()) receipt.outcome = "preview";
+      else if (index.isWaitingForNativeResolution()) receipt.outcome = "native";
+      else {
+        await this.initialIndexAwaitActiveSources(index, receipt);
+        if (this.unloading || this.index !== index || this.initialIndexComplete) return;
+        if (index.hasPendingStructuralMaintenance()) await index.waitForStructuralMaintenance();
+        // On iOS the last surface may have closed before there was a builder to cancel.
+        if (this.unloading || this.index !== index || this.initialIndexComplete
+          || Platform.isIosApp && !this.hasIndexMaintenanceDemand()) return;
+      }
     }
     // Snapshot hydration can finish before source adoption. A metadata/create path removed by
     // native deletion leaves its patch reason beside startup work; that bookkeeping must not
@@ -5075,6 +5132,7 @@ export default class KplexPlugin extends Plugin {
   private getIndexDiagnosticsStatus(): {
     upToDate: boolean;
     phase: string;
+    incompleteReason?: string;
     indexedFiles: number;
     totalFiles: number | null;
   } {
@@ -5085,6 +5143,7 @@ export default class KplexPlugin extends Plugin {
    * while only successful adoption can restore readiness. Only product reads record that milestone. */
   private computeIndexStatusFacts(totalFiles: number | null, recordReadiness = true): {
     upToDate: boolean;
+    incompleteReason?: string;
     phase: "ready" | "loading-cache" | "preparing" | "checking-cache" | "indexing" | "saving-cache" | "updating" | "incomplete" | "deferred";
     indexedFiles: number;
     totalFiles: number | null;
@@ -5104,9 +5163,11 @@ export default class KplexPlugin extends Plugin {
       && !this.rebuildTask && this.rebuildTimer === null && !pendingSources && !waitingMetadata && !compiling
       && !this.index.hasActiveSourcePreparation?.() && !this.index.hasActiveSemanticPreparation?.()
       && this.isAutomaticBuildRetryBlocked(this.index);
+    // Keep the first blocker without rerunning the probes or retaining a path or host error.
     const semanticIncomplete = semanticPreparing && !this.index.hasActiveSemanticPreparation?.() && !this.index.hasActiveSourcePreparation?.()
-      || Boolean(this.index.getSearchVocabularyFailure?.()) || Boolean(this.index.hasUnavailableLocalCounts?.())
-      || startupIncomplete && !this.index.hasActiveSourcePreparation?.();
+      ? "semantic-scope" : this.index.getSearchVocabularyFailure?.() ? "search-vocabulary"
+        : this.index.hasUnavailableLocalCounts?.() ? "local-counts"
+          : startupIncomplete && !this.index.hasActiveSourcePreparation?.() ? "startup" : undefined;
     const upToDate = (this.initialIndexComplete || this.index.isOnDemandMode() && this.index.hasLocalBaseline())
       && !this.indexDirty
       && this.rebuildTask === null
@@ -5139,6 +5200,10 @@ export default class KplexPlugin extends Plugin {
             : !this.initialIndexComplete
               ? "preparing"
               : "updating";
+    if (phase === "incomplete") {
+      const incompleteReason = interrupted ? "build-interrupted" : sourceIncomplete ? "source-validation" : semanticIncomplete;
+      return {upToDate, phase, indexedFiles, totalFiles, incompleteReason};
+    }
     return { upToDate, phase, indexedFiles, totalFiles };
   }
 

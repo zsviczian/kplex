@@ -1,14 +1,90 @@
 /**
  * Exercise interrupted or queued source work in isolated Chromium profiles with real IndexedDB.
- * Cache recovery keeps the production clock and transactions. Metadata scenarios invoke the
- * existing maintenance callback while the corresponding native owner remains unresolved.
+ * Storage recovery keeps the production clock and transactions. Header pacing uses the
+ * real request boundaries and a controlled clock to separate native waits from validation.
+ * Metadata scenarios invoke maintenance while the native owner remains unresolved.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle, contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
 import {chromiumHarness} from './support/browserTypeScript.mjs';
 
-const bundle = await contributorBrowserBundle();
+const bundle = await contributorBrowserBundle(['src/index/ForegroundWorkScheduler.ts']);
+
+/** Reopen the same real database under normal scheduling, foreground preemption and reduced
+ * effort. Advance the clock only at successful native request boundaries and explicit CPU work. */
+async function exerciseRestartPacing() {
+  const {ForegroundWorkScheduler, INDEX_WORK_PRIORITY: P} = window.sourceModules;
+  const open = /** Three independent groups of sixteen ownership checks. */ async () => {
+    const f = await fixture('restart-pacing');
+    for (let i = 0; i < 48; i++) f.add('Note-' + i + '.md');
+    return f;
+  };
+  const seed = await open();
+  try {
+    await seed.acquire();
+    ok(await seed.acquisition.reconcile(), 'Warm the native headers');
+    let turns = 0;
+    const page = await seed.repository.headPage(null, 1, {hostObservations: true, sourceId: 'Note-4.md',
+      /** An optional observer cannot change the exact read or abort its transaction. */
+      onStorageTurn() { turns++; throw new Error('test pacing failure'); }});
+    equal([page.available, page.hostObservations.length, turns], [true, 1, 2], 'One catalog turn and one exact receipt turn');
+  } finally { seed.close(); }
+  for (const mode of ['uncontested', 'foreground', 'reduced']) {
+    const f = await open(), a = f.acquisition;
+    let clock = 0, turns = 0, release, preempted = false;
+    const idle = [];
+    Object.defineProperty(performance, 'now', {configurable: true, value: () => clock});
+    const scheduler = new ForegroundWorkScheduler({
+      now: () => clock, throttle: () => 'responsive', isForeground: () => mode !== 'reduced', backgroundEffort: () => 10,
+      /** Complete deterministic idle windows without changing the storage transaction. */
+      setTimeout(wake, ms) { idle.push(ms); return window.setTimeout(() => { clock += ms; wake(); }, 0); },
+      clearTimeout: id => window.clearTimeout(id),
+    });
+    try {
+      const receive = scheduler.completedStorageWait.bind(scheduler);
+      scheduler.completedStorageWait = /** Simulate a five millisecond wait per native group. */ (start, storage) => {
+        turns++;
+        if (mode === 'foreground' && turns === 1) release = scheduler.begin(P.currentNode);
+        // The empty terminal key lookup has zero simulated latency.
+        if (turns <= 4) clock += 5;
+        return receive(start, storage);
+      };
+      a.inventoryPacing = scheduler;
+      a.backgroundCheckpoint = /** Keep the production lane and let a current center preempt it. */ delay => {
+        const work = scheduler.checkpoint(P.background, false, delay);
+        if (release) {
+          preempted = scheduler.diagnostics().waiting === 1 && !a.hasSemanticDependencies();
+          release();
+          release = null;
+        }
+        return work;
+      };
+      const read = f.repository.headPage.bind(f.repository);
+      f.repository.headPage = /** Charge a CPU slice after the final request. */ async (...args) => {
+        const page = await read(...args);
+        if (page.heads.length) clock += 6;
+        return page;
+      };
+      ok(await a.reconcile() && a.hasSemanticDependencies(), 'Warm proof remains current');
+      const timing = a.getRecoveryDiagnostics().restartTiming;
+      equal([turns, timing.headerReadMs, timing.headerCreditMs, timing.restCreditMs, idle],
+        [5, 26, mode === 'uncontested' ? 20 : 0, mode === 'uncontested' ? 20 : 0,
+          [mode === 'uncontested' ? 4 : scheduler.diagnostics().restMs]], 'CPU and native time stay separate in ' + mode);
+      equal(preempted, mode === 'foreground', 'Foreground still preempts restart verification');
+      equal([f.work.writes, f.work.visits, f.reads, f.parses], [[], [], [], []], 'No restart audit');
+    } finally { release?.(); scheduler.close(); delete performance.now; f.close(); }
+  }
+  return true;
+}
+
+test('only uncontested native restart header waits reduce responsive pacing', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    assert(await browser.evaluate('(' + exerciseRestartPacing.toString() + ')()'));
+  } finally { await browser.cleanup(); }
+});
 
 /** Enter a previously warm inventory with the original durable heads and a real global resolver
  * invalidation. An unrelated abort retires the shared connection partway through the source pass. */

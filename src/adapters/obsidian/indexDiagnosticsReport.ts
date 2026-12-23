@@ -6,6 +6,7 @@ import {createDiagnosticJson} from "../../application/supportReport";
 type IndexStatusFacts = {
   upToDate: boolean;
   phase: string;
+  incompleteReason?: string;
   indexedFiles: number;
   totalFiles: number | null;
 };
@@ -17,7 +18,7 @@ export function captureIndexDiagnostics(
   pluginVersion: string,
 ) {
   const saved = index.getSavedSnapshotSummary();
-  const { upToDate, phase, indexedFiles, totalFiles } = getStatus();
+  const { upToDate, phase, indexedFiles, totalFiles, incompleteReason } = getStatus();
   const platform = Platform.isIosApp ? "ios" : Platform.isAndroidApp ? "android" : "desktop";
   const operatingSystem = Platform.isIosApp ? "ios" : Platform.isAndroidApp ? "android" :
     Platform.isWin ? "windows" : Platform.isLinux ? "linux" : Platform.isMacOS ? "macos" : "unknown";
@@ -28,7 +29,7 @@ export function captureIndexDiagnostics(
     plugin: { id: "k-plex", version: pluginVersion },
     platform,
     device: { obsidianApiVersion: apiVersion, operatingSystem, formFactor },
-    status: { upToDate, phase, indexedFiles, totalFiles },
+    status: { upToDate, phase, indexedFiles, totalFiles, incompleteReason },
     graph: {
       nodes: index.size,
       publishedMarkdownFiles: index.indexedMarkdownFileCount(),

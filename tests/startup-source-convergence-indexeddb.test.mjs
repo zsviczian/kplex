@@ -965,6 +965,7 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
  * notifications can precede their descendant events or be the only event delivered. Exercise
  * the real source listener first, then the reactive coordinator, including the resolver close. */
 async function mixedFolderRecovery(view, mode, afterPages = false, early = false) {
+  const partial = early === 'mid-page' || early === 'mid-repeat' || early === 'mid-folder';
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const interruptedBuild = mode === 'reported-structural';
@@ -1170,7 +1171,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       'The later relationship matches the last body');
     if (deleting) ok(!index.get(moved.path)?.file, 'No deleted child survives');
     else ok(index.get(moved.path)?.neighbours.get(mode === 'replacement' ? 'A.md' : 'B.md')?.isParent, 'Current child body');
-    if (early === 'repeat') ok(f.files.has('More.png') && index.get('More.png')?.file === f.files.get('More.png'), 'Last attachment included');
+    if (early === 'repeat' || early === 'mid-repeat') ok(f.files.has('More.png') && index.get('More.png')?.file === f.files.get('More.png'), 'Last attachment included');
     if (survivingTransfer) ok(index.get('Final/Image.png')?.file === picture && !index.get('Other/Picture.png')?.file
       && !index.get('Old/Image.png')?.file && !index.get('Moved/Image.png')?.file && !index.get('Intermediate/Image.png')?.file,
       'A transferred attachment survives only at the final coordinate');
@@ -1284,9 +1285,25 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       }
     };
     const progress = index.noteSnapshotHydrationProgress.bind(index);
+    if (partial) {
+      const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+      index.indexedDb.iterateSnapshotPages = /** A user can navigate to the added note before the private stream completes. */ async (...args) => {
+        if (index.snapshotHydrationDiagnostics.attempts === 1) {
+          await index.publishHostMetadataPreview(moved.path);
+          ok(index.get(moved.path)?.file === moved, 'The transient center has a live native binding');
+        }
+        return read(...args);
+      };
+    }
     index.noteSnapshotHydrationProgress = /** Supersede an already public preview, or interrupt relation decoding. */ (run, phase) => {
       progress(run, phase);
-      if (interruptedBuild) {
+      if (partial && phase === 'pages' && index.snapshotHydrationDiagnostics.pages === 5) {
+        nameFile(moved, 'Old/Renamed.md');
+        if (early === 'mid-folder') {
+          nameFile(moved, 'Old/Again.md');
+          changeFolder();
+        }
+      } else if (interruptedBuild) {
         if (phase === 'pages' && !f.files.has('Added.png')) {
           vault.trigger('create', add('Added.png'));
           host.trigger('resolved');
@@ -1302,6 +1319,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       repository[name] = /** Interrupt a header read, a broad inspection or post-header retirement. */ async (...args) => {
         const result = await read(...args);
         retry ??= p.startupDiagnostics.sourceRetry();
+        if (partial && args[2]?.hostObservations && branch.path === 'Old' && moved.path === 'Old/Renamed.md') changeFolder();
         if (name === retirement ? source.getRecoveryDiagnostics().localAuthorityReady
           : args[2]?.hostObservations || source.activeInventoryReceipt) interrupt();
         return result;
@@ -1332,7 +1350,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       const checkpoint = index.indexedDb.backgroundCheckpoint;
       index.indexedDb.backgroundCheckpoint = /** Move the folder before opening the first page transaction. */ async (...args) => {
         await checkpoint?.(...args);
-        if (index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') {
+        if (!partial && index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') {
           changeFolder();
           if (early === 'foreground') {
             host.resolvedLinks[late.path] = {'A.md': 1};
@@ -1340,7 +1358,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
             edit(late, 'Parent:: [[A]]');
           }
         }
-        else if (early === 'repeat' && index.snapshotHydrationDiagnostics.phase === 'pages'
+        else if ((early === 'repeat' || early === 'mid-repeat') && index.snapshotHydrationDiagnostics.phase === 'pages'
           && index.snapshotHydrationDiagnostics.attempts === 2 && !f.files.has('More.png')) {
           vault.trigger('create', add('More.png'));
           host.trigger('resolved');
@@ -1381,11 +1399,15 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       }
     } else if (early) {
       if (early === 'foreground') equal(liveCommit, ['patched', true], 'Replacement published before retry');
-      equal([failure?.phase, failure?.reason, failure?.pages], ['pages', 'physical-membership-changed', 0], 'No pages decoded yet');
+      if (partial) equal([failure?.phase, failure?.reason, failure?.publicationCause, failure?.pages],
+        ['pages', early === 'mid-folder' ? 'physical-membership-changed' : 'publication-superseded', 'rename', 5],
+        'A live rename supersedes the partially decoded graph');
+      else equal([failure?.phase, failure?.reason, failure?.pages], ['pages', 'physical-membership-changed', 0], 'No pages decoded yet');
       const stats = index.getSnapshotHydrationDiagnostics();
+      if (partial) equal(stats.topologyRecovery, early === 'mid-repeat' ? 'rejected' : 'restored', 'Final retry outcome');
       equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
-        [2, 1, 1, early !== 'repeat' && early !== 'saved'], 'Recover the original generation at most once ' +
-          JSON.stringify([stats.route, stats.retryFailure, f.files.has('More.png'), index.getHostStructuralRevision()]));
+        [2, 1, 1, early !== 'repeat' && early !== 'mid-repeat' && early !== 'saved'], 'Recover the original generation at most once ' +
+          JSON.stringify([stats.route, stats.topologyRecovery, stats.firstFailure, stats.retryFailure, f.files.has('More.png'), index.getHostStructuralRevision()]));
     } else equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
     let writing;
     const persist = index.persistIndexedDbSnapshot.bind(index);
@@ -1409,7 +1431,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
     const work = p.startupDiagnostics.snapshot().sessionWork;
     equal([work.completeSnapshotSaves, work.fullBuildStarts], [early === 'temporary' ? 0 : 1,
-      early === true || early === 'temporary' || early === 'foreground' ? 0 : 1], 'Only one writer for the surviving changes');
+      early === true || early === 'temporary' || early === 'foreground' || early === 'mid-page' || early === 'mid-folder' ? 0 : 1],
+    'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
     const passes = recovery.inventories.recent;
     const expected = uncertain ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
@@ -1458,10 +1481,11 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
 
 const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed',
   'reported-child-delete', 'reported-child-transfer', 'reported-child-attachment', 'reported-child-import'];
-for (const [mode, early] of [['reported-child-attachment', true], ['reported-child-delete', true],
+for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['reported-child-attachment', 'mid-repeat'], ['reported-child-attachment', 'mid-folder'],
+  ['reported-child-attachment', true], ['reported-child-delete', true],
   ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'],
   ['reported-child-attachment', 'foreground'], ['delete', 'saved']]) {
-  test('topology changed before the first page: ' + mode + ' ' + early, async () => {
+  test((String(early).startsWith('mid-') ? 'rename during page decoding: ' : 'topology changed before the first page: ') + mode + ' ' + early, async () => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);

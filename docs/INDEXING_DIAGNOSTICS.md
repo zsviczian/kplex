@@ -147,8 +147,13 @@ The verifier and navigation timings can overlap. If verification finishes first,
 promotion drains any pending graph repairs. Each relationship write still requires
 current evidence. A completed source check avoids a second warm header walk.
 
-When a move interrupts a compatible snapshot before any page is decoded,
-`index.hydration.topologyRechecks` counts attempts to recheck the native tree.
+When a move interrupts a compatible snapshot, `index.hydration.topologyRechecks`
+counts attempts to recheck the native tree. Before the first page, a membership
+change can request that check. During page decoding, a live rename must also
+account for every intervening publication together with any foreground file
+commits and the initial structural baseline. The partial graph and cursor are
+discarded before the wait. Only the same active generation can reopen from the
+beginning after a fresh physical check and source reconciliation.
 `topologyWaitMs` includes the source check, background scheduling and rereading
 the active generation. `topologyRetries` counts actual reopenings of the page
 stream. The original interruption remains in `firstFailure`. Compare the final
@@ -159,6 +164,29 @@ that disappear before recovery need no replacement generation on their own.
 If the foreground graph already published a changed link destination, the repair
 recompiles that owner even when aggregate link counts match. The existing
 `lastRepair.forced` includes those owners.
+
+The optional `topologyRecovery` field identifies the last decision. A saved
+preview endpoint (`saved-endpoint`) and an ineligible snapshot (`ineligible`)
+skip the attempt. After `waiting`, a rejection identifies the failed check as
+`source`, `generation`, `unsettled`, `delta` or `proof`. A new stream progresses
+from `reopened` to `restored` or `rejected`. A restored stream still needs the
+ordinary repair and persistence receipts to establish durable reuse.
+
+`index.recovery.startupJoin` describes the most recent decision to wait for
+source verification before starting a replacement build. The outcome records
+an absent source task (`inactive`), ineligible preview (`preview`), unresolved
+native metadata (`native`), or the state of the wait. `waits` is zero or one.
+`handoffs` counts joins of successor checks after structural changes. They
+share the original timeout. `elapsedMs` includes the waits and is recorded at
+completion. Only current source authority selects the compiler.
+
+While source verification is still running, a local request can prepare its
+preview without replacing a fully hydrated Eager graph. If the status becomes
+incomplete, `index.status.incompleteReason` reports the first blocking condition
+at export time. The codes distinguish an interrupted build (`build-interrupted`),
+source validation (`source-validation`), missing semantic coverage (`semantic-scope`),
+search vocabulary (`search-vocabulary`), gate counts (`local-counts`) and startup
+adoption (`startup`). A healthy center alone cannot certify the complete index.
 
 For a compatible snapshot with one modified Markdown note and unchanged structure, source
 verification can begin when the read-only graph is published, alongside evidence loading.
@@ -617,6 +645,15 @@ The current-session recorder creates no timers, polling, watchers, I/O, network 
 
 ## Interrupted header verification
 
+`index.recovery.source.restartHeaderResumes` counts attempts that deferred at
+least one complete, unchanged page of headers until the unseen ranges were
+checked. `restartHeadersReused` counts headers whose database reread was avoided.
+`restartHeadersDiscarded` counts abandoned entries. Every retained page requires
+the same durable selection and a fresh comparison of file identity, coordinates
+and native metadata. A change to an input can force a fresh range read. Full
+pages share the retry memory budget and use at most one quarter of it. No
+header progress is persisted across plugin lifetimes.
+
 `index.recovery.source.restartOwnersRepeated` counts repeated examinations of native
 owners. Obsidian can change metadata in place without replacing a file. K-Plex therefore
 reads the current fingerprint and checks the selected header again after a move.
@@ -645,6 +682,7 @@ including an attempt that lost its captured state. These fields add no IndexedDB
 | `attempts`, `interruptedAttempts`, `interruptedMs` | Header attempts that ended, the subset interrupted by a changed scope or a superseded selection, and the time spent on that subset. |
 | `totalMs` | Elapsed time in header attempts. It includes `interruptedMs` and divides into the following three parts, subject to rounding. |
 | `headerReadMs` | Paged and individual header reads. |
+| `headerCreditMs`, `restCreditMs` | Native header wait eligible for pacing credit and shared scheduler credit actually applied at restart checkpoints. The latter can include other work. Neither is additional elapsed time. |
 | `dependencyMs` | Dependency root checks, coordinate repairs, pending referrer lookups, changed-owner reconciliation and retirements. |
 | `validationMs` | Remaining time in those attempts, including native comparisons, fingerprints, checksums and scheduler waits. |
 | `checkpointMs`, `idleMs` | Scheduler waits within validation and the subset spent pacing. Subtract `idleMs` from `checkpointMs` to estimate time yielding to higher priority work. |
@@ -656,6 +694,12 @@ including an attempt that lost its captured state. These fields add no IndexedDB
 other graph work and any fallback inventory have their own lifetimes. Renderer
 suspension or background throttling can lengthen elapsed times. Compare attempt
 and owner counts across runs before attributing a delay to extra work.
+
+`index.recovery.url` distinguishes cached URL restoration (`restoreMs`) from
+the subsequent check of current Markdown owners (`discoveryMs`). These are
+recorded when each phase ends. `restored`, `checked`, `reads`, `cacheAvailable`
+and `cacheWritesFailed` use the existing URL owner counters. A checked owner
+can reuse cached data and require no file read.
 
 `folderProofFailure` can distinguish a missing, empty or moved origin, an unverified
 parent, an occupied destination, a duplicate coordinate or an inconsistent child.

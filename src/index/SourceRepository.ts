@@ -8,6 +8,7 @@
  * never reads a Vault, selects a relationship policy, or serializes a graph. An optional aggregate
  * inventory observer counts completed storage transactions and component work, and identifies
  * successful asynchronous storage, native digest and renderer turns for background pacing.
+ * A restart header reader can instead observe the first native result of each request group.
  * Synchronous encoding and result conversion remain charged to the work slice. Separate completed-work
  * observation reports bounded validated/staged progress without changing source
  * authority, scheduling or transaction boundaries; cancellation/close and observer errors are isolated.
@@ -3066,8 +3067,12 @@ export class NeutralSourceRepository {
    * retirement. Current graph/warm-authority readers retain strict compiler/parser validation.
    * Independent certificate reads share the same readonly snapshot in sixteen-owner waves:
    * storage round trips are bounded without retaining a page of unvalidated receipt payloads.
-   * An exact sourceId query reuses that validation for one owner, without a range successor. */
-  async headPage(after: string | null = null, limit = SOURCE_MAX_BATCH_RECORDS, options?: Readonly<{retirementOnly?: boolean; hostObservations?: boolean; sourceId?: string}>): Promise<Readonly<{ available: boolean; heads: SourceHead[]; invalid: number; next: string | null; hostObservations?: readonly SourceHostObservationReceipt[] }>> {
+   * An exact sourceId query reuses that validation for one owner, without a range successor.
+   * An optional pacing observer receives the end of dispatch on the first successful result
+   * of each group. Decoding, receipt validation and sibling requests cannot earn extra credit. */
+  async headPage(after: string | null = null, limit = SOURCE_MAX_BATCH_RECORDS, options?: Readonly<{
+    retirementOnly?: boolean; hostObservations?: boolean; sourceId?: string; onStorageTurn?: (startedAt: number) => void;
+  }>): Promise<Readonly<{ available: boolean; heads: SourceHead[]; invalid: number; next: string | null; hostObservations?: readonly SourceHostObservationReceipt[] }>> {
     if (options?.sourceId !== undefined && (typeof options.sourceId !== "string" || !options.sourceId || after !== null || limit !== 1))
       return {available: false, heads: [], invalid: 0, next: null};
     const db = await this.open();
@@ -3077,7 +3082,20 @@ export class NeutralSourceRepository {
         const range = options?.sourceId !== undefined ? IDBKeyRange.only(options.sourceId)
           : after === null ? undefined : IDBKeyRange.lowerBound(after, true);
         const store = transaction.objectStore(SOURCE_HEAD_STORE), count = Math.max(1, Math.min(limit, SOURCE_MAX_BATCH_RECORDS));
-        const [entries, keys] = await Promise.all([requestValue<unknown[]>(store.getAll(range, count)), requestValue(store.getAllKeys(range, count))]);
+        const notify = this.inventoryObserver ? undefined : options?.onStorageTurn;
+        let dispatched = 0;
+        /** Each group completes before the next dispatch. Register before requestValue accesses
+         * the result so structured cloning remains charged to the current work slice. */
+        const firstResult = notify ? () => {
+          if (!this.closed) {
+            try { notify(dispatched); } catch { /* Pacing cannot abort a source transaction. */ }
+          }
+        } : undefined;
+        const first = store.getAll(range, count);
+        if (firstResult) first.addEventListener("success", firstResult, {once: true});
+        const pending = Promise.all([requestValue<unknown[]>(first), requestValue(store.getAllKeys(range, count))]);
+        if (firstResult) dispatched = performance.now();
+        const [entries, keys] = await pending;
         const heads: SourceHead[] = []; let invalid = 0;
         for (let index = 0; index < entries.length; index += 1) {
           const head = options?.retirementOnly ? decodeSourceRetirementHead(entries[index]) : decodeSourceHead(entries[index]);
@@ -3086,9 +3104,11 @@ export class NeutralSourceRepository {
         const last = keys[keys.length - 1];
         const hostObservations: SourceHostObservationReceipt[] = [];
         if (options?.hostObservations) for (let offset = 0; offset < heads.length; offset += 16) {
-          const receipts = await Promise.all(heads.slice(offset, offset + 16).map(/** Decode promptly; only compact validated receipts survive the request wave. */ async head => {
+          const receipts = Promise.all(heads.slice(offset, offset + 16).map(/** Decode promptly; only compact validated receipts survive the request wave. */ async (head, index) => {
             const key = HOST_OBSERVATION_PREFIX + head.sourceId;
-            const [raw, owner] = await Promise.all([unknownValue(transaction.objectStore(META_STORE).get(key)),
+            const metadata = transaction.objectStore(META_STORE).get(key);
+            if (firstResult && index === 0) metadata.addEventListener("success", firstResult, {once: true});
+            const [raw, owner] = await Promise.all([unknownValue(metadata),
               unknownValue(transaction.objectStore(SOURCE_LOCAL_OWNER_STORE).get(head.sourceId))]);
             if (validSourceLocalDependencyOwner(owner) && owner.version === SOURCE_LOCAL_DEPENDENCY_VERSION
               && owner.sourceId === head.sourceId && owner.sourceRevision === head.sourceRevision && owner.sequence === head.sequence
@@ -3099,7 +3119,8 @@ export class NeutralSourceRepository {
                 order: owner.order, markdownOrder: owner.markdownOrder};
             return null;
           }));
-          for (const receipt of receipts) if (receipt) hostObservations.push(receipt);
+          if (firstResult) dispatched = performance.now();
+          for (const receipt of await receipts) if (receipt) hostObservations.push(receipt);
         }
         return { available: true, heads, invalid, next: options?.sourceId !== undefined ? null : typeof last === "string" ? last : null,
           ...(options?.hostObservations ? {hostObservations} : {}) };

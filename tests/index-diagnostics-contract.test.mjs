@@ -72,6 +72,15 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const timing={attempts:3,interruptedAttempts:2,coalescedEvents:12,quietMs:500,totalMs:2000,interruptedMs:1100,
     headerReadMs:10,validationMs:1600,checkpointMs:500,idleMs:370,dependencyMs:200,maintenanceMs:140};
   assert.deepEqual(project({source:{restartTiming:{...timing,owner:'PRIVATE.md'}}}).source.restartTiming,timing);
+  const resumed={restartHeaderResumes:2,restartHeadersReused:512,restartHeadersDiscarded:256};
+  const credited={...timing,headerCreditMs:8,restCreditMs:3};
+  const proof=project({source:{...resumed,restartTiming:credited}}).source;
+  for(const [key,value] of Object.entries(resumed))assert.equal(proof[key],value);
+  assert.deepEqual(proof.restartTiming,credited);
+  const joined={outcome:'ready',waits:1,handoffs:2,elapsedMs:512};
+  assert.deepEqual(project({startupJoin:{...joined,reason:'PRIVATE.md'}}).startupJoin,joined);
+  assert.deepEqual(project({startupJoin:{outcome:'PRIVATE.md',waits:-1,handoffs:Infinity,get elapsedMs(){throw Error('Private value');}}}).startupJoin,
+    {outcome:'unavailable',waits:null,handoffs:null,elapsedMs:null});
   const invalidTiming=project({source:{restartTiming:{...timing,attempts:-1,idleMs:Infinity,get totalMs(){throw Error('host getter');}}}}).source.restartTiming;
   assert.deepEqual([invalidTiming.attempts,invalidTiming.idleMs,invalidTiming.totalMs],[null,null,null]);
   assert.deepEqual([progress.restartOwnersExamined,progress.restartOwnersRepeated,progress.restartOwnersRetained,progress.restartHeaderInterruptions],[42,2,38,1]);
@@ -94,8 +103,19 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   assert.equal(project({source:{uncoveredResolverCause:'Private note.md'}}).source.uncoveredResolverCause,'unavailable');
   const url={policyPreparations:1,flushes:3,pendingPaths:0,maxPendingPaths:20,timerPending:false,privateUrl:'https://private.invalid/'};
   assert.deepEqual(project({url}).url,{policyPreparations:1,flushes:3,pendingPaths:0,maxPendingPaths:20,timerPending:false});
+  const metrics={restoreMs:131,discoveryMs:18,restored:123,checked:124,reads:1,cacheAvailable:true,cacheWritesFailed:0};
+  assert.deepEqual(project({url:{...url,...metrics}}).url,
+    {policyPreparations:1,flushes:3,pendingPaths:0,maxPendingPaths:20,timerPending:false,...metrics});
   Object.defineProperty(url,'policyPreparations',{get(){reads++;throw Error('Private value')}});
   assert.equal(project({url}).url.policyPreparations,null);assert.equal(reads,0);
+});
+test('incomplete status reasons use only known aggregate codes',async()=>{
+  const api=await reportRuntime(),index=indexFacts();
+  for(const reason of ['semantic-scope','local-counts','search-vocabulary','source-validation','startup','build-interrupted','PRIVATE.md']){
+    const status=()=>({upToDate:false,phase:'incomplete',indexedFiles:16,totalFiles:12538,incompleteReason:reason});
+    const output=JSON.parse(api.createIndexDiagnosticsReport(index,status,'1.2.3'));
+    assert.equal(output.index.status.incompleteReason,reason==='PRIVATE.md'?'unavailable':reason);
+  }
 });
 const indexPath = join(root, "src/index/GraphIndex.ts").replaceAll("\\", "/");
 const probePath = join(root, "tests/__indexDiagnosticsReportContract__.ts").replaceAll("\\", "/");
@@ -195,7 +215,7 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   const evidenceTiming={...pages,visibleBaselineMs:12.9,visiblePatchMs:9,visibleHostMs:4,visibleGateMs:0,sharedChecks:15,
     decodeMs:2.9,get visibleOtherMs(){reads++;throw Error('PRIVATE');}};
   index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation,evidenceTiming,
-    topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1});
+    topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1,topologyRecovery:'saved-endpoint'});
   const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
   const support=api.createSupportReport({capturedAt:'2026-12-22T14:11:32.000Z',indexReport:api.captureIndexDiagnostics(index,status,'1.2.3')});
   const raw=JSON.parse(native).index.hydration.navigation,wrapped=JSON.parse(support.slice(support.indexOf('```json\n')+8,-5));
@@ -211,6 +231,7 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
     bodyRequests:10,bodyStoreHits:8,bodySkipped:9});
   for (const {index:{hydration}} of [JSON.parse(native),wrapped]) {
     assert.deepEqual([hydration.topologyRechecks,hydration.topologyRetries,hydration.topologyWaitMs],[1,0,23]);
+    assert.equal(hydration.topologyRecovery,'saved-endpoint');
   }
   assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
   assert.equal(raw.custom,undefined);

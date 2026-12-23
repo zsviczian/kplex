@@ -23,6 +23,8 @@
  * Complete eager graphs consume its coalesced affected-owner journal through exact publication receipts.
  * A changed resolver comparison also fences graph fingerprint reuse until the new binding publishes.
  * A queued referrer check can outlive the coordinator's covered startup discovery for that note.
+ * Native header request waits report to the existing background scheduler. Source freshness
+ * and priority checkpoints remain mandatory even when those waits earn pacing credit.
  * Fresh complete warm graphs authenticate persisted dependency headers once. Their local edits may
  * then close through the same per-source owner at foreground priority while the metadata audit runs.
  * Its read-only cached semantic capability supplies missing host facts without changing live routing.
@@ -46,7 +48,10 @@
  * native checks, scheduler waits, durable reads and dependencies without recording any paths.
  * Matching Date/Daily Notes environments and compact observation inputs may share their exact
  * digest within one inventory. Interrupted restart headers and a fallback sweep can share only
- * the checksum of an identical input under the same file and selected sequence. Initial resolver
+ * the checksum of an identical input under the same file and selected sequence. A known topology
+ * interruption may defer a complete, unchanged page until unseen headers have been checked.
+ * The original connection and exact dependency root must still be current. Every deferred page
+ * must reproduce its full cached-input digest or reread all its headers. Initial resolver
  * progress requires a fresh native fingerprint. It cannot certify links, metadata or source facts.
  * A known-file event during restart headers reopens only that owner's comparison. A complete
  * interval of local order-only writes may renew the projection by rechecking every affected
@@ -154,10 +159,17 @@ type RestartMetadata = {used: number; owners: WeakMap<TFile, Uint8Array>; encode
  * authority nor a native object survives through the value. */
 type RestartDigests = RestartMetadata & {decoder: TextDecoder};
 type RestartDigestReceipt = [revision: number, sequence: number];
+/** A page from an interrupted restart. No catalog heads, source families, native cache objects or
+ * per-owner text survive the comparison. Two coordinates per file preserve both native orders. */
+type RestartPage = {after: string | null; next: string; files: TFile[]; orders: Float64Array; digest: string};
+/** A live repository observer ties all pages to one connection and one closed opening root.
+ * Its lifetime cannot survive an unknown scope change, shutdown or a fallback source inventory. */
+type RestartPages = {coordinates: SourceCoordinateWindow; writer: symbol; sequence: number; revision: number;
+  held: Map<string | null, RestartPage>; used: number};
 /** The scheduler adds only completed waits. Publish the entire interval together when the
  * attempt ends, so a report during a retry never mixes two different measurement windows. */
 function restartHeaderWork() {
-  return {headerReadMs: 0, dependencyMs: 0, priorityMs: 0, pacingMs: 0};
+  return {headerReadMs: 0, headerCreditMs: 0, dependencyMs: 0, priorityMs: 0, pacingMs: 0, restCreditMs: 0};
 }
 type SourceInventoryReceipt = {startMs: number; elapsedMs: number; trigger: ActivityReason; resolverCause: UncoveredResolverCause | null;
   folderProofFailure?: FolderProofFailure;
@@ -397,13 +409,18 @@ export class ObsidianSourceAcquisition {
   private warmMaintenanceRevision: number | null = null;
   /** One restart comparison discovers offline target/alias/path drift without rereading unchanged bodies. */
   private restartInventoryChecked = false;
-  /** Shared estimated ceiling for both retry maps. Digest entries leave at least a quarter
-   * available for metadata comparisons if a folder interruption needs a broader audit. */
+  /** Shared estimated ceiling for retry data. Page receipts release before a broader audit
+   * and digest entries leave at least a quarter available for metadata comparisons. */
   private readonly restartRetryLimit = SOURCE_DECODE_BUDGET_BYTES / (Platform.isMobile ? 32 : 4);
   /** Shared only across interrupted preliminary comparisons. Never consumed by graph reads. */
   private restartMetadata: RestartMetadata | null = null;
   /** A resolver close retires proofs, but identical checksum work may serve the fallback sweep. */
   private restartDigests: RestartDigests | null = null;
+  /** Complete pages use the same restart memory ceiling as individual checksum receipts. */
+  private restartPages?: RestartPages;
+  private restartHeaderResumes = 0;
+  private restartHeadersReused = 0;
+  private restartHeadersDiscarded = 0;
   /** After a deletion can commit, a fresh header pass alone cannot rediscover its former aliases.
    * Preserve already queued referrers through ordinary recovery if that handoff is interrupted. */
   private restartRetirementPending = false;
@@ -412,7 +429,7 @@ export class ObsidianSourceAcquisition {
   /** Fixed lifetime totals. Checkpoint and idle time are nested within validation. */
   private readonly restartTiming = {attempts: 0, interruptedAttempts: 0, coalescedEvents: 0,
     quietMs: 0, totalMs: 0, interruptedMs: 0, headerReadMs: 0, validationMs: 0, checkpointMs: 0, idleMs: 0,
-    dependencyMs: 0, maintenanceMs: 0};
+    dependencyMs: 0, maintenanceMs: 0, headerCreditMs: 0, restCreditMs: 0};
   /** Passive restart receipts never authorize a source or select the recovery path. */
   private restartOutcome: SourceRestartOutcome = "none";
   private restartCoordinateRetirements = 0;
@@ -565,7 +582,7 @@ export class ObsidianSourceAcquisition {
     private readonly inventoryReady?: () => void,
     private readonly inventoryProgress?: (statusOnly?: boolean) => void,
     private readonly startupDiagnostics?: StartupDiagnostics,
-    private readonly backgroundCheckpoint?: (delay?: {priorityMs: number; pacingMs: number}) => Promise<void>,
+    private readonly backgroundCheckpoint?: (delay?: {priorityMs: number; pacingMs: number; restCreditMs?: number}) => Promise<void>,
     private readonly runBackgroundWork?: (work: () => Promise<boolean>) => Promise<boolean>,
     private readonly onPresentationInputsAvailable?: (path: string) => void,
     private readonly deferAutomaticTopologyInventory?: () => boolean,
@@ -606,6 +623,14 @@ export class ObsidianSourceAcquisition {
       && !this.hasSemanticDependencies()
       && (this.requested || this.timer !== null || this.inventory !== null || this.isWaitingForMetadata());
   }
+  /** Only a live, runnable topology retry can bridge the gap between two warm header owners.
+   * Never wait for missing host metadata, a suspended resolver or an optional future poll. */
+  hasQueuedRestartRetry(): boolean {
+    const admission = this.inventoryAdmission;
+    return this.enabled && !this.closed && !this.metadataWait && !this.restartInventoryChecked
+      && admission?.kind === "topology" && !admission.cancelled && !admission.nativeBusy
+      && (this.requested || this.timer !== null || !!admission.wait);
+  }
   /** Explain unavailable dependency authority separately from the already-published graph. */
   getRecoveryDiagnostics() {
     const pass = this.recoveryPass;
@@ -615,6 +640,8 @@ export class ObsidianSourceAcquisition {
       restartOutcome: this.restartOutcome, restartCoordinateRetirements: this.restartCoordinateRetirements,
       restartOwnersExamined: this.restartOwnersExamined, restartOwnersRepeated: this.restartOwnersRepeated,
       restartOwnersRetained: this.restartOwnersRetained, restartDigestReuses: this.restartDigestReuses,
+      restartHeaderResumes: this.restartHeaderResumes, restartHeadersReused: this.restartHeadersReused,
+      restartHeadersDiscarded: this.restartHeadersDiscarded,
       restartHeaderInterruptions: this.restartHeaderInterruptions,
       restartTiming: {...this.restartTiming},
       restartInterruption: this.restartInterruption,
@@ -1585,6 +1612,7 @@ export class ObsidianSourceAcquisition {
   private markContributorHostChange(kind: ContributorHostChange["kind"], global = kind === "resolution", activityReason: ActivityReason = "unknown", knownSource = false, knownFile = knownSource): void {
     if (kind === "topology" || global) this.startupFolderNames = null;
     if (global || kind === "environment") {
+      this.releaseRestartPages(true);
       this.hydratingFolders = null;
       this.restartTopologyAttempts = 0;
       // Loss of attribution can arrive during an already scheduled header retry. Restore
@@ -1669,6 +1697,7 @@ export class ObsidianSourceAcquisition {
     this.startupFolderNames = null;
     this.inventoryStorageWait?.abort();
     this.restartExamined = undefined;
+    this.releaseRestartPages(true);
     this.restartDigests = null;
     this.restartMetadata = null;
     this.initialResolverObservation = false;
@@ -1822,7 +1851,18 @@ export class ObsidianSourceAcquisition {
   /** Account for overwritten entries too. Neither an interrupted audit nor a native replacement
    * can replenish the budget while the original comparison data is still retained. */
   private remainingRestartBytes(): number {
-    return this.restartRetryLimit - (this.restartDigests?.used ?? 0) - (this.restartMetadata?.used ?? 0);
+    return this.restartRetryLimit - (this.restartDigests?.used ?? 0) - (this.restartMetadata?.used ?? 0)
+      - (this.restartPages?.used ?? 0);
+  }
+  /** Release the connection observer between attempts. A still-running comparison closes
+   * its own observer when it exits and cannot republish any detached page receipts. */
+  private releaseRestartPages(discarded: boolean): void {
+    const pages = this.restartPages;
+    if (!pages) return;
+    this.restartPages = undefined;
+    if (discarded) this.restartHeadersDiscarded += pages.held.size * SOURCE_MAX_BATCH_RECORDS;
+    pages.held.clear();
+    if (pages.writer !== this.restartWriterWindow) pages.coordinates.close();
   }
   /** Initial resolve notifications can advance a revision without a file edit. Offer a checksum
    * only to the same physical owner and durable selection. The caller must recapture all native
@@ -1840,13 +1880,10 @@ export class ObsidianSourceAcquisition {
     return {digest, text: packet.slice(end + 1)};
   }
 
-  /** Checksum only Obsidian's cached inputs using the existing bounded canonical value walker.
-   * Prefer the adjacent-owner memo. Count a retained retry only if it avoids another asynchronous
-   * digest. In-place metadata or link-map mutations require recomputing the full fingerprint even
-   * for an unchanged native revision. Recheck owner and environment before returning. */
-  private async hostObservationDigest(file: TFile, cache: CachedMetadata, current: () => boolean,
-    checkpoint: () => Promise<boolean> = async () => {await yieldToHostTask(); return current();},
-    memo?: HostDigestMemo, previous?: HostDigestMemo): Promise<string | null> {
+  /** Re-capture the exact checksum input even if Obsidian mutated a link map or metadata object
+   * in place. The page and owner paths must agree on every cached input and cooperative yield. */
+  private async hostObservationInput(file: TFile, cache: CachedMetadata, current: () => boolean,
+    checkpoint: () => Promise<boolean>): Promise<{text: string; environment: string} | null> {
     const keys = Object.keys(cache.frontmatter ?? {}).filter(key => key !== "position").sort();
     const environment = this.environment(cache);
     const links = readHostLinkSignatureEntries(this.app.metadataCache, file.path);
@@ -1857,7 +1894,17 @@ export class ObsidianSourceAcquisition {
         ...(cache.embeds ?? []).map(row => ["embed", row.link, row.position])],
       frontmatterFields: new Set(keys.map(normalizeFieldName)), inlineFields: new Set(), isDateProperty: () => false}, checkpoint);
     if (!fingerprint || !current()) return null;
-    const text = JSON.stringify([1, keys, file.parent?.path ?? "", environment, fingerprint]);
+    return {text: JSON.stringify([1, keys, file.parent?.path ?? "", environment, fingerprint]), environment};
+  }
+
+  /** Prefer the adjacent-owner memo. Count a retry only if it avoids another asynchronous
+   * digest. Recheck owner and environment before returning the selected checksum. */
+  private async hostObservationDigest(file: TFile, cache: CachedMetadata, current: () => boolean,
+    checkpoint: () => Promise<boolean> = async () => {await yieldToHostTask(); return current();},
+    memo?: HostDigestMemo, previous?: HostDigestMemo): Promise<string | null> {
+    const input = await this.hostObservationInput(file, cache, current, checkpoint);
+    if (!input || !current()) return null;
+    const {text, environment} = input;
     const adjacent = memo?.text === text;
     const digest = adjacent ? memo.digest : previous?.text === text ? previous.digest : await this.repository.observationDigest(text);
     if (!current() || this.environment(cache) !== environment) return null;
@@ -1867,6 +1914,22 @@ export class ObsidianSourceAcquisition {
       memo.digest = digest;
     }
     return digest;
+  }
+
+  /** Frame one member of a verified page. File identity is separately required by reference.
+   * Never retain a dense page or allow a missing or current-epoch owner to bypass the ordinary
+   * live-owner, impact and replacement checks in the point comparison. */
+  private restartPageInput(capture: Capture, text: string): string | null {
+    const {physical, state, file, revision} = capture;
+    if (!state.observation || state.observation.epoch === this.epoch || state.oldPath || state.created
+      || state.bodyDirty || this.replayRepairRevisions.get(file) === revision
+      || text.length + physical.path.length + state.observation.environment.length > 2048) return null;
+    // A chain of initial per-file resolve notifications can arrive between attempts.
+    // Only that exact, input-free chain can share the original comparison slot. Its live
+    // revision still fences this attempt, and any changed link map alters the fresh text.
+    const inputRevision = state.initialResolutionRevision === revision ? 0 : revision;
+    return JSON.stringify([physical.path, physical.mtime, physical.size, physical.ctime, inputRevision,
+      state.identity, state.observation.epoch, state.observation.revision, state.observation.environment, text]);
   }
 
   /** Restore a closed source observation from bounded headers. Coordinate repairs may survive
@@ -1926,7 +1989,15 @@ export class ObsidianSourceAcquisition {
     const memo: HostDigestMemo = {text: "", digest: ""};
     const digests: RestartDigests = this.restartDigests ??= {used: 0, owners: new WeakMap(),
       encoder: new TextEncoder(), decoder: new TextDecoder()};
-    let after: string | null = null;
+    // A restart is a new root selection. The former observer must still span this lookup,
+    // and both durable counters must agree before it can defer any covered ranges.
+    const previous = this.restartPages;
+    if (previous && (!previous.coordinates.active() || previous.coordinates !== coordinates
+      || previous.sequence !== sequence || previous.revision !== projectedRevision)) this.releaseRestartPages(true);
+    const pages = seal && coordinates?.active() && this.restartWriterWindow && markdown.length > SOURCE_MAX_BATCH_RECORDS
+      ? this.restartPages ??= {coordinates, writer: this.restartWriterWindow, sequence, revision: projectedRevision,
+        held: new Map<string | null, RestartPage>(), used: 0} : undefined;
+    let writing: {files: TFile[]; orders: Float64Array; inputs: string[]; chars: number} | undefined;
     const seen = new Set<string>(), changed = new Set<TFile>(), coordinateChanges = new Set<TFile>(), removed: SourceHead[] = [];
     // One temporary slot per existing Markdown ordinal. Keep only native references and scalars
     // for unchanged owners. Only stale, already-visited owners need a point read.
@@ -1941,6 +2012,12 @@ export class ObsidianSourceAcquisition {
       retry.add(file);
       return rechecks + retry.size <= SOURCE_MAX_BATCH_RECORDS || invalid("capacity");
     };
+    /** A resumed owner is still a native comparison, even if it avoids another durable read. */
+    const countOwner = (file: TFile): void => {
+      this.restartOwnersExamined = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersExamined + 1);
+      if (examined.has(file)) this.restartOwnersRepeated = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersRepeated + 1);
+      else examined.add(file);
+    };
     /** Compare a paged or exact header under precisely the same native and cached-input fences. */
     const compare = async (file: TFile, head: SourceHead, observation: SourceHostObservation & SourceCoordinates): Promise<boolean> => {
       const cache = this.app.metadataCache.getFileCache(file);
@@ -1953,9 +2030,7 @@ export class ObsidianSourceAcquisition {
       if (liveOwner && this.pendingKnownFiles.has(file)) pendingLiveOwner = true;
       /** A different owner may change while this one hashes. Its own native fence never widens. */
       const ownerCurrent = (): boolean => this.current(capture, current) && this.app.metadataCache.getFileCache(file) === cache;
-      this.restartOwnersExamined = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersExamined + 1);
-      if (examined.has(file)) this.restartOwnersRepeated = Math.min(Number.MAX_SAFE_INTEGER, this.restartOwnersRepeated + 1);
-      else examined.add(file);
+      countOwner(file);
       const prior = this.restartDigestCandidate(capture, head.physical, head.sequence);
       const matching = prior?.digest === observation.digest ? prior : undefined;
       const precedingDigest = memo.digest;
@@ -1987,6 +2062,15 @@ export class ObsidianSourceAcquisition {
         }
         capture.state.identity ??= head.physical.identity;
         capture.state.observation = {...head.observation};
+        if (writing) {
+          const input = head.sourceId === file.path && memo.digest === digest && this.restartPageInput(capture, memo.text);
+          if (!input || (writing.chars += input.length + 1) > SOURCE_CHUNK_TARGET_BYTES) writing = undefined;
+          else {
+            writing.orders.set([observation.order, observation.markdownOrder], writing.files.length * 2);
+            writing.files.push(file);
+            writing.inputs.push(input);
+          }
+        }
         // A newly selected source can predate a retried comparison but still await its graph
         // commit. Only an old restart observation can explain a redundant native notification.
         unchanged[ordinal] = {file, revision: capture.revision, observedAt,
@@ -1997,13 +2081,33 @@ export class ObsidianSourceAcquisition {
       this.startupDiagnostics?.processed("source", file.path);
       return true;
     };
-    do {
+    const pacing = this.inventoryPacing;
+    /** Credit a completed native turn only to the same live restart comparison. Shared
+     * slices, foreground preemption and reduced effort remain the scheduler's decision. */
+    const onStorageTurn = pacing ? (startedAt: number): void => {
+      if (current()) timing.headerCreditMs += pacing.completedStorageWait(startedAt, true);
+    } : undefined;
+    /** One checksum per full page binds every successful owner comparison. Framed inputs
+     * contain no raw line breaks. Over-budget or affected pages keep the ordinary read path. */
+    const sealedDigest = (inputs: readonly string[]): Promise<string> =>
+      this.repository.observationDigest(inputs.join("\n"));
+    /** A fresh range selection also serves a deferred page whose native comparison failed.
+     * Its successor must still match, or the cursor would leave a hole in the coverage. */
+    const readPage = async (after: string | null, expectedNext?: string): Promise<{next: string | null} | false> => {
       await this.backgroundCheckpoint?.(timing); if (!current()) return invalid();
       started = performance.now();
-      const page = await this.repository.headPage(after, undefined, {hostObservations: true});
+      const page = await this.repository.headPage(after, undefined, {hostObservations: true, onStorageTurn});
       timing.headerReadMs += performance.now() - started;
       if (!current()) return invalid();
-      if (!page.available || page.invalid) return reject("unavailable");
+      if (!page.available || page.invalid || expectedNext !== undefined && expectedNext !== page.next) return reject("unavailable");
+      // Account for native references, coordinates, container overhead and both cursors.
+      // Bound the entire page ledger to one quarter of the existing retry budget.
+      const count = page.heads.length;
+      const bytes = 768 + 32 * count + 2 * ((after?.length ?? 0) + (page.next?.length ?? 0));
+      writing = pages && expectedNext === undefined && count === SOURCE_MAX_BATCH_RECORDS
+        && page.next && pages.used + bytes <= this.restartRetryLimit / 4
+        && this.remainingRestartBytes() >= bytes
+        ? {files: [], orders: new Float64Array(count * 2), inputs: [], chars: 0} : undefined;
       const observations = new Map(page.hostObservations?.map(row => [row.sourceId, row]));
       for (const head of page.heads) if (head.state === "complete") {
         const file = files.get(head.physical.path);
@@ -2014,9 +2118,82 @@ export class ObsidianSourceAcquisition {
         if (!observation) return reject("missing-header");
         if (!await compare(file, head, observation)) return false;
       }
+      if (pages && writing?.files.length === count && page.next && this.remainingRestartBytes() >= bytes) {
+        const digest = await sealedDigest(writing.inputs);
+        if (!current()) return invalid();
+        if (pages.coordinates.active() && this.restartPages === pages) {
+          pages.held.set(after, {after, next: page.next, files: writing.files, orders: writing.orders, digest});
+          pages.used += bytes;
+        }
+      }
+      writing = undefined;
       this.inventoryProgress?.();
-      after = page.next;
+      return {next: page.next};
+    };
+    const deferred: RestartPage[] = [];
+    let after: string | null = null;
+    do {
+      const prior: RestartPage | undefined = pages?.held.get(after);
+      if (prior) {
+        if (!deferred.length) this.restartHeaderResumes++;
+        deferred.push(prior);
+        after = prior.next;
+      } else {
+        const result = await readPage(after);
+        if (!result) return false;
+        after = result.next;
+      }
     } while (after !== null);
+    /** Recompute every mutable input after processing the unseen suffix. A retained page
+     * never certifies itself. Stage its owners privately until the whole digest matches. */
+    const resumePage = async (page: RestartPage): Promise<boolean> => {
+      const rows: NonNullable<typeof unchanged[number]>[] = [], inputs: string[] = [];
+      let chars = 0;
+      for (const file of page.files) {
+        if (!current() || files.get(file.path) !== file || seen.has(file.path)) return false;
+        const cache = this.app.metadataCache.getFileCache(file);
+        if (!cache) return false;
+        const capture = this.capture(file), observedAt = this.inventoryRevision;
+        /** Include identity and all host tokens before and after each cooperative checkpoint. */
+        const ownerCurrent = (): boolean => this.current(capture, current) && this.app.metadataCache.getFileCache(file) === cache;
+        countOwner(file);
+        const result = await this.hostObservationInput(file, cache, ownerCurrent,
+          /** Preserve the same foreground and pacing guarantees as the initial comparison. */
+          async () => { await this.backgroundCheckpoint?.(timing); return ownerCurrent(); });
+        if (!result || !ownerCurrent() || this.environment(cache) !== result.environment || !this.observeEnvironment(cache)) return false;
+        const input = this.restartPageInput(capture, result.text);
+        if (!input || (chars += input.length + 1) > SOURCE_CHUNK_TARGET_BYTES) return false;
+        inputs.push(input);
+        rows.push({file, revision: capture.revision, observedAt, graphSequence: this.graphChanges?.get(file.path),
+          cache, mtime: file.stat.mtime, ctime: file.stat.ctime, size: file.stat.size});
+      }
+      if (await sealedDigest(inputs) !== page.digest || !current() || !coordinates?.active()) return false;
+      // A file can move, change or disappear while another member is being checked.
+      for (const row of rows) {
+        const {file} = row;
+        if (files.get(file.path) !== file || this.states.get(file)?.revision !== row.revision
+          || file.stat.mtime !== row.mtime || file.stat.ctime !== row.ctime || file.stat.size !== row.size
+          || this.app.metadataCache.getFileCache(file) !== row.cache) return false;
+      }
+      for (const [i, row] of rows.entries()) {
+        const {file} = row, ordinal = markdownOrders.get(file.path)!;
+        if (page.orders[i * 2] !== structural.get(file.path) || page.orders[i * 2 + 1] !== ordinal) coordinateChanges.add(file);
+        seen.add(file.path);
+        unchanged[ordinal] = row;
+        this.startupDiagnostics?.processed("source", file.path);
+      }
+      this.restartHeadersReused += rows.length;
+      this.inventoryProgress?.();
+      return true;
+    };
+    for (const page of deferred) {
+      if (!current()) return invalid();
+      if (await resumePage(page)) continue;
+      if (!current()) return invalid();
+      // The local deferred list still holds the old receipts. Keep charging their bytes.
+      if (pages?.held.delete(page.after)) this.restartHeadersDiscarded += page.files.length;
+      if (!await readPage(page.after, page.next)) return false;
+    }
     for (const file of markdown) if (!seen.has(file.path)) changed.add(file);
     /** Recheck the native identities, encounter order and interpretation across storage awaits. */
     const nativeCurrent = (): boolean => {
@@ -2024,11 +2201,11 @@ export class ObsidianSourceAcquisition {
       const observed = this.app.vault.getMarkdownFiles();
       // The structural collector and Markdown enumerator have independent native encounter
       // orders. Re-prove both after a wave interruption before writing more ordinals or sealing.
-      const currentOrder = resumedCoordinates || requiredSequence ? structuralMarkdownSourceOrder(this.app.vault) : undefined;
+      const currentOrder = resumedCoordinates || requiredSequence || deferred.length ? structuralMarkdownSourceOrder(this.app.vault) : undefined;
       if (currentOrder && currentOrder.size !== structural.size) return false;
       // Quiet passes already checked cache identity at the last owner await. Only a proof
       // continuing across native events or coordinate changes repeats those host queries synchronously.
-      const resumed = openingRevision !== observedRevision || renewals > 0 || activations > 0;
+      const resumed = openingRevision !== observedRevision || renewals > 0 || activations > 0 || deferred.length > 0;
       return observed.length === markdown.length && observed.every(/** Reject unnoticed native replacements and stat drift. */(file, index) => {
         if (file !== markdown[index] || files.get(file.path) !== file
           || currentOrder && currentOrder.get(file.path) !== structural.get(file.path)) return false;
@@ -2113,7 +2290,7 @@ export class ObsidianSourceAcquisition {
         resumedCoordinates = true;
       }
       if (resumedCoordinates && !coordinates?.active()) return retired("window-retired");
-      if ((requiredSequence || activations) && !coordinates?.active()) return invalid("root-changed", "window-retired");
+      if ((requiredSequence || activations || deferred.length) && !coordinates?.active()) return invalid("root-changed", "window-retired");
       if (final.value.fence.sequence !== sequence) {
         this.restartRootSequenceChanges = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootSequenceChanges + 1);
         const writes = seal && (!repair || repair.verified) && coordinates?.replacements(sequence, projectedRevision, final.value.fence);
@@ -2210,7 +2387,7 @@ export class ObsidianSourceAcquisition {
         const replacement = replacements.get(file);
         if (replacement) this.restartRootSequenceRechecks = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootSequenceRechecks + 1);
         started = performance.now();
-        const page = await this.repository.headPage(null, 1, {hostObservations: true, sourceId: file.path});
+        const page = await this.repository.headPage(null, 1, {hostObservations: true, sourceId: file.path, onStorageTurn});
         timing.headerReadMs += performance.now() - started;
         if (!current()) return invalid();
         const head = page.heads[0], receipt = page.hostObservations?.[0];
@@ -4275,6 +4452,7 @@ export class ObsidianSourceAcquisition {
   /** Yield storage bandwidth to a complete graph rebuild. Release any waiting inventory opener
    * while preserving the pending inventory request. */
   pauseInventory(): boolean {
+    this.releaseRestartPages(true);
     this.hydratingFolders = null;
     this.restartTopologyAttempts = 0;
     this.restartDigests = null;
@@ -4439,17 +4617,29 @@ export class ObsidianSourceAcquisition {
         while (!this.restartInventoryChecked && current()) {
           comparingHeaders = true;
           let restored;
-          this.restartWriterWindow = Symbol();
-          const coordinates = this.repository.observeCoordinateChanges(this.restartWriterWindow);
+          // A queued topology retry may retain the prior connection observer. A changed
+          // opening sequence or projection below retires every held page before any reuse.
+          const previous = this.restartPages;
+          this.restartWriterWindow = previous?.writer ?? Symbol();
+          const coordinates = previous?.coordinates ?? this.repository.observeCoordinateChanges(this.restartWriterWindow);
           const changes = this.restartRootSequenceChanges, reuses = this.restartRootSequenceReuses;
           const sample = restartHeaderWork(), started = performance.now();
           try { restored = await this.restoreRestartHostObservations(current, seal, coordinates, sample); }
           finally {
-            this.restartWriterWindow = undefined; coordinates.close(); comparingHeaders = false;
+            const retain = !current() && this.inventoryAdmission?.restart && this.restartPages?.held.size
+              && coordinates.active() && !this.uncertainResolution && !this.environmentMaintenancePending && !this.closed;
+            if (!retain) {
+              this.releaseRestartPages(!current() || !restored || restored === "superseded");
+              coordinates.close();
+            }
+            this.restartWriterWindow = undefined;
+            comparingHeaders = false;
             const timing = this.restartTiming, elapsed = performance.now() - started;
             timing.attempts++;
             timing.totalMs += elapsed;
             timing.headerReadMs += sample.headerReadMs;
+            timing.headerCreditMs += sample.headerCreditMs;
+            timing.restCreditMs += sample.restCreditMs;
             timing.dependencyMs += sample.dependencyMs;
             // Header reads and dependency operations are serial with the native comparison.
             // The remainder includes host fingerprinting, digests and cooperative checkpoints.
@@ -4932,6 +5122,7 @@ export class ObsidianSourceAcquisition {
       // entire checksum budget. No cancelled comparison can republish a detached memo.
       if (activityFailed || this.closed || this.restartInventoryChecked
         || this.environmentMaintenancePending || scopeRevision === this.inventoryScopeRevision) {
+        this.releaseRestartPages(!this.restartInventoryChecked);
         this.restartDigests = null;
         this.restartTopologyAttempts = 0;
       }

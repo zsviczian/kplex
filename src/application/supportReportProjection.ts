@@ -265,12 +265,19 @@ export function projectSupportIndex(input: unknown) {
     device: { obsidianApiVersion: supportVersion(supportField(device, "obsidianApiVersion")), operatingSystem: supportOperatingSystem(supportField(device, "operatingSystem")),
       formFactor: supportCode(supportField(device, "formFactor"), ["phone", "tablet", "desktop"]) },
     status: { upToDate: supportBoolean(supportField(status, "upToDate")), phase: supportCode(supportField(status, "phase"), SUPPORT_PHASES),
+      ...(supportField(status, "phase") === "incomplete" && supportField(status, "incompleteReason") != null
+        ? {incompleteReason: supportCode(supportField(status, "incompleteReason"), ["build-interrupted", "source-validation",
+          "semantic-scope", "search-vocabulary", "local-counts", "startup"])} : {}),
       ...supportCounters(status, ["indexedFiles", "totalFiles"]) },
     graph: { ...supportCounters(graph, ["nodes", "publishedMarkdownFiles"]), authoritative: supportBoolean(supportField(graph, "authoritative")) },
     hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts", "observedSaves", "editedFiles",
         "preparationPasses", "preparationSourceRetries", "repairAttempts", "repairDeferrals"]),
       ...(supportField(hydration, "topologyRechecks") == null ? {} : {
         ...supportCounters(hydration, ["topologyRechecks", "topologyRetries"]),
+        ...(supportField(hydration, "topologyRecovery") == null ? {} : {
+          topologyRecovery: supportCode(supportField(hydration, "topologyRecovery"), ["ineligible", "saved-endpoint",
+            "waiting", "source", "generation", "unsettled", "delta", "proof", "reopened", "rejected", "restored"]),
+        }),
         topologyWaitMs: supportDuration(supportField(hydration, "topologyWaitMs")),
       }),
       ...supportNavigationTiming(supportField(hydration, "navigation")),

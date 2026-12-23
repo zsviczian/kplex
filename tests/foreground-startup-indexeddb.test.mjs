@@ -1,6 +1,7 @@
 /** Eager foreground availability and authority fences through production GraphIndex with real browser IndexedDB.
  * Compare fallback decisions, mixed attachment recovery, additive folder repairs and post-activation
- * prose saves across fresh restarts, including superseded unpublished changes. */
+ * prose saves across fresh restarts, including superseded unpublished changes.
+ * A late local bootstrap must preserve complete Eager hydration during a resolver wave. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
@@ -2121,6 +2122,111 @@ test('eager trusted cache survives startup metadata waves as honest read-only pr
       }finally{unblock?.();release?.();index?.destroy();f.close()}
     })()`),true);
   }finally{await browser.cleanup()}
+});
+
+/** Hold the real source comparison after private graph promotion. The new local center is
+ * deliberately disjoint from the body-only URL so its preview cannot recreate that edge. */
+async function lateEagerBaseline(mode, settings) {
+  const M = sourceModules, name = 'late-eager-baseline-' + mode, f = await fixture(name);
+  const {vault, metadataCache:host} = f.app, url = 'https://example.com/startup-evidence';
+  vault.getName = /** Share only the fixture's active generation across both openings. */ () => name;
+  f.add('A.md', 'Parent:: [[B]]\n[Evidence URL](' + url + ')');
+  f.add('B.md');
+  const edited = f.add('C.md');
+  host.resolvedLinks['A.md'] = {'B.md':1};
+  let index, release, unsubscribe, inflight;
+  const held = Promise.withResolvers(), reached = Promise.withResolvers();
+  try {
+    let revision = 0;
+    /** The normal graph writer supplies real signatures and evidence for the restart. */
+    const open = () => {
+      index = new M.GraphIndex({app:f.app, settings, getIndexSourceRevision: /** Mirror each native change. */ () => revision}, f.app);
+      index.scheduleOrphanCleanup = /** Avoid idle cleanup in this isolated browser profile. */ () => {};
+    };
+    open();
+    let writing;
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = /** Observe normal activation. */ (...args) => writing = persist(...args);
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'Authoritative seed graph');
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Seed activation'), 'The complete graph is durable');
+    index.destroy();
+    open();
+    const source = index.sourceAcquisition, compare = source.restoreRestartHostObservations.bind(source);
+    source.restoreRestartHostObservations = /** Delay only the source check, outside IndexedDB. */ async (...args) => {
+      reached.resolve();
+      await held.promise;
+      return compare(...args);
+    };
+    const pages = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+    index.indexedDb.iterateSnapshotPages = /** Retire the startup semantic proof on a native metadata wave. */
+      (meta, visit, ...args) => pages(meta, /** Resolve once during the very first page. */ saved => {
+        if (!revision) {
+          index.refreshVisibleHostMetadataPreviews('C.md', 0);
+          revision++;
+          index.refreshVisibleHostMetadataPreviews('B.md', 0);
+        }
+        return visit(saved);
+      }, ...args);
+    if (mode === 'in-flight') unsubscribe = index.subscribe(/** Reenter at the real promotion notification. */ () => {
+      if (!inflight && index.hasSourceBackedStartup() && !index.isFullSnapshotHydrated()
+        && index.snapshotHydrationDiagnostics.phase === 'promote') {
+        inflight = index.initializeOnDemandBaseline();
+      }
+    });
+    await index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary:true, deferEagerUrlRestore:true});
+    ok((await deadline(index.waitForSnapshotHydration(), 'Complete read-only promotion')).restored, 'Full snapshot restored');
+    await deadline(reached.promise, 'Held restart verification');
+    ok(index.getIndexDiagnostics().some(row => row.reason === 'startup-host-wave-cached-presentation'), 'Resolver fallback observed');
+    const original = index.state, evidence = structuredClone([...original.evidence.declarations()]), signatures = [...index.semanticFingerprints];
+    equal(signatures.length, 3, 'Every Markdown owner has its original signature');
+    ok(index.isFullSnapshotHydrated() && !source.hasSemanticDependencies() && original.pages.get('A.md')?.neighbours.has(url),
+      'The complete graph is readable before independent source verification');
+    if (mode === 'foreground') {
+      release = index.acquireSemanticDemand('C.md');
+      await deadline(Promise.all([...index.onDemandTasks.values()]), 'Late center preview');
+      ok(index.getNeighborhood('C.md'), 'Navigation remains available during source verification');
+    } else if (mode === 'in-flight') {
+      ok(inflight, 'The promotion callback requested the local baseline');
+      ok(!await deadline(inflight, 'Preempted local baseline'), 'The older baseline retires');
+    } else await deadline(index.initializeOnDemandBaseline(), 'Late explicit baseline request');
+    ok(index.isFullSnapshotHydrated() && index.state === original, 'Late local demand cannot replace the complete hydrated graph');
+    ok(index.state.pages.get('A.md')?.neighbours.has(url), 'The unrelated saved URL remains connected');
+    equal([...index.state.evidence.declarations()], evidence, 'All hydrated evidence survives the local request');
+    equal([...index.semanticFingerprints], signatures, 'The pending repair retains all applied fingerprints');
+    ok(!index.isSemanticWriteReady('A.md', 'B.md'), 'Preserved read-only coverage grants no write authority');
+    held.resolve();
+    const repair = await deadline(index.reconcileRestoredSnapshot(), 'Restart owner finishes');
+    ok(repair.reconciled && index.hasCurrentFullSemanticGraph(), 'The hydrated graph becomes current');
+    const text = 'Parent:: [[B]]';
+    revision++;
+    f.texts.set(edited.path, text);
+    edited.stat.mtime++;
+    edited.stat.size = text.length;
+    host.resolvedLinks[edited.path] = {'B.md':1};
+    vault.trigger('modify', edited);
+    host.trigger('changed', edited);
+    host.trigger('resolve', edited);
+    host.trigger('resolved');
+    ok(await deadline(index.refreshVisibleMarkdownPath(edited.path), 'Visible edit'), 'The later ontology edit commits');
+    ok(await deadline(source.flush(), 'Source closure after edit'), 'The updated note is current');
+    index.acknowledgeHostPresentation();
+    equal(index.indexedMarkdownFileCount(), 3, 'All Markdown owners remain counted after the later edit');
+    const parent = index.state.pages.get('C.md')?.neighbours.get('B.md');
+    ok(index.hasCurrentFullSemanticGraph() && index.state.pages.get('A.md')?.neighbours.has(url)
+      && parent?.isParent && parent.parentType === 1, 'The edit gains a defined parent and preserves the full graph');
+    return true;
+  } finally { held.resolve(); unsubscribe?.(); release?.(); index?.destroy(); f.close(); }
+}
+
+for (const mode of ['direct', 'foreground', 'in-flight']) test('late local baseline preserves Eager hydration through a host wave (' + mode + ')',
+  /** Use separate browser profiles so each request starts from its own durable graph. */ async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert(await browser.evaluate(`(${lateEagerBaseline})(${JSON.stringify(mode)}, ${JSON.stringify(eagerRestartSettings('A.md'))})`));
+  } finally { await browser.cleanup(); }
 });
 
 /** Numeric cached counts require all saved adjacent targets; a first-hop neighbor remains partial. */
