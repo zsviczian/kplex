@@ -7,7 +7,8 @@
  * dependents. A parent rename may precede its descendants. Preserve only a bounded set
  * of verified original identities for one recheck at resolver close. A descendant prefix
  * notification preserves an independently proven filename change only for the same live
- * parent and file. Missing membership keeps the ordinary global audit.
+ * parent and file. An emptied folder can also close against individual native file deletions
+ * in the same resolver wave. Missing membership keeps the ordinary global audit.
  * Bounded native membership never replaces source or graph validation.
  * Obsidian-owned neutral acquisition and inventory reconciliation. Physical parser inputs and lexical
  * references have a different lifetime from host target resolution. This adapter uses the existing
@@ -231,6 +232,8 @@ type HydratingFolders = {
   folderPaths: ReadonlySet<string>;
   folders: ReadonlyMap<TFolder, {path: string; children: number; movedTo?: string}>;
   renamed: Map<TFile, {original: string; destination: string; movedFrom?: string}>;
+  /** Direct file deletions only. Null disables reuse for a mixed or interrupted wave. */
+  deleted?: {scope: number; paths: Map<TFile, string>} | null;
   retirements?: boolean;
   token: symbol;
 };
@@ -722,7 +725,19 @@ export class ObsidianSourceAcquisition {
       if ((file instanceof TFile || file instanceof TFolder) && this.hasRetiredNativePath(file)) {
         this.nativeTopologyWave = true;
       } else if (file instanceof TFile && !this.app.vault.getAbstractFileByPath(file.path)) {
+        const borrowed = this.hydratingFolders, scope = this.inventoryScopeRevision;
         this.retireDeletedNativeFile(file);
+        // Native deletion can empty the folder's child array before the folder callback.
+        // Retain only the callbacks that already ran the individual retirement path.
+        if (borrowed && borrowed === this.hydratingFolders && borrowed.deleted !== null) {
+          const wave = borrowed.deleted ??= {scope, paths: new Map()};
+          if (file.extension !== "md" || wave.scope !== scope || wave.paths.size + 1 >= SOURCE_MAX_BATCH_RECORDS) {
+            borrowed.deleted = null;
+          } else {
+            wave.scope = this.inventoryScopeRevision;
+            wave.paths.set(file, file.path);
+          }
+        }
       } else if (file instanceof TFolder && this.observeHydratingFolderMutation(file)) {
         return;
       } else if (file instanceof TFolder && this.beginNativeFolderMutation(file)) {
@@ -936,6 +951,28 @@ export class ObsidianSourceAcquisition {
       && this.app.vault.getAbstractFileByPath(row.path) === item && !this.app.vault.getAbstractFileByPath(oldPath);
   }
 
+  /** Prove every original child of an emptied folder using only exact, individually retired
+   * Markdown identities. Obsidian may detach the parent pointer before the file notification.
+   * Recheck the current and original coordinates both at intake and at resolver close. */
+  private emptiedFolderCurrent(root: TFolder): boolean {
+    const borrowed = this.hydratingFolders, wave = borrowed?.deleted, origin = borrowed?.folders.get(root);
+    if (!borrowed || !origin || !wave || wave.scope !== this.inventoryScopeRevision || root.children.length
+      || (origin.movedTo ?? origin.path) !== root.path || wave.paths.size !== origin.children) return false;
+    const vault = this.app.vault;
+    for (const [file, path] of wave.paths) {
+      if (file.path !== path || file.parent && file.parent !== root || !file.name || file.name.includes("/")
+        || path !== root.path + "/" + file.name || this.retiredNativePaths.get(file) !== path) return false;
+      const expected = origin.path + "/" + file.name, renamed = borrowed.renamed.get(file);
+      if (renamed && renamed.destination !== expected) return false;
+      const original = renamed?.original ?? expected;
+      if (borrowed.filesByPath.get(original) !== file) return false;
+      for (const coordinate of [path, original, expected, renamed?.movedFrom]) {
+        if (coordinate && (vault.getAbstractFileByPath(coordinate) || vault.getFileByPath(coordinate))) return false;
+      }
+    }
+    return true;
+  }
+
   /** A populated root-only move can precede the graph and its local dependency authority.
    * Match each original file incarnation and folder count. A descendant still carrying its
    * exact old prefix can settle until resolver close. Other mismatches remain unqualified. */
@@ -965,6 +1002,7 @@ export class ObsidianSourceAcquisition {
       if (borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path)) return reject("startup-destination");
     }
     const token = borrowed.token, path = root.path;
+    const emptied = removing && root.children.length === 0;
     const members: HydratingMembers = new Map([[root, {path, prior: oldPath ?? path, parent: root.parent, children: root.children.length}]]);
     const seen = new Set<string>();
     let delayed = false;
@@ -981,7 +1019,7 @@ export class ObsidianSourceAcquisition {
       } else {
         const row = borrowed.folders.get(item);
         if (!row || row.path !== origin.path + suffix || (row.movedTo ?? row.path) !== member.prior) return reject("startup-folder-origin");
-        if (item.children.length !== row.children) return reject("startup-membership");
+        if (item.children.length !== row.children && !emptied) return reject("startup-membership");
         if (members.size + row.children > SOURCE_MAX_BATCH_RECORDS) return reject("startup-capacity");
         for (const child of item.children) {
           if (!(child instanceof TFile || child instanceof TFolder)) return reject("startup-child-type");
@@ -1019,7 +1057,7 @@ export class ObsidianSourceAcquisition {
           }
         }
       }
-      return expected.size === 1 && expected.has(root);
+      return expected.size === 1 && expected.has(root) && (!emptied || this.emptiedFolderCurrent(root));
     };
     if (delayed) {
       // At intake only the verified original child may own either coordinate. At close the
@@ -1030,7 +1068,7 @@ export class ObsidianSourceAcquisition {
         const from = vault.getAbstractFileByPath(row.prior), to = vault.getAbstractFileByPath(row.path);
         if (from && from !== item || to && to !== item || !from && !to) return reject("startup-member-lookup");
       }
-    } else if (!current()) return reject("startup-final-check");
+    } else if (!current()) return reject(emptied ? "startup-membership" : "startup-final-check");
     this.nativeFolderMutationWave.set(root, {path, oldPath, current});
     const locallyOwned = this.restartInventoryChecked && this.localDependencyAuthorityReady;
     if (locallyOwned) borrowed.retirements = true;
@@ -1038,6 +1076,8 @@ export class ObsidianSourceAcquisition {
     // Until the descendant paths settle, a warm edit cannot assume that it knows all
     // affected owners. The captured startup inventory still belongs to this resolver wave.
     this.markContributorHostChange("topology", false, "known-topology", false, !delayed);
+    // Only the verified parent event may advance the scope of these child receipts.
+    if (emptied && borrowed.deleted) borrowed.deleted.scope = this.inventoryScopeRevision;
     if (delayed) this.pendingHydratingMove = {root, members, token, scope: this.inventoryScopeRevision, locallyOwned};
     else this.applyHydratingFolderMutation(borrowed, members, removing, locallyOwned);
     this.requestInventory();
@@ -1436,6 +1476,7 @@ export class ObsidianSourceAcquisition {
     this.uncoveredResolverWave = false;
     this.emptyFolderCreateWave = null;
     this.nativeFolderMutationWave.clear();
+    if (this.hydratingFolders) this.hydratingFolders.deleted = undefined;
     this.attachmentTopologyWave = new WeakMap();
     return covered;
   }

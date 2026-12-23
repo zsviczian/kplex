@@ -1065,7 +1065,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     folders.set(to, branch);
     // Obsidian may deliver the actual parent event before the child paths and lookup
     // reflect its new prefix. No independent child callback is needed to finish the move.
-    const rootFirst = mode === 'reported-root-first' || mode === 'reported-child-delayed';
+    const rootFirst = mode === 'reported-root-first' || mode === 'reported-child-delayed' || mode === 'reported-child-delete';
     if (rootFirst) vault.trigger('rename', branch, from);
     const prior = remap(moved, to + '/' + moved.name);
     const prefixed = from === 'Renamed' && mode.startsWith('reported-child-');
@@ -1127,6 +1127,12 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
       for (const item of branch.children) {
         for (const map of [f.files, f.texts, f.metadata]) map.delete(item.path);
         delete host.resolvedLinks[item.path];
+      }
+      if (mode === 'reported-child-delete') {
+        // Obsidian removes children before reporting the deleted, now-empty parent.
+        branch.children = [];
+        moved.parent = null;
+        vault.trigger('delete', moved);
       }
       vault.trigger('delete', branch);
       host.trigger('resolved');
@@ -1346,7 +1352,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
     equal(p.startupDiagnostics.sourceRetry(), null, 'The retry label ends at source closure');
     if (!expected.length) equal([recovery.restartOutcome, recovery.restartHeaderInterruptions, work.sourceInventoryPasses],
       ['accepted', afterPages || interruptedBuild ? 0 : 1, 0], 'Only a change during the header comparison interrupts it');
-    if (mode === 'reported-root-first' || mode === 'reported-child-delayed') equal([recovery.folderRechecks, recovery.folderRecheckSuccesses], [2, 2],
+    if (mode === 'reported-root-first' || mode === 'reported-child-delayed' || mode === 'reported-child-delete') equal([recovery.folderRechecks, recovery.folderRecheckSuccesses], [2, 2],
       'One final membership check per delayed rename covers both the initial move and the later move of the renamed child');
     if (reported) {
       const counters = index.getSourceAcquisitionCounters();
@@ -1377,7 +1383,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false) {
   } finally { close(); f.close(); }
 }
 
-const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed'];
+const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed', 'reported-child-delete'];
 for (const mode of ['exact', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-root-first', ...prefixedChildren, 'reported-structural',
   'split-deletion', 'split-late-folders']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {

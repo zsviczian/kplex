@@ -2,7 +2,8 @@
  * These host fixtures model event order/tree identity; native timing and resource savings are
  * separate acceptance lanes. Center deletion checks retained pairs through navigation, late
  * events and held evidence loading. Rename coverage includes independent note names followed by
- * delayed child events for a parent move. A rejected snapshot exercises a native folder burst while the
+ * delayed child events for a parent move. An emptied folder must account for each retired child in
+ * one native wave. A rejected snapshot exercises a native folder burst while the
  * structural builder is private. No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -615,6 +616,62 @@ test('a late child callback preserves only the latest verified parent move', asy
     for (const mode of ['exact', 'stale', 'reused', 'parent', 'replacement']) {
       await t.test(mode, /** Isolate the native coordinate defect under test. */ async () => {
         assert(await browser.evaluate(`(${nestedRenameReceipt.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** Native child-first deletes leave no direct children in the parent's final notification.
+ * The complete set of retired identities and all absences must survive the resolver close. */
+async function emptiedFolderDeletion(mode) {
+  const f = await folderWaveFixture();
+  const {acquisition: source, app: {vault, metadataCache: host}, files} = f.f;
+  try {
+    f.index.destroy();
+    const root = f.folder('Journal/Removed', f.established);
+    const first = f.add(root.path + '/First.md'), second = f.add(root.path + '/Second.md');
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.start();
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    const original = first.path;
+    f.rename(first, root.path + '/Renamed.md');
+    host.trigger('resolved');
+    f.detach(first);
+    if (mode === 'interrupted') host.trigger('resolved');
+    if (mode === 'missing') {
+      files.delete(second.path);
+      root.children = [];
+    } else if (mode === 'replacement') {
+      root.children = [];
+      f.detach(f.add(second.path));
+    } else f.detach(second);
+    if (mode === 'additional') f.detach(f.add(root.path + '/Third.md'));
+    if (mode === 'other-parent') first.parent = f.established;
+    if (mode === 'prior-reused') files.set(original, new window.ContributorFile(original));
+    f.detach(root);
+    if (mode === 'late-replacement') files.set(second.path, new window.ContributorFile(second.path));
+    if (mode === 'late-create') vault.trigger('create', f.add('Later.md'));
+    host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    equal(d.resolutionUncertain, mode !== 'exact', 'Only a complete uninterrupted direct retirement can stay local');
+    if (mode !== 'exact') equal(d.folderProofFailure, mode.startsWith('late-') ? 'mutation-invalidated' : 'startup-membership',
+      'Record the missing proof at intake or the final resolver check');
+    ok(!source.hydratingFolders?.deleted, 'A resolver close releases all detached objects');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Drive the actual file and folder retirement owners and a native resolver close. */
+test('child-first deletion covers only an exactly emptied startup folder', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'interrupted', 'missing', 'replacement', 'additional', 'other-parent', 'prior-reused',
+      'late-replacement', 'late-create']) {
+      await t.test(mode, /** Isolate the missing proof without manufacturing authority. */ async () => {
+        assert(await browser.evaluate(`(${emptiedFolderDeletion.toString()})(${JSON.stringify(mode)})`));
       });
     }
   } finally { await browser.cleanup(); }
