@@ -1703,8 +1703,9 @@ export class GraphBuilder {
       sourceNodeBaseline?: boolean;
       /** Full cold-start ingestion counts every discovered field exactly once per source. */
       discoveryMode?: "patch" | "rebuild";
-      /** Reinterpret unchanged neutral source facts after a demanded semantic policy change. */
-      forceRecompile?: boolean;
+      /** Reinterpret all owners for policy changes, or just those whose foreground
+       * resolution proof has already been consumed before restoring a saved graph. */
+      forceRecompile?: boolean | ReadonlySet<string>;
       /** An offline attachment change can alter a property binding without changing its
        * owner's body. Preserve the normal semantic no-op for unrelated prose edits. */
       attachmentReferrers?: ReadonlySet<string>;
@@ -1845,7 +1846,8 @@ export class GraphBuilder {
       // Standalone callers without a canonical map retain the historical cache-based behavior.
       // Aggregate link counts can be identical even when two literals swap destinations.
       // A changed authenticated resolution must publish before this fingerprint can be reused.
-      const previousSignature = discoveryMode === "rebuild" || options.forceRecompile || options.attachmentReferrers?.has(sourcePath)
+      const forced = typeof options.forceRecompile === "boolean" ? options.forceRecompile : options.forceRecompile?.has(sourcePath);
+      const previousSignature = discoveryMode === "rebuild" || forced || options.attachmentReferrers?.has(sourcePath)
         || sourcePublication?.resolutionChanged
         ? undefined
         : this.semanticFingerprints ? this.semanticFingerprints.get(sourcePath) : previousEntry?.semanticSignature;

@@ -156,6 +156,9 @@ route, repair result, full builds and saves to see whether recovery succeeded.
 Only one retry is available. A changed policy, replaced owner, deletion from the
 saved graph or another move can require normal recovery. Temporary additions
 that disappear before recovery need no replacement generation on their own.
+If the foreground graph already published a changed link destination, the repair
+recompiles that owner even when aggregate link counts match. The existing
+`lastRepair.forced` includes those owners.
 
 For a compatible snapshot with one modified Markdown note and unchanged structure, source
 verification can begin when the read-only graph is published, alongside evidence loading.

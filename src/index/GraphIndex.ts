@@ -967,7 +967,7 @@ export class GraphIndex {
   private restoreInventorySourceRevision: number | null = null;
   private restoredStructuralMismatch = false;
   private restoredPatchPlanAvailable = false;
-  private restoredTopologyRevision: number | null = null;
+  private restoredTopology: {revision: number; resolutionOwners: ReadonlySet<string>} | null = null;
   /** A compatible cached graph can remain read-only while its finite offline edits are assessed. */
   private restoredPatchPolicyCurrent: (() => boolean) | null = null;
   private restoredPatchNeedsSourceClosure = false;
@@ -998,7 +998,7 @@ export class GraphIndex {
     previewHostRevision: number | null;
     edits: Map<string, SnapshotFileToken> | null;
     editCount: number;
-    resolutionChanged?: boolean;
+    resolutionOwners?: Set<string>;
   } | null = null;
   private navigableSnapshotSourceRevision: number | null = null;
   /** Full saved adjacency can back peer counts while the stale snapshot still needs repair.
@@ -7439,14 +7439,14 @@ export class GraphIndex {
    * observations from taking the new physical and publication fences. */
   private recaptureStartupTopology(run: number, meta: IndexedDbSnapshotMeta, root: IndexedDbSnapshotMeta | null,
     before: ReadonlyMap<string, SnapshotFileToken>, folders: ReadonlyMap<TFolder, {path: string}>): {
-      inventory: VaultInventory; proof: Map<string, string>; edits: Map<string, SnapshotFileToken>;
+      inventory: VaultInventory; proof: Map<string, string>; edits: Map<string, SnapshotFileToken>; resolutionOwners: Set<string>;
     } | null {
     const window = this.snapshotForegroundWindow, journal = this.sourceAcquisition.pendingGraphSources();
     if (!root || root.generation !== meta.generation || root.vaultSignature !== meta.vaultSignature
       || root.settingsSignature !== meta.settingsSignature || this.activeSnapshotGeneration !== meta.generation
       || this.building || this.hasPendingStructuralMaintenance() || !this.sourceAcquisition.hasSemanticDependencies()
       || !journal || journal.size > SOURCE_MAX_BATCH_RECORDS || !window?.edits || window.run !== run
-      || window.resolutionChanged || window.baselines > 1 || window.commits + window.baselines > SOURCE_MAX_BATCH_RECORDS) return null;
+      || window.baselines > 1 || window.commits + window.baselines > SOURCE_MAX_BATCH_RECORDS) return null;
     const inventory = captureVaultInventory(this.app);
     if (!boundedStartupDelta(before, folders, inventory, this.app.vault)) return null;
     const proof = new Map<string, string>(), edits = new Map<string, SnapshotFileToken>();
@@ -7459,7 +7459,9 @@ export class GraphIndex {
     for (const [path, token] of window.edits) {
       if (inventory.filesByPath.get(path) === token.file) edits.set(path, token);
     }
-    return {inventory, proof, edits};
+    const resolutionOwners = new Set<string>();
+    for (const path of window.resolutionOwners ?? []) if (proof.has(path)) resolutionOwners.add(path);
+    return {inventory, proof, edits, resolutionOwners};
   }
 
   /**
@@ -7766,10 +7768,6 @@ export class GraphIndex {
           /** Foreground mutations/host events cannot be overwritten by a captured graph generation. */
           const candidateRecordCurrent = (operation: SnapshotReadOperation = "guard"): boolean => {
             if (!isLifetimeCurrent()) return false;
-            if (recapturedStructure !== undefined && this.snapshotForegroundWindow?.resolutionChanged) {
-              this.recordSnapshotHydrationFailure(run, "publication-superseded", operation);
-              return false;
-            }
             if (recapturedStructure !== undefined && recapturedStructure !== this.hostStructuralRevision) {
               this.recordSnapshotHydrationFailure(run, "physical-membership-changed", operation);
               return false;
@@ -7797,7 +7795,7 @@ export class GraphIndex {
               this.warmSourceRecoveryAvailable = true;
               this.enableGlobalSourceInventoryIfConfigured();
             } : undefined;
-          let foregroundWindow = (trustedWarmSnapshot || deferredCandidate) && meta === active
+          let foregroundWindow: GraphIndex["snapshotForegroundWindow"] = (trustedWarmSnapshot || deferredCandidate) && meta === active
             ? { run, publication: this.publicationRevision, structure: physicalFoldersRevision, commits: 0, baselines: 0, paths: new Set<string>(), bindings, deferred,
               previewHostRevision: previewPublished && trustedWarmSnapshot && deferEagerVocabulary ? snapshotHostPresentationRevision : null,
               editCount: 0, edits: deferEagerVocabulary && decision.compatible && !this.isOnDemandMode()
@@ -7868,13 +7866,14 @@ export class GraphIndex {
                 receipt.topologyRetries++;
                 this.snapshotForegroundWindow = foregroundWindow = {run, publication: this.publicationRevision,
                   structure: recapturedStructure, commits: 0, baselines: 0, paths: new Set<string>(), bindings: null,
-                  deferred: null, previewHostRevision: null, edits: next.edits, editCount: foregroundWindow.editCount};
+                  deferred: null, previewHostRevision: null, edits: next.edits, editCount: foregroundWindow.editCount,
+                  resolutionOwners: next.resolutionOwners};
                 this.setSnapshotHydrationPhase(run, "pages");
                 result = await this.restoreFullIndexedDbSnapshot(meta, false, run, inventory, candidateCurrent, upgradePaths,
                   undefined, candidateSemanticsCurrent, physicalCurrent, retainRestoreWork, candidateRecordCurrent,
                   next.proof, physicalFoldersRevision, undefined, patchPolicyCurrent, "topology-retry");
                 if (result.restored && this.hasIncrementalRestorePatch() && patchPolicyCurrent()) {
-                  this.restoredTopologyRevision = recapturedStructure;
+                  this.restoredTopology = {revision: recapturedStructure, resolutionOwners: next.resolutionOwners};
                 }
               }
             }
@@ -8234,7 +8233,7 @@ export class GraphIndex {
   /** Retire the plan and its captured inventory proof together; unavailable plans retain no closure. */
   private retireRestoredPatchPlan(): void {
     this.restoredPatchPlanAvailable = false;
-    this.restoredTopologyRevision = null;
+    this.restoredTopology = null;
     this.restoredAttachments = null;
     this.restoredFolders = null;
     this.restoredPatchPolicyCurrent = null;
@@ -8410,9 +8409,13 @@ export class GraphIndex {
     this.snapshotPublicationCause = "file-patch";
     if (foregroundWindow && foregroundWindow.run === this.snapshotHydrationRun) {
       foregroundWindow.commits++;
-      // Two literals can swap destinations without changing the aggregate fingerprint.
-      if (commit.sourcePublication?.resolutionChanged) foregroundWindow.resolutionChanged = true;
-      if (foregroundWindow.commits <= 256) foregroundWindow.paths.add(commit.sourcePath);
+      if (foregroundWindow.commits <= SOURCE_MAX_BATCH_RECORDS) {
+        foregroundWindow.paths.add(commit.sourcePath);
+        // A foreground publication consumes its resolution journal entry. Two literals can
+        // swap targets without changing the aggregate fingerprint, so retain that obligation
+        // independently if the saved graph later replaces this publication.
+        if (commit.sourcePublication?.resolutionChanged) (foregroundWindow.resolutionOwners ??= new Set()).add(commit.sourcePath);
+      }
     }
     // A coherent older scope may remain readable during repair, but cannot shadow a newer atomic
     // file publication. Retire only affected overlays; source readiness owns their bounded refresh.
@@ -8536,7 +8539,7 @@ export class GraphIndex {
     };
     try {
       const candidatePolicyCurrent = this.restoredPatchPolicyCurrent;
-      const topology = this.restoredTopologyRevision;
+      const topology = this.restoredTopology;
       const closesStartupSources = this.restoredPatchNeedsSourceClosure;
       const attachments = this.restoredAttachments;
       const folders = this.restoredFolders;
@@ -8582,12 +8585,13 @@ export class GraphIndex {
       // lookup or commit, while retaining the actual map for exact sequence acknowledgements.
       const journal = pendingSources?.size ?? 0;
       const paths = new Set([...this.restoredModifiedMarkdownPaths, ...this.restoredAddedMarkdownPaths,
+        ...(topology?.resolutionOwners ?? []),
         ...[...(pendingSources?.keys() ?? [])].filter(path => this.app.vault.getFileByPath(path)?.extension === "md")]);
       const directOwners = paths.size;
       const markdown = closesStartupSources ? new Set([...paths, ...this.restoredRemovedMarkdownPaths]) : null;
       // Force recompilation of affected owners from both lookups. A saved fingerprint can
       // still match after an unresolved link starts pointing into the new subtree.
-      const referrers = batch ? new Set<string>() : undefined;
+      const referrers = batch ? new Set<string>(topology?.resolutionOwners) : undefined;
       if (markdown) {
         // The source journal may already have closed in a previous lifetime. Include incoming
         // short links and embeds even then, but never pass an attachment to the Markdown parser.
@@ -8651,7 +8655,7 @@ export class GraphIndex {
         // referrers and authenticated resolution changes bypass comparison in this repair.
         if (commit.semanticChanged) {
           if (markdown && !markdown.has(commit.sourcePath)) semanticReferrers++;
-          if (commit.sourcePublication?.resolutionChanged || referrers?.has(commit.sourcePath)) forced++;
+          if (commit.sourcePublication?.resolutionChanged || referrers?.has(commit.sourcePath) || topology?.resolutionOwners.has(commit.sourcePath)) forced++;
           else if (!this.semanticFingerprints.has(commit.sourcePath)) missingSignature++;
           else signatureChanges++;
         } else if (commit.provenanceChanged) provenanceOnly++;
@@ -8696,6 +8700,7 @@ export class GraphIndex {
         const patched = batch ? prepared?.current() : (await builder.patchMarkdownFiles(this.state, files, {
           useDurableCache: true,
           awaitBodyWrite: false,
+          forceRecompile: topology?.resolutionOwners,
           publishFileCommit: publishRepair,
         })).ok;
         if (!patched || run !== this.generation || !policyCurrent()
@@ -8755,7 +8760,7 @@ export class GraphIndex {
         if (batch) this.emit();
         return { reconciled: true, patched: files.length,
           ...(closesStartupSources ? {coveredSourceRevision:repairSourceRevision} : {}),
-          ...(topology !== null ? {coveredTopology: {revision: topology, owners: paths}} : {}) };
+          ...(topology !== null ? {coveredTopology: {revision: topology.revision, owners: paths}} : {}) };
       } finally {
         receipt.repairPatchMs += performance.now() - patchStart;
         this.patchingMarkdown = false;

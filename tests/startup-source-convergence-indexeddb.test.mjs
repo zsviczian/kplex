@@ -1154,7 +1154,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       vault.trigger('delete', branch);
       host.trigger('resolved');
     } else rename('Final');
-    if (early !== 'temporary') edit(late, 'Parent:: [[A]]');
+    if (early !== 'temporary' && early !== 'foreground') edit(late, 'Parent:: [[A]]');
   };
   /** Validate displayed relationships and physical endpoints on publication and both reopens. */
   const checkGraph = () => {
@@ -1190,7 +1190,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
     ok(!index.get('Trash.md')?.file && !index.get('Removed.png')?.file && !index.get('Old/Target.md')?.file,
       'No retired file is materialized');
   };
-  const restore = () => index.restorePersistedSnapshot(witness ? ['A.md', witness.path] : ['A.md'],
+  const restore = () => index.restorePersistedSnapshot(witness ? ['A.md', witness.path] : early === 'foreground' ? ['A.md', late.path] : ['A.md'],
     {deferEagerVocabulary: true, deferEagerUrlRestore: true});
   try {
     open();
@@ -1316,11 +1316,30 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
         return build.apply(this, args);
       };
     }
+    let liveCommit;
+    if (early === 'foreground') {
+      const join = index.awaitStartupSourceAuthority.bind(index);
+      index.awaitStartupSourceAuthority = /** Publish the live owner before the saved graph can reopen. */ async (...args) => {
+        const closed = await join(...args);
+        if (closed && !liveCommit) {
+          const patched = await index.patchMarkdownPaths([late.path], {useDurableCache: true});
+          liveCommit = [patched.outcome, index.get(late.path)?.neighbours.has('A.md')];
+        }
+        return closed;
+      };
+    }
     if (early) {
       const checkpoint = index.indexedDb.backgroundCheckpoint;
       index.indexedDb.backgroundCheckpoint = /** Move the folder before opening the first page transaction. */ async (...args) => {
         await checkpoint?.(...args);
-        if (index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') changeFolder();
+        if (index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') {
+          changeFolder();
+          if (early === 'foreground') {
+            host.resolvedLinks[late.path] = {'A.md': 1};
+            f.metadata.set(late.path, {frontmatter: {Parent: '[[A]]'}, links: [], embeds: []});
+            edit(late, 'Parent:: [[A]]');
+          }
+        }
         else if (early === 'repeat' && index.snapshotHydrationDiagnostics.phase === 'pages'
           && index.snapshotHydrationDiagnostics.attempts === 2 && !f.files.has('More.png')) {
           vault.trigger('create', add('More.png'));
@@ -1361,6 +1380,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
         return true;
       }
     } else if (early) {
+      if (early === 'foreground') equal(liveCommit, ['patched', true], 'Replacement published before retry');
       equal([failure?.phase, failure?.reason, failure?.pages], ['pages', 'physical-membership-changed', 0], 'No pages decoded yet');
       const stats = index.getSnapshotHydrationDiagnostics();
       equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
@@ -1382,12 +1402,14 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
     checkGraph();
     if (early === 'temporary') ok(!writing && !index.getSnapshotPersistenceDiagnostics().pending, 'A vanished addition needs no writer');
     else ok(writing && await writing, 'One complete replacement activated');
+    if (early === 'foreground') ok(index.getSnapshotPersistenceDiagnostics().lastRepair?.forced >= 1,
+      'A foreground resolution receipt cannot be consumed twice');
     const current = await f.cache.readSnapshotMeta();
     ok((early === 'temporary' ? current.generation === before.generation : current.generation !== before.generation)
       && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
     const work = p.startupDiagnostics.snapshot().sessionWork;
     equal([work.completeSnapshotSaves, work.fullBuildStarts], [early === 'temporary' ? 0 : 1,
-      early === true || early === 'temporary' ? 0 : 1], 'Only one writer for the surviving changes');
+      early === true || early === 'temporary' || early === 'foreground' ? 0 : 1], 'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
     const passes = recovery.inventories.recent;
     const expected = uncertain ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
@@ -1437,7 +1459,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
 const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed',
   'reported-child-delete', 'reported-child-transfer', 'reported-child-attachment', 'reported-child-import'];
 for (const [mode, early] of [['reported-child-attachment', true], ['reported-child-delete', true],
-  ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'], ['delete', 'saved']]) {
+  ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'],
+  ['reported-child-attachment', 'foreground'], ['delete', 'saved']]) {
   test('topology changed before the first page: ' + mode + ' ' + early, async () => {
     const browser = await chromiumHarness(bundle);
     try {
