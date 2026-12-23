@@ -104,6 +104,25 @@ with a combined physical size of at most 1 MiB. It never reads their Markdown fi
 `lastBlock` records the last reason for structural fallback. For example, `role` means
 that a relationship still differed, while `budget` means the local limit was reached.
 These decisions only affect scheduling. Editing still requires current source authority.
+`deferredChecks` and `deferredMatches` count the subset using a compatible snapshot that
+still needs source verification. A locally matching first hop can avoid a competing structural
+pass. A missing or changed center, incomplete first hop or unconfirmed neighbor can produce
+`stale-center` or `stale-endpoint`. `window` refers to unavailable startup tracking.
+
+For a compatible snapshot with one modified Markdown note and unchanged structure, source
+verification can begin when the read-only graph is published, alongside evidence loading.
+`index.hydration.repairSourceWaitMs` measures time the repair still spent joining source work.
+`repairLookupMs` covers the reverse dependency lookup and `repairPatchMs` covers applying
+the graph repair, including any storage or scheduling waits in that work. These are elapsed
+times across attempts. `repairElapsedMs` also includes time between attempts.
+
+The current `index.cache.writer` reports `pagesMs` and `evidenceMs` for each finished
+phase of a full write. Within them, `storageWaitMs` counts waiting for successful transactions
+after dispatch, `storageCreditMs` is the portion excluded from work accounting, and
+`checkpointMs` measures waits at scheduler checkpoints. These values overlap the phase
+totals. An admitted writer can count its own native waits toward the next rest, preserving
+the CPU allowance, minimum rest and host task boundary. Reduced background effort receives
+no such credit. The timings are omitted from persisted session history.
 
 `index.work` shows the active and six most recent finished attempts of each kind in the current
 plugin lifetime. Graph builds record the trigger, coalesced backlog categories, queued Markdown
@@ -120,6 +139,11 @@ sweep. An interrupted comparison can show substantial progress even when `visite
 `metadataReused` is the subset that matched an earlier interrupted attempt after checking
 the current host facts, file identity, revision and selected source again. These comparisons
 avoid a second metadata-family read. The subsequent resolver sweep still runs in full.
+`metadataRetained` counts exact retry records admitted during the pass. `metadataOverBudget`
+counts admissions prevented by the shared memory limit and `metadataOversize` counts records
+rejected by a per-note size or density guard. `metadataInvalidated` counts retained entries
+that did not pass the current selection and metadata comparison. The short-lived records
+preserve ordered facts in compact UTF-8 form and never add IndexedDB rows.
 `readTransactions` and `writeTransactions` count successful read-only and read/write source
 repository transactions during the inventory, including concurrent readers and temporary
 leases. A read/write transaction need not change source data. `familyVisits` and
@@ -148,6 +172,11 @@ attribution to a particular pass. During startup, `startup-missing` and `startup
 describe the lifetime of the captured inventory. `startup-capacity` indicates a size limit.
 `startup-path`, `startup-membership` and `startup-identity` distinguish coordinate, child-count
 and native object checks. `startup-busy` and `startup-sweep` indicate overlapping work.
+Newer builds split `startup-identity` into `startup-file-origin` and `startup-folder-origin`
+for original membership, `startup-root-lookup` and `startup-member-lookup` for old and new
+vault lookups, and `startup-final-check` for the final consistency check. A verified filename
+rename survives the separate descendant notification of a parent move only while the same
+file, parent, names and path lookups agree.
 An unmatched native notification can still require global verification without a folder reason.
 
 The activity milestone `first-visible-contributors-prepared` records the first publication

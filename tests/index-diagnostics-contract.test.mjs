@@ -24,6 +24,14 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const project=module.exports.projectIndexRecoveryDiagnostics;
   const warm={checks:4,matches:2,refreshes:1,contributorChecks:1,contributorMatches:1,baselines:1,lastBlock:'role'};
   assert.deepEqual(project({warmPreview:{...warm,path:'PRIVATE.md'}}).warmPreview,warm);
+  for(const lastBlock of ['stale-center','stale-endpoint']){
+    const deferred={...warm,deferredChecks:2,deferredMatches:1,lastBlock};
+    assert.deepEqual(project({warmPreview:{...deferred,owner:'PRIVATE.md'}}).warmPreview,deferred);
+  }
+  const write={storageWaitMs:5,pagesMs:10,evidenceMs:15,checkpointMs:2,storageCreditMs:4};
+  assert.equal(module.exports.projectSnapshotWriteDiagnostics(write).storageWaitMs,undefined,'History retains its original size');
+  const measured=project({snapshot:write}).snapshot;
+  for(const key of Object.keys(write))assert.equal(measured[key],write[key]);
   assert.equal(project({warmPreview:{...warm,lastBlock:'PRIVATE.md'}}).warmPreview.lastBlock,'unavailable');
   assert.equal(project({get warmPreview(){throw Error('Never run a getter');}}).warmPreview,undefined);
   const deletion=project({deletion:{fileEvents:1,folderEvents:2,previewFolders:1,earlyEvents:1,replacedEvents:0,
@@ -37,7 +45,8 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
     {...deletion,history:1,root:2,pendingPreview:3,superseded:4,maxRedirectMs:5});
   for (const folderProofFailure of ["startup-origin-missing","startup-origin-empty","startup-origin-moved","startup-parent",
     "startup-destination","startup-duplicate","startup-child","startup-child-type","startup-child-parent",
-    "startup-child-name","startup-child-path"]) {
+    "startup-child-name","startup-child-path","startup-file-origin","startup-folder-origin","startup-root-lookup",
+    "startup-member-lookup","startup-final-check","startup-identity"]) {
     const source = project({source:{folderProofFailure,restartDigestReuses:31,folderRechecks:2,folderRecheckSuccesses:1}}).source;
     assert.equal(source.folderProofFailure,folderProofFailure);
     assert.equal(source.restartDigestReuses,31);
@@ -235,6 +244,7 @@ test('recovery blockers and writer error classes survive both exports without pr
   pass:{phase:'sources',outcome:'cancelled',elapsedMs:1000,visited:42,total:11988,scopeChanges:1,path:'PRIVATE-PATH'},
   inventories:{recent:[{startMs:4,elapsedMs:1000,trigger:'uncovered-non-file',resolverCause:'incomplete-folder-proof',phase:'sources',
    folderProofFailure:'startup-membership',
+   metadataRetained:34,metadataOverBudget:21,metadataOversize:5,metadataInvalidated:8,
    firstProofMiss:'storage-unavailable',storageUnavailable:3,unsavedRepairs:2,storageWaits:1,storageRecoveries:1,resolverReuses:412,
    outcome:'cancelled',endCause:'build-paused',visited:42,total:11988,path:'PRIVATE-PATH'}]}};
  Object.defineProperty(source,'warmAuthority',{get(){getters++;throw Error('PRIVATE-ERROR')}});
@@ -247,8 +257,10 @@ test('recovery blockers and writer error classes survive both exports without pr
   writerPatch:{targets:1,changed:1,unchanged:0,semantic:1,discovery:0,physicalOnly:0,resolution:1,path:'PRIVATE-PATH'},
   lastRepair:{journal:3,extraReferrers:4,targets:7,changed:5,unchanged:2,semantic:3,discovery:1,physicalOnly:1,resolution:2,path:'PRIVATE-PATH'}});
  index.getSourceRepositoryDiagnostics=()=>({readFailures:11,readCancellations:7,readSupersessions:3});
+ index.getSnapshotHydrationDiagnostics=()=>({phase:'complete',outcome:'complete',repairSourceWaitMs:23,repairLookupMs:5,repairPatchMs:7});
  index.getIndexRecoveryDiagnostics=()=>({demandedCenters:1,incompleteCenters:1,activeCenterTasks:0,dependencyPendingCenters:1,foregroundLeases:0,
-  waitingForSources:true,source,snapshot:{phase:'pages',outcome:'failed',errorName:'DataCloneError',elapsedMs:20,pageChunks:2,evidenceChunks:0,message:'PRIVATE-ERROR'}});
+  waitingForSources:true,source,snapshot:{phase:'pages',outcome:'failed',errorName:'DataCloneError',elapsedMs:20,pageChunks:2,evidenceChunks:0,message:'PRIVATE-ERROR',
+   storageWaitMs:9,storageCreditMs:5,checkpointMs:6,pagesMs:0,evidenceMs:0}});
  index.getGraphBuildDiagnostics=()=>({active:{mode:'atomic',startMs:999,elapsedMs:500,trigger:'vault:delete',pendingMarkdown:2,
   phase:'presentation',phaseMs:{notes:100,presentation:390,'PRIVATE-PHASE':10},outcome:'running',processedNotes:11988,totalNotes:11988},recent:[]});
  const native=api.createIndexDiagnosticsReport(index,()=>({upToDate:false,phase:'updating',indexedFiles:3,totalFiles:3}),'1.2.3'),parsed=JSON.parse(native);
@@ -264,6 +276,9 @@ test('recovery blockers and writer error classes survive both exports without pr
   assert.deepEqual([s.folderRechecks,s.folderRecheckSuccesses],[3,2]);
   const pass=out.work.sourceInventories.recent[0];
   assert.equal(pass.folderProofFailure,'startup-membership');
+  assert.deepEqual([pass.metadataRetained,pass.metadataOverBudget,pass.metadataOversize,pass.metadataInvalidated],[34,21,5,8]);
+  assert.deepEqual([out.hydration.repairSourceWaitMs,out.hydration.repairLookupMs,out.hydration.repairPatchMs],[23,5,7]);
+  assert.deepEqual([out.cache.writer.storageWaitMs,out.cache.writer.storageCreditMs,out.cache.writer.checkpointMs],[9,5,6]);
   assert.deepEqual([s.waitingForMetadata,s.staleOwnersRetired,s.metadataWaits,s.inventoryRetriesDeferred,s.sameRevisionRetries,pass.resolverReuses],
    [true,2,1,12,3,412]);
   assert.deepEqual([pass.firstProofMiss,pass.storageUnavailable,pass.unsavedRepairs,pass.storageWaits,pass.storageRecoveries],

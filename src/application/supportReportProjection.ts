@@ -259,6 +259,11 @@ export function projectSupportIndex(input: unknown) {
       lastRepairBlock: supportField(hydration, "lastRepairBlock") == null ? null : supportCode(supportField(hydration, "lastRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
       firstRepairAt: supportMilliseconds(supportField(hydration, "firstRepairAt")),
       repairElapsedMs: supportMilliseconds(supportField(hydration, "repairElapsedMs")),
+      ...(supportField(hydration, "repairSourceWaitMs") == null ? {} : {
+        repairSourceWaitMs: supportMilliseconds(supportField(hydration, "repairSourceWaitMs")),
+        repairLookupMs: supportMilliseconds(supportField(hydration, "repairLookupMs")),
+        repairPatchMs: supportMilliseconds(supportField(hydration, "repairPatchMs")),
+      }),
       phase: supportCode(supportField(hydration, "phase"), SUPPORT_PHASES),
       lastActivePhase: supportCode(supportField(hydration, "lastActivePhase"), SUPPORT_PHASES), startedAt: supportMilliseconds(supportField(hydration, "startedAt")),
       phaseStartedAt: supportMilliseconds(supportField(hydration, "phaseStartedAt")), lastProgressAt: supportMilliseconds(supportField(hydration, "lastProgressAt")),

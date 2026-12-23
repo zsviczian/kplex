@@ -143,8 +143,15 @@ export function projectSnapshotSaveDiagnostics(input: unknown) {
 }
 
 /** Shared closed vocabulary for live and historical cache-writer receipts, excluding raw errors. */
-export function projectSnapshotWriteDiagnostics(snapshot: unknown) {
+export function projectSnapshotWriteDiagnostics(snapshot: unknown, includeTimings = false) {
   return {phase: supportCode(supportField(snapshot, "phase"), ["idle", "open", "pages", "evidence", "activate"]),
+    ...(includeTimings && supportField(snapshot, "storageWaitMs") != null ? {
+      pagesMs: supportDuration(supportField(snapshot, "pagesMs")),
+      evidenceMs: supportDuration(supportField(snapshot, "evidenceMs")),
+      storageWaitMs: supportDuration(supportField(snapshot, "storageWaitMs")),
+      storageCreditMs: supportDuration(supportField(snapshot, "storageCreditMs")),
+      checkpointMs: supportDuration(supportField(snapshot, "checkpointMs")),
+    } : {}),
     ...(supportField(snapshot, "pageRefresh") === true ? { pageRefresh: true } : {}),
     outcome: supportCode(supportField(snapshot, "outcome"), ["idle", "running", "complete", "cancelled", "failed", "unavailable"]),
     errorName: supportCode(supportField(snapshot, "errorName"), ["none", "AbortError", "QuotaExceededError", "InvalidStateError", "DataCloneError", "TransactionInactiveError", "UnknownError", "Error", "unknown"]),
@@ -212,5 +219,5 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
         elapsedMs: supportDuration(supportField(pass, "elapsedMs")),
         ...counters(pass, ["visited", "total", "sourceChanges", "scopeChanges", "hostChanges"])}},
     url: {...counters(url, ["policyPreparations", "flushes", "pendingPaths", "maxPendingPaths"]), timerPending: boolean(url, "timerPending")},
-    snapshot: projectSnapshotWriteDiagnostics(snapshot)};
+    snapshot: projectSnapshotWriteDiagnostics(snapshot, true)};
 }
