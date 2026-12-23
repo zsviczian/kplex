@@ -7,6 +7,88 @@ import {chromiumHarness} from './support/browserTypeScript.mjs';
 import {centerGateSettings,currentNeighborhoodView} from './support/requestedCenterGateFixture.mjs';
 const bundle=await contributorBrowserBundle(['src/index/GraphIndex.ts','src/index/GraphBuilder.ts','src/index/IndexSnapshot.ts']);
 
+/** Repeated native observations with unchanged file stamps can still redirect a literal.
+ * The graph journal is mutable and must be counted before the patch consumes it. */
+for (const mode of ['unchanged','redirect','property']) test('warm resolver wave accounts for the admitted repair and durable work, '+mode,async()=>{
+ const changed=mode!=='unchanged';
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);
+  assert(await browser.evaluate(`(async()=>{
+   const M=sourceModules,name='wave-repair-${mode}',f=await fixture(name);let index;
+   try{
+    const owner=f.add('A.md','Parent:: [[B]]');f.add('B.md','');const target=f.add('C.md','');
+    f.add('Incoming.md','Parent:: [[A]]');
+    const host=f.app.metadataCache;
+    for(const [path,link] of [['A.md','B'],['Incoming.md','A']]){
+     f.metadata.get(path).links=[{link,position:{start:{line:0,col:9,offset:9},end:{line:0,col:14,offset:14}}}];
+     host.resolvedLinks[path]={[link+'.md']:1};
+    }
+    f.app.vault.getName=()=>name;
+    f.app.vault.getAbstractFileByPath=path=>f.files.get(path)??(path===''||path==='/'?f.app.vault.getRoot():null);
+    const settings={...(${centerGateSettings.toString()})({showFolderNodes:false}),indexingMode:'eager',
+     hierarchy:{hidden:[],parents:['Parent'],children:[],leftFriends:[],rightFriends:[],previous:[],next:[],exclusions:[]},tagStyleList:[],showFullTagName:true,
+     inferAllLinksAsFriends:false,inverseInfer:false,lastActivePath:'',pinnedNodes:[]};
+    let revision=0;
+    const plugin={app:f.app,settings,getIndexSourceRevision:()=>revision};
+    index=new M.GraphIndex(plugin,f.app);index.scheduleOrphanCleanup=()=>{};
+    ok(await index.rebuild(),'Seed');await index.sourceAcquisition.flush();index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Real generation with fingerprints');index.destroy();
+    let generation=(await f.cache.readSnapshotMeta()).generation;
+    const resolve=host.getFirstLinkpathDest;
+    for(let n=0;n<3;n++){
+     index=new M.GraphIndex(plugin,f.app);index.scheduleOrphanCleanup=()=>{};
+     const read=index.indexedDb.iterateSnapshotPages.bind(index.indexedDb),write=index.persistIndexedDbSnapshot.bind(index);
+     let writes=0,observed=false,writing;
+     index.persistIndexedDbSnapshot=(...args)=>{writes++;return writing=write(...args);};
+     index.indexedDb.iterateSnapshotPages=async(...args)=>{
+      if(!observed&&!n){
+       observed=true;
+       if(${mode==='redirect'}){
+        host.getFirstLinkpathDest=(literal,...args)=>literal==='B'?target:resolve(literal,...args);
+        host.resolvedLinks[owner.path]={[target.path]:1};
+       }else if(${mode==='property'}){
+        f.metadata.get(owner.path).frontmatter={aliases:['Wave alias']};
+        host.trigger('changed',owner);
+       }
+       revision++;host.trigger('resolve',owner);host.trigger('resolved');
+       index.refreshVisibleHostMetadataPreviews(owner.path,0);
+      }
+      return read(...args);
+     };
+     ok((await index.restorePersistedSnapshot([],{deferEagerVocabulary:true})).restored,'Complete graph');
+     await index.waitForSnapshotHydration();
+     if(!n){
+      ok(observed&&index.hasIncrementalRestorePatch(),'Same-stat source journal has a finite owner');
+      ok((await index.reconcileRestoredSnapshot()).reconciled,'Finite native repair');
+      const receipt=index.getSnapshotPersistenceDiagnostics().lastRepair;
+      if(${changed}){
+       // Changing an alias also dirties the referring owner. A redirected literal leaves
+       // the incoming check to the repair lookup, outside the original journal.
+       equal([receipt.journal,receipt.extraReferrers],${mode==='property'?'[2,0]':'[1,1]'},'Journal and incoming check recorded before acknowledgement');
+       equal(receipt.semantic,1,'One real semantic publication');
+       equal(receipt.semanticReferrers,0,'The incoming check was unchanged');
+       equal(receipt.signatureChanges+receipt.forced+receipt.missingSignature,receipt.semantic,'Semantic decision accounted for');
+       equal(receipt.signatureChanges,${mode==='property'?1:0},'Changed property vs forced resolution '+JSON.stringify(receipt));
+      }else equal(receipt.changed,0,'Unchanged wave carries no write debt');
+     }
+     ok(await index.sourceAcquisition.flush(),'Source authority');
+     index.acknowledgeHostPresentation();index.finishStartupSnapshot();
+     if(!n&&${changed})ok(await writing,'Repair activated '+JSON.stringify(index.getSnapshotPersistenceDiagnostics()));
+     ok(!index.getSnapshotPersistenceDiagnostics().pending,'No deferred cache debt');
+     const after=(await f.cache.readSnapshotMeta()).generation,changed=!n&&${changed};
+     equal(writes,changed?1:0,'One save only on an actual change');
+     equal(after!==generation,changed,'Active generation follows actual work');
+     ok(index.get('A.md').neighbours.get(${mode==='redirect'}?'C.md':'B.md')?.isParent,'Current relationship');
+     if(${mode==='property'})ok(index.get('A.md').aliases.includes('Wave alias'),'Changed alias');
+     equal(index.getSemanticPreparationDiagnostics().fullBuilds,0,'No global rebuild');
+     generation=after;index.destroy();
+    }
+    return true;
+   }finally{index?.destroy();f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
 test('late startup resolution repair activates its replacement snapshot without an edit-idle delay',async()=>{
  const browser=await chromiumHarness(bundle);try{
   await browser.evaluate(contributorBrowserInitialize);

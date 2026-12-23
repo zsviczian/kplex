@@ -188,6 +188,48 @@ test('one navigation wait charges only its highest active blocker, then separate
  }finally{s.close();}
 });
 
+test('only private restore reads can share time with gate recounts and host previews', async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ const t={priorityMs:0,pacingMs:0,visibleNeighborhoodMs:0,visibleBaselineMs:0,visiblePatchMs:0,visibleOtherMs:0,sharedChecks:0};
+ const blocked=[],shared=[];
+ const gate=s.begin(P.visibleNeighborhood,'gate'),host=s.begin(P.visibleNeighborhood,'host');
+ const patch=s.begin(P.visibleNeighborhood,'patch'),baseline=s.begin(P.visibleNeighborhood,'baseline');
+ const ordinary=s.begin(P.visibleNeighborhood);
+ try{
+  const jobs=[s.checkpoint(P.background).then(()=>blocked.push('inventory')),s.checkpoint(P.background,true).then(()=>blocked.push('save')),
+   s.checkpoint(P.background,false,t,true).then(()=>shared.push('restore'))];
+  f.advance(1);baseline();f.advance(2);patch();f.advance(2);ordinary();
+  await turn();await turn();assert.deepEqual(shared,['restore']);assert.deepEqual(blocked,[]);
+  assert.deepEqual([t.visibleBaselineMs,t.visiblePatchMs,t.visibleOtherMs,t.visibleNeighborhoodMs,t.sharedChecks],[1,2,2,5,1]);
+  const center=s.begin(P.currentNode),edit=s.begin(P.mutation);
+  const read=s.checkpoint(P.background,false,t,true).then(()=>shared.push('evidence'));
+  edit();await turn();assert.deepEqual(shared,['restore']);
+  center();await read;assert.deepEqual(shared,['restore','evidence']);
+  gate();await turn();assert.deepEqual(blocked,[]);
+  host();await Promise.all(jobs);assert.equal(blocked.length,2);
+ }finally{baseline();patch();ordinary();gate();host();s.close();}
+});
+
+test('a concurrent preview cannot bypass the restore idle budget, inactive pause or subsequent navigation',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;let ran=false;
+ await s.checkpoint(P.background);
+ const hold=s.begin(P.visibleNeighborhood,'gate');
+ try{
+  const timing={priorityMs:0,pacingMs:0};
+  await s.checkpoint(P.visibleNeighborhood);
+  f.advance(7);
+  const pending=s.checkpoint(P.background,false,timing,true).then(()=>{ran=true;});
+  assert.deepEqual(f.delays,[24]);
+  const host=s.begin(P.visibleNeighborhood,'host');
+  assert.equal(f.timers.size,1,'Auxiliary admission preserves the full rest');
+  const center=s.begin(P.currentNode);
+  await turn();assert.equal(ran,false);
+  f.setForeground(false);s.pacing.backgroundEffort=()=>0;s.refreshPacing();
+  center();host();await turn();assert.equal(ran,false);
+  f.setForeground(true);s.refreshPacing();await pending;assert(ran);
+ }finally{hold();s.close();}
+});
+
 test('completed storage waits leave earlier CPU charged, priority live and real idle duration visible',async()=>{
  const f=pacedScheduler(),s=f.scheduler;
  await s.checkpoint(P.background);

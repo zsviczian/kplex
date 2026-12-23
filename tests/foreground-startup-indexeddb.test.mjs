@@ -1191,6 +1191,7 @@ for(const scenario of ['quiet','early-resolve','resolve','late-resolve','attachm
  * A resolver wave makes the saved view read-only, even for an otherwise identical warm restart. */
 async function warmPreviewAuthority(scenario) {
   const M = sourceModules, multiPage = scenario === 'stationary';
+  const early = scenario.startsWith('early-');
   const matchingPreview = scenario === 'unchanged' || scenario === 'changed-role';
   const {f, settings} = await startupSeed('early-center-' + scenario, 'active', {
     ...(matchingPreview ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
@@ -1231,19 +1232,45 @@ async function warmPreviewAuthority(scenario) {
     const wait = source.waitForNativeResolution.bind(source);
     source.waitForNativeResolution = () => {resolverEntered(); return wait();};
     await index.primePhysicalSearchCatalog();
+    const host = f.app.metadataCache;
+    if (early) {
+      // Resolve while the first targeted read is in flight, after the physical inventory
+      // but before publication can certify saved semantics. The incoming role needs a body.
+      const read = index.indexedDb.getPages.bind(index.indexedDb);
+      let first = true;
+      index.indexedDb.getPages = async (...args) => {
+        const pages = read(...args);
+        if (first) {
+          first = false;
+          if (scenario === 'early-role') f.metadata.get('C.md').frontmatter.Child = '[[A]]';
+          host.trigger('resolve', f.files.get('C.md'));
+        }
+        const result = await pages;
+        // A saved placeholder may bind by path, without being the original physical endpoint.
+        if (scenario === 'early-unverified' && result.has('C.md')) result.get('C.md').filePath = null;
+        return result;
+      };
+    }
     restore = index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
     await deadline(decoding, 'Warm pages');
     ok((await restore).restored, 'Bounded preview precedes background work');
-    ok(!source.isInventoryEnabled(), 'Quiet startup has no competing inventory before navigation');
-    const start = performance.now(), host = f.app.metadataCache;
+    if (early) {
+      ok(!index.onDemandCachedScopes.size && !index.snapshotFileRevisions.has(index.state.pages.get('C.md')),
+        'Resolver progress prevents the trusted saved scope and its revision certificate');
+      if (scenario === 'early-replaced') f.add('C.md', 'Parent:: [[A]]');
+      if (scenario === 'early-changed') f.files.get('C.md').stat.ctime++;
+      if (scenario === 'early-size') f.files.get('C.md').stat.size++;
+      if (scenario === 'early-center') f.files.get('A.md').stat.ctime++;
+    } else ok(!source.isInventoryEnabled(), 'Quiet startup has no competing inventory before navigation');
+    const start = performance.now();
     let clean = !navigate;
     host.isCacheClean = () => clean;
     if (navigate) settings.lastActivePath = '';
     if (multiPage) for (const file of f.files.values()) host.trigger('resolve', file);
-    else host.trigger('resolve', f.files.get('C.md'));
+    else if (!early) host.trigger('resolve', f.files.get('C.md'));
     equal(source.isInventoryEnabled(), !navigate, 'Only a live or restored center admits the earlier audit');
     let beforeRetry, atFallback, captured;
-    const retiredRetry = scenario === 'peer-unavailable' || scenario === 'peer-superseded';
+    const retiredRetry = scenario.includes('peer-');
     if (retiredRetry) {
       const read = source.readBody.bind(source), build = index.hostPreview.build.bind(index.hostPreview);
       source.readBody = async (file, ...args) => {
@@ -1251,6 +1278,8 @@ async function warmPreviewAuthority(scenario) {
         if (file.path === 'C.md' && args[1] === true) {
           beforeRetry = index.onDemandHostScopes.get('A.md');
           if (scenario === 'peer-superseded') index.publicationRevision++;
+          if (scenario === 'early-peer-ctime') file.stat.ctime++;
+          if (scenario === 'early-peer-replaced') f.add('C.md', 'Parent:: [[A]]');
         }
         return body;
       };
@@ -1266,11 +1295,35 @@ async function warmPreviewAuthority(scenario) {
       await deadline(Promise.all([...index.onDemandTasks.values()]), 'Speculative peer retry retirement');
       ok(beforeRetry && captured, 'An actual private incoming-body read reaches guarded fallback');
       ok(beforeRetry === atFallback, 'A failed or superseded peer read leaves the current center intact');
+      ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'A retired peer read grants no write authority');
       equal(source.getCounters().vaultReads, 0, 'No native reads for speculative peers');
       return {retired: true};
     }
-    if (matchingPreview || multiPage) {
+    if (matchingPreview || multiPage || early) {
       await deadline(Promise.all([...index.onDemandTasks.values()]), 'Local center preparation during native resolution');
+      if (early) {
+        const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+        ok(!index.isSemanticWriteReady('A.md', 'C.md') && !index.onDemandCachedScopes.size,
+          'A physical comparison cannot authorize a saved scope or a write');
+        const block = {'early-replaced': 'endpoint-replaced', 'early-changed': 'endpoint-changed',
+          'early-size': 'endpoint-changed', 'early-unverified': 'endpoint-unverified', 'early-center': 'stale-center',
+          'early-role': 'role'}[scenario];
+        if (block) {
+          equal(stats.lastBlock, block, 'A changed physical binding or role invalidates scheduling hints');
+          ok(index.hasLocalBaseline() && !stats.matches, 'Unverified inputs require the structural pass');
+          if (scenario === 'early-role') {
+            equal(index.getNeighborhood('A.md').parents.map(row => row.page.path).sort(), ['B.md', 'C.md'],
+              'Current frontmatter supersedes the saved incoming body role');
+          } else equal(stats.contributorChecks, 0, 'Reject physical drift before a speculative peer read');
+          return {fallback: true};
+        }
+        equal([stats.contributorChecks, stats.contributorMatches, stats.baselines, stats.lastBlock], [1, 1, 0, 'none'],
+          'An early resolver observation cannot force a structural pass over unchanged physical inputs');
+        ok(!index.hasLocalBaseline(), 'Only bounded current-view work before navigation');
+        const gates = index.captureSemanticGateRead();
+        equal(['B.md', 'C.md'].map(path => gates.read(index.get(path), new Set(['A.md']))?.get('A.md')),
+          [['bottom'], ['top']], 'Both peer gates retain the correct direction while the decoder is held');
+      }
       ok(index.onDemandHostScopes.has('A.md'), 'A finite local center was prepared');
       const local = index.getNeighborhood('A.md');
       equal(local.parents.map(row => row.page.path), ['B.md'], 'Current host parent before global authority');
@@ -1284,7 +1337,7 @@ async function warmPreviewAuthority(scenario) {
         equal([stats.contributorChecks, stats.contributorMatches, stats.baselines], [1, 1, 0],
           'An incoming body role is resolved once from the existing cache');
       }
-      if (!multiPage) {
+      if (matchingPreview) {
         ok(!index.hasLocalBaseline(), 'An unchanged center avoids rebuilding every host edge at P2');
         ok(!await deadline(index.recheckVisibleCenter('A.md', [1, 2, 0, 0, 0], 'initial', () => true), 'Startup watchdog'),
           'The finite center remains provisional');
@@ -1382,14 +1435,17 @@ async function warmPreviewAuthority(scenario) {
   }
 }
 
-for (const scenario of ['unchanged', 'changed-role', 'stationary', 'peer-unavailable', 'peer-superseded', 'navigate', 'released', 'disposed']) {
+for (const scenario of ['unchanged', 'changed-role', 'stationary', 'early-resolve', 'early-replaced', 'early-changed',
+  'early-size', 'early-unverified', 'early-center', 'early-role', 'early-peer-ctime', 'early-peer-replaced',
+  'peer-unavailable', 'peer-superseded', 'navigate', 'released', 'disposed']) {
   test('a demanded Eager center regains source authority during the warm page decode after a resolver wave (' + scenario + ')', async t => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);
       await browser.evaluate(initialize);
       const result = await browser.evaluate(`(${warmPreviewAuthority.toString()})('${scenario}')`);
-      if (scenario === 'disposed' || scenario === 'released' || scenario.startsWith('peer-')) assert.equal(result.retired, true);
+      if (scenario === 'disposed' || scenario === 'released' || scenario.includes('peer-')) assert.equal(result.retired, true);
+      else if (scenario.startsWith('early-') && scenario !== 'early-resolve') assert.equal(result.fallback, true);
       else if (scenario === 'changed-role') assert.equal(result.changedRole, true);
       else t.diagnostic(result.files + ' files, ' + result.elapsedMs + ' ms from native observation to proven current center with full pages held');
     } finally { await browser.cleanup(); }

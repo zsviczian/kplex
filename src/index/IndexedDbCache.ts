@@ -599,7 +599,7 @@ export class KplexIndexedDbCache {
   /** Share one connection owner. The injected checkpoint belongs to broad cache maintenance (P4)
    * and accepts optional caller-local wait counters. URL restore overrides it with P3. A full
    * restore credits successful native waits after dispatch, before validating or decoding rows. */
-  constructor(private vaultName: string, private readonly backgroundCheckpoint?: (delay?: IndexWorkDelay) => Promise<void>,
+  constructor(private vaultName: string, private readonly backgroundCheckpoint?: (delay?: IndexWorkDelay, snapshotRead?: boolean) => Promise<void>,
     completedWork?: () => void, private readonly completedGraphStorage?: (started: number, kind?: "snapshot") => number) {
     this.sources = new NeutralSourceRepository({ open: () => this.open(), failed: (db, error) => this.storageFailed(db, "source-transaction", error),
       unavailableReason: () => this.newerDatabase ? "newer-database" : "storage-unavailable",
@@ -1086,9 +1086,10 @@ export class KplexIndexedDbCache {
     isCurrent: (operation?: SnapshotReadOperation) => boolean = () => true,
     onFailure?: (reason: SnapshotReadFailureReason) => void,
     isRecordCurrent: (operation?: SnapshotReadOperation) => boolean = isCurrent,
+    timing?: NavigationPhaseTiming,
   ): Promise<boolean> {
     if (meta.schema >= 3 && Number.isInteger(meta.evidenceChunkCount)) {
-      return this.iterateChunks(meta.generation, "evidence", meta.evidenceChunkCount ?? 0, (value) => onEvidence(value as PersistedEvidenceDeclaration), isCurrent, onFailure, isRecordCurrent);
+      return this.iterateChunks(meta.generation, "evidence", meta.evidenceChunkCount ?? 0, (value) => onEvidence(value as PersistedEvidenceDeclaration), isCurrent, onFailure, isRecordCurrent, timing);
     }
     return this.iterateEvidence(meta.generation, onEvidence, isCurrent, onFailure);
   }
@@ -1123,7 +1124,7 @@ export class KplexIndexedDbCache {
       const readBatch = Platform.isIosApp ? 4 : Platform.isMobile ? 8 : 12;
       let sliceStartedAt = performance.now();
       for (let start = 0; start < chunkCount; start += readBatch) {
-        await this.backgroundCheckpoint?.(timing);
+        await this.backgroundCheckpoint?.(timing, true);
         if (!isCurrent("checkpoint")) { onFailure?.("cancelled"); return false; }
         if (start === 0 && db !== this.connection) {
           // A source operation may retire the original handle while the first priority
@@ -1156,18 +1157,20 @@ export class KplexIndexedDbCache {
             onFailure?.("invalid-chunk");
             return false;
           }
+          const decoding = timing ? performance.now() : 0;
           let processed = 0;
           for (const value of chunk.values) {
             try { onValue(value); } catch { onFailure?.("invalid-record"); return false; }
             processed += 1;
             if (processed % 128 === 0 && !isRecordCurrent("record")) { onFailure?.("cancelled"); return false; }
           }
+          if (timing) timing.decodeMs += Math.max(0, performance.now() - decoding);
           if (performance.now() - sliceStartedAt >= (Platform.isMobile ? 6 : 8)) {
             const yielded = timing ? performance.now() : 0;
             await yieldToHostTask();
             if (timing) timing.yieldMs += Math.max(0, performance.now() - yielded);
             if (!isCurrent("task")) { onFailure?.("cancelled"); return false; }
-            await this.backgroundCheckpoint?.(timing);
+            await this.backgroundCheckpoint?.(timing, true);
             sliceStartedAt = performance.now();
             if (!isCurrent("checkpoint")) { onFailure?.("cancelled"); return false; }
           }

@@ -66,11 +66,21 @@ optional rows measure the page stream, the second pass binding relationships, di
 facets and search entries. Retries accumulate in the same rows for the current restore.
 The elapsed times use the renderer clock. Waits are included in each row's `elapsedMs`
 and appear once the waiting caller resumes.
+`index.hydration.evidenceTiming` uses the same counters for evidence loading after
+navigation. It stays separate so a long evidence stream cannot inflate time to navigation.
 
 - `priorityMs` measures holds behind higher-priority work, including navigation or edits.
   The highest blocking lane gets each interval in `mutationMs`, `currentNodeMs`,
   `visibleNeighborhoodMs` or `urlInventoryMs`. The time it takes the caller to resume
   after release is included only in the total. Do not add these portions to that total.
+  Within `visibleNeighborhoodMs` the counters `visibleBaselineMs`, `visiblePatchMs`,
+  `visibleOtherMs`, `visibleHostMs` and `visibleGateMs` attribute each interval once in
+  that order. The first three cover structural preparation, visible changes and remaining
+  foreground owners. A private restore can continue alongside host previews and gate
+  recounts when those are the only higher-priority requests. `sharedChecks` counts admitted
+  checkpoints during that overlap. Source verification and writes retain their usual priority.
+- `decodeMs` covers synchronous processing of completed chunks, including the consumer
+  that installs records into the private graph. No per-record timer runs.
 - `pacingMs` measures time in shared scheduler rests or an inactive-effort pause.
   `pacingLateMs` measures the portion after the scheduled rest deadline. It includes
   continuation delays and cannot distinguish app throttling from other work on the machine.
@@ -110,6 +120,10 @@ pass. During this check Markdown neighbors must also match their reciprocal role
 cross-links so their gates can use the same local graph. A missing or changed center,
 clipped Markdown neighbor or unconfirmed endpoint can produce
 `stale-center` or `stale-endpoint`. `window` refers to unavailable startup tracking.
+For an initially fresh preview, `endpoint-unverified` indicates a missing physical
+observation, `endpoint-changed` a differing file stamp and `endpoint-replaced` a changed
+native binding. An unchanged peer can still qualify after a resolver notification.
+Its captured file identity and stamps remain valid only for this scheduling decision.
 
 For a compatible snapshot with one modified Markdown note and unchanged structure, source
 verification can begin when the read-only graph is published, alongside evidence loading.
@@ -117,6 +131,16 @@ verification can begin when the read-only graph is published, alongside evidence
 `repairLookupMs` covers the reverse dependency lookup and `repairPatchMs` covers applying
 the graph repair, including any storage or scheduling waits in that work. These are elapsed
 times across attempts. `repairElapsedMs` also includes time between attempts.
+
+`index.cache.persistence.lastRepair.journal` counts pending source entries at admission.
+Older builds sampled the live journal after acknowledgement, so zero could hide actual
+repairs. `extraReferrers` counts additional owners selected through reverse lookup.
+`semanticReferrers` counts how many of those required semantic publication.
+`forced`, `missingSignature` and `signatureChanges` split `semantic` into owners requiring
+recompilation for resolution or endpoint changes, owners lacking a saved fingerprint and
+owners whose previous topology fingerprint differed. `provenanceOnly` counts evidence
+changes with unchanged topology. A real semantic or evidence change still requires a
+coherent replacement generation. These counters contain no paths or signatures.
 
 The current `index.cache.writer` reports `pagesMs` and `evidenceMs` for each finished
 phase of a full write. Within them, `storageWaitMs` counts waiting for successful transactions
@@ -146,6 +170,11 @@ counts admissions prevented by the shared memory limit and `metadataOversize` co
 rejected by a per-note size or density guard. `metadataInvalidated` counts retained entries
 that did not pass the current selection and metadata comparison. The short-lived records
 preserve ordered facts in compact UTF-8 form and never add IndexedDB rows.
+`deferredCoordinates` counts owners whose intrinsic metadata could be checked before
+updating a changed file order. The subsequent full projection still verifies the actual
+positions. Repeated interruptions during startup can extend the quiet period for another
+inventory to two, three or four seconds. `retryQuietMs` records this requested interval.
+The deadline remains four seconds from the first notification of the waiting retry.
 `readTransactions` and `writeTransactions` count successful read-only and read/write source
 repository transactions during the inventory, including concurrent readers and temporary
 leases. A read/write transaction need not change source data. `familyVisits` and
@@ -178,7 +207,10 @@ Newer builds split `startup-identity` into `startup-file-origin` and `startup-fo
 for original membership, `startup-root-lookup` and `startup-member-lookup` for old and new
 vault lookups, and `startup-final-check` for the final consistency check. A verified filename
 rename survives the separate descendant notification of a parent move only while the same
-file, parent, names and path lookups agree.
+file, parent, names and path lookups agree. Moves between captured parents also require
+matching membership counts at both ends. Newer reports split file-origin failures into
+`startup-markdown-*` and `startup-attachment-*` codes with suffixes `missing`, `replaced`
+or `mapping` for absent originals, changed native identities and broken rename chains.
 An unmatched native notification can still require global verification without a folder reason.
 
 The activity milestone `first-visible-contributors-prepared` records the first publication

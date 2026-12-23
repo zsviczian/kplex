@@ -5,7 +5,8 @@
  * admitted cache saves retain normal pacing. This owner cancels only host waits on focus/preferences,
  * foreground admission and unload. Native storage and validation waits report their actual
  * credit to the observing inventory without resetting the CPU charge for prior work. A private
- * restore may measure its own waits through value-only counters at existing boundaries. Publication
+ * restore may progress during independently fenced gate and host presentation reads. Its waits
+ * use value-only counters at existing boundaries. Publication
  * and freshness remain caller-owned. Checkpoints must run outside IDB transactions.
  */
 /** Named cooperative lanes; lower numbers preempt higher numbers at safe task boundaries. */
@@ -25,9 +26,15 @@ export type IndexWorkPriority = typeof INDEX_WORK_PRIORITY[keyof typeof INDEX_WO
 
 /** P4 cannot block another lane. Charge overlapping blockers to the highest one only. */
 const BLOCKING_LANES = ["mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs"] as const;
+/** Structural and editing owners keep exclusive priority. Only disposable read presentations
+ * can overlap a private snapshot stream. Unknown owners always retain the strict boundary. */
+const VISIBLE_WORK = ["baseline", "patch", "other", "host", "gate"] as const;
+export type VisibleWork = typeof VISIBLE_WORK[number];
+const VISIBLE_DELAYS = {baseline:"visibleBaselineMs", patch:"visiblePatchMs", other:"visibleOtherMs",
+  host:"visibleHostMs", gate:"visibleGateMs"} as const;
 /** Optional caller-owned totals. Shared waits count only the time this caller was suspended. */
-export type IndexWorkDelay = {priorityMs: number; pacingMs: number; pacingLateMs?: number; restCreditMs?: number}
-  & Partial<Record<typeof BLOCKING_LANES[number], number>>;
+export type IndexWorkDelay = {priorityMs: number; pacingMs: number; pacingLateMs?: number; restCreditMs?: number; sharedChecks?: number}
+  & Partial<Record<typeof BLOCKING_LANES[number] | typeof VISIBLE_DELAYS[VisibleWork], number>>;
 
 /** Persisted scheduling preference; this never changes relationship or cache compatibility. */
 export type IndexingThrottle = "responsive" | "balanced" | "faster";
@@ -69,6 +76,7 @@ const INACTIVE_PACING_WINDOW = { work: 6, idle: 240 };
 /** Priority accounting for mutations, navigation, visible changes, indexing and maintenance. */
 export class ForegroundWorkScheduler {
   private readonly active = [0, 0, 0, 0, 0];
+  private readonly visible: Record<VisibleWork, number> = {baseline:0, patch:0, other:0, host:0, gate:0};
   private readonly waiters = new Set<() => void>();
   private closed = false;
   private pauses = 0;
@@ -117,17 +125,24 @@ export class ForegroundWorkScheduler {
   }
 
   /** Retain one request until its idempotent release; higher-priority work never joins this owner. */
-  begin(priority: IndexWorkPriority): () => void {
+  begin(priority: IndexWorkPriority, owner: VisibleWork = "other"): () => void {
     if (this.closed) return () => undefined;
     this.active[priority]++;
+    const visible = priority === INDEX_WORK_PRIORITY.visibleNeighborhood;
+    if (visible) this.visible[owner]++;
     // A new, higher lane may take over an already blocked interval without releasing it.
     if (priority < INDEX_WORK_PRIORITY.background) for (const wake of this.waiters) wake();
-    if (priority === INDEX_WORK_PRIORITY.mutation || priority < INDEX_WORK_PRIORITY.urlInventory && !this.pacesInactiveView()) this.finishIdle();
+    // Recounts run immediately when focused. They must not also cancel the shared
+    // background rest every time a different neighbor starts preparing its gates.
+    const auxiliary = visible && (owner === "gate" || owner === "host");
+    if (priority === INDEX_WORK_PRIORITY.mutation ||
+      !auxiliary && priority < INDEX_WORK_PRIORITY.urlInventory && !this.pacesInactiveView()) this.finishIdle();
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.active[priority]--;
+      if (visible) this.visible[owner]--;
       // The inventory observer also sees foreground storage. A request begun in that
       // lane cannot pay for a later rest, even if it completes after the lane releases.
       if (priority < INDEX_WORK_PRIORITY.urlInventory && this.pacing) this.lastBoundary = this.pacing.now();
@@ -136,36 +151,45 @@ export class ForegroundWorkScheduler {
   }
 
   /** Run a named operation with exception-safe ownership; nested work is not serialized. */
-  async run<T>(priority: IndexWorkPriority, work: () => Promise<T>): Promise<T> {
+  async run<T>(priority: IndexWorkPriority, work: () => Promise<T>, owner?: VisibleWork): Promise<T> {
     // Do not let a visible-but-unfocused task publish or acquire before its first checkpoint.
     // Wait before taking its lane so a paused admission cannot obstruct an admitted cache save.
     if (!this.closed && priority !== INDEX_WORK_PRIORITY.mutation && this.pacesInactiveView()) await this.pacedCheckpoint(priority);
-    const release = this.begin(priority);
+    const release = this.begin(priority, owner);
     try { return await work(); } finally { release(); }
   }
 
   /** Pause behind higher lanes and share inactive effort without delaying focused view checkpoints.
    * An already-admitted save uses normal pacing even after focus loss or a zero-effort preference.
    * Record priority holds separately from rests even when one interrupts the other. */
-  checkpoint(priority: IndexWorkPriority = INDEX_WORK_PRIORITY.background, admittedSave = false, delay?: IndexWorkDelay): Promise<void> {
+  checkpoint(priority: IndexWorkPriority = INDEX_WORK_PRIORITY.background, admittedSave = false, delay?: IndexWorkDelay,
+    snapshotRead = false): Promise<void> {
     if (this.closed) return Promise.resolve();
-    let blocker = this.blockingLane(priority, admittedSave);
-    if (blocker < 0) return this.pacedCheckpoint(priority, admittedSave, delay);
+    const shared = snapshotRead && !admittedSave && priority === INDEX_WORK_PRIORITY.background;
+    let blocker = this.blockingLane(priority, admittedSave, shared);
+    if (blocker < 0) return this.pacedCheckpoint(priority, admittedSave, delay, shared);
+    let owner = delay && blocker === INDEX_WORK_PRIORITY.visibleNeighborhood ? this.visibleBlocker() : undefined;
     let waitingSince = delay && this.pacing ? this.pacing.now() : 0;
     this.pauses++;
     this.pausesByLane[priority]++;
     const wait = new Promise<void>((resolve) => {
       /** Split the same suspension on ownership changes, with no timer or per-task log. */
       const wake = (): void => {
-        const next = this.closed ? -1 : this.blockingLane(priority, admittedSave);
-        if (next === blocker) return;
+        const next = this.closed ? -1 : this.blockingLane(priority, admittedSave, shared);
+        const nextOwner = delay && next === INDEX_WORK_PRIORITY.visibleNeighborhood ? this.visibleBlocker() : undefined;
+        if (next === blocker && owner === nextOwner) return;
         if (delay && this.pacing) {
           const now = this.pacing.now(), elapsed = Math.max(0, now - waitingSince);
           const key = BLOCKING_LANES[blocker];
           delay.priorityMs += elapsed;
           if (delay[key] !== undefined) delay[key] += elapsed;
+          if (owner) {
+            const previous = delay[owner];
+            if (previous !== undefined) delay[owner] = previous + elapsed;
+          }
           waitingSince = now;
         }
+        owner = nextOwner;
         blocker = next;
         if (blocker >= 0) return;
         this.waiters.delete(wake);
@@ -175,7 +199,7 @@ export class ForegroundWorkScheduler {
     });
     return this.pacing ? wait.then(/** Recheck priority and live pacing after the request releases. */ () => {
       if (delay && this.pacing) delay.priorityMs += Math.max(0, this.pacing.now() - waitingSince);
-      return this.checkpoint(priority, admittedSave, delay);
+      return this.checkpoint(priority, admittedSave, delay, shared);
     }) : wait;
   }
 
@@ -217,7 +241,7 @@ export class ForegroundWorkScheduler {
   }
 
   /** Share one background idle window across owners. Charge each observer only from its own arrival. */
-  private pacedCheckpoint(priority: IndexWorkPriority, admittedSave = false, delay?: IndexWorkDelay): Promise<void> {
+  private pacedCheckpoint(priority: IndexWorkPriority, admittedSave = false, delay?: IndexWorkDelay, snapshotRead = false): Promise<void> {
     if (!this.pacing || priority === INDEX_WORK_PRIORITY.mutation
       || priority < INDEX_WORK_PRIORITY.urlInventory && !this.pacesInactiveView()) return Promise.resolve();
     const policy = admittedSave ? PACING_WINDOWS[sanitizeIndexingThrottle(this.pacing.throttle())] : this.pacingWindow();
@@ -228,12 +252,15 @@ export class ForegroundWorkScheduler {
       this.activityWaiters.add(wake);
     }).then(/** Preserve priority and captured caller freshness checks after resumption. */ () => {
       if (delay && this.pacing) delay.pacingMs += Math.max(0, this.pacing.now() - pausedAt);
-      return this.checkpoint(priority, admittedSave, delay);
+      return this.checkpoint(priority, admittedSave, delay, snapshotRead);
     });
     const now = this.pacing.now();
     this.sliceStarted ??= now;
     this.lastBoundary = now;
-    if (!this.idleWait && now - this.sliceStarted < policy.work) return Promise.resolve();
+    if (!this.idleWait && now - this.sliceStarted < policy.work) {
+      if (snapshotRead && this.active[INDEX_WORK_PRIORITY.visibleNeighborhood] && delay?.sharedChecks !== undefined) delay.sharedChecks++;
+      return Promise.resolve();
+    }
     if (!this.idleWait) {
       this.idleWindows++;
       // The work allowance is unchanged. Deduct only confirmed native turns in this slice.
@@ -265,7 +292,7 @@ export class ForegroundWorkScheduler {
         delay.pacingMs += Math.max(0, resumed - now);
         if (delay.pacingLateMs !== undefined) delay.pacingLateMs += Math.max(0, resumed - Math.max(now, deadline));
       }
-      return this.checkpoint(priority, admittedSave, delay);
+      return this.checkpoint(priority, admittedSave, delay, snapshotRead);
     });
   }
 
@@ -292,12 +319,22 @@ export class ForegroundWorkScheduler {
       && sanitizeBackgroundIndexingEffort(this.pacing.backgroundEffort()) < 100;
   }
 
+  /** Charge overlapping visible owners once, preferring a publisher over a provisional read. */
+  private visibleBlocker(): typeof VISIBLE_DELAYS[VisibleWork] {
+    for (const owner of VISIBLE_WORK) if (this.visible[owner]) return VISIBLE_DELAYS[owner];
+    return VISIBLE_DELAYS.other;
+  }
+
   /** Check strictly higher lanes. Policy-paused automatic owners cannot strand an admitted
    * save; mutations always preempt, and ordinary priority returns when preparation resumes. */
-  private blockingLane(priority: IndexWorkPriority, admittedSave = false): number {
+  private blockingLane(priority: IndexWorkPriority, admittedSave = false, snapshotRead = false): number {
     const ceiling = admittedSave && this.pacingWindow() === null
       ? Math.min(priority, this.pacesInactiveView() ? INDEX_WORK_PRIORITY.currentNode : INDEX_WORK_PRIORITY.urlInventory) : priority;
-    for (let lane = 0; lane < ceiling; lane++) if (this.active[lane] > 0) return lane;
+    for (let lane = 0; lane < ceiling; lane++) if (this.active[lane] > 0) {
+      if (snapshotRead && lane === INDEX_WORK_PRIORITY.visibleNeighborhood
+        && this.active[lane] === this.visible.host + this.visible.gate) continue;
+      return lane;
+    }
     return -1;
   }
 }

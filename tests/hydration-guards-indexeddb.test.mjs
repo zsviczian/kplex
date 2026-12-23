@@ -116,6 +116,52 @@ test('full navigation records only its own waits, excluding targeted preview and
   } finally {await browser.cleanup();}
 });
 
+/** Hold a real P2 reader through both streams and let its stale result finish after publication. */
+for (const reader of ['gate recount','host preview']) test('a held visible '+reader+' cannot starve the full saved graph or overwrite its gates',async()=>{
+  const browser=await chromiumHarness(bundle);
+  try{
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    await browser.evaluate(`(async()=>{
+      const q=await hydrationWorkFixture('gate-contention',2048,8),{index:i,state}=q,host=${reader==='host preview'};
+      const read=i.indexedDb.iterateSnapshotPages.bind(i.indexedDb),build=i.hostPreview.build.bind(i.hostPreview);
+      let entered,release,peer,task,timeout;
+      const started=new Promise(resolve=>entered=resolve),held=new Promise(resolve=>release=resolve);
+      try{
+        i.indexedDb.iterateSnapshotPages=async (...args)=>{
+          if(!task){
+            peer=i.state.pages.get('Hub.md');
+            i.hostPreview.build=async (...params)=>{entered();await held;return build(...params);};
+            if(host){
+              i.semanticDemandCounts.set(peer.path,1);
+              task=i.recheckVisibleCenter(peer.path,[0,0,0,0,0],'initial',()=>true);
+            }else{
+              i.ensureOnDemandGateCounts(peer);
+              task=i.onDemandGateTasks.get(peer.path);
+            }
+            await started;
+          }
+          return read(...args);
+        };
+        const run=async()=>{
+          ok((await i.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Seed preview');
+          ok((await i.waitForSnapshotHydration()).fresh,'Fresh unchanged graph');
+        };
+        await Promise.race([run(),new Promise((_,reject)=>timeout=window.setTimeout(()=>reject(Error('Gate blocked restore')),6000))]);
+        const d=i.getSnapshotHydrationDiagnostics();
+        ok(d.navigation.pages.sharedChecks>0 && d.evidenceTiming.sharedChecks>0,'Both private streams shared the foreground window');
+        ok(d.evidenceTiming.reads>0 && d.evidenceTiming.elapsedMs>=d.evidenceTiming.decodeMs,'Evidence timing covers real transactions');
+        ok(!i.getSnapshotHydrationDiagnostics(false).evidenceTiming,'No additional work on status reads');
+        ok(i.state.pages.get(peer.path)!==peer && (host?i.hostPreviewTasks:i.onDemandGateTasks).has(peer.path),'Superseded reader is still held');
+        release();await task;
+        ok(!i.hostPreviewScopes.has(peer.path),'A late host preview cannot replace the restored graph');
+        ok(!i.onDemandGateCounts.has(peer) && !i.onDemandGateTasks.size,'A late result cannot replace the restored gate');
+        equal(hydrationWorkValue(i),hydrationWorkValue({state}),'Exact pages and all evidence');
+      }finally{window.clearTimeout(timeout);release();await task;q.close();}
+    })()`);
+  }finally{await browser.cleanup();}
+});
+
 /** Exercise real stored rows, including a mixed old/new page and a pair spanning evidence chunks. */
 test('snapshot storage omits absent fields and restores repeated evidence without copying prefixes', async () => {
   const browser = await chromiumHarness(bundle);

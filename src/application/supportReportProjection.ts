@@ -51,19 +51,27 @@ export function supportCounters(input: unknown, names: readonly string[]): Recor
   return result;
 }
 /** Include measured full-candidate stages only. Unknown fields and host values never escape. */
+function supportPhaseTiming(row: unknown) {
+  const timing = supportCounters(row, ["reads"]);
+  for (const key of ["elapsedMs", "priorityMs", "pacingMs", "yieldMs", "readMs"]) timing[key] = supportDuration(supportField(row, key));
+  for (const key of ["firstReadAfterMs", "mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs", "pacingLateMs", "readCreditMs", "restCreditMs",
+    "visibleBaselineMs", "visiblePatchMs", "visibleOtherMs", "visibleHostMs", "visibleGateMs", "decodeMs"]) {
+    const duration = supportField(row, key);
+    if (duration != null) timing[key] = supportDuration(duration);
+  }
+  const shared = supportField(row, "sharedChecks");
+  if (shared != null) timing.sharedChecks = supportCount(shared);
+  return timing;
+}
+
+/** Navigation is complete before evidence restoration starts. */
 function supportNavigationTiming(input: unknown) {
   if (input == null) return {};
   const stages: Record<string, Record<string, number | null>> = {};
   for (const phase of SNAPSHOT_NAVIGATION_PHASES) {
     const row = supportField(input, phase);
     if (row == null) continue;
-    const timing = supportCounters(row, ["reads"]);
-    for (const key of ["elapsedMs", "priorityMs", "pacingMs", "yieldMs", "readMs"]) timing[key] = supportDuration(supportField(row, key));
-    for (const key of ["firstReadAfterMs", "mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs", "pacingLateMs", "readCreditMs", "restCreditMs"]) {
-      const duration = supportField(row, key);
-      if (duration != null) timing[key] = supportDuration(duration);
-    }
-    stages[phase] = timing;
+    stages[phase] = supportPhaseTiming(row);
   }
   return {navigation: {...stages, physicalChecks: supportCount(supportField(input, "physicalChecks")),
     physicalCheckMs: supportDuration(supportField(input, "physicalCheckMs")), publishMs: supportDuration(supportField(input, "publishMs"))}};
@@ -185,10 +193,11 @@ function supportSourceInventory(row: unknown) {
     endCause: supportField(row, "endCause") == null ? null : supportCode(supportField(row, "endCause"), SOURCE_INVENTORY_END_CAUSES),
     ...(firstProofMiss == null ? {} : {firstProofMiss: supportCode(firstProofMiss, SOURCE_INVENTORY_PROOF_MISSES)}),
     ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses", "metadataReused",
-      "metadataRetained", "metadataOverBudget", "metadataOversize", "metadataInvalidated"].flatMap(key => {
+      "metadataRetained", "metadataOverBudget", "metadataOversize", "metadataInvalidated", "deferredCoordinates"].flatMap(key => {
       const count = supportCount(supportField(row, key));
       return count ? [[key, count]] : [];
     })),
+    ...(supportField(row, "retryQuietMs") == null ? {} : {retryQuietMs: supportDuration(supportField(row, "retryQuietMs"))}),
     phase: supportCode(supportField(row, "phase"), SOURCE_PASS_PHASES), outcome: supportCode(supportField(row, "outcome"), SOURCE_PASS_OUTCOMES),
     ...Object.fromEntries(["attempt", "metadataCompared", "readTransactions", "writeTransactions", "familyVisits", "familyComparisons"].flatMap(key => {
       const count = supportCount(supportField(row, key));
@@ -236,7 +245,11 @@ export function projectSupportIndex(input: unknown) {
       ...(delta == null ? {} : {restoreDelta: {
         classification: supportCode(supportField(delta, "classification"), RESTORE_DELTA_CLASSES),
         ...supportCounters(delta, ["added", "removed", "markdownAdded", "markdownRemoved"]), ...projectRestoreFolderCounts(delta)}}),
-      ...(repair == null ? {} : {lastRepair: supportCounters(repair, ["journal", "extraReferrers", ...patchCounts])}),
+      ...(repair == null ? {} : {lastRepair: {...supportCounters(repair, ["journal", "extraReferrers", ...patchCounts]),
+        ...Object.fromEntries(["semanticReferrers", "forced", "missingSignature", "signatureChanges", "provenanceOnly"].flatMap(key => {
+          const count = supportCount(supportField(repair, key));
+          return count === null ? [] : [[key, count]];
+        }))}}),
       ...(writerPatch == null ? {} : {writerPatch: supportCounters(writerPatch, patchCounts)}),
       ...supportCounters(persistence, ["focusWaits", "focusSupersessions", "admittedCancellations", "deferredRetries", "pageRefreshes"]),
       ...projectSnapshotSaveDiagnostics(persistence),
@@ -255,6 +268,7 @@ export function projectSupportIndex(input: unknown) {
     hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts", "observedSaves", "editedFiles",
         "preparationPasses", "preparationSourceRetries", "repairAttempts", "repairDeferrals"]),
       ...supportNavigationTiming(supportField(hydration, "navigation")),
+      ...(supportField(hydration, "evidenceTiming") == null ? {} : {evidenceTiming: supportPhaseTiming(supportField(hydration, "evidenceTiming"))}),
       firstRepairBlock: supportField(hydration, "firstRepairBlock") == null ? null : supportCode(supportField(hydration, "firstRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
       lastRepairBlock: supportField(hydration, "lastRepairBlock") == null ? null : supportCode(supportField(hydration, "lastRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
       firstRepairAt: supportMilliseconds(supportField(hydration, "firstRepairAt")),
