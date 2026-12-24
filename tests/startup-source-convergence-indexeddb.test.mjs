@@ -970,7 +970,9 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   const partial = early === 'mid-page' || early === 'mid-repeat' || early === 'mid-folder';
   const gap = early === 'transaction-gap';
   const sweep = early === 'transaction-sweep';
-  const liveUrls = early === 'transaction-url' || sweep || early === 'transaction-reselect';
+  const missingPeer = early === 'transaction-unproven', wrongPeer = early === 'transaction-mismatch';
+  const peer = early === 'transaction-peer' || early === 'transaction-active' || missingPeer || wrongPeer;
+  const liveUrls = early === 'transaction-url' || sweep || early === 'transaction-reselect' || peer;
   const firstRead = early === 'transaction' || liveUrls || gap;
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
@@ -1292,6 +1294,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
     };
     const progress = index.noteSnapshotHydrationProgress.bind(index);
     if (firstRead) {
+      let active;
       const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
       index.indexedDb.iterateSnapshotPages = /** Interrupt the first completed transaction before it can expose a page. */ async (...args) => {
         if (index.snapshotHydrationDiagnostics.attempts === 1) {
@@ -1302,12 +1305,27 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
             return current(operation);
           };
         }
-        return read(...args);
+        const complete = await read(...args);
+        if (!complete && early === 'transaction-active' && !active) {
+          active = index.patchMarkdownPaths(['B.md'], {useDurableCache: true});
+          ok(index.building && index.patchingMarkdown, 'The visible peer is busy when the retired reader returns');
+        }
+        return complete;
       };
       const join = index.awaitStartupSourceAuthority.bind(index);
       index.awaitStartupSourceAuthority = /** Rebuild local presentation for a changed tree during verification. */ async (...args) => {
         if (branch.path === 'Old') {
           if (gap) ok(index.materializeFile(moved.path, moved), 'An independent publication precedes the second baseline');
+          if (peer) {
+            const patched = await (active ?? index.patchMarkdownPaths(['B.md'], {useDurableCache: true}));
+            ok(patched.outcome === 'patched' && index.semanticFingerprints.has('B.md')
+              && index.snapshotForegroundWindow?.paths.has('B.md'), 'A visible unchanged peer committed during the first baseline');
+            if (missingPeer) index.semanticFingerprints.delete('B.md');
+            if (wrongPeer) {
+              index.semanticFingerprints.set('B.md', 'different');
+              index.fieldCache.get('B.md').semanticSignature = 'different';
+            }
+          }
           if (liveUrls) {
             for (const suffix of ['first', 'second', '']) {
               edit(moved, 'Parent:: [[B]]' + (suffix ? '\nhttps://example.org/' + suffix : ''));
@@ -1318,6 +1336,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
           }
           changeFolder();
           ok(await index.refreshOnDemandGraph([], true), 'Current structural presentation refreshed');
+          if (peer) ok(!index.semanticFingerprints.has('B.md'), 'A structural publication cannot certify live semantics');
         }
         return join(...args);
       };
@@ -1457,9 +1476,11 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       if (firstRead) equal(stats.topologyBaselines, 2, 'Count actual structural publications, not preview requests');
       if (gap) equal([stats.topologyRecovery, stats.topologyBlock, stats.attempts, stats.topologyRetries],
         ['unsettled', 'publication-gap', 1, 0], 'An unrelated publication still blocks reopening');
-      else if (partial || firstRead) equal(stats.topologyRecovery, early === 'mid-repeat' ? 'rejected' : 'restored', 'Final retry outcome');
-      if (!gap) equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
-        [2, 1, 1, early !== 'repeat' && early !== 'mid-repeat' && early !== 'saved'], 'Recover the original generation at most once ' +
+      else if (missingPeer) equal([stats.topologyRecovery, stats.attempts, stats.topologyRetries],
+        ['proof', 1, 0], 'Only a proven peer may survive the structural refresh');
+      else if (partial || firstRead) equal(stats.topologyRecovery, early === 'mid-repeat' || wrongPeer ? 'rejected' : 'restored', 'Final retry outcome');
+      if (!gap && !missingPeer) equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
+        [2, 1, 1, early !== 'repeat' && early !== 'mid-repeat' && early !== 'saved' && !wrongPeer], 'Recover the original generation at most once ' +
           JSON.stringify([stats.route, stats.topologyRecovery, stats.firstFailure, stats.retryFailure, f.files.has('More.png'), index.getHostStructuralRevision()]));
     } else equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
     let writing;
@@ -1484,7 +1505,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
     const work = p.startupDiagnostics.snapshot().sessionWork;
     equal([work.completeSnapshotSaves, work.fullBuildStarts], [early === 'temporary' ? 0 : 1,
-      firstRead && !gap || early === true || early === 'temporary' || early === 'foreground' || early === 'mid-page' || early === 'mid-folder' ? 0 : 1],
+      firstRead && !gap && !missingPeer && !wrongPeer || early === true || early === 'temporary' || early === 'foreground'
+        || early === 'mid-page' || early === 'mid-folder' ? 0 : 1],
     'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
     const passes = recovery.inventories.recent;
@@ -1554,6 +1576,8 @@ const prefixedChildren = ['reported-child-before', 'reported-child-after', 'repo
 for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['reported-child-attachment', 'mid-repeat'], ['reported-child-attachment', 'mid-folder'],
   ['reported-child-attachment', 'transaction'], ['reported-child-attachment', 'transaction-url'],
   ['reported-child-attachment', 'transaction-gap'],
+  ['reported-child-attachment', 'transaction-peer'], ['reported-child-attachment', 'transaction-unproven'],
+  ['reported-child-attachment', 'transaction-active'], ['reported-child-attachment', 'transaction-mismatch'],
   ['reported-child-attachment', 'transaction-sweep'], ['reported-child-attachment', 'transaction-reselect'],
   ['reported-child-attachment', true], ['reported-child-delete', true],
   ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'],

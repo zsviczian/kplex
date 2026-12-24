@@ -1027,6 +1027,8 @@ export class GraphIndex {
     editCount: number;
     editOverflow?: boolean;
     resolutionOwners?: Set<string>;
+    /** Comparison only. A body-free refresh retires the live graph's proof even for unchanged peers. */
+    retiredPeers?: Map<string, {file: TFile; signature: string; event: number; baseline: number}>;
     /** A native publication during private decoding. A saved endpoint needs ordinary recovery. */
     pageRename?: {count: number; saved: boolean};
   } | null = null;
@@ -1162,6 +1164,7 @@ export class GraphIndex {
     }
     const window = this.snapshotForegroundWindow;
     if (!window?.edits) return;
+    window.retiredPeers?.delete(file.path);
     if (!window.edits.has(file.path) && window.edits.size >= SOURCE_MAX_BATCH_RECORDS) {
       window.editOverflow = true;
       return;
@@ -1534,6 +1537,19 @@ export class GraphIndex {
     if (this.onDemandBaselineReady) return Promise.resolve(true);
     if (this.onDemandBaselineTask) return this.onDemandBaselineTask;
     this.onDemandPartialState = true;
+    // Keep at most one digest per bounded foreground owner. Never restore it to the live
+    // graph. Only a fresh reader comparing an unchanged original peer may use it.
+    const window = this.snapshotForegroundWindow;
+    if (window?.edits && window.run === this.snapshotHydrationRun) {
+      for (const path of window.paths) {
+        const signature = this.semanticFingerprints.get(path), hot = this.fieldCache.get(path);
+        if (!signature || signature !== hot?.semanticSignature || window.edits.has(path)) continue;
+        const file = this.app.vault.getFileByPath(path);
+        if (!file || hot.mtime !== file.stat.mtime || this.sourceAcquisition.needsBodyRead(file)) continue;
+        (window.retiredPeers ??= new Map()).set(path, {file, signature, baseline: window.baselines,
+          event: this.sourceAcquisition.getFileRevision(file)});
+      }
+    }
     this.semanticFingerprints.clear();
     for (const entry of this.fieldCache.values()) delete entry.semanticSignature;
     this.cancelPendingPersistence();
@@ -7177,7 +7193,9 @@ export class GraphIndex {
       const retainForegroundReads = async (): Promise<boolean> => {
         const repairs: string[] = [];
         for (const [path, signature] of pageForegroundProof) if (restoredFingerprints.get(path) !== signature) {
-          if (semanticCurrent() || !patchPolicyCurrent() || this.app.vault.getFileByPath(path)?.extension !== "md") {
+          // A retired peer can prove equality only. Overlay repair requires a live publication.
+          if (this.semanticFingerprints.get(path) !== signature || semanticCurrent() || !patchPolicyCurrent()
+            || this.app.vault.getFileByPath(path)?.extension !== "md") {
             this.recordIndexDiagnostic("restore", "snapshot-foreground-proof-mismatch");return false;
           }
           modifiedMarkdownPaths.add(path);repairs.push(path);
@@ -7618,10 +7636,18 @@ export class GraphIndex {
     receipt.topologyRecovery = "proof";
     const proof = new Map<string, string>(), edits = new Map<string, SnapshotFileToken>();
     for (const path of window.paths) {
-      if (!inventory.filesByPath.has(path)) continue;
+      const file = inventory.filesByPath.get(path);
+      if (!file) continue;
       const signature = this.semanticFingerprints.get(path);
-      if (!signature) return null;
-      proof.set(path, signature);
+      if (signature) proof.set(path, signature);
+      else {
+        const retired = window.retiredPeers?.get(path), original = before.get(path);
+        if (!retired || retired.baseline >= window.baselines || retired.file !== file || original?.file !== file
+          || file.stat.ctime !== original.ctime || !fileRevisionMatches(file, original.revision)
+          || retired.event !== this.sourceAcquisition.getFileRevision(file) || this.sourceAcquisition.needsBodyRead(file)
+          || window.edits.has(path) || journal.has(path)) return null;
+        proof.set(path, retired.signature);
+      }
     }
     for (const [path, token] of window.edits) {
       if (inventory.filesByPath.get(path) === token.file) edits.set(path, token);
@@ -8014,9 +8040,13 @@ export class GraphIndex {
             if (topologyLoss && !retried && this.isSnapshotHydrationRunning(run)) {
               this.snapshotHydrationDiagnostics.topologyRecovery = savedMove ? "saved-endpoint" : "ineligible";
             }
+            // A visible patch can still be finishing when the retired reader returns. Let the
+            // existing source wait and priority checkpoint run. Recapture itself requires idle.
+            const visiblePatch = this.patchingMarkdown && this.patchWorkPriority !== null
+              && this.patchWorkPriority !== INDEX_WORK_PRIORITY.background;
             if (!retried && topologyLoss && !savedMove && previewPublished && foregroundWindow?.edits
               && folders?.size === inventory.folderPaths.size && meta === active && meta.schema === 3
-              && decision.reason === "compatible" && !decision.retiredFilepath && isCurrent() && !this.building) {
+              && decision.reason === "compatible" && !decision.retiredFilepath && isCurrent() && (!this.building || visiblePatch)) {
               const receipt = this.snapshotHydrationDiagnostics, started = performance.now();
               receipt.topologyRechecks++;
               receipt.topologyRecovery = "waiting";
@@ -8585,6 +8615,7 @@ export class GraphIndex {
     this.snapshotPublicationCause = "file-patch";
     if (foregroundWindow && foregroundWindow.run === this.snapshotHydrationRun) {
       foregroundWindow.commits++;
+      foregroundWindow.retiredPeers?.delete(commit.sourcePath);
       if (foregroundWindow.commits <= SOURCE_MAX_BATCH_RECORDS) {
         foregroundWindow.paths.add(commit.sourcePath);
         // A foreground publication consumes its resolution journal entry. Two literals can
