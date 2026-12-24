@@ -2091,8 +2091,12 @@ export class ObsidianSourceAcquisition {
       };
       // There is no selected root to renew yet. A superseded opening can start from zero
       // once. Pending counts require positive evidence of a current local writer or repair.
-      const progress = before.reason === "dependency-pending" && this.pendingKnownFiles.size > 0
-        && seal && coordinates?.active() && await this.repository.settleRestartDependency(this.epoch, known, current);
+      const retiring = this.startupTopologyImpacts && (before.reason === "unsaved"
+        || before.reason === "dependency-pending" && this.repository.getActivityState().deleteTask);
+      const progress = seal && coordinates?.active() && (retiring
+        ? await this.repository.joinRestartRetirements(current)
+        : before.reason === "dependency-pending" && this.pendingKnownFiles.size > 0
+          && await this.repository.settleRestartDependency(this.epoch, known, current));
       if (progress) this.restartRootFailures[progress]++;
       if ((progress || before.reason === "superseded") && current() && seal && coordinates?.active()) {
         this.restartRootFailures.retries++;

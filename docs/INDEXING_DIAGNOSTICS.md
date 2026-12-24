@@ -744,6 +744,9 @@ cannot use this exception.
 When dependency lookups fail, `restartRootFailures` groups them by stage
 (`opening` or `closing`) and reason (`Pending`, `Unsaved`, `Superseded`, `Invalid`
 or `Other`). `joined` counts pending local writes that were allowed to finish.
+This includes an already running deletion retry when a verified folder change
+leaves only a bounded set of pending deletions. The reader never starts a flush
+or waits for a retry timer. It must still obtain a fresh dependency root.
 `repaired` counts selected dependency journals reconciled for a known owner.
 `retries` counts single fresh opening lookups after supersession or
 after qualifying local work settled. `recovered` counts successful fresh lookups.

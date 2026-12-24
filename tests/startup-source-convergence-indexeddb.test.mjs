@@ -986,7 +986,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const interruptedBuild = mode === 'reported-structural';
   const delayedFolders = mode === 'split-late-folders', split = delayedFolders || mode === 'split-deletion';
-  const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete';
+  const overlap = mode === 'delete-overlap';
+  const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete' || overlap;
   const transferNote = mode === 'reported-child-transfer';
   const survivingTransfer = mode === 'surviving-transfer';
   const existingPicture = mode === 'reported-child-attachment' || mode === 'reported-child-import';
@@ -1036,7 +1037,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   host.getFirstLinkpathDest = /** Only Obsidian selects among ambiguous basenames. */ literal =>
     literal === 'Target' ? f.files.get('Old/Target.md') ?? f.files.get('Other/Target.md')
       : f.files.get(literal) ?? f.files.get(literal + '.md') ?? null;
-  let index, p, changed = false, retry = null;
+  let index, p, changed = false, retry = null, stopOverlap;
   /** Destroy only the current plugin lifetime. Reuse the host and the real IndexedDB generation. */
   const close = () => {
     if (p) p.unloading = true;
@@ -1426,6 +1427,31 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       } else if (phase === 'relations' && branch.path === 'Old') changeFolder();
     };
     const source = index.sourceAcquisition, repository = source.repository;
+    if (overlap) {
+      const tombstone = repository.tombstone.bind(repository), lookup = repository.lookupLocalDependencyCounts.bind(repository);
+      const reached = Promise.withResolvers(), release = Promise.withResolvers();
+      let held = false, sampled = false, timer;
+      stopOverlap = () => { clearTimeout(timer); reached.resolve(); release.resolve(); };
+      repository.tombstone = /** Hold only the retry of a queued deletion, never the first retirement. */ async (...args) => {
+        if (changed && repository.retryTask && !held) {
+          held = true;
+          timer ??= setTimeout(stopOverlap, 3000);
+          reached.resolve();
+          await release.promise;
+        }
+        return tombstone(...args);
+      };
+      repository.lookupLocalDependencyCounts = /** Interrupt the first header pass normally, then overlap its successor. */ async (...args) => {
+        if (!changed || sampled || !source.restartWriterWindow || source.restartTiming.attempts !== 1) return lookup(...args);
+        sampled = true;
+        timer ??= setTimeout(stopOverlap, 3000);
+        await reached.promise;
+        const result = await lookup(...args);
+        ok(held && repository.retryTask && result.reason === 'unsaved', 'Opening sees the retry with its deletion masks intact');
+        release.resolve();
+        return result;
+      };
+    }
     if (drift) {
       const observe = source.observeSnapshotResolvers.bind(source);
       source.observeSnapshotResolvers = /** A failed optional comparison must not abort source verification. */ compare =>
@@ -1611,7 +1637,13 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
     const expected = uncertain || sweep ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
     equal(passes.map(/** Only unproven changes require full cached verification. */ row => row.outcome),
       expected, 'Only an unproven subtree needs broad recovery ' + JSON.stringify([recovery.restartOutcome, recovery.restartFirstSequenceBlock,
-        recovery.folderProofFailure, passes.map(/** Include the admission evidence in a failed assertion. */ row => row.trigger)]));
+        recovery.folderProofFailure, recovery.restartRootFailures, recovery.restartOwnersExamined,
+        passes.map(/** Include the admission evidence in a failed assertion. */ row => row.trigger)]));
+    if (overlap) {
+      const counts = recovery.restartRootFailures;
+      equal([counts?.openingUnsaved, counts?.retries, counts?.recovered, counts?.joined], [1, 1, 1, 1],
+        'Join the active retirement once and select a fresh opening root');
+    }
     if (sweep) equal(passes[0].trigger, 'startup-offline', 'Repeated root loss requires the normal startup check');
     else if (expected.length) equal(passes[0].folderProofFailure,
       mode === 'replacement' ? 'startup-markdown-replaced' : mode === 'unconfirmed' ? 'mutation-invalidated' : 'startup-membership',
@@ -1662,7 +1694,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       equal((await f.cache.readSnapshotMeta()).generation, current.generation, 'Durable root reused');
     }
     return true;
-  } finally { close(); f.close(); }
+  } finally { stopOverlap?.(); close(); f.close(); }
 }
 
 const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed',
@@ -1690,7 +1722,7 @@ for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['report
     } finally { await browser.cleanup(); }
   });
 }
-for (const mode of ['exact', 'surviving-transfer', 'delete', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-root-first', ...prefixedChildren, 'reported-structural',
+for (const mode of ['exact', 'surviving-transfer', 'delete', 'delete-overlap', 'replacement', 'unconfirmed', 'reported-inside', 'reported-outside', 'reported-root-first', ...prefixedChildren, 'reported-structural',
   'split-deletion', 'split-late-folders']) test('mixed folder changes during relation hydration: ' + mode,
   /** Host events are synthetic. The source, storage, graph and scheduling owners are production code. */ async () => {
     const browser = await chromiumHarness(bundle);

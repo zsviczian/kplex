@@ -2445,6 +2445,22 @@ export class NeutralSourceRepository {
     } catch (error) { return errorReason(error, "dependency-invalid"); }
   }
 
+  /** A verified folder wave may queue several tombstones behind the first writer.
+   * Join only the already running deletion retry. Never start a flush or wait on a
+   * future timer. The caller must still select a fresh closed dependency root. */
+  async joinRestartRetirements(current: () => boolean): Promise<"joined" | false> {
+    const retry = this.retryTask;
+    if (!retry || this.closed || !current() || this.lanes.size || this.memory.size
+      || !this.pendingDeletes.size && !this.deleteTask || this.pendingDeletes.size > SOURCE_MAX_BATCH_RECORDS
+      || this.unsaved.size !== this.pendingDeletes.size) return false;
+    for (const id of this.unsaved) if (!this.pendingDeletes.has(id)) return false;
+    try {
+      await retry;
+      this.localDependencyAvailable(current);
+      return "joined";
+    } catch { return false; }
+  }
+
   /**
    * Retry admission for a dependency-pending opening lookup. Join one already running
    * native replacement once, never a queue of future writes. Otherwise finish only a
