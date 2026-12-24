@@ -3385,7 +3385,9 @@ export class NeutralSourceRepository {
    * allowance as the stronger owner receipts. No header or digest survives in this map. */
   private observeRangeWrite(db: IDBDatabase, revision: number, write: RestartRangeWrite): void {
     const capture = this.coordinateWindow;
-    if (!capture?.window) return;
+    // An opening lookup can join a pending writer before it opens storage. Its
+    // first selected root will already include that write. No ranges exist yet.
+    if (!capture?.window || !capture.connection) return;
     capture.bytes += 192 + 2 * write.sourceId.length;
     if (capture.connection !== db || capture.writes.size + capture.replacements.size + capture.ranges.size >= SOURCE_MAX_BATCH_RECORDS
       || capture.bytes > SOURCE_DECODE_BUDGET_BYTES || capture.ranges.has(revision)) this.coordinateWindow = undefined;
