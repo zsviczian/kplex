@@ -2,6 +2,7 @@
  * Independent saved-preview/URL replay through real Chromium IndexedDB and production graph/source
  * owners. Holds begin outside completed transactions, never advance a virtual timeout, and have
  * independent failure cleanup. Preview readability remains separate from current write authority.
+ * Exercise concurrent snapshot activation, live URL edits and the durability of replacement owners.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -42,6 +43,123 @@ test('saved preview does not join shared URL cache replay',async t=>{
         }finally{db.completedGraphStorage=nativeWait;q.close();}
       })()`));
     });
+    await t.test('a primary save may overlap independent URL replay without granting early activation',async()=>{
+      assert(await browser.evaluate(`(async()=>{
+        const q=await savedPreviewUrlFixture('url-writer-overlap','eager','page',true),i=q.index,db=i.indexedDb,write=db.writeSnapshot;
+        let enter,release,writing;
+        const entered=new Promise(resolve=>enter=resolve),gate=new Promise(resolve=>release=resolve);
+        try{
+          const task=i.startBackgroundUrlIndex();await savedPreviewDeadline(q.entered,'Hold acquired URL batch');
+          q.releaseSources();
+          ok((await savedPreviewDeadline(i.restorePersistedSnapshot([q.file.path]),'Graph preview')).restored,'Preview');
+          ok((await savedPreviewDeadline(i.waitForSnapshotHydration(),'Graph hydration',8000)).restored,'Full graph');
+          const active=(await db.readSnapshotMeta()).generation;
+          db.writeSnapshot=/** Pause after a committed chunk and the ordinary cooperative checkpoint. */ function(...args){
+            const checkpoint=args[6];
+            args[6]=async()=>{await checkpoint();enter();await gate;};
+            return write.apply(this,args);
+          };
+          writing=i.persistIndexedDbSnapshot(i.snapshotPersistGeneration);
+          await savedPreviewDeadline(entered,'Admitted graph writer');
+          q.release();ok(await savedPreviewDeadline(task,'URL convergence'),'Independent URL discovery completed');
+          equal(i.getIndexRecoveryDiagnostics().url.restoreTiming.writerPages,1,'One page replayed with an admitted writer');
+          equal((await db.readSnapshotMeta()).generation,active,'Earlier graph remains active');
+          release();ok(await savedPreviewDeadline(writing,'Graph activation'),'Complete replacement');
+          ok((await db.readSnapshotMeta()).generation!==active,'Committed graph activated');
+          return true;
+        }finally{release();db.writeSnapshot=write;q.close();}
+      })()`));
+    });
+    await t.test('individually resolved URL owners outside the published Markdown graph are counted without extra discovery',async()=>{
+      assert(await browser.evaluate(`(async()=>{
+        const q=await savedPreviewUrlFixture('url-extra-owners','eager','page',true),i=q.index,f=q.f,vault=f.app.vault;
+        const lookup=vault.getFileByPath,extras=new Map(),rows=[];
+        try{
+          for(let index=0;index<7;index++){
+            const file=new ContributorFile('Extra-'+index+'.md');
+            extras.set(file.path,file);
+            rows.push({path:file.path,mtime:file.stat.mtime,size:file.stat.size,urls:index===0?q.body.urls:[],frontmatter:{},inlineFieldOccurrences:[]});
+          }
+          vault.getFileByPath=path=>extras.get(path)??lookup(path);
+          ok(await i.indexedDb.putUrlOwners(rows),'Additional URL owners');
+          const task=i.startBackgroundUrlIndex();await savedPreviewDeadline(q.entered,'Hold the read page');
+          q.releaseSources();
+          ok((await savedPreviewDeadline(i.restorePersistedSnapshot([q.file.path]),'Graph preview')).restored,'Preview');
+          await savedPreviewDeadline(i.waitForSnapshotHydration(),'Graph hydration',8000);
+          equal([i.fullSnapshotHydrated,i.indexedMarkdownFileCount()],[true,1],'Full published Markdown baseline');
+          f.work.reset();
+          q.release();ok(await savedPreviewDeadline(task,'URL convergence'),'Covered listed files');
+          const url=i.getIndexRecoveryDiagnostics().url,stats=url.restoreTiming;
+          equal([url.restored,url.checked,url.liveOwners],[8,1,8],'No unproved retirement');
+          equal([stats.graphChecks,stats.missingSignatures,stats.missingSignaturesWithLinks],[8,7,1],'Count unsupported signatures and their positive incidence');
+          equal([f.work.markdownEnumerations,f.work.fileEnumerations,url.reads],[2,0,0],'Only ordinary discovery and closure');
+          return true;
+        }finally{vault.getFileByPath=lookup;q.close();}
+      })()`));
+    });
+    await t.test('a same-stat source publication preceding native notification wins over an older completed URL cursor',async()=>{
+      assert(await browser.evaluate(`(async()=>{
+        const q=await savedPreviewUrlFixture('url-source-current','eager','page',true),i=q.index,f=q.f,file=q.file;
+        const target='https://bound.example/saved-preview',text=f.texts.get(file.path).replace(q.target,target);
+        try{
+          const task=i.startBackgroundUrlIndex();await savedPreviewDeadline(q.entered,'Hold old URL owner');
+          equal(text.length,file.stat.size,'Same length edit');
+          f.texts.set(file.path,text);
+          await savedPreviewDeadline(i.refreshUrlOwner(file.path,false,undefined,{file,revision:{path:file.path,mtime:file.stat.mtime,size:file.stat.size},
+            body:sourceModules.parseBodyMetadata(text)},false,true),'Exact new source body');
+          ok(i.getNeighborhood(target)?.parents.some(item=>item.page.path===file.path),'New URL visible');
+          q.release();ok(await savedPreviewDeadline(task,'Delayed URL cursor'),'Discovery');
+          ok(i.getNeighborhood(target)?.parents.some(item=>item.page.path===file.path),'Newer URL still visible');
+          ok(!i.getNeighborhood(q.target)?.parents.some(item=>item.page.path===file.path),'No stale edge');
+          const url=i.getIndexRecoveryDiagnostics().url;
+          equal([url.restoreTiming.alreadyPresent,url.restoreTiming.liveSkips,url.restored,url.reads],[1,1,0,0],'One live publication covers discovery');
+          return true;
+        }finally{q.close();}
+      })()`));
+    });
+    for (const finalLink of [true,false]) {
+      await t.test(`completed URL edits survive late cache replay and two restarts (${finalLink?'replace':'remove'})`,async()=>{
+        assert(await browser.evaluate(`(async()=>{
+          const q=await savedPreviewUrlFixture('url-durable-edit-${finalLink}','eager','page',true),i=q.index,f=q.f,path=q.file.path;
+          const first='https://edit.example/first',next='https://edit.example/other';
+          /** Check both incoming presentation and the independent URL graph after each change. */
+          const check=(reader,expected)=>{
+            for(const target of [q.target,first,next]){
+              equal(Boolean(reader.getNeighborhood(target)?.parents.some(item=>item.page.path===path)),target===expected,'Composed edge '+target);
+              equal(Boolean(reader.publishedUrlState.pages.get(path)?.neighbours.has(target)),target===expected,'Stored edge '+target);
+            }
+          };
+          /** A real parse and write occurs before the stale URL cursor is released. */
+          const edit=async(target)=>{
+            const text=target?'[Label]('+target+')':'No links remain';
+            f.texts.set(path,text);q.file.stat.size=text.length;q.file.stat.mtime++;
+            await savedPreviewDeadline(i.refreshUrlOwner(path),'Changed URL owner');
+            check(i,target);
+          };
+          try{
+            const task=i.startBackgroundUrlIndex();await savedPreviewDeadline(q.entered,'Hold acquired URL page');
+            ok((await savedPreviewDeadline(i.restorePersistedSnapshot([path]),'Saved graph preview')).restored,'Graph preview');
+            await edit(null);await edit(first);await edit(next);
+            if(!${finalLink})await edit(null);
+            const expected=${finalLink}?next:null;
+            q.release();ok(await savedPreviewDeadline(task,'Stale replay'),'Discovery complete');
+            check(i,expected);equal(i.getUrlIndexProgress().restored,0,'Stale entry skipped');
+            equal(i.getIndexRecoveryDiagnostics().url.restoreTiming.liveSkips,1,'Live edit owned the change');
+            i.destroy();
+            for(let attempt=1;attempt<=2;attempt++){
+              const reader=new sourceModules.GraphIndex(q.plugin,f.app);
+              try{
+                ok(await savedPreviewDeadline(reader.startBackgroundUrlIndex(),'Restart '+attempt),'URL coverage');
+                const p=reader.getUrlIndexProgress();
+                equal([p.restored,p.reads,p.cacheWritesFailed],[1,0,0],'Must reuse the newer durable owner on restart '+attempt);
+                check(reader,expected);
+              }finally{reader.destroy();}
+            }
+            return true;
+          }finally{q.close();}
+        })()`));
+      });
+    }
     await t.test('early foreground publications retry ahead of held URL replay while preview and visible work remain usable',/** Exercise a genuine shared URL task and both fresh-attempt publication fences. */ async()=>{
       assert(await browser.evaluate(`(/** Hold real completed storage work without changing scheduler admission. */ async()=>{
         const q=await savedPreviewUrlFixture('preview-fresh-attempt-url','eager','page',true),i=q.index,open=i.indexedDb.open;

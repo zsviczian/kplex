@@ -27,6 +27,8 @@
  * intervals qualify for point reads. Single-use revision slots account for the comparison's
  * own coordinate repairs without consuming that window. A single observed replacement can
  * prompt a new lookup. Only a complete interval can renew proof, and gaps require a fresh pass.
+ * A blocked restart can settle one local writer or one interrupted count journal from this
+ * session. Neither path supplies a root; a new lookup and full host checks remain mandatory.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
  * A preliminary metadata comparison may inspect a valid dependency owner at its saved ordinal.
@@ -2318,7 +2320,8 @@ export class NeutralSourceRepository {
    * reads, one final mutation per key, an exact old-prefix range deletion and cursor advancement share the original
    * readwrite transaction; a crash or independent writer therefore cannot lose/replay contributions.
    */
-  private async repairLocalDependencies(db: IDBDatabase, sourceId: string, current: () => boolean): Promise<SourceReason> {
+  private async repairLocalDependencies(db: IDBDatabase, sourceId: string, current: () => boolean,
+    restart?: SourceLocalDependencyRepair): Promise<SourceReason> {
     try {
       while (current() && !this.closed) {
         const progress = await this.transaction(db, [SOURCE_LOCAL_DEPENDENCY_STORE, SOURCE_LOCAL_KEY_STORE, SOURCE_LOCAL_REPAIR_STORE, META_STORE],
@@ -2335,6 +2338,11 @@ export class NeutralSourceRepository {
             }
             if (!validSourceLocalDependencyRepair(rawRepair) || rawRepair.sourceId !== sourceId) throw new SourceFactError("dependency-invalid");
             if (this.isLocalDependencyPrivateRepair(rawRepair)) throw new SourceFactError("dependency-pending");
+            // A narrowly selected restart may finish the same journal across batches but
+            // must never adopt the next writer's ledger, even on a different connection.
+            if (restart && (rawState.pending !== 1 || rawRepair.toRevision !== restart.toRevision
+              || rawRepair.fromRevision !== restart.fromRevision || rawRepair.fromRecords !== restart.fromRecords
+              || rawRepair.toRecords !== restart.toRecords)) throw new SourceFactError("superseded");
             // Private staging/reclaim encodings were handled above. A selected repair always moves
             // between different revisions; preloading equal revisions could otherwise hide the
             // missing-row failure previously exposed by deleting each old row before reading new.
@@ -2424,6 +2432,46 @@ export class NeutralSourceRepository {
       }
       return "cancelled";
     } catch (error) { return errorReason(error, "dependency-invalid"); }
+  }
+
+  /**
+   * Retry admission for a dependency-pending opening lookup. Join one already running
+   * native replacement once, never a queue of future writes. Otherwise finish only a
+   * single selected same-session journal on an already complete projection. All unknown,
+   * private, multiple or masked owners stay with ordinary inventory recovery. Success
+   * permits another lookup, never direct use of the observed counts.
+   */
+  async settleRestartDependency(epoch: string, known: (sourceId: string) => boolean,
+    current: () => boolean): Promise<"joined" | "repaired" | false> {
+    try {
+      if (!current() || this.closed || !epoch || this.deleteTask || this.unsaved.size || this.pendingDeletes.size) return false;
+      if (this.lanes.size) {
+        const [entry] = this.lanes;
+        if (this.lanes.size !== 1 || !entry || entry[1].pending || !known(entry[0])) return false;
+        const result = await entry[1].active;
+        this.localDependencyAvailable(current);
+        return result.outcome === "activated" && result.live && known(entry[0]) && "joined";
+      }
+      const db = await this.open();
+      if (!db || this.closed || !current()) return false;
+      const keys = await this.transaction(db, [SOURCE_LOCAL_REPAIR_STORE], "readonly", "",
+        /** Two keys disqualify the shortcut without scanning all outstanding repairs. */
+        transaction => requestValue(transaction.objectStore(SOURCE_LOCAL_REPAIR_STORE).getAllKeys(undefined, 2)));
+      const sourceId = keys[0];
+      if (keys.length !== 1 || typeof sourceId !== "string" || !known(sourceId)) return false;
+      const {state, owner, head, repair} = await this.localDependencySelection(db, sourceId, current, true);
+      this.localDependencyAvailable(current);
+      if (!state.complete || state.pending !== 1 || !sourceLocalStateCoversProjection(state, true)
+        || !repair || this.isLocalDependencyPrivateRepair(repair) || this.localStaging.has(sourceId)
+        || !head || head.observation.epoch !== epoch || head.physical.path !== sourceId || legacyPrimaryGrammarCandidate(head)
+        || !owner || owner.state !== "complete" || owner.version !== SOURCE_LOCAL_DEPENDENCY_VERSION
+        || owner.sourceRevision !== head.sourceRevision || owner.sequence !== head.sequence
+        || repair.toRevision !== owner.sourceRevision || repair.toRecords !== owner.records) return false;
+      /** The writer, file or storage overlay may have changed between two bounded batches. */
+      const valid = (): boolean => current() && known(sourceId) && !this.memory.has(sourceId)
+        && !this.lanes.size && !this.deleteTask && !this.unsaved.size && !this.pendingDeletes.size;
+      return await this.repairLocalDependencies(db, sourceId, valid, repair) === "ready" && valid() && "repaired";
+    } catch { return false; }
   }
 
   /** A private inactive revision is reclaim work only under an exact already-closed selected count owner. */

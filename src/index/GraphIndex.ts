@@ -41,9 +41,11 @@
  * ingestion. Independent URL parsing retains its complete input in the bounded optional body queue
  * before projecting URL-only facts. Exact observation tokens permit hot/queued foreground reuse;
  * only background URL owners add optional durable reads. Optional source receipts never own URL liveness.
+ * A delayed URL cursor cannot roll back a live edit or delete its replacement cache entry.
  * Newly compiled ontology cannot remain hidden by an inferred local cover.
  * Startup metadata resolution keeps an unchanged finite read cover only while its replacement
  * is pending. Source/policy/native revision fences and relationship write authority stay separate.
+ * A fresh incoming-body check tracks its own resolver interval when the displayed cover is older.
  * Settled source authority and requested semantic publication notify the existing startup owner
  * through deduplicated, fenced recovery capabilities; notifications never grant completion.
  * Saved native navigation is available before asynchronous catalogs; its filename/folder facets
@@ -210,7 +212,8 @@ import { captureFolderAdditions, compareSnapshotFolders, currentFolderAdditions,
 import {centerRelationCounts, type CenterCoverage, type CenterRecoveryDiagnostic, type CenterRelationCounts} from "../core/contracts/centerRecovery";
 import { ACTIVITY_CURRENT_COLUMNS, type ActivityKind, type ActivityOutcome, type ActivityReason } from "../application/IndexingActivity";
 import { GraphBuildDiagnostics, type GraphBuildCancellation, type GraphBuildFailure, type GraphBuildRequest } from "../application/GraphBuildDiagnostics";
-import { SnapshotSaveDiagnostics, type RestoreDeltaClass, type SnapshotRepairBlock, type SnapshotSaveReason, type WarmPreviewBlock } from "../application/indexRecoveryDiagnostics";
+import { SnapshotSaveDiagnostics, type RestoreDeltaClass, type SnapshotRepairBlock, type SnapshotSaveReason,
+  type SnapshotTopologyBlock, type WarmPreviewBlock } from "../application/indexRecoveryDiagnostics";
 import type { EvidenceRole, EvidenceSourceKind, RelationEvidence } from "./RelationEvidence";
 import { MetadataParser } from "./MetadataParser";
 import {
@@ -501,6 +504,7 @@ const URL_RESTORE_FLUSH_PATHS = 8192;
 type UrlRestoreTiming = UrlPageTiming & {
   elapsedMs: number; priorityMs: number; pacingMs: number; pacingLateMs: number; restCreditMs: number;
   ownersBefore: number; ownersAfter: number; skipped: number; pathMismatches: number; alreadyPresent: number;
+  liveSkips: number; graphChecks: number; missingSignatures: number; missingSignaturesWithLinks: number; writerPages: number;
   emptyOwners: number; compiledOwners: number; flushes: number; flushMs: number; maxFlushMs: number;
 };
 
@@ -589,6 +593,8 @@ export type SnapshotHydrationDiagnostics = {
   topologyRechecks: number;
   topologyRetries: number;
   topologyWaitMs: number;
+  topologyBlock?: SnapshotTopologyBlock;
+  topologyBaselines?: number;
   topologyRecovery?: "ineligible" | "saved-endpoint" | "waiting" | "source" | "generation" | "unsettled" |
     "delta" | "proof" | "reopened" | "rejected" | "restored";
   repairAttempts: number;
@@ -745,6 +751,9 @@ export class GraphIndex {
   /** Last consecutive unrelated resolve for a displayed warm scope. Used to keep a matching
    * presentation. Never renew a local read, count, source or write certificate. */
   private readonly unrelatedWarmResolves = new WeakMap<ReturnType<typeof createGraphState>, number>();
+  /** One short-lived interval per active contributor refresh after a gap in its older host preview.
+   * Never read by displayed coverage or authority checks. */
+  private readonly contributorResolves = new WeakMap<ReturnType<typeof createGraphState>, number>();
   /** A deleted demanded center may keep its existing compiled read during resolution maintenance.
    * These native witnesses never renew the scope's stale semantic/write/completeness certificate. */
   private deletedSemanticReads = new WeakMap<PreparedSemanticScope, Readonly<{
@@ -837,6 +846,8 @@ export class GraphIndex {
     checks: 0, matches: 0, deferredChecks: 0, deferredMatches: 0, refreshes: 0,
     contributorChecks: 0, contributorMatches: 0, baselines: 0, lastBlock: "none" as WarmPreviewBlock,
     contributorMisses: 0, contributorInterruptions: 0, contributorRetries: 0, contributorRecoveries: 0,
+    contributorFreshRetries: 0, contributorHostGaps: 0, contributorOwnerChanges: 0, contributorMaintenanceChanges: 0,
+    contributorWindowChanges: 0, contributorRetryLimit: 0,
     directionMismatches: 0, ontologyMismatches: 0, inferenceMismatches: 0, roleMismatches: 0, reciprocalMismatches: 0,
   };
   private readonly deletionDiagnostics = {
@@ -1005,7 +1016,7 @@ export class GraphIndex {
   };
   /** Only the latest real publisher is retained; no source identities or publication history. */
   private snapshotPublicationCause: SnapshotPublicationCause = "none";
-  /** One early-attempt receipt: bounded file owners and at most one independently accounted body-free baseline. */
+  /** One early-attempt receipt. Only the first structural publication can preserve a live private decode. */
   private snapshotForegroundWindow: {
     run: number; publication: number; commits: number; baselines: number; paths: Set<string>;
     structure: number;
@@ -1014,6 +1025,7 @@ export class GraphIndex {
     previewHostRevision: number | null;
     edits: Map<string, SnapshotFileToken> | null;
     editCount: number;
+    editOverflow?: boolean;
     resolutionOwners?: Set<string>;
     /** A native publication during private decoding. A saved endpoint needs ordinary recovery. */
     pageRename?: {count: number; saved: boolean};
@@ -1150,7 +1162,10 @@ export class GraphIndex {
     }
     const window = this.snapshotForegroundWindow;
     if (!window?.edits) return;
-    if (!window.edits.has(file.path) && window.edits.size >= SOURCE_MAX_BATCH_RECORDS) return;
+    if (!window.edits.has(file.path) && window.edits.size >= SOURCE_MAX_BATCH_RECORDS) {
+      window.editOverflow = true;
+      return;
+    }
     window.edits.set(file.path, captureSnapshotFile(file));
     window.editCount++;
     this.snapshotHydrationDiagnostics.observedSaves = window.editCount;
@@ -1643,7 +1658,14 @@ export class GraphIndex {
           stats.refreshes++;
           if (contributors.length) stats.contributorChecks++;
           const attempt = {contributors, retried: false};
-          await this.ensureOnDemandCenterPreview(centerPath, true, attempt);
+          // A missed notification before selecting contributors invalidates the displayed
+          // host interval. The new read can still observe every event from selection onward.
+          const prior = contributors.length ? this.ordinaryHostScope(centerPath) : undefined;
+          const host = this.hostPreview.observationRevision();
+          const detached = prior && (this.unrelatedWarmResolves.get(prior) ?? this.localScopeCertificates.get(prior)?.hostRevision) !== host;
+          if (detached) this.contributorResolves.set(prior, host);
+          try { await this.ensureOnDemandCenterPreview(centerPath, true, attempt); }
+          finally { if (detached) this.contributorResolves.delete(prior); }
           if (!current() || this.hasCurrentOnDemandCachedScope(centerPath)) return;
           coverage = this.warmPreviewCoverage(centerPath);
           if (contributors.length && coverage === "current") {
@@ -2042,14 +2064,23 @@ export class GraphIndex {
           if (selectedCurrent()) { stats.contributorMisses++; return; }
         }
         stats.contributorInterruptions++;
-        // A continuous receipt covers only unrelated host notifications, never an edited
-        // contributor or an unobserved epoch. Discard the private graph. Reuse already-read
-        // neutral bodies once, reselecting all owners before compiling under a fresh host fence.
+        // Every notification during the read must be unrelated. Only neutral bodies from
+        // this attempt can survive. Reselect owners and compile the entire local preview
+        // under the new host fence, never certifying an older scope across a gap.
         const latest = this.hostPreview.observationRevision();
-        if (attempt.retried || !predecessor || predecessor !== this.ordinaryHostScope(centerPath)
-          || host === latest || this.unrelatedWarmResolves.get(predecessor) !== latest
-          || this.sourceAcquisition.getMaintenanceRevision() - maintenance > latest - host
-          || !inputsCurrent() || !ownersCurrent()) return;
+        if (attempt.retried) { stats.contributorRetryLimit++; return; }
+        if (!predecessor || predecessor !== this.ordinaryHostScope(centerPath) || !inputsCurrent()) {
+          stats.contributorWindowChanges++; return;
+        }
+        if (!ownersCurrent()) { stats.contributorOwnerChanges++; return; }
+        if (this.sourceAcquisition.getMaintenanceRevision() - maintenance > latest - host) {
+          stats.contributorMaintenanceChanges++; return;
+        }
+        const fresh = this.contributorResolves.get(predecessor) === latest;
+        if (host === latest || !fresh && this.unrelatedWarmResolves.get(predecessor) !== latest) {
+          stats.contributorHostGaps++; return;
+        }
+        if (fresh) stats.contributorFreshRetries++;
         attempt.retried = true;
         stats.contributorRetries++;
         retryBodies = bodies;
@@ -2919,9 +2950,14 @@ export class GraphIndex {
           // non-contributors. A missing event or a real edit breaks the chain permanently.
           if (startupRead && !knownMetadataChange && previousSourceRevision === this.plugin.getIndexSourceRevision()) {
             const scope = this.ordinaryHostScope(center);
-            if (scope && !scope.pages.has(changedPath)
-              && (this.unrelatedWarmResolves.get(scope) ?? this.localScopeCertificates.get(scope)?.hostRevision) === hostBefore) {
-              this.unrelatedWarmResolves.set(scope, this.hostPreview.observationRevision());
+            if (scope && !scope.pages.has(changedPath)) {
+              const latest = this.hostPreview.observationRevision();
+              if ((this.unrelatedWarmResolves.get(scope) ?? this.localScopeCertificates.get(scope)?.hostRevision) === hostBefore) {
+                this.unrelatedWarmResolves.set(scope, latest);
+              }
+              // Never bridge an old gap on the displayed scope. An independent contributor
+              // check needs continuity only for inputs privately selected during its own read.
+              if (this.contributorResolves.get(scope) === hostBefore) this.contributorResolves.set(scope, latest);
             }
           }
           continue;
@@ -5814,6 +5850,8 @@ export class GraphIndex {
    * Restore compact URL owners under one shared inactivity/cancellation lifetime. Completed pages,
    * owners and cooperative publication slices keep healthy work alive. Retiring an optional cache
    * attempt releases startup and its publication queue; independent uncached discovery continues.
+   * Never let an earlier cursor batch erase a live owner's durable replacement. Count differences
+   * with the available full graph as observations only, without collecting paths or scanning files.
    */
   restoreUrlIndex(): Promise<boolean> {
     if (this.urlRestoreTask) return this.urlRestoreTask;
@@ -5823,6 +5861,7 @@ export class GraphIndex {
       elapsedMs: 0, pageReads: 0, records: 0, invalid: 0, readMs: 0, readCreditMs: 0, replayMs: 0,
       priorityMs: 0, pacingMs: 0, pacingLateMs: 0, restCreditMs: 0, flushes: 0, flushMs: 0, maxFlushMs: 0,
       ownersBefore: this.urlOwners.size, ownersAfter: 0, skipped: 0, pathMismatches: 0, alreadyPresent: 0,
+      liveSkips: 0, graphChecks: 0, missingSignatures: 0, missingSignaturesWithLinks: 0, writerPages: 0,
       emptyOwners: 0, compiledOwners: 0,
     };
     this.urlRestoreTiming = timing;
@@ -5865,19 +5904,39 @@ export class GraphIndex {
     this.cancelUrlRestore = stop;
     timer = window.setTimeout(check, SNAPSHOT_HYDRATION_WATCHDOG_POLL_MS);
     const reading = this.indexedDb.readUrlOwners(async records => {
+      if (records.length && this.admittedSnapshotRun) timing.writerPages++;
       for (const record of records) {
         if (!current()) return;
         const file = this.app.vault.getFileByPath(record.path);
-        if (!file || file.extension !== "md" || file.stat.mtime !== record.mtime || file.stat.size !== record.size
-          || (this.urlOwnerEvents.get(record.path) ?? 0) !== 0) {
+        const matching = file && file.extension === "md" && file.stat.mtime === record.mtime && file.stat.size === record.size;
+        if (matching) {
+          if (file.path !== record.path) timing.pathMismatches++;
+          if (this.urlOwners.has(file.path)) timing.alreadyPresent++;
+        }
+        // A cursor can predate a source commit even when the file stamps match. Replaying it could
+        // restore a retired edge. Deleting it by path could erase the newer row on the next restart.
+        // A pending refresh publishes independently and ordinary discovery still checks coverage.
+        if (this.urlOwnerTasks.has(record.path) || this.urlCacheWrites.has(record.path) || this.urlOwnerIsCurrent(record.path)) {
+          timing.skipped++;
+          timing.liveSkips++;
+          continue;
+        }
+        if (!matching || this.urlOwnerEvents.has(record.path)) {
           timing.skipped++;
           void this.indexedDb.deleteUrlOwner(record.path); continue;
         }
-        if (file.path !== record.path) timing.pathMismatches++;
-        if (this.urlOwners.has(file.path)) timing.alreadyPresent++;
         await this.publishUrlOwner(file, { urls: record.urls, inlineFieldOccurrences: record.inlineFieldOccurrences, inlineFields: {} }, 0, record.frontmatter, true, lifetime);
         if (!current()) return;
-        if (this.urlOwners.has(record.path)) this.urlRestoredOwners++;
+        if (this.urlOwners.get(record.path)?.event === 0) {
+          this.urlRestoredOwners++;
+          if (this.fullSnapshotHydrated) {
+            timing.graphChecks++;
+            if (!this.semanticFingerprints.has(record.path)) {
+              timing.missingSignatures++;
+              if (this.urlState.pages.get(record.path)?.neighbours.size) timing.missingSignaturesWithLinks++;
+            }
+          }
+        }
         lifetime.progress();
       }
       if (this.pendingUrlPaths.size >= URL_RESTORE_FLUSH_PATHS) {
@@ -7531,11 +7590,28 @@ export class GraphIndex {
     if (!root || root.generation !== meta.generation || root.vaultSignature !== meta.vaultSignature
       || root.settingsSignature !== meta.settingsSignature || this.activeSnapshotGeneration !== meta.generation) return null;
     receipt.topologyRecovery = "unsettled";
-    if (this.building || this.hasPendingStructuralMaintenance() || !this.sourceAcquisition.hasSemanticDependencies()
-      || !journal || journal.size > SOURCE_MAX_BATCH_RECORDS || !window?.edits || window.run !== run
-      || window.baselines > 1 || window.commits + window.baselines + (window.pageRename?.count ?? 0) > SOURCE_MAX_BATCH_RECORDS
-      || window.pageRename && (window.pageRename.saved
-        || this.publicationRevision - window.publication !== window.commits + window.baselines + window.pageRename.count)) return null;
+    const block = (reason: SnapshotTopologyBlock): null => {
+      receipt.topologyBlock = reason;
+      return null;
+    };
+    if (this.building) return block("build");
+    if (this.hasPendingStructuralMaintenance()) return block("structure");
+    if (!this.sourceAcquisition.hasSemanticDependencies()) return block("dependencies");
+    if (!journal) return block("journal-missing");
+    if (journal.size > SOURCE_MAX_BATCH_RECORDS) return block("journal-limit");
+    if (!window?.edits) return block("window-missing");
+    if (window.run !== run) return block("window-replaced");
+    if (window.editOverflow) return block("edit-limit");
+    // The failed private stream is gone. Several demand-driven, body-free baselines can
+    // have replaced each other during a folder wave. Account for each real publication
+    // before starting a fresh stream. No baseline licenses reuse of old private pages.
+    receipt.topologyBaselines = window.baselines;
+    const accounted = window.commits + window.baselines + (window.pageRename?.count ?? 0);
+    if (accounted > SOURCE_MAX_BATCH_RECORDS) return block("publication-limit");
+    if (window.pageRename?.saved) return block("saved-endpoint");
+    if ((window.pageRename || window.baselines > 1) && this.publicationRevision - window.publication !== accounted) {
+      return block("publication-gap");
+    }
     receipt.topologyRecovery = "delta";
     const inventory = captureVaultInventory(this.app);
     if (!boundedStartupDelta(before, folders, inventory, this.app.vault)) return null;

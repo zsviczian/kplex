@@ -15,7 +15,9 @@
  * foreground activations change the root without interrupting an in-flight lookup.
  * Smaller folder moves retain only checksum work that can be matched against the complete
  * current host fingerprint, including through resolver progress and fallback to a full inventory.
- * Closely spaced folder waves after repeated interruptions must share one restart admission. */
+ * Closely spaced folder waves after repeated interruptions must share one restart admission.
+ * Between attempts only proved same-membership replacements can preserve untouched pages.
+ * Interrupted opening-root reads must recover at most once without assuming source readiness. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {contributorBrowserBundle,contributorBrowserInitialize} from './support/contributorBrowserFixture.mjs';
@@ -254,7 +256,8 @@ test('bounded metadata retries reuse exact link-heavy selections without masking
 /** Interrupt two real catalog passes with root-only native moves. Every owner has a distinct
  * alias, so a last-input digest memo alone cannot share any asynchronous checksums. */
 async function retryFolderHeaders(mode) {
-  const paged = mode.startsWith('paged'), sequence = mode === 'paged-sequence';
+  const paged = mode.startsWith('paged'), sequence = mode === 'paged-sequence' || mode === 'paged-unowned';
+  const prose = mode.startsWith('paged-prose'), saves = new Map();
   const paths = Array.from({length: paged ? 520 : 32}, /** Keep the catalog order deterministic. */
     (_, i) => 'Header' + String(i).padStart(paged ? 3 : 2, '0') + '.md');
   /** Recreate fresh host objects over the same Chromium database. */
@@ -264,6 +267,10 @@ async function retryFolderHeaders(mode) {
     // and a lone surrogate. A lossy UTF-8 conversion would force unnecessary new digests.
     const fields = mode === 'unicode' ? {['Város\n标签🧭' + String.fromCharCode(0xd800)]: 'value'} : {};
     for (const path of paths) f.add(path, '', {...fields, aliases: [edited && path === paths[sequence ? 519 : 3] ? 'Edited' : path]});
+    for (const [path, saved] of saves) {
+      Object.assign(f.files.get(path).stat, saved.stat);
+      f.texts.set(path, saved.text);
+    }
     const root = vault.getRoot(), parent = new window.ContributorFolder(), child = new window.ContributorFolder();
     Object.assign(parent, {path: folder, name: folder, parent: root, children: [child]});
     Object.assign(child, {path: folder + '/Nested', name: 'Nested', parent});
@@ -286,6 +293,11 @@ async function retryFolderHeaders(mode) {
   const steady = mode === 'paged-steady';
   const interruptions = steady ? [268, 517, 518] : paged ? [268, 517] : rearm ? [12, 22, 8] : [12, 22];
   const ranges = [];
+  if (mode === 'paged-unowned') {
+    const replace = r.replace.bind(r);
+    r.replace = /** Lose source-writer attribution without changing the transaction or counters. */
+      (input, ...args) => replace({...input, restartWriter: undefined}, ...args);
+  }
   if (paged) {
     const read = r.headPage.bind(r);
     r.headPage = /** Count actual durable range selections, including retries. */ (after, limit, options) => {
@@ -360,6 +372,7 @@ async function retryFolderHeaders(mode) {
       }
       return observe(file, ...args);
     };
+    if (prose || sequence) a.beginGraphPublication();
     for (let i = 0; i < (steady ? 3 : 2); i++) {
       ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Moving tree retires the captured proof');
       equal(moves, i + 1, 'Real folder move interrupted the comparison');
@@ -373,6 +386,19 @@ async function retryFolderHeaders(mode) {
           verifyDiscards({lifecycle: 256});
           return true;
         }
+      }
+      if (prose) {
+        const path = paths[i && mode === 'paged-prose-prefix' ? 3 : 519], file = f.files.get(path);
+        const text = 'Fresh prose ' + i;
+        file.stat.mtime++;
+        file.stat.size = text.length;
+        f.texts.set(path, text);
+        f.app.vault.trigger('modify', file);
+        host.trigger('changed', file);
+        host.trigger('resolved');
+        ok((await a.acquire(file, M.parseBodyMetadata(text), () => true, true)).saved, 'Real parked save');
+        saves.set(path, {text, stat: {...file.stat}});
+        continue;
       }
       if (sequence) {
         const path = paths[519], file = f.files.get(path);
@@ -457,7 +483,23 @@ async function retryFolderHeaders(mode) {
       ms.attempts = -1;
       equal(a.getRecoveryDiagnostics().restartTiming.attempts, 3, 'Returned timing is detached');
     }
-    if (sequence) {
+    if (prose || mode === 'paged-sequence') {
+      const prefix = mode === 'paged-prose-prefix';
+      // The first prose save predates any comparison of this file and has no proof
+      // of its former identity. Metadata-only alias changes retain that physical proof.
+      equal(ranges, [null, paths[255], ...(prose ? [null] : []), paths[255], paths[511], ...(prefix ? [null] : []), paths[511], paths[519]],
+        'Reread unproved intervals and only the changed range of a proved interval');
+      equal([d.restartSequenceContinuations, d.restartHeaderResumes, d.restartHeadersReused,
+        d.restartHeadersDiscarded, d.restartOwnersRepeated],
+        [prose ? 1 : 2, prose ? 1 : 2, prefix ? 256 : 512, prefix ? 512 : prose ? 256 : 0, prose ? 787 : 531],
+        'Every retained owner is compared in the last pass');
+      verifyDiscards(prose ? {sequence: prefix ? 512 : 256} : {});
+      for (const path of saves.keys()) ok(a.pendingGraphSources()?.has(path), 'Graph still owes the live owner');
+      ok(a.pendingGraphSources()?.has(paths[519]), 'Retain the actual changed owner');
+      equal([f.reads, f.parses, f.work.writes], [[], [], ['replace:' + paths[519], 'replace:' + paths[prefix ? 3 : 519]]],
+        'Only the actual foreground saves committed');
+      ok(!a.restartPages && !r.coordinateWindow && !d.inventories.recent.length, 'Release all proof state');
+    } else if (sequence) {
       equal(ranges, [null, paths[255], null, paths[255], paths[511], null, paths[255], paths[511], paths[519]],
         'Each new source selection reads the header ranges under its own root');
       equal([d.restartHeaderResumes, d.restartHeadersReused, d.restartHeadersDiscarded,
@@ -506,11 +548,11 @@ async function retryFolderHeaders(mode) {
       } else equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
     }
     const writes = sequence ? ['replace:' + paths[519], 'replace:' + paths[519]] : steady ? [] : ['replace:' + paths[3]];
-    equal([f.reads, f.parses, f.work.writes], [[], [], writes], 'Only actual alias changes need writes');
+    if (!prose) equal([f.reads, f.parses, f.work.writes], [[], [], writes], 'Only actual alias changes need writes');
     ok(!a.restartDigests && !a.restartMetadata, 'No retained memo after header or inventory handoff');
   } finally { if (scheduler) scheduler.close(); f.close(); }
   for (let i = 0; i < 2; i++) {
-    const warm = await open('Final', !steady);
+    const warm = await open('Final', !steady && !prose);
     try {
       ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart ' + i);
       const ms = warm.acquisition.getRecoveryDiagnostics().restartTiming;
@@ -522,12 +564,139 @@ async function retryFolderHeaders(mode) {
 }
 
 for (const mode of ['ordinary', 'resolve', 'fallback', 'bounded', 'burst', 'compact', 'unicode', 'rearm', 'global',
-  'paged', 'paged-root', 'paged-steady', 'paged-pause', 'paged-sequence']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
+  'paged', 'paged-root', 'paged-steady', 'paged-pause', 'paged-sequence', 'paged-unowned', 'paged-prose', 'paged-prose-prefix']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
   /** Exercise real storage and the native folder event owner through two supersessions. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);
       assert(await browser.evaluate(`(${retryFolderHeaders})('${mode}')`));
+    } finally { await browser.cleanup(); }
+  });
+
+/** Exercise real counts and native events before the first header. An activation that has
+ * not finished applying its dependency rows cannot authorize a single owner on its own. */
+async function exerciseOpeningRoot(mode) {
+  const M = window.sourceModules, name = 'restart-opening-' + mode, path = 'A.md';
+  const active = mode === 'active', journal = active || mode === 'journal' || mode === 'retired';
+  const fallback = mode === 'stalled' || mode === 'retired';
+  const prior = 'https://before.example/item', next = 'https://after.example/item';
+  let text = journal ? prior : 'Original', stat;
+  /** Faithfully reopen the physical files over the same store. */
+  const open = async () => {
+    const f = await fixture(name);
+    const file = f.add(path, text);
+    f.add('B.md');
+    f.add('C.md');
+    if (stat) Object.assign(file.stat, stat);
+    return f;
+  };
+  const seed = await open();
+  try { await seed.acquire(); ok(await seed.acquisition.reconcile(), 'Seed complete counts'); }
+  finally { seed.close(); }
+  const f = await open(), a = f.acquisition, r = f.repository, file = f.files.get(path);
+  const lookup = r.lookupLocalDependencyCounts.bind(r), validate = r.validateLocalDependencies.bind(r);
+  let release, writing;
+  let failures = 0, changes = 0;
+  /** A membership change selects a real repair journal. Prose leaves the primary counts intact. */
+  const save = async () => {
+    text = journal ? next : text + '\nMore prose ' + changes;
+    file.stat.mtime++;
+    file.stat.size = text.length;
+    stat = {...file.stat};
+    f.texts.set(path, text);
+    f.app.vault.trigger('modify', file);
+    f.app.metadataCache.trigger('changed', file);
+    f.app.metadataCache.trigger('resolved');
+    ok((await a.acquire(file, M.parseBodyMetadata(text), () => true, true)).saved, 'Actual activation');
+    ok(!a.hasSemanticDependencies(), 'No premature restart authority');
+  };
+  try {
+    a.start();
+    a.beginGraphPublication();
+    if (active) {
+      const repair = r.repairLocalDependencies.bind(r);
+      let held;
+      const admitted = new Promise(resolve => { held = resolve; });
+      const barrier = new Promise(resolve => { release = resolve; });
+      r.repairLocalDependencies = /** Pause the genuine writer until the first opening lookup sees it. */ async (...args) => {
+        held();
+        await barrier;
+        return repair(...args);
+      };
+      writing = save();
+      await Promise.race([admitted, writing]);
+    } else if (journal) {
+      const repair = r.repairLocalDependencies;
+      r.repairLocalDependencies = /** Stop immediately after selecting the new owner. */ async () => 'cancelled';
+      try { await save(); } finally { r.repairLocalDependencies = repair; }
+      const db = await f.cache.open(), key = M.SOURCE_LOCAL_DEPENDENCY_STATE_KEY;
+      equal((await value(db.transaction('meta').objectStore('meta').get(key))).pending, 1, 'Selected journal remains');
+      if (mode === 'retired') a.pendingKnownFiles.delete(file);
+    } else {
+      r.validateLocalDependencies = /** Supersede one or two consecutive selected count roots. */ async (...args) => {
+        if (args[3] && changes < (mode === 'stalled' ? 2 : 1)) {
+          changes++;
+          if (mode === 'stalled') equal(await r.ensureLocalDependencies('B.md', 77 + changes, 88), 'ready', 'Competing coordinate change');
+          else await save();
+        }
+        return validate(...args);
+      };
+    }
+    r.lookupLocalDependencyCounts = /** Count actual blocked selections before any source header read. */ async (...args) => {
+      const result = await lookup(...args);
+      if (result.outcome !== 'ready') {
+        failures++;
+        release?.();
+      }
+      return result;
+    };
+    let ready = await a.reconcile();
+    await writing;
+    const d = a.getRecoveryDiagnostics();
+    equal(d.inventories.recent.length, Number(fallback), 'No inventory for a recoverable opening root ' + JSON.stringify(d.restartRootFailures));
+    if (!ready && fallback) ready = await a.reconcile();
+    ok(ready && a.hasSemanticDependencies(), 'Current proof closes ' + JSON.stringify([d.restartOutcome, failures, d.restartRootFailures]));
+    const stats = d.restartRootFailures;
+    equal([failures, d.restartRootUnavailable, stats?.retries, stats?.recovered],
+      [mode === 'stalled' ? 2 : 1, failures, mode === 'retired' ? 0 : 1, Number(!fallback)],
+      'A second race or missing native receipt retains broad recovery');
+    equal([stats.openingPending, stats.openingSuperseded], journal ? [1, 0] : [0, failures], 'Exact cause');
+    equal([stats.joined, stats.repaired], [Number(active), Number(mode === 'journal')], 'Only qualified live work finishes');
+    stats.openingPending = 99;
+    ok(a.getRecoveryDiagnostics().restartRootFailures.openingPending !== 99, 'Detached root breakdown');
+    if (!fallback) {
+      equal([f.reads, f.parses, f.work.writes, d.restartOwnersExamined], [[], [], ['replace:' + path], 3],
+        'Read each current owner once without replaying the source');
+      ok(a.pendingGraphSources()?.has(path), 'Keep unpublished graph obligation');
+    }
+    if (journal) {
+      const urls = await lookup([M.sourceLocalDependencyKey('node', prior), M.sourceLocalDependencyKey('node', next)], () => true, true);
+      equal(urls.value?.counts.map(row => row.owners), [0, 1], 'Only the current URL owns a dependency');
+    }
+  } finally { release?.(); f.close(); }
+  for (let n = 0; n < 2; n++) {
+    const warm = await open();
+    try {
+      ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Warm closure ' + n);
+      const d = warm.acquisition.getRecoveryDiagnostics();
+      equal([d.restartOwnersExamined, d.inventories.recent.length, d.restartRootUnavailable], [3, 0, 0], 'No recurring recovery');
+      equal([warm.work.writes, warm.work.visits, warm.reads, warm.parses], [[], [], [], []], 'No repeated repair');
+      if (journal) {
+        const urls = await warm.repository.lookupLocalDependencyCounts([M.sourceLocalDependencyKey('node', prior),
+          M.sourceLocalDependencyKey('node', next)], () => true, true);
+        equal(urls.value?.counts.map(row => row.owners), [0, 1], 'No stale URL after warm restart');
+      }
+    } finally { warm.close(); }
+  }
+  return true;
+}
+
+for (const mode of ['superseded', 'stalled', 'active', 'journal', 'retired']) test('opening restart root: ' + mode,
+  /** Verify actual IndexedDB proof selection and clean up each independent browser. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      assert(await browser.evaluate(`(${exerciseOpeningRoot})('${mode}')`));
     } finally { await browser.cleanup(); }
   });
 

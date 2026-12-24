@@ -11,6 +11,8 @@
  * basenames, overlapping parent and child notifications, attachment renames, file moves,
  * exact source takeover and same-size child replacement. Folder evidence must also survive
  * a rejected physical membership check and a cancelled private progressive build.
+ * A first-transaction rename can span multiple visible baselines and live URL edits.
+ * Exercise the same recovery with a superseded root, a full sweep and a publication gap.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -966,6 +968,10 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
  * the real source listener first, then the reactive coordinator, including the resolver close. */
 async function mixedFolderRecovery(view, mode, afterPages = false, early = false) {
   const partial = early === 'mid-page' || early === 'mid-repeat' || early === 'mid-folder';
+  const gap = early === 'transaction-gap';
+  const sweep = early === 'transaction-sweep';
+  const liveUrls = early === 'transaction-url' || sweep || early === 'transaction-reselect';
+  const firstRead = early === 'transaction' || liveUrls || gap;
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const interruptedBuild = mode === 'reported-structural';
@@ -1285,6 +1291,37 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       }
     };
     const progress = index.noteSnapshotHydrationProgress.bind(index);
+    if (firstRead) {
+      const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+      index.indexedDb.iterateSnapshotPages = /** Interrupt the first completed transaction before it can expose a page. */ async (...args) => {
+        if (index.snapshotHydrationDiagnostics.attempts === 1) {
+          ok(await index.initializeOnDemandBaseline(), 'The visible center has a physical baseline');
+          const current = args[2];
+          args[2] = /** A real rename replaces that public baseline while the private page is in flight. */ operation => {
+            if (operation === 'transaction' && branch.path === 'Old') nameFile(moved, 'Old/Renamed.md');
+            return current(operation);
+          };
+        }
+        return read(...args);
+      };
+      const join = index.awaitStartupSourceAuthority.bind(index);
+      index.awaitStartupSourceAuthority = /** Rebuild local presentation for a changed tree during verification. */ async (...args) => {
+        if (branch.path === 'Old') {
+          if (gap) ok(index.materializeFile(moved.path, moved), 'An independent publication precedes the second baseline');
+          if (liveUrls) {
+            for (const suffix of ['first', 'second', '']) {
+              edit(moved, 'Parent:: [[B]]' + (suffix ? '\nhttps://example.org/' + suffix : ''));
+              await index.refreshUrlOwner(moved.path);
+              const links = index.urlState.pages.get(moved.path)?.neighbours;
+              equal([...(links?.keys() ?? [])], suffix ? ['https://example.org/' + suffix] : [], 'Only the current URL remains');
+            }
+          }
+          changeFolder();
+          ok(await index.refreshOnDemandGraph([], true), 'Current structural presentation refreshed');
+        }
+        return join(...args);
+      };
+    }
     if (partial) {
       const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
       index.indexedDb.iterateSnapshotPages = /** A user can navigate to the added note before the private stream completes. */ async (...args) => {
@@ -1313,6 +1350,17 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       } else if (phase === 'relations' && branch.path === 'Old') changeFolder();
     };
     const source = index.sourceAcquisition, repository = source.repository;
+    let superseded = 0;
+    if (sweep || early === 'transaction-reselect') {
+      const validate = repository.validateLocalDependencies.bind(repository);
+      repository.validateLocalDependencies = /** Change the selected root once, or again during the fresh lookup. */ async (...args) => {
+        if (args[3] && superseded < (sweep ? 2 : 1)) {
+          ++superseded;
+          equal(await repository.ensureLocalDependencies('B.md', 77 + superseded, 88), 'ready', 'Real coordinate change');
+        }
+        return validate(...args);
+      };
+    }
     const retirement = mode === 'reported-queued' ? 'flush' : 'tombstone';
     for (const name of ['headPage', 'inspectWithLocalDependencies', ...(afterPages ? [retirement] : [])]) {
       const read = repository[name].bind(repository);
@@ -1350,7 +1398,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       const checkpoint = index.indexedDb.backgroundCheckpoint;
       index.indexedDb.backgroundCheckpoint = /** Move the folder before opening the first page transaction. */ async (...args) => {
         await checkpoint?.(...args);
-        if (!partial && index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') {
+        if (!firstRead && !partial && index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') {
           changeFolder();
           if (early === 'foreground') {
             host.resolvedLinks[late.path] = {'A.md': 1};
@@ -1399,13 +1447,18 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       }
     } else if (early) {
       if (early === 'foreground') equal(liveCommit, ['patched', true], 'Replacement published before retry');
-      if (partial) equal([failure?.phase, failure?.reason, failure?.publicationCause, failure?.pages],
+      if (firstRead) equal([failure?.phase, failure?.reason, failure?.publicationCause, failure?.operation, failure?.pages],
+        ['pages', 'publication-superseded', 'rename', 'transaction', 0], 'Rename while a physical baseline is visible');
+      else if (partial) equal([failure?.phase, failure?.reason, failure?.publicationCause, failure?.pages],
         ['pages', early === 'mid-folder' ? 'physical-membership-changed' : 'publication-superseded', 'rename', 5],
         'A live rename supersedes the partially decoded graph');
       else equal([failure?.phase, failure?.reason, failure?.pages], ['pages', 'physical-membership-changed', 0], 'No pages decoded yet');
       const stats = index.getSnapshotHydrationDiagnostics();
-      if (partial) equal(stats.topologyRecovery, early === 'mid-repeat' ? 'rejected' : 'restored', 'Final retry outcome');
-      equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
+      if (firstRead) equal(stats.topologyBaselines, 2, 'Count actual structural publications, not preview requests');
+      if (gap) equal([stats.topologyRecovery, stats.topologyBlock, stats.attempts, stats.topologyRetries],
+        ['unsettled', 'publication-gap', 1, 0], 'An unrelated publication still blocks reopening');
+      else if (partial || firstRead) equal(stats.topologyRecovery, early === 'mid-repeat' ? 'rejected' : 'restored', 'Final retry outcome');
+      if (!gap) equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
         [2, 1, 1, early !== 'repeat' && early !== 'mid-repeat' && early !== 'saved'], 'Recover the original generation at most once ' +
           JSON.stringify([stats.route, stats.topologyRecovery, stats.firstFailure, stats.retryFailure, f.files.has('More.png'), index.getHostStructuralRevision()]));
     } else equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
@@ -1431,19 +1484,24 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
     const work = p.startupDiagnostics.snapshot().sessionWork;
     equal([work.completeSnapshotSaves, work.fullBuildStarts], [early === 'temporary' ? 0 : 1,
-      early === true || early === 'temporary' || early === 'foreground' || early === 'mid-page' || early === 'mid-folder' ? 0 : 1],
+      firstRead && !gap || early === true || early === 'temporary' || early === 'foreground' || early === 'mid-page' || early === 'mid-folder' ? 0 : 1],
     'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
     const passes = recovery.inventories.recent;
-    const expected = uncertain ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
+    if (sweep || early === 'transaction-reselect') {
+      equal([superseded, recovery.restartRootFailures?.openingSuperseded, recovery.restartRootFailures?.retries,
+        recovery.restartRootFailures?.recovered], [sweep ? 2 : 1, sweep ? 2 : 1, 1, sweep ? 0 : 1], 'Only one opening retry');
+    }
+    const expected = uncertain || sweep ? ['cancelled', 'complete'] : mode === 'reported-inside' ? ['complete'] : [];
     equal(passes.map(/** Only unproven changes require full cached verification. */ row => row.outcome),
       expected, 'Only an unproven subtree needs broad recovery ' + JSON.stringify([recovery.restartOutcome, recovery.restartFirstSequenceBlock,
         recovery.folderProofFailure, passes.map(/** Include the admission evidence in a failed assertion. */ row => row.trigger)]));
-    if (expected.length) equal(passes[0].folderProofFailure,
+    if (sweep) equal(passes[0].trigger, 'startup-offline', 'Repeated root loss requires the normal startup check');
+    else if (expected.length) equal(passes[0].folderProofFailure,
       mode === 'replacement' ? 'startup-markdown-replaced' : mode === 'unconfirmed' ? 'mutation-invalidated' : 'startup-membership',
       'Preserve the rejected membership proof on the pass it admitted');
-    if (uncertain) equal(passes[1].folderProofFailure, 'startup-sweep', 'Broad validation retires the native observation');
-    equal(retry && [retry.pass, retry.reason], uncertain ? [2, 'scope-changed'] : null, 'Show only an actual retry');
+    if (uncertain || sweep) equal(passes[1].folderProofFailure, 'startup-sweep', 'Broad validation retires the native observation');
+    equal(retry && [retry.pass, retry.reason], uncertain || sweep ? [2, 'scope-changed'] : null, 'Show only an actual retry');
     equal(p.startupDiagnostics.sourceRetry(), null, 'The retry label ends at source closure');
     if (!expected.length) equal([recovery.restartOutcome, recovery.restartHeaderInterruptions, work.sourceInventoryPasses],
       ['accepted', afterPages || interruptedBuild ? 0 : 1, 0], 'Only a change during the header comparison interrupts it');
@@ -1463,6 +1521,16 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
     }), 'ready', 'Current source resolution available');
     ok(resolutions.includes('Other/Target.md') && !resolutions.includes('Old/Target.md'),
       'Durable resolution follows the current ambiguous target: ' + JSON.stringify(resolutions));
+    /** A later restore must not recreate either deleted URL from an obsolete owner record. */
+    const verifyUrls = async () => {
+      if (!liveUrls) return;
+      ok(await index.startBackgroundUrlIndex(), 'Independent URL discovery completed');
+      for (const suffix of ['first', 'second']) {
+        const path = 'https://example.org/' + suffix;
+        ok(!index.get(path)?.neighbours.size && !index.urlState.pages.get(path)?.neighbours.size, 'No deleted URL incidence');
+      }
+    };
+    await verifyUrls();
     for (let n = 0; n < 2; n++) {
       open();
       const saved = await restore();
@@ -1470,6 +1538,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       await p.finishStartupIndexPreparation();
       ok(await index.flushSourceRepository() && saved.fresh && p.initialIndexComplete && !p.indexDirty, 'Warm restart fresh');
       checkGraph();
+      await verifyUrls();
+      if (liveUrls) equal(index.getUrlIndexProgress().reads, 0, 'No missing URL owner on restart');
       const counters = index.getSourceAcquisitionCounters(), warm = p.startupDiagnostics.snapshot().sessionWork;
       equal([warm.sourceInventoryPasses, warm.fullBuildStarts, warm.completeSnapshotSaves, counters.vaultReads,
         counters.parses, counters.repaired], [0, 0, 0, 0, 0, 0], 'No restart audit, writer or source repair');
@@ -1482,6 +1552,9 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
 const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed',
   'reported-child-delete', 'reported-child-transfer', 'reported-child-attachment', 'reported-child-import'];
 for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['reported-child-attachment', 'mid-repeat'], ['reported-child-attachment', 'mid-folder'],
+  ['reported-child-attachment', 'transaction'], ['reported-child-attachment', 'transaction-url'],
+  ['reported-child-attachment', 'transaction-gap'],
+  ['reported-child-attachment', 'transaction-sweep'], ['reported-child-attachment', 'transaction-reselect'],
   ['reported-child-attachment', true], ['reported-child-delete', true],
   ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'],
   ['reported-child-attachment', 'foreground'], ['delete', 'saved']]) {

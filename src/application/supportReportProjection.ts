@@ -9,7 +9,7 @@
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
 import {FOLDER_PROOF_FAILURES, projectIndexRecoveryDiagnostics, projectRestoreFolderCounts, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
-  SNAPSHOT_CANCEL_KINDS, SNAPSHOT_CANCEL_PHASES, SNAPSHOT_HYDRATION_FAILURES, SNAPSHOT_RESTORE_ROUTES,
+  SNAPSHOT_CANCEL_KINDS, SNAPSHOT_CANCEL_PHASES, SNAPSHOT_HYDRATION_FAILURES, SNAPSHOT_RESTORE_ROUTES, SNAPSHOT_TOPOLOGY_BLOCKS,
   SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_INVENTORY_PROOF_MISSES, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
   RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
@@ -279,6 +279,10 @@ export function projectSupportIndex(input: unknown) {
             "waiting", "source", "generation", "unsettled", "delta", "proof", "reopened", "rejected", "restored"]),
         }),
         topologyWaitMs: supportDuration(supportField(hydration, "topologyWaitMs")),
+        ...(supportField(hydration, "topologyBlock") == null ? {} : {
+          topologyBlock: supportCode(supportField(hydration, "topologyBlock"), SNAPSHOT_TOPOLOGY_BLOCKS),
+        }),
+        ...(supportField(hydration, "topologyBaselines") == null ? {} : supportCounters(hydration, ["topologyBaselines"])),
       }),
       ...supportNavigationTiming(supportField(hydration, "navigation")),
       ...(supportField(hydration, "evidenceTiming") == null ? {} : {evidenceTiming: supportPhaseTiming(supportField(hydration, "evidenceTiming"))}),

@@ -138,8 +138,16 @@ For a `role` fallback, inspect `directionMismatches`, `ontologyMismatches`,
 can apply to one check. `contributorMisses` counts unavailable cached inputs.
 `contributorInterruptions` counts interrupted reads or local comparisons.
 `contributorRetries` and `contributorRecoveries` show how often a single retry after
-unrelated resolver activity was attempted and succeeded. Changed owners, gaps in
-observations and a second interruption still require the usual structural checks.
+unrelated resolver activity was attempted and succeeded. `contributorFreshRetries`
+counts retries where the earlier preview had a gap but the new contributor check
+observed every subsequent notification. The comparison still needs fresh inputs
+and matching relationship roles. An unsuccessful retry decision records one
+reason, in order of precedence. `contributorRetryLimit` means the one retry was
+spent. `contributorWindowChanges` covers a changed view or source selection.
+`contributorOwnerChanges` covers a changed native owner or metadata object.
+`contributorMaintenanceChanges` means some maintenance was unaccounted for.
+`contributorHostGaps` means the new check lacked continuous evidence that every
+notification concerned unrelated files.
 
 On an unchanged Eager restart with a saved preview, source verification can start
 after private relations have loaded, while the full display and search are prepared.
@@ -171,6 +179,23 @@ skip the attempt. After `waiting`, a rejection identifies the failed check as
 `source`, `generation`, `unsettled`, `delta` or `proof`. A new stream progresses
 from `reopened` to `restored` or `rejected`. A restored stream still needs the
 ordinary repair and persistence receipts to establish durable reuse.
+
+For `unsettled`, `index.hydration.topologyBlock` identifies the first failed check.
+
+| Code | Why the saved stream could not reopen |
+| --- | --- |
+| `build`, `structure`, `dependencies` | A build or tree operation is active, or source dependencies are unavailable. |
+| `journal-missing`, `journal-limit` | The pending graph owner journal is absent or exceeds the batch limit. |
+| `window-missing`, `window-replaced` | The original live edit observations are unavailable or belong to another hydration run. |
+| `edit-limit`, `publication-limit` | A distinct edit could not be retained, or the combined publication count exceeded the batch limit. |
+| `saved-endpoint`, `publication-gap` | A rename affected the saved preview, or some intervening publication could not be accounted for. |
+
+`topologyBaselines` counts actual structural publications when the check reached
+publication accounting. `warmPreview.baselines` counts requests. Only after the
+old stream has been discarded and sources have settled can several accounted
+structural publications qualify for one fresh decode. This never resumes a
+partially read page. The new decode rechecks the physical tree, owner identities,
+current policy and required repairs.
 
 `index.recovery.startupJoin` describes the most recent decision to wait for
 source verification before starting a replacement build. The outcome records
@@ -649,8 +674,8 @@ The current-session recorder creates no timers, polling, watchers, I/O, network 
 least one complete, unchanged page of headers until the unseen ranges were
 checked. `restartHeadersReused` counts headers whose database reread was avoided.
 `restartHeadersDiscarded` counts abandoned entries. Every retained page requires
-the same durable selection and a fresh comparison of file identity, coordinates
-and native metadata. A change to an input can force a fresh range read. Full
+an unchanged range and a fresh comparison of file identity, coordinates and
+native metadata. A change to an input can force a fresh range read. Full
 pages share the retry memory budget and use at most one quarter of it. No
 header progress is persisted across plugin lifetimes.
 
@@ -661,7 +686,7 @@ contribute more than once if different attempts each abandon a page containing i
 
 | Reason | What prevented reuse |
 | --- | --- |
-| `sequence` | The durable source sequence changed **between** attempts. This takes precedence if the projection also changed. |
+| `sequence` | The durable source sequence changed between attempts. Counts include ranges touched by known replacements and all retained ranges when any intervening write is unaccounted for. |
 | `projection` | The projection changed between attempts with the same sequence. |
 | `connection` | The observer no longer covered the same open database connection. |
 | `rootUnavailable` | The required dependency root could not be read. |
@@ -674,6 +699,21 @@ contribute more than once if different attempts each abandon a page containing i
 Use the existing root change counts for changes **during** each attempt.
 A restart can have zero such changes even if edits in the gaps prevent all
 page reuse. Discarding a page alone does not imply a source audit or rebuild.
+
+`restartSequenceContinuations` counts changes between attempts where at least
+one range could remain deferred. The same open observer must prove every
+intervening sequence and revision through replacements of known owners. Ranges
+containing those owners are read again. An unknown write or membership change
+cannot use this exception.
+
+When dependency lookups fail, `restartRootFailures` groups them by stage
+(`opening` or `closing`) and reason (`Pending`, `Unsaved`, `Superseded`, `Invalid`
+or `Other`). `joined` counts pending local writes that were allowed to finish.
+`repaired` counts selected dependency journals reconciled for a known owner.
+`retries` counts single fresh opening lookups after supersession or
+after qualifying local work settled. `recovered` counts successful fresh lookups.
+Always check `restartOutcome` and the actual inventory passes to determine
+whether verification completed without a sweep.
 
 `index.recovery.source.restartOwnersRepeated` counts repeated examinations of native
 owners. Obsidian can change metadata in place without replacing a file. K-Plex therefore
@@ -741,6 +781,9 @@ boundaries without an additional database query, per-file log or timer.
 | `emptyOwners`, `compiledOwners` | Accepted empty records and owners published through the URL graph patch path. A patch can retain a document page without emitting a relationship. |
 | `ownersBefore`, `ownersAfter` | Distinct owner map size at the beginning and end of cache restoration. |
 | `pathMismatches`, `alreadyPresent` | Current matching records resolving to a different native path, and records whose native owner already existed before processing. These counts can overlap. |
+| `liveSkips` | Records skipped to protect live URL processing or a newer owner. The old cursor must not delete or overwrite that owner's saved data. |
+| `graphChecks`, `missingSignatures`, `missingSignaturesWithLinks` | Records checked against a hydrated graph, those lacking a matching Markdown signature, and the subset of missing signatures with URL links. These checks do not remove owners. |
+| `writerPages` | Nonempty pages entering replay while a complete graph save is admitted. Overlap alone cannot establish storage contention. |
 
 Compare these map sizes with `url.liveOwners` at export and `url.checked` from
 the later Markdown enumeration. `url.restored` counts accepted records. The

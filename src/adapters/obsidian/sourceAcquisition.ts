@@ -50,7 +50,9 @@
  * digest within one inventory. Interrupted restart headers and a fallback sweep can share only
  * the checksum of an identical input under the same file and selected sequence. A known topology
  * interruption may defer a complete, unchanged page until unseen headers have been checked.
- * The original connection and exact dependency root must still be current. Every deferred page
+ * The original connection and exact dependency root must still be current, or a continuous
+ * interval of proven native replacements must retire all affected pages. An opening lookup
+ * superseded by a writer or blocked by one known repair may reselect once. Every deferred page
  * must reproduce its full cached-input digest or reread all its headers. Count discarded
  * owner slots once at release, separately from root changes inside a comparison. Initial resolver
  * progress requires a fresh native fingerprint. It cannot certify links, metadata or source facts.
@@ -452,6 +454,12 @@ export class ObsidianSourceAcquisition {
   private restartHeaderInterruptions = 0;
   private restartInterruption: SourceRestartInterruption = "none";
   private restartRootUnavailable = 0;
+  private readonly restartRootFailures = {
+    openingPending: 0, openingUnsaved: 0, openingSuperseded: 0, openingInvalid: 0, openingOther: 0,
+    closingPending: 0, closingUnsaved: 0, closingSuperseded: 0, closingInvalid: 0, closingOther: 0,
+    retries: 0, recovered: 0, joined: 0, repaired: 0,
+  };
+  private restartSequenceContinuations = 0;
   private restartRootSequenceChanges = 0;
   private restartRootSequenceUnproven = 0;
   private restartFirstSequenceBlock?: SourceRestartSequenceBlock;
@@ -650,12 +658,14 @@ export class ObsidianSourceAcquisition {
       restartOwnersExamined: this.restartOwnersExamined, restartOwnersRepeated: this.restartOwnersRepeated,
       restartOwnersRetained: this.restartOwnersRetained, restartDigestReuses: this.restartDigestReuses,
       restartHeaderResumes: this.restartHeaderResumes, restartHeadersReused: this.restartHeadersReused,
+      restartSequenceContinuations: this.restartSequenceContinuations,
       restartHeadersDiscarded: this.restartHeadersDiscarded,
       ...(this.restartHeadersDiscarded ? {restartHeaderDiscards: {...this.restartHeaderDiscards}} : {}),
       restartHeaderInterruptions: this.restartHeaderInterruptions,
       restartTiming: {...this.restartTiming},
       restartInterruption: this.restartInterruption,
       restartRootUnavailable: this.restartRootUnavailable, restartRootSequenceChanges: this.restartRootSequenceChanges,
+      ...(this.restartRootUnavailable ? {restartRootFailures: {...this.restartRootFailures}} : {}),
       restartRootSequenceUnproven: this.restartRootSequenceUnproven,
       ...(this.restartFirstSequenceBlock ? {restartFirstSequenceBlock: this.restartFirstSequenceBlock} : {}),
       restartRootSequenceReuses: this.restartRootSequenceReuses, restartRootSequenceRechecks: this.restartRootSequenceRechecks,
@@ -1870,6 +1880,41 @@ export class ObsidianSourceAcquisition {
     this.restartHeaderDiscards[reason] += count;
     this.restartHeadersDiscarded += count;
   }
+  /** Count failed lookups, including transient races, without retaining paths or underlying errors. */
+  private noteRestartRootFailure(stage: "opening" | "closing", reason: SourceReason): void {
+    this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
+    const category = reason === "dependency-pending" ? "Pending" : reason === "superseded" ? "Superseded"
+      : reason === "unsaved" ? "Unsaved" : reason === "dependency-invalid" ? "Invalid" : "Other";
+    this.restartRootFailures[`${stage}${category}`]++;
+  }
+  /**
+   * Reselect the opening root for a parked topology retry. A contiguous interval of
+   * same-incarnation replacements cannot change catalog membership or cursor boundaries.
+   * Drop every touched range before processing any headers. The remaining pages still owe
+   * the full native digest and final dependency checks. Charge discarded bytes until handoff.
+   */
+  private advanceRestartPages(previous: RestartPages, root: Readonly<{sequence: number; revision: number}>,
+    files: ReadonlyMap<string, TFile>): boolean {
+    const writes = previous.coordinates.replacements(previous.sequence, previous.revision, root);
+    if (!writes) return false;
+    for (const write of writes) {
+      const file = files.get(write.sourceId);
+      if (!file || (this.states.get(file)?.revision ?? -1) < write.nativeRevision) return false;
+    }
+    for (const [after, page] of previous.held) {
+      // headPage uses IndexedDB string keys in the half-open interval (after, next].
+      if (writes.some(/** A range with a live writer always uses the ordinary fresh read. */
+        ({sourceId}) => (after === null || sourceId > after) && sourceId <= page.next)) {
+        previous.held.delete(after);
+        this.noteRestartHeaderDiscard("sequence", page.files.length);
+      }
+    }
+    if (!previous.held.size) return false;
+    previous.sequence = root.sequence;
+    previous.revision = root.revision;
+    this.restartSequenceContinuations++;
+    return true;
+  }
   /** Release the connection observer between attempts. A still-running comparison closes
    * its own observer when it exits and cannot republish any detached page receipts. */
   private releaseRestartPages(reason: RestartHeaderDiscard | null): void {
@@ -1993,12 +2038,32 @@ export class ObsidianSourceAcquisition {
     };
     const key = sourceLocalDependencyKey("node", markdown[0].path);
     let started = performance.now();
-    const before = await this.repository.lookupLocalDependencyCounts([key], current, true);
+    let before = await this.repository.lookupLocalDependencyCounts([key], current, true);
+    if (current() && before.outcome !== "ready") {
+      this.noteRestartRootFailure("opening", before.reason);
+      /** Only pending native events in this exact startup scope can own unfinished count work. */
+      const known = (path: string): boolean => {
+        const file = files.get(path);
+        return !!file && this.pendingKnownFiles.has(file) && file.path === path && this.app.vault.getFileByPath(path) === file;
+      };
+      // There is no selected root to renew yet. A superseded opening can start from zero
+      // once. Pending counts require positive evidence of a current local writer or repair.
+      const progress = before.reason === "dependency-pending" && this.pendingKnownFiles.size > 0
+        && seal && coordinates?.active() && await this.repository.settleRestartDependency(this.epoch, known, current);
+      if (progress) this.restartRootFailures[progress]++;
+      if ((progress || before.reason === "superseded") && current() && seal && coordinates?.active()) {
+        this.restartRootFailures.retries++;
+        before = await this.repository.lookupLocalDependencyCounts([key], current, true);
+        if (current()) {
+          if (before.outcome === "ready") this.restartRootFailures.recovered++;
+          else this.noteRestartRootFailure("opening", before.reason);
+        }
+      }
+    }
     timing.dependencyMs += performance.now() - started;
     if (!current()) return invalid();
     if (before.outcome !== "ready") {
       timing.discard = "rootUnavailable";
-      this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
       return reject("unavailable");
     }
     let projectedRevision = before.value.fence.revision, renewals = 0, sequence = before.value.fence.sequence, activations = 0;
@@ -2011,13 +2076,15 @@ export class ObsidianSourceAcquisition {
     const digests: RestartDigests = this.restartDigests ??= {used: 0, owners: new WeakMap(),
       encoder: new TextEncoder(), decoder: new TextDecoder()};
     // A restart is a new root selection. The former observer must still span this lookup,
-    // and both durable counters must agree before it can defer any covered ranges.
+    // and any intervening source writes must be fully covered before deferring a range.
     const previous = this.restartPages;
     if (previous) {
       // Reopening storage loses the window even if the numeric counters happen to match.
       // A new activation usually advances both counters. Charge it to the sequence once.
       if (!previous.coordinates.active() || previous.coordinates !== coordinates) this.releaseRestartPages("connection");
-      else if (previous.sequence !== sequence) this.releaseRestartPages("sequence");
+      else if (previous.sequence !== sequence) {
+        if (!this.advanceRestartPages(previous, before.value.fence, files)) this.releaseRestartPages("sequence");
+      }
       else if (previous.revision !== projectedRevision) this.releaseRestartPages("projection");
     }
     const pages = seal && coordinates?.active() && this.restartWriterWindow && markdown.length > SOURCE_MAX_BATCH_RECORDS
@@ -2296,7 +2363,7 @@ export class ObsidianSourceAcquisition {
       timing.dependencyMs += performance.now() - started;
       if (!current()) return repair ? retired() : invalid();
       if (final.outcome !== "ready") {
-        this.restartRootUnavailable = Math.min(Number.MAX_SAFE_INTEGER, this.restartRootUnavailable + 1);
+        this.noteRestartRootFailure("closing", final.reason);
         // A foreground commit between the count selection and its validation can supersede
         // the lookup. Retry only once per new local receipt in this bounded comparison.
         // Missing storage, unowned changes and a stationary failure cannot drive retries.
@@ -4340,6 +4407,9 @@ export class ObsidianSourceAcquisition {
       if (!hostObservationDigest || !observationCurrent()) return {current: false, saved: false, reason: "cancelled"};
       const write = (forceFresh: boolean) => {
         const values = producer(() => sourceValueSteps(metadata));
+        // A queued retry still owns the same bounded connection observer between attempts.
+        // No retained page or authority grant follows from the writer token alone.
+        const writer = this.restartWriterWindow ?? this.restartPages?.writer;
         const urls = producer(function* () { for (const url of body.urls) yield { kind: "body-url" as const, ...url }; });
         const names = producer(() => metadataSteps(file, metadata, cache));
         // Retaining an older primary URL family also retains its declared grammar. Only actual
@@ -4349,11 +4419,11 @@ export class ObsidianSourceAcquisition {
         return this.repository.replace({ sourceId: file.path, physical, bodyParserVersion: writtenParserVersion, hostObservationDigest,
           // A repair can write a valid successor while the old authority is damaged. Only
           // native changes over an authenticated predecessor can renew the held comparison.
-          ...(this.restartWriterWindow && !optionalAliasesOnly && !forceFresh && head && inspection.saved && capture.state.dirty
+          ...(writer && !optionalAliasesOnly && !forceFresh && head && inspection.saved && capture.state.dirty
             && inspection.reason === "ready" && SOURCE_FAMILIES.every(family => inspection.families[family] === "ready")
             && !this.replayRepairRevisions.has(file) && !capture.state.created && !capture.state.oldPath
             && capture.state.initialResolutionRevision === undefined
-            ? {restartWriter: {window: this.restartWriterWindow, nativeRevision: capture.revision}} : {}),
+            ? {restartWriter: {window: writer, nativeRevision: capture.revision}} : {}),
           observation: optionalAliasesOnly && head ? head.observation : { epoch: this.epoch, revision: capture.hostRevision, environment }, expected,
           ...(optionalAliasesOnly && head ? { aliasUpgradeFrom: { head, sequence: inspection.sequence, saved: inspection.saved } } : {}),
           families: {
@@ -4647,8 +4717,8 @@ export class ObsidianSourceAcquisition {
         while (!this.restartInventoryChecked && current()) {
           comparingHeaders = true;
           let restored;
-          // A queued topology retry may retain the prior connection observer. A changed
-          // opening sequence or projection below retires every held page before any reuse.
+          // A queued topology retry may retain the prior connection observer. Only an
+          // authenticated replacement interval can bridge two different opening sequences.
           const previous = this.restartPages;
           this.restartWriterWindow = previous?.writer ?? Symbol();
           const coordinates = previous?.coordinates ?? this.repository.observeCoordinateChanges(this.restartWriterWindow);

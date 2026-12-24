@@ -27,6 +27,9 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   const detail={...warm,contributorMisses:2,contributorInterruptions:3,contributorRetries:1,contributorRecoveries:1,
     directionMismatches:1,ontologyMismatches:2,inferenceMismatches:0,roleMismatches:3,reciprocalMismatches:4};
   assert.deepEqual(project({warmPreview:{...detail,owner:'PRIVATE.md'}}).warmPreview,detail);
+  const reasons={...detail,contributorFreshRetries:1,contributorRetryLimit:0,contributorWindowChanges:0,
+    contributorOwnerChanges:1,contributorMaintenanceChanges:0,contributorHostGaps:1};
+  assert.deepEqual(project({warmPreview:{...reasons,owner:'PRIVATE.md'}}).warmPreview,reasons);
   for(const lastBlock of ['stale-center','stale-endpoint','endpoint','endpoint-unverified','endpoint-replaced','endpoint-changed']){
     const deferred={...warm,deferredChecks:2,deferredMatches:1,lastBlock};
     assert.deepEqual(project({warmPreview:{...deferred,owner:'PRIVATE.md'}}).warmPreview,deferred);
@@ -77,6 +80,11 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
     resolver:0,environment:0,lifecycle:0,nativeMismatch:0,proofRejected:0};
   assert.deepEqual(project({source:{...resumed,restartHeaderDiscards:{...discarded,path:'PRIVATE.md'}}}).source.restartHeaderDiscards,discarded);
   assert.equal(project({source:{...resumed}}).source.restartHeaderDiscards,undefined);
+  const roots={openingPending:2,openingUnsaved:0,openingSuperseded:1,openingInvalid:0,openingOther:0,
+    closingPending:0,closingUnsaved:0,closingSuperseded:1,closingInvalid:0,closingOther:0,joined:1,repaired:1,retries:2,recovered:1};
+  const continued=project({source:{restartRootFailures:{...roots,reason:'PRIVATE'},restartSequenceContinuations:3}}).source;
+  assert.deepEqual(continued.restartRootFailures,roots);
+  assert.equal(continued.restartSequenceContinuations,3);
   const credited={...timing,headerCreditMs:8,restCreditMs:3};
   const proof=project({source:{...resumed,restartTiming:credited}}).source;
   for(const [key,value] of Object.entries(resumed))assert.equal(proof[key],value);
@@ -115,6 +123,8 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
     pacingMs:39,pacingLateMs:2,restCreditMs:6,flushMs:9,maxFlushMs:5};
   const observed=project({url:{...url,...metrics,liveOwners:124,restoreTiming:{...replay,origin:'PRIVATE'}}}).url;
   assert.deepEqual(observed.restoreTiming,replay);assert.equal(observed.liveOwners,124);
+  const coverage={...replay,liveSkips:3,graphChecks:123,missingSignatures:7,missingSignaturesWithLinks:2,writerPages:1};
+  assert.deepEqual(project({url:{...metrics,restoreTiming:{...coverage,owner:'PRIVATE'}}}).url.restoreTiming,coverage);
   const guarded=project({source:{restartHeaderDiscards:{get sequence(){reads++;throw Error('Private value');}}},
     url:{...metrics,restoreTiming:{get readMs(){reads++;throw Error('Private value');},compiledOwners:-1,maxFlushMs:Infinity}}});
   assert.equal(guarded.source.restartHeaderDiscards.sequence,null);
@@ -228,7 +238,7 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   const evidenceTiming={...pages,visibleBaselineMs:12.9,visiblePatchMs:9,visibleHostMs:4,visibleGateMs:0,sharedChecks:15,
     decodeMs:2.9,get visibleOtherMs(){reads++;throw Error('PRIVATE');}};
   index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation,evidenceTiming,
-    topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1,topologyRecovery:'saved-endpoint'});
+    topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1,topologyRecovery:'unsettled',topologyBlock:'publication-gap',topologyBaselines:2});
   const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
   const support=api.createSupportReport({capturedAt:'2026-12-22T14:11:32.000Z',indexReport:api.captureIndexDiagnostics(index,status,'1.2.3')});
   const raw=JSON.parse(native).index.hydration.navigation,wrapped=JSON.parse(support.slice(support.indexOf('```json\n')+8,-5));
@@ -244,11 +254,17 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
     bodyRequests:10,bodyStoreHits:8,bodySkipped:9});
   for (const {index:{hydration}} of [JSON.parse(native),wrapped]) {
     assert.deepEqual([hydration.topologyRechecks,hydration.topologyRetries,hydration.topologyWaitMs],[1,0,23]);
-    assert.equal(hydration.topologyRecovery,'saved-endpoint');
+    assert.deepEqual([hydration.topologyRecovery,hydration.topologyBlock,hydration.topologyBaselines],['unsettled','publication-gap',2]);
   }
   assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
   assert.equal(raw.custom,undefined);
   assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
+  index.getSnapshotHydrationDiagnostics=()=>({topologyRechecks:1,topologyRecovery:'unsettled',topologyBlock:'PRIVATE',
+    get topologyBaselines(){reads++;throw Error('PRIVATE');}});
+  const rejected=JSON.parse(api.createIndexDiagnosticsReport(index,status,'1.2.3')).index.hydration;
+  assert.equal(rejected.topologyBlock,'unavailable');
+  assert.equal(rejected.topologyBaselines,undefined);
+  assert.equal(reads,0);
 });
 
 test('center recovery aggregates survive both diagnostic exports without private payloads',async()=>{

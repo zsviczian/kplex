@@ -62,6 +62,9 @@ export type SourceInventoryProofMiss = typeof SOURCE_INVENTORY_PROOF_MISSES[numb
 export const SNAPSHOT_CANCEL_PHASES = ["none", "open", "pages", "evidence", "activate"] as const;
 export const SNAPSHOT_CANCEL_KINDS = ["none", "physical", "semantic", "discovery", "other"] as const;
 export const SNAPSHOT_RESTORE_ROUTES = ["saved-preview", "full-snapshot", "checkpoint", "source-recovery", "source-vocabulary", "on-demand-preview"] as const;
+export const SNAPSHOT_TOPOLOGY_BLOCKS = ["build", "structure", "dependencies", "journal-missing", "journal-limit",
+  "window-missing", "window-replaced", "publication-limit", "saved-endpoint", "publication-gap", "edit-limit"] as const;
+export type SnapshotTopologyBlock = typeof SNAPSHOT_TOPOLOGY_BLOCKS[number];
 export const SNAPSHOT_HYDRATION_FAILURES = ["publication-superseded", "physical-membership-changed", "physical-identity-changed",
   "physical-stat-changed", "physical-inventory-changed", "policy-changed", "restore-superseded", "storage-unavailable", "missing-chunk",
   "invalid-chunk", "invalid-record", "read-error", "cancelled"] as const;
@@ -177,6 +180,7 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const join = supportField(input, "startupJoin");
   const restartTiming = supportField(source, "restartTiming");
   const discards = supportField(source, "restartHeaderDiscards");
+  const rootFailures = supportField(source, "restartRootFailures");
   const replay = supportField(url, "restoreTiming");
   return {version: 1,
     ...(join == null ? {} : {startupJoin: {
@@ -190,6 +194,9 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       ...(supportField(warm, "contributorMisses") == null ? {} : counters(warm, ["contributorMisses", "contributorInterruptions",
         "contributorRetries", "contributorRecoveries", "directionMismatches", "ontologyMismatches", "inferenceMismatches",
         "roleMismatches", "reciprocalMismatches"])),
+      ...(supportField(warm, "contributorFreshRetries") == null ? {} : counters(warm, ["contributorFreshRetries",
+        "contributorRetryLimit", "contributorWindowChanges", "contributorOwnerChanges",
+        "contributorMaintenanceChanges", "contributorHostGaps"])),
       lastBlock: supportCode(supportField(warm, "lastBlock"), WARM_PREVIEW_BLOCKS),
     }}),
     ...(deletion == null ? {} : { deletion: {
@@ -210,6 +217,11 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       ...(discards == null ? {} : {restartHeaderDiscards: counters(discards,
         ["sequence", "projection", "connection", "rootUnavailable", "ineligible", "noRetry", "resolver",
           "environment", "lifecycle", "nativeMismatch", "proofRejected"])}),
+      ...(supportField(source, "restartSequenceContinuations") == null ? {} : counters(source, ["restartSequenceContinuations"])),
+      ...(rootFailures == null ? {} : {restartRootFailures: counters(rootFailures,
+        ["openingPending", "openingUnsaved", "openingSuperseded", "openingInvalid", "openingOther",
+          "closingPending", "closingUnsaved", "closingSuperseded", "closingInvalid", "closingOther",
+          "joined", "repaired", "retries", "recovered"])}),
       ...(restartTiming == null ? {} : {restartTiming: {
         ...counters(restartTiming, ["attempts", "interruptedAttempts", "coalescedEvents"]),
         ...(supportField(restartTiming, "headerCreditMs") == null ? {} : {
@@ -254,6 +266,8 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
         ...(replay == null ? {} : {liveOwners: supportCount(supportField(url, "liveOwners")), restoreTiming: {
           ...counters(replay, ["pageReads", "records", "invalid", "skipped", "pathMismatches", "alreadyPresent",
             "ownersBefore", "ownersAfter", "emptyOwners", "compiledOwners", "flushes"]),
+          ...(supportField(replay, "liveSkips") == null ? {} : counters(replay, ["liveSkips", "graphChecks",
+            "missingSignatures", "missingSignaturesWithLinks", "writerPages"])),
           ...Object.fromEntries(["elapsedMs", "readMs", "readCreditMs", "replayMs", "priorityMs", "pacingMs",
             "pacingLateMs", "restCreditMs", "flushMs", "maxFlushMs"].map(key => [key, supportDuration(supportField(replay, key))])),
         }}),

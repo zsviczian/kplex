@@ -1,7 +1,8 @@
 /** Eager foreground availability and authority fences through production GraphIndex with real browser IndexedDB.
  * Compare fallback decisions, mixed attachment recovery, additive folder repairs and post-activation
  * prose saves across fresh restarts, including superseded unpublished changes.
- * A late local bootstrap must preserve complete Eager hydration during a resolver wave. */
+ * A late local bootstrap must preserve complete Eager hydration during a resolver wave.
+ * A speculative contributor refresh may observe a different host interval from its older center. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
@@ -1189,15 +1190,20 @@ for(const scenario of ['quiet','early-resolve','resolve','late-resolve','attachm
 });
 
 /** Keep the full page decoder and the genuine host comparison independently suspended outside IDB.
- * A resolver wave makes the saved view read-only, even for an otherwise identical warm restart. */
+ * A resolver wave makes the saved view read-only, even for an otherwise identical warm restart.
+ * Separate a host change before peer selection from a missed notification during the actual read. */
 async function warmPreviewAuthority(scenario) {
-  const M = sourceModules, multiPage = scenario === 'stationary';
+  const M = sourceModules, reciprocal = scenario === 'wave-earlier-gap';
+  const multiPage = scenario === 'stationary' || reciprocal;
   const early = scenario.startsWith('early-');
   const wave = scenario.includes('wave-');
   const matchingPreview = scenario === 'unchanged' || scenario === 'changed-role';
   const {f, settings} = await startupSeed('early-center-' + scenario, 'active', {
     ...(matchingPreview ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
       : {incomingBody: 'Parent:: [[A]]'}),
+    // Both endpoints define the same pair. The initial cover sees the outgoing definition
+    // but needs C's cached body to recover the reciprocal direction and both ontology terms.
+    ...(reciprocal ? {frontmatter: {Parent:'[[B]]', Child:'[[C]]'}} : {}),
     backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : matchingPreview || wave ? 3 : 0,
   });
   const navigate = scenario === 'navigate';
@@ -1273,6 +1279,16 @@ async function warmPreviewAuthority(scenario) {
     equal(source.isInventoryEnabled(), !navigate, 'Only a live or restored center admits the earlier audit');
     let beforeRetry, atFallback, captured, peerReads = 0, peerBuilds = 0;
     const retiredRetry = scenario.includes('peer-');
+    const earlierGap = scenario.includes('wave-earlier-');
+    if (earlierGap) {
+      const preview = index.ensureOnDemandCenterPreview.bind(index);
+      index.ensureOnDemandCenterPreview = /** Advance the host after the first local scope, before contributor selection. */ async (...args) => {
+        await preview(...args);
+        if (args[1] || !index.onDemandHostScopes.has('A.md')) return;
+        if (scenario === 'wave-earlier-role') f.metadata.get('C.md').frontmatter.Child = '[[A]]';
+        index.hostPreview.refreshSource(scenario === 'wave-earlier-role' ? 'C.md' : 'Background-1.md');
+      };
+    }
     if (retiredRetry || wave) {
       const read = source.readBody.bind(source), build = index.hostPreview.build.bind(index.hostPreview);
       source.readBody = async (file, ...args) => {
@@ -1285,11 +1301,14 @@ async function warmPreviewAuthority(scenario) {
           beforeRetry ??= index.onDemandHostScopes.get('A.md');
           peerReads++;
           if (scenario === 'peer-miss') return null;
-          if (scenario === 'peer-wave-gap') index.hostPreview.refreshSource('Background-1.md');
+          if (scenario === 'peer-wave-gap' || scenario === 'peer-wave-earlier-gap') index.hostPreview.refreshSource('Background-1.md');
           if (scenario === 'peer-wave-maintenance') source.maintenanceRevision++;
           if (scenario === 'peer-wave-metadata') f.metadata.set('C.md', {...f.metadata.get('C.md')});
-          if (peerReads === 1 && ['wave-read', 'peer-wave-gap', 'peer-wave-maintenance', 'peer-wave-metadata'].includes(scenario)) {
+          if (peerReads === 1 && (earlierGap || ['wave-read', 'peer-wave-gap', 'peer-wave-maintenance', 'peer-wave-metadata'].includes(scenario))) {
             host.trigger('resolve', f.files.get('Background-0.md'));
+            if (multiPage) for (let i = 1; i < M.SOURCE_MAX_BATCH_RECORDS; i++) host.trigger('resolve', f.files.get('Background-' + i + '.md'));
+            if (earlierGap) ok((index.unrelatedWarmResolves.get(beforeRetry) ?? index.localScopeCertificates.get(beforeRetry).hostRevision)
+              < index.hostPreview.observationRevision(), 'No observation can renew the older scope after a gap');
           }
           if (scenario === 'peer-superseded') index.publicationRevision++;
           if (scenario === 'early-peer-ctime') file.stat.ctime++;
@@ -1325,6 +1344,17 @@ async function warmPreviewAuthority(scenario) {
       equal(source.getCounters().vaultReads, 0, 'No native reads for speculative peers');
       const stats = index.getIndexRecoveryDiagnostics().warmPreview;
       if (scenario === 'peer-miss') equal(stats.contributorMisses, 1, 'Current cache misses differ from role changes');
+      const refusal = {'peer-wave-gap':'contributorHostGaps', 'peer-wave-earlier-gap':'contributorHostGaps',
+        'peer-wave-exhausted':'contributorRetryLimit', 'peer-wave-maintenance':'contributorMaintenanceChanges',
+        'peer-wave-metadata':'contributorOwnerChanges', 'early-peer-ctime':'contributorOwnerChanges',
+        'early-peer-replaced':'contributorOwnerChanges', 'peer-superseded':'contributorWindowChanges'}[scenario];
+      if (refusal) {
+        equal(stats[refusal], 1, 'Explain the interrupted peer read using a single path-free category');
+        equal(stats.contributorInterruptions, stats.contributorRetries + stats.contributorHostGaps
+          + stats.contributorMaintenanceChanges + stats.contributorOwnerChanges + stats.contributorRetryLimit
+          + stats.contributorWindowChanges, 'Count each interrupted peer check once');
+      }
+      ok(!index.contributorResolves.has(beforeRetry), 'A retired preview has no active resolver interval');
       if (wave) {
         equal(stats.contributorRetries, scenario === 'peer-wave-exhausted' ? 1 : 0, 'Only continuously unrelated resolves permit a retry');
         equal(stats.contributorRecoveries, 0, 'Never count a retired attempt as a recovered scope');
@@ -1337,7 +1367,27 @@ async function warmPreviewAuthority(scenario) {
       await deadline(Promise.all([...index.onDemandTasks.values()]), 'Local center preparation during native resolution');
       if (wave) {
         const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+        ok(!index.contributorResolves.has(beforeRetry), 'The independent resolver interval ends when the read finishes');
+        equal(stats.contributorFreshRetries, earlierGap ? 1 : 0, 'Track fresh checks independently of prior cover');
+        if (scenario === 'wave-earlier-role') {
+          ok(index.hasLocalBaseline() && stats.lastBlock === 'role', 'The refreshed role must match the saved graph exactly');
+          equal(stats.contributorRecoveries, 0, 'A fresh probe cannot hide a real relationship edit');
+          equal(index.getNeighborhood('A.md').parents.map(row => row.page.path).sort(), ['B.md', 'C.md'],
+            'A new property supersedes the saved body role even after an unrelated resolve');
+          return {changedRole: true};
+        }
         ok(!index.hasLocalBaseline() && stats.matches === 1, 'A verified unrelated resolver wave cannot force a structural pass');
+        if (earlierGap) {
+          const renewed = index.onDemandHostScopes.get('A.md');
+          ok(renewed !== beforeRetry && index.localScopeCertificates.get(renewed).hostRevision === index.hostPreview.observationRevision(),
+            'Only an independently recompiled preview can close the gap');
+          const saved = index.state.pages.get('A.md').neighbours.get('C.md');
+          const first = beforeRetry.pages.get('A.md').neighbours.get('C.md');
+          ok(first.direction !== saved.direction && first.childTypeDefinition !== saved.childTypeDefinition,
+            'Both direction and ontology depend on the missing declaration');
+          equal(renewed.pages.get('A.md').neighbours.get('C.md').direction, saved.direction, 'Restore both directions');
+          equal(stats.baselines, 0, 'The saved role was confirmed without requesting a second structural pass');
+        }
         equal([stats.contributorInterruptions, stats.contributorRetries, stats.contributorRecoveries], [1, 1, 1],
           'An interrupted optional check may recover exactly once');
         equal([peerReads, peerBuilds], [scenario === 'wave-inflight' ? 2 : 1, scenario === 'wave-compile' ? 2 : 1],
@@ -1370,7 +1420,7 @@ async function warmPreviewAuthority(scenario) {
       ok(index.onDemandHostScopes.has('A.md'), 'A finite local center was prepared');
       const local = index.getNeighborhood('A.md');
       equal(local.parents.map(row => row.page.path), ['B.md'], 'Current host parent before global authority');
-      equal(local.children.find(row => row.page.path === 'C.md')?.typeDefinition, 'parent',
+      equal(local.children.find(row => row.page.path === 'C.md')?.typeDefinition, reciprocal ? 'child, parent' : 'parent',
         'An incoming body-only ontology cannot be replaced by an inferred link');
       ok(local.children.some(row => row.page.path === 'https://example.com/startup-evidence'), 'Body-defined center URL remains visible');
       if (multiPage) {
@@ -1482,7 +1532,8 @@ async function warmPreviewAuthority(scenario) {
 
 for (const scenario of ['unchanged', 'changed-role', 'stationary', 'early-resolve', 'early-replaced', 'early-changed',
   'early-size', 'early-unverified', 'early-center', 'early-role', 'early-peer-ctime', 'early-peer-replaced',
-  'wave-read', 'wave-inflight', 'wave-compile', 'peer-wave-gap', 'peer-wave-exhausted', 'peer-wave-maintenance',
+  'wave-read', 'wave-inflight', 'wave-compile', 'wave-earlier-gap', 'wave-earlier-role', 'peer-wave-earlier-gap',
+  'peer-wave-gap', 'peer-wave-exhausted', 'peer-wave-maintenance',
   'peer-wave-metadata', 'peer-miss',
   'peer-unavailable', 'peer-superseded', 'navigate', 'released', 'disposed']) {
   test('a demanded Eager center regains source authority during the warm page decode after a resolver wave (' + scenario + ')', async t => {
@@ -1493,7 +1544,7 @@ for (const scenario of ['unchanged', 'changed-role', 'stationary', 'early-resolv
       const result = await browser.evaluate(`(${warmPreviewAuthority.toString()})('${scenario}')`);
       if (scenario === 'disposed' || scenario === 'released' || scenario.includes('peer-')) assert.equal(result.retired, true);
       else if (scenario.startsWith('early-') && scenario !== 'early-resolve') assert.equal(result.fallback, true);
-      else if (scenario === 'changed-role') assert.equal(result.changedRole, true);
+      else if (scenario === 'changed-role' || scenario === 'wave-earlier-role') assert.equal(result.changedRole, true);
       else t.diagnostic(result.files + ' files, ' + result.elapsedMs + ' ms from native observation to proven current center with full pages held');
     } finally { await browser.cleanup(); }
   });
