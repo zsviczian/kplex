@@ -983,13 +983,14 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   const sweep = early === 'transaction-sweep' || wave;
   const missingPeer = early === 'transaction-unproven', wrongPeer = early === 'transaction-mismatch';
   const peer = early === 'transaction-peer' || early === 'transaction-active' || missingPeer || wrongPeer;
-  const liveUrls = early === 'transaction-url' || sweep || early === 'transaction-reselect' || peer;
+  const reselect = early === 'transaction-reselect' || early === 'transaction-reselect-overlap';
+  const liveUrls = early === 'transaction-url' || sweep || reselect || peer;
   const firstRead = early === 'transaction' || liveUrls || gap;
   const M = window.sourceModules, f = await fixture('mixed-startup-' + mode), {vault, metadataCache: host} = f.app;
   const uncertain = mode === 'replacement' || mode === 'unconfirmed';
   const interruptedBuild = mode === 'reported-structural';
   const delayedFolders = mode === 'split-late-folders', split = delayedFolders || mode === 'split-deletion';
-  const overlap = mode === 'delete-overlap';
+  const overlap = mode === 'delete-overlap' || early === 'transaction-reselect-overlap';
   const reported = mode.startsWith('reported-'), deleting = reported || mode === 'delete' || overlap;
   const transferNote = mode === 'reported-child-transfer';
   const survivingTransfer = mode === 'surviving-transfer';
@@ -1049,7 +1050,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   host.getFirstLinkpathDest = /** Only Obsidian selects among ambiguous basenames. */ literal =>
     literal === 'Target' ? f.files.get('Old/Target.md') ?? f.files.get('Other/Target.md')
       : f.files.get(literal) ?? f.files.get(literal + '.md') ?? null;
-  let index, p, changed = false, retry = null, stopOverlap;
+  let index, p, changed = false, retry = null, stopOverlap, firstOpening;
   /** Destroy only the current plugin lifetime. Reuse the host and the real IndexedDB generation. */
   const close = () => {
     if (p) p.unloading = true;
@@ -1156,6 +1157,9 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   /** Both comparison routes encounter the same independent change after capturing their input. */
   const interrupt = () => {
     if (changed || branch.path !== (reported ? 'Other/Renamed' : 'Moved')) return;
+    // The injected coordinate change has settled. The deletion below interrupts this
+    // header pass and can leave a separate retirement running when the next pass opens.
+    if (reselect) firstOpening = index.sourceAcquisition.getRecoveryDiagnostics().restartRootFailures;
     changed = true;
     if (existingPicture) {
       edit(moved, 'Parent:: [[A]]\n![[Image.png]]', picture);
@@ -1493,7 +1497,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
         observe((file, body) => file === unaffected[4] ? Promise.reject(new Error('Unavailable comparison')) : compare(file, body));
     }
     let superseded = 0;
-    if (sweep || early === 'transaction-reselect') {
+    if (sweep || reselect) {
       const validate = repository.validateLocalDependencies.bind(repository);
       repository.validateLocalDependencies = /** Change the selected root once, or again during the fresh lookup. */ async (...args) => {
         if (args[3] && superseded < (sweep ? 2 : 1)) {
@@ -1708,9 +1712,20 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
     'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
     const passes = recovery.inventories.recent;
-    if (sweep || early === 'transaction-reselect') {
-      equal([superseded, recovery.restartRootFailures?.openingSuperseded, recovery.restartRootFailures?.retries,
-        recovery.restartRootFailures?.recovered], [sweep ? 2 : 1, sweep ? 2 : 1, 1, sweep ? 0 : 1], 'Only one opening retry');
+    const counts = recovery.restartRootFailures;
+    if (sweep || reselect) {
+      const opening = reselect ? firstOpening : counts;
+      equal([superseded, opening?.openingSuperseded, opening?.retries, opening?.recovered],
+        [sweep ? 2 : 1, sweep ? 2 : 1, 1, sweep ? 0 : 1], 'Only one retry of the superseded opening');
+    }
+    if (reselect) {
+      // These totals span both passes. A second retry needs its own observed pending
+      // writer, a successful join or repair and a fresh, successful opening lookup.
+      const pending = counts.openingUnsaved + counts.openingPending;
+      ok(pending <= 1, 'At most one pending writer can interrupt the second opening');
+      equal([counts.openingSuperseded, counts.joined + counts.repaired,
+        counts.retries - firstOpening.retries, counts.recovered - firstOpening.recovered],
+        [1, pending, pending, pending], 'Account for each opening retry independently');
     }
     const expected = uncertain || sweep ? ['cancelled', 'complete'] : deferredMetadata ? ['incomplete', 'complete']
       : mode === 'reported-inside' ? ['complete'] : [];
@@ -1719,8 +1734,9 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
         recovery.folderProofFailure, recovery.restartRootFailures, recovery.restartOwnersExamined,
         passes.map(/** Include the admission evidence in a failed assertion. */ row => row.trigger)]));
     if (overlap) {
-      const counts = recovery.restartRootFailures;
-      equal([counts?.openingUnsaved, counts?.retries, counts?.recovered, counts?.joined], [1, 1, 1, 1],
+      const expectedRetries = reselect ? 2 : 1;
+      equal([counts?.openingUnsaved, counts?.retries, counts?.recovered, counts?.joined],
+        [1, expectedRetries, expectedRetries, 1],
         'Join the active retirement once and select a fresh opening root');
     }
     if (deferredMetadata) {
@@ -1795,6 +1811,7 @@ for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['report
   ['reported-child-attachment', 'transaction-peer'], ['reported-child-attachment', 'transaction-unproven'],
   ['reported-child-attachment', 'transaction-active'], ['reported-child-attachment', 'transaction-mismatch'],
   ['reported-child-attachment', 'transaction-sweep'], ['reported-child-attachment', 'transaction-reselect'],
+  ['reported-child-attachment', 'transaction-reselect-overlap'],
   ['reported-child-attachment', 'transaction-wave'], ['reported-child-attachment', 'transaction-drift'],
   ['reported-child-attachment', 'transaction-overflow'],
   ['reported-child-attachment', true], ['reported-child-delete', true],
