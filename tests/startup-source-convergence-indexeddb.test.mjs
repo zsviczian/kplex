@@ -13,6 +13,8 @@
  * a rejected physical membership check and a cancelled private progressive build.
  * A first-transaction rename can span multiple visible baselines and live URL edits.
  * Exercise the same recovery with a superseded root, a full sweep and a publication gap.
+ * Resolve more owners than a repair batch can hold, keeping real edits, subsequent
+ * dependencies and older saved signatures separate from verified unchanged observations.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -969,7 +971,9 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
 async function mixedFolderRecovery(view, mode, afterPages = false, early = false) {
   const partial = early === 'mid-page' || early === 'mid-repeat' || early === 'mid-folder';
   const gap = early === 'transaction-gap';
-  const sweep = early === 'transaction-sweep';
+  const overflow = early === 'transaction-overflow', drift = early === 'transaction-drift';
+  const wave = early === 'transaction-wave' || overflow || drift;
+  const sweep = early === 'transaction-sweep' || wave;
   const missingPeer = early === 'transaction-unproven', wrongPeer = early === 'transaction-mismatch';
   const peer = early === 'transaction-peer' || early === 'transaction-active' || missingPeer || wrongPeer;
   const liveUrls = early === 'transaction-url' || sweep || early === 'transaction-reselect' || peer;
@@ -1017,7 +1021,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   add('B.md');
   const late = add('Late.md', 'Parent:: [[B]]');
   const trash = reported ? null : add('Trash.md'), attachment = reported ? null : add('Removed.png');
-  for (let i = 0; i < 24; i++) add('Untouched-' + i + '.md');
+  const unaffected = [];
+  for (let i = 0; i < (wave ? 280 : 24); i++) unaffected.push(add('Untouched-' + i + '.md'));
   vault.getRoot = () => root;
   vault.getFolderByPath = path => folders.get(path) ?? null;
   vault.getAbstractFileByPath = path => f.files.get(path) ?? folders.get(path) ?? null;
@@ -1299,10 +1304,25 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       index.indexedDb.iterateSnapshotPages = /** Interrupt the first completed transaction before it can expose a page. */ async (...args) => {
         if (index.snapshotHydrationDiagnostics.attempts === 1) {
           ok(await index.initializeOnDemandBaseline(), 'The visible center has a physical baseline');
+          if (wave) {
+            for (const file of [...unaffected, late]) host.trigger('resolve', file);
+            host.trigger('resolved');
+            ok(source.pendingGraphSources().size > 256 && source.isInitialResolutionObservation(unaffected[0].path),
+              'Startup resolver observations exceed the repair budget before the real edit');
+          }
           const current = args[2];
           args[2] = /** A real rename replaces that public baseline while the private page is in flight. */ operation => {
             if (operation === 'transaction' && branch.path === 'Old') nameFile(moved, 'Old/Renamed.md');
             return current(operation);
+          };
+        } else if (wave) {
+          ok(source.pendingGraphSources().size > 256, 'The sweep alone cannot acknowledge any graph entries');
+          const visit = args[1];
+          args[1] = /** Simulate an older saved signature and a new dependent while the new reader is private. */ page => {
+            if (drift && page.path === unaffected[1].path) source.noteGraphSourceChange(page.path);
+            if (drift && page.path === unaffected[3].path) f.metadata.set(page.path, {...f.metadata.get(page.path)});
+            return visit((overflow && page.path.startsWith('Untouched-') || drift && page.path === unaffected[0].path)
+              ? {...page, semanticSignature: 'older-graph'} : page);
           };
         }
         const complete = await read(...args);
@@ -1369,6 +1389,11 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       } else if (phase === 'relations' && branch.path === 'Old') changeFolder();
     };
     const source = index.sourceAcquisition, repository = source.repository;
+    if (drift) {
+      const observe = source.observeSnapshotResolvers.bind(source);
+      source.observeSnapshotResolvers = /** A failed optional comparison must not abort source verification. */ compare =>
+        observe((file, body) => file === unaffected[4] ? Promise.reject(new Error('Unavailable comparison')) : compare(file, body));
+    }
     let superseded = 0;
     if (sweep || early === 'transaction-reselect') {
       const validate = repository.validateLocalDependencies.bind(repository);
@@ -1473,14 +1498,26 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
         'A live rename supersedes the partially decoded graph');
       else equal([failure?.phase, failure?.reason, failure?.pages], ['pages', 'physical-membership-changed', 0], 'No pages decoded yet');
       const stats = index.getSnapshotHydrationDiagnostics();
+      if (wave) {
+        equal([stats.topologyJournal, stats.topologyResolverCandidates, stats.topologyResolverMatches],
+          [unaffected.length + 7, unaffected.length - Number(drift), overflow ? 0 : unaffected.length - (drift ? 4 : 0)],
+          'Resolver proofs need exact saved signatures and unchanged graph sequences');
+        if (overflow) equal(stats.topologyBlock, 'journal-limit', 'Too many older signatures require a rebuild');
+        else {
+          const journal = source.pendingGraphSources();
+          ok(journal.has(late.path) && !journal.has(unaffected[2].path), 'Only verified unchanged work is retired');
+          if (drift) for (const n of [0, 1, 3, 4]) ok(journal.has(unaffected[n].path),
+            'An older signature, new dependency, replaced metadata and failed comparison all retain graph work');
+        }
+      }
       if (firstRead) equal(stats.topologyBaselines, 2, 'Count actual structural publications, not preview requests');
       if (gap) equal([stats.topologyRecovery, stats.topologyBlock, stats.attempts, stats.topologyRetries],
         ['unsettled', 'publication-gap', 1, 0], 'An unrelated publication still blocks reopening');
       else if (missingPeer) equal([stats.topologyRecovery, stats.attempts, stats.topologyRetries],
         ['proof', 1, 0], 'Only a proven peer may survive the structural refresh');
-      else if (partial || firstRead) equal(stats.topologyRecovery, early === 'mid-repeat' || wrongPeer ? 'rejected' : 'restored', 'Final retry outcome');
+      else if (partial || firstRead) equal(stats.topologyRecovery, early === 'mid-repeat' || wrongPeer || overflow ? 'rejected' : 'restored', 'Final retry outcome');
       if (!gap && !missingPeer) equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
-        [2, 1, 1, early !== 'repeat' && early !== 'mid-repeat' && early !== 'saved' && !wrongPeer], 'Recover the original generation at most once ' +
+        [2, 1, 1, early !== 'repeat' && early !== 'mid-repeat' && early !== 'saved' && !wrongPeer && !overflow], 'Recover the original generation at most once ' +
           JSON.stringify([stats.route, stats.topologyRecovery, stats.firstFailure, stats.retryFailure, f.files.has('More.png'), index.getHostStructuralRevision()]));
     } else equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
     let writing;
@@ -1505,7 +1542,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       && current.vaultSignature === M.computeVaultSignature(f.app), 'Current tree persisted');
     const work = p.startupDiagnostics.snapshot().sessionWork;
     equal([work.completeSnapshotSaves, work.fullBuildStarts], [early === 'temporary' ? 0 : 1,
-      firstRead && !gap && !missingPeer && !wrongPeer || early === true || early === 'temporary' || early === 'foreground'
+      firstRead && !gap && !missingPeer && !wrongPeer && !overflow || early === true || early === 'temporary' || early === 'foreground'
         || early === 'mid-page' || early === 'mid-folder' ? 0 : 1],
     'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
@@ -1579,6 +1616,8 @@ for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['report
   ['reported-child-attachment', 'transaction-peer'], ['reported-child-attachment', 'transaction-unproven'],
   ['reported-child-attachment', 'transaction-active'], ['reported-child-attachment', 'transaction-mismatch'],
   ['reported-child-attachment', 'transaction-sweep'], ['reported-child-attachment', 'transaction-reselect'],
+  ['reported-child-attachment', 'transaction-wave'], ['reported-child-attachment', 'transaction-drift'],
+  ['reported-child-attachment', 'transaction-overflow'],
   ['reported-child-attachment', true], ['reported-child-delete', true],
   ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'],
   ['reported-child-attachment', 'foreground'], ['delete', 'saved']]) {

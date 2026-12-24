@@ -3,6 +3,7 @@
  * owners. Holds begin outside completed transactions, never advance a virtual timeout, and have
  * independent failure cleanup. Preview readability remains separate from current write authority.
  * Exercise concurrent snapshot activation, live URL edits and the durability of replacement owners.
+ * Separate direct host lookup, listed Markdown membership and graph binding without another scan.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -63,6 +64,7 @@ test('saved preview does not join shared URL cache replay',async t=>{
           await savedPreviewDeadline(entered,'Admitted graph writer');
           q.release();ok(await savedPreviewDeadline(task,'URL convergence'),'Independent URL discovery completed');
           equal(i.getIndexRecoveryDiagnostics().url.restoreTiming.writerPages,1,'One page replayed with an admitted writer');
+          equal(i.getIndexRecoveryDiagnostics().url.ownerCoverage,undefined,'Ordinary signature coverage needs no sample');
           equal((await db.readSnapshotMeta()).generation,active,'Earlier graph remains active');
           release();ok(await savedPreviewDeadline(writing,'Graph activation'),'Complete replacement');
           ok((await db.readSnapshotMeta()).generation!==active,'Committed graph activated');
@@ -80,7 +82,7 @@ test('saved preview does not join shared URL cache replay',async t=>{
             extras.set(file.path,file);
             rows.push({path:file.path,mtime:file.stat.mtime,size:file.stat.size,urls:index===0?q.body.urls:[],frontmatter:{},inlineFieldOccurrences:[]});
           }
-          vault.getFileByPath=path=>extras.get(path)??lookup(path);
+          vault.getFileByPath=/** Simulate extra native files outside the Markdown enumeration. */ path=>extras.get(path)??lookup(path);
           ok(await i.indexedDb.putUrlOwners(rows),'Additional URL owners');
           const task=i.startBackgroundUrlIndex();await savedPreviewDeadline(q.entered,'Hold the read page');
           q.releaseSources();
@@ -92,9 +94,70 @@ test('saved preview does not join shared URL cache replay',async t=>{
           const url=i.getIndexRecoveryDiagnostics().url,stats=url.restoreTiming;
           equal([url.restored,url.checked,url.liveOwners],[8,1,8],'No unproved retirement');
           equal([stats.graphChecks,stats.missingSignatures,stats.missingSignaturesWithLinks],[8,7,1],'Count unsupported signatures and their positive incidence');
+          equal(url.ownerCoverage,{changed:0,omitted:0,listedBound:0,listedUnbound:0,listedMissing:0,listedOther:0,listedWithLinks:0,
+            unlistedBound:0,unlistedUnbound:0,unlistedMissing:7,unlistedOther:0,unlistedWithLinks:1},'Direct lookup succeeds outside the host enumeration and graph');
+          url.ownerCoverage.unlistedMissing=0;
+          equal(i.getIndexRecoveryDiagnostics().url.ownerCoverage.unlistedMissing,7,'Counter snapshots are detached');
           equal([f.work.markdownEnumerations,f.work.fileEnumerations,url.reads],[2,0,0],'Only ordinary discovery and closure');
           return true;
         }finally{vault.getFileByPath=lookup;q.close();}
+      })()`));
+    });
+    await t.test('missing URL signature checks distinguish an enumerated current binding and exclude changed owners within a fixed budget',/** Exercise a full URL cursor page and a short tail. */ async()=>{
+      assert(await browser.evaluate(`(/** Use a genuine saved page lacking a signature and additional lookup-only files. */ async()=>{
+        const q=await savedPreviewUrlFixture('url-owner-membership','eager'),i=q.index,f=q.f,vault=f.app.vault;
+        const lookup=vault.getFileByPath,markdown=vault.getMarkdownFiles,extras=new Map(),rows=[];
+        try{
+          for(let index=0;index<67;index++){
+            const file=new ContributorFile('Z-'+String(index).padStart(2,'0')+'.md');
+            extras.set(file.path,file);
+            rows.push({path:file.path,mtime:file.stat.mtime,size:file.stat.size,urls:[],frontmatter:{},inlineFieldOccurrences:[]});
+          }
+          vault.getFileByPath=/** The extra files are individually visible to the URL cursor. */ path=>extras.get(path)??lookup(path);
+          ok(await i.indexedDb.putUrlOwners(rows),'Seed more missing owners than the diagnostic limit');
+          const task=i.startBackgroundUrlIndex();await savedPreviewDeadline(q.entered,'Hold the read page');
+          q.releaseSources();
+          ok((await savedPreviewDeadline(i.restorePersistedSnapshot([q.file.path]),'Graph preview')).restored,'Preview');
+          await savedPreviewDeadline(i.waitForSnapshotHydration(),'Graph hydration',8000);
+          ok(i.fullSnapshotHydrated&&i.state.pages.get(q.file.path)?.file===q.file&&!i.semanticFingerprints.has(q.file.path),
+            'A saved page can still be bound when its signature is absent');
+          f.work.reset();
+          vault.getMarkdownFiles=/** Substitute one native identity after replay and list another previously omitted owner. */ function(){
+            const files=markdown.call(this);
+            if(f.work.markdownEnumerations===1)extras.set('Z-00.md',new ContributorFile('Z-00.md'));
+            return [...files,extras.get('Z-01.md')];
+          };
+          q.release();ok(await savedPreviewDeadline(task,'URL convergence'),'No change to URL readiness');
+          const url=i.getIndexRecoveryDiagnostics().url;
+          equal([url.restoreTiming.missingSignatures,url.checked,url.liveOwners],[68,2,68],'No owner is retired by the diagnostic');
+          equal(url.ownerCoverage,{changed:1,omitted:4,listedBound:1,listedUnbound:0,listedMissing:1,listedOther:0,listedWithLinks:1,
+            unlistedBound:0,unlistedUnbound:0,unlistedMissing:61,unlistedOther:0,unlistedWithLinks:0},'Stale owner excluded, linked bound owner distinguished');
+          equal([f.work.markdownEnumerations,f.work.fileEnumerations,url.reads],[2,0,0],'No new discovery or body work');
+          ok(!i.urlSignatureSample,'No native references survive discovery');
+          return true;
+        }finally{vault.getFileByPath=lookup;vault.getMarkdownFiles=markdown;q.close();}
+      })()`));
+    });
+    await t.test('an incomplete final Markdown check cannot classify unlisted URL owners',/** Preserve the original URL coverage gate. */ async()=>{
+      assert(await browser.evaluate(`(/** Interrupt the last enumeration after a complete cached URL publication. */ async()=>{
+        const q=await savedPreviewUrlFixture('url-owner-incomplete','eager'),i=q.index,f=q.f,vault=f.app.vault;
+        const markdown=vault.getMarkdownFiles;
+        try{
+          const task=i.startBackgroundUrlIndex();await savedPreviewDeadline(q.entered,'Hold the read page');
+          q.releaseSources();
+          ok((await savedPreviewDeadline(i.restorePersistedSnapshot([q.file.path]),'Graph preview')).restored,'Preview');
+          await savedPreviewDeadline(i.waitForSnapshotHydration(),'Graph hydration',8000);
+          f.work.reset();
+          vault.getMarkdownFiles=/** A newly listed note prevents the closure check from visiting the observed owner. */ function(){
+            const files=markdown.call(this);
+            return f.work.markdownEnumerations===2?[f.add('New.md'),...files]:files;
+          };
+          q.release();equal(await savedPreviewDeadline(task,'URL convergence'),false,'Required native discovery stays incomplete');
+          const url=i.getIndexRecoveryDiagnostics().url;
+          equal([url.restoreTiming.missingSignatures,url.checked,f.work.markdownEnumerations],[1,1,2],'One cached owner was observed');
+          ok(!url.ownerCoverage&&!i.urlSignatureSample,'No partial receipt or retained sample');
+          return true;
+        }finally{vault.getMarkdownFiles=markdown;q.close();}
       })()`));
     });
     await t.test('a same-stat source publication preceding native notification wins over an older completed URL cursor',async()=>{

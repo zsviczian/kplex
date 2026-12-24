@@ -283,6 +283,8 @@ export function projectSupportIndex(input: unknown) {
           topologyBlock: supportCode(supportField(hydration, "topologyBlock"), SNAPSHOT_TOPOLOGY_BLOCKS),
         }),
         ...(supportField(hydration, "topologyBaselines") == null ? {} : supportCounters(hydration, ["topologyBaselines"])),
+        ...(supportField(hydration, "topologyJournal") == null ? {} : supportCounters(hydration,
+          ["topologyJournal", "topologyResolverCandidates", "topologyResolverMatches"])),
       }),
       ...supportNavigationTiming(supportField(hydration, "navigation")),
       ...(supportField(hydration, "evidenceTiming") == null ? {} : {evidenceTiming: supportPhaseTiming(supportField(hydration, "evidenceTiming"))}),

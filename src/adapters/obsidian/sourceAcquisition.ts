@@ -7,7 +7,8 @@
  * dependents. A parent rename may precede its descendants. Preserve only a bounded set
  * of verified original identities for one recheck at resolver close. A descendant prefix
  * notification preserves an independently proven filename change only for the same live
- * parent and file. Moves between two captured parents adjust the expected child counts
+ * parent and file. Only a verified move of that same tree can explain a return to its
+ * original destination. Moves between two captured parents adjust the expected child counts
  * only while both ends remain verifiable. An emptied folder can close against native file deletions
  * in the same resolver wave. Missing membership keeps the ordinary global audit.
  * Bounded native membership never replaces source or graph validation.
@@ -151,7 +152,20 @@ import { entityFactForFile, entityFactForFolder, ObsidianStructuralPatchSourceCo
 import { hostLinkRecord } from "./hostLinkSourceCollector";
 import { resolveObsidianReferenceTarget } from "./ontologySourceCollector";
 
-type FileObservation = { identity: string | null; observation?: SourceObservation; validatedHostRevision?: number; revision: number; dirty: boolean; bodyDirty: boolean; resolutionDirty: boolean; dependentRevision?: number; initialResolutionRevision?: number; path: string; oldPath?: string; created: boolean; impact: Promise<void> | null; graphInputCurrent?: () => boolean; graphResolution?: { pending: boolean } };
+type FileObservation = { identity: string | null; observation?: SourceObservation; validatedHostRevision?: number; revision: number; dirty: boolean; bodyDirty: boolean; resolutionDirty: boolean; dependentRevision?: number; initialResolutionRevision?: number; resolverGraphSequence?: number; path: string; oldPath?: string; created: boolean; impact: Promise<void> | null; graphInputCurrent?: () => boolean; graphResolution?: { pending: boolean } };
+
+/** A source comparison can nominate a graph owner for comparison, never acknowledge it.
+ * The graph must independently confirm the exact saved signature on a fresh publication. */
+export type SnapshotResolverProof = Readonly<{
+  file: TFile; cache: WeakRef<CachedMetadata>; revision: number; sequence: number; signature: string;
+}>;
+type ResolverComparison = {
+  signature: (file: TFile, body: ParsedBodyMetadata) => Promise<string | null>;
+  completed?: Map<string, SnapshotResolverProof>;
+};
+// Borrow journal keys and native references. Retain only fixed-size digests, never bodies,
+// metadata or declarations. An excessive wave stays with ordinary graph recovery.
+const MAX_SNAPSHOT_RESOLVER_PROOFS = 8192;
 type SourceCoordinates = Readonly<{ order: number; markdownOrder: number }>;
 /** One compact SHA input and its digest, scoped to a single observation pass. */
 type HostDigestMemo = {text: string; digest: string};
@@ -412,6 +426,7 @@ export class ObsidianSourceAcquisition {
   /** Enabled by a complete eager build; coalesces graph work independently of source persistence. */
   private graphChanges: Map<string, number> | null = null;
   private graphChangeSequence = 0;
+  private resolverComparison: ResolverComparison | null = null;
   private graphMaintenanceRevision = 0;
   /** A fresh complete graph may borrow physically current persisted dependency heads for urgent
    * repair while the metadata audit continues. Unknown host drift retires this capability. */
@@ -903,6 +918,7 @@ export class ObsidianSourceAcquisition {
   /** Apply one file observation after the caller has fenced its host event. */
   private recordNativeFileChange(file: TFile, created: boolean, oldPath: string | undefined, bodyChanged: boolean,
     initialResolverProgress: boolean, dependenciesWereReady: boolean): void {
+    const previous = initialResolverProgress ? this.graphChanges?.get(file.path) : undefined;
     this.noteGraphSourceChange(file.path);
     if (oldPath) this.noteGraphSourceChange(oldPath);
     const state = this.state(file);
@@ -910,6 +926,9 @@ export class ObsidianSourceAcquisition {
       && !state.bodyDirty && !state.created && !state.oldPath;
     state.revision += 1; state.dirty = true; state.bodyDirty ||= bodyChanged || created;
     state.initialResolutionRevision = resolutionObservationOnly ? state.revision : undefined;
+    // A resolver notification cannot convert an earlier edit or dependent into a no-op.
+    if (resolutionObservationOnly && (previous === undefined || previous === state.resolverGraphSequence)
+      && this.graphChanges) state.resolverGraphSequence = this.graphChangeSequence;
     if (created) { state.identity = this.repository.createIdentity(); state.created = true; }
     if (oldPath) state.oldPath = oldPath;
     this.repository.cancelSource(oldPath ?? state.path);
@@ -1066,11 +1085,14 @@ export class ObsidianSourceAcquisition {
 
   /** A moved-out child can explain a missing member only while the same file is live under
    * the proven destination. For a moved-in child the subtree itself checks current membership.
-   * Neither case can reuse an occupied old coordinate. */
-  private hydratingRenameCurrent(file: TFile, move: HydratingRename, members: HydratingMembers, emptied: boolean): boolean {
+   * On a return, a previously renamed file may itself occupy its last prefix coordinate.
+   * The subtree still proves both exact lookups there, and every prior name must remain vacant. */
+  private hydratingRenameCurrent(file: TFile, move: HydratingRename, members: HydratingMembers, emptied: boolean,
+    returning: boolean): boolean {
     const vault = this.app.vault, borrowed = this.hydratingFolders;
     if (!borrowed || borrowed.renamed.get(file) !== move) return false;
-    for (const coordinate of [move.original, move.prior, move.movedFrom]) {
+    const prefix = returning && members.get(file)?.path === move.movedFrom ? undefined : move.movedFrom;
+    for (const coordinate of [move.original, move.prior, prefix]) {
       if (coordinate && (vault.getAbstractFileByPath(coordinate) || vault.getFileByPath(coordinate))) return false;
     }
     const from = borrowed.folders.get(move.from);
@@ -1105,7 +1127,8 @@ export class ObsidianSourceAcquisition {
 
   /** A populated root-only move can precede the graph and its local dependency authority.
    * Match each original file incarnation and folder count. A descendant still carrying its
-   * exact old prefix can settle until resolver close. Other mismatches remain unqualified. */
+   * exact old prefix can settle until resolver close. An initially occupied folder path
+   * requires a confirmed prior move of that very tree and the original native parent. */
   private observeHydratingFolderMutation(root: TFolder, oldPath?: string): boolean {
     const borrowed = this.hydratingFolders;
     /** Preserve the first rejection until this wave is covered or enters global recovery. */
@@ -1135,10 +1158,14 @@ export class ObsidianSourceAcquisition {
     const expectedCount = origin.children + (shifts.get(root) ?? 0);
     if (!origin.children && !expectedCount) return reject("startup-origin-empty");
     if ((origin.movedTo ?? origin.path) !== (oldPath ?? root.path)) return reject("startup-origin-moved");
+    // The previous wave must already have closed. The captured object, its last observed
+    // location and its original path must all agree. A different vacated path stays unsafe.
+    const returning = !removing && origin.path === root.path && origin.movedTo === oldPath
+      && oldPath !== root.path && parent?.path === root.parent?.path && !this.retiredNativePaths.has(root);
     if (!removing) {
       if (!parent || !root.parent || (parent.movedTo ?? parent.path) !== root.parent.path) return reject("startup-parent");
       if (!root.name || root.name.includes("/")) return reject("startup-path");
-      if (borrowed.folderPaths.has(root.path) || borrowed.filesByPath.has(root.path)) return reject("startup-destination");
+      if (borrowed.filesByPath.has(root.path) || borrowed.folderPaths.has(root.path) && !returning) return reject("startup-destination");
     }
     const token = borrowed.token, path = root.path;
     const emptied = removing && expectedCount > 0 && root.children.length === 0;
@@ -1182,7 +1209,7 @@ export class ObsidianSourceAcquisition {
     const current = (): boolean => {
       if (this.hydratingFolders?.token !== token || root.path !== path) return false;
       const vault = this.app.vault;
-      for (const [file, move] of related) if (!this.hydratingRenameCurrent(file, move, members, emptied)) return false;
+      for (const [file, move] of related) if (!this.hydratingRenameCurrent(file, move, members, emptied, returning)) return false;
       if (!removing && (!root.parent || (root.parent.path && root.parent.path !== "/"
         ? vault.getFolderByPath(root.parent.path) : vault.getRoot()) !== root.parent
         || path !== (root.parent.path && root.parent.path !== "/" ? root.parent.path + "/" : "") + root.name)) return false;
@@ -1619,6 +1646,9 @@ export class ObsidianSourceAcquisition {
     this.knownResolverWave = false;
     this.uncoveredResolverWave = false;
     this.emptyFolderCreateWave = null;
+    // The initial native wait may finish without an immediate global audit. A move whose
+    // subtree failed at close can never establish the starting location of a later return.
+    if (!covered && this.nativeFolderMutationWave.size) this.releaseHydratingFolders();
     this.nativeFolderMutationWave.clear();
     if (this.hydratingFolders) this.hydratingFolders.deleted = undefined;
     this.attachmentTopologyWave = new WeakMap();
@@ -3601,13 +3631,45 @@ export class ObsidianSourceAcquisition {
       this.graphMaintenanceRevision = this.maintenanceRevision;
       // A warm graph may be admitted after a same-stat native edit was already observed. Carry
       // those coalesced owners forward; a cache signature cannot cover their newer input.
-      for (const file of this.pendingKnownFiles) this.noteGraphSourceChange(file.path);
+      for (const file of this.pendingKnownFiles) {
+        this.noteGraphSourceChange(file.path);
+        const state = this.states.get(file);
+        if (state && state.initialResolutionRevision === state.revision) state.resolverGraphSequence = this.graphChangeSequence;
+      }
     }
     return this.graphChangeSequence;
   }
 
   /** Existing source discovery owns this coalesced set; graph consumers never enumerate the vault. */
   pendingGraphSources(): ReadonlyMap<string, number> | null { return this.graphChanges; }
+
+  /** Observe only the sweep joined by a retired active snapshot. Cancelled and incomplete
+   * sweeps never hand off their comparisons. Releasing this observer leaves all graph debt intact. */
+  observeSnapshotResolvers(signature: ResolverComparison["signature"]): () => Map<string, SnapshotResolverProof> | undefined {
+    const check: ResolverComparison = {signature};
+    this.resolverComparison = check;
+    return () => {
+      if (this.resolverComparison !== check) return undefined;
+      this.resolverComparison = null;
+      return !this.closed && this.hasSemanticDependencies() ? check.completed : undefined;
+    };
+  }
+
+  /** Check again at the actual saved graph handoff. Newer edits, dependent invalidations
+   * and even a second notification at the same physical stamp retain their own sequence. */
+  snapshotResolverCurrent(path: string, proof: SnapshotResolverProof): boolean {
+    const state = this.states.get(proof.file), cache = proof.cache.deref();
+    return !!cache && this.graphChanges?.get(path) === proof.sequence && state?.resolverGraphSequence === proof.sequence
+      && state.revision === proof.revision && !state.graphResolution?.pending
+      && !state.dirty && !state.bodyDirty && !state.resolutionDirty && !state.created && !state.oldPath
+      && !this.replayRepairRevisions.has(proof.file) && proof.file.path === path && this.app.vault.getFileByPath(path) === proof.file
+      && this.app.metadataCache.getFileCache(proof.file) === cache;
+  }
+
+  /** Called synchronously only for an owner verified against the newly published graph. */
+  acknowledgeSnapshotResolver(path: string, proof: SnapshotResolverProof): boolean {
+    return this.snapshotResolverCurrent(path, proof) && this.graphChanges!.delete(path);
+  }
 
   /** A full graph covers its captured prefix, never events observed while it was being built. */
   acknowledgeGraphPublication(sequence: number, maintenanceRevision: number): void {
@@ -4806,6 +4868,9 @@ export class ObsidianSourceAcquisition {
           return ready;
         }
         broad = true;
+        const comparison = typeof WeakRef === "function" ? this.resolverComparison : null;
+        const verified = comparison ? new Map<string, SnapshotResolverProof>() : undefined;
+        if (comparison) comparison.completed = undefined;
         if (this.restartInventoryChecked || this.environmentMaintenancePending) this.restartDigests = null;
         if (this.failedInventory?.revision === this.inventoryRevision) this.sameRevisionRetries++;
         const trigger = this.activityGlobalReason ?? (this.restartInventoryChecked ? "local-authority-unavailable" : "startup-offline");
@@ -5079,6 +5144,18 @@ export class ObsidianSourceAcquisition {
           sourceSweepMs.acquisition += performance.now() - stepStarted;
           if (!body || !ownerCurrent()) return miss("acquisition");
           stepStarted = performance.now();
+          // Only the protected inventory reader authenticates values, metadata, URL rows
+          // and individual resolution targets in one lease. acquire() confirms that same
+          // selection. Never infer equivalence from a repaired head or an aggregate link count.
+          const sequence = capture.state.resolverGraphSequence;
+          const candidate = comparison && verified && this.resolverComparison === comparison
+            && verified.size < MAX_SNAPSHOT_RESOLVER_PROOFS && sequence !== undefined
+            && this.graphChanges && this.graphChanges.size > SOURCE_MAX_BATCH_RECORDS
+            && this.graphChanges.size <= MAX_SNAPSHOT_RESOLVER_PROOFS + SOURCE_MAX_BATCH_RECORDS
+            && this.graphChanges.get(file.path) === sequence && capture.state.dirty
+            && capture.state.initialResolutionRevision === capture.revision && !capture.state.graphResolution?.pending
+            && head && head.observation.epoch !== this.epoch && this.bodySelections.get(body)?.head === head
+            && this.bodySelections.get(body)?.confirmResolver;
           const acquired = await this.acquire(file, body, ownerCurrent);
           sourceSweepMs.acquisition += performance.now() - stepStarted;
           if (!acquired.current) return miss("acquisition");
@@ -5095,7 +5172,20 @@ export class ObsidianSourceAcquisition {
             stepStarted = performance.now();
             await checkpointHostObservation(inspection, capture, hostCache, ownerCurrent);
             sourceSweepMs.hostObservations += performance.now() - stepStarted;
-            if (local === "ready") completeOwner(capture, ownerCurrent);
+            if (local === "ready") {
+              if (candidate && ownerCurrent() && this.resolverComparison === comparison
+                && this.graphChanges?.get(file.path) === sequence) {
+                // A failed optional graph comparison cannot invalidate the completed
+                // canonical acquisition. This owner remains in the ordinary repair budget.
+                let signature: string | null;
+                try { signature = await comparison.signature(file, body); }
+                catch { signature = null; }
+                if (signature && ownerCurrent() && this.graphChanges?.get(file.path) === sequence) {
+                  verified.set(file.path, {file, cache: new WeakRef(hostCache), revision: capture.revision, sequence, signature});
+                }
+              }
+              completeOwner(capture, ownerCurrent);
+            }
             const state = this.state(file);
             if (state.oldPath) {
               const oldPath = state.oldPath;
@@ -5191,6 +5281,7 @@ export class ObsidianSourceAcquisition {
         this.urlAliasInventoryComplete = ready;
         this.localInventoryCompletionPending = false;
         if (ready) {
+          if (comparison && this.resolverComparison === comparison) comparison.completed = verified;
           this.pendingKnownFiles.clear();
           // The exact final fence consumed every observed source request. A later event sets this
           // again; retaining already-drained work would schedule an empty second readiness pass.

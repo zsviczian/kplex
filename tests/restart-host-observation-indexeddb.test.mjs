@@ -10,7 +10,8 @@
  * Broad retries may avoid decoding already-compared metadata, with a fresh owner selection
  * and ordinary final source validation on every successful retry. A constrained retry with
  * Unicode aliases and many literal locations measures actual metadata reads avoided.
- * Attributed moves can resume complete catalog pages with fresh in-place input checks.
+ * Attributed moves, including a return to the same folder's original path, can resume
+ * complete catalog pages with fresh in-place input checks.
  * Count discarded slots at the actual selection boundary, including between attempts when
  * foreground activations change the root without interrupting an in-flight lookup.
  * Smaller folder moves retain only checksum work that can be matched against the complete
@@ -257,9 +258,11 @@ test('bounded metadata retries reuse exact link-heavy selections without masking
  * alias, so a last-input digest memo alone cannot share any asynchronous checksums. */
 async function retryFolderHeaders(mode) {
   const paged = mode.startsWith('paged'), sequence = mode === 'paged-sequence' || mode === 'paged-unowned';
+  const returning = mode === 'paged-return';
   const prose = mode.startsWith('paged-prose'), saves = new Map();
   const paths = Array.from({length: paged ? 520 : 32}, /** Keep the catalog order deterministic. */
     (_, i) => 'Header' + String(i).padStart(paged ? 3 : 2, '0') + '.md');
+  if (returning) paths[519] = 'Original/Nested/Leaf.md';
   /** Recreate fresh host objects over the same Chromium database. */
   const open = async (folder, edited = false) => {
     const f = await fixture('restart-folder-headers'), vault = f.app.vault;
@@ -274,6 +277,12 @@ async function retryFolderHeaders(mode) {
     const root = vault.getRoot(), parent = new window.ContributorFolder(), child = new window.ContributorFolder();
     Object.assign(parent, {path: folder, name: folder, parent: root, children: [child]});
     Object.assign(child, {path: folder + '/Nested', name: 'Nested', parent});
+    if (returning) {
+      const leaf = f.files.get(paths[519]);
+      ok(root.children.pop() === leaf, 'The returning owner sorts last in both locations');
+      leaf.parent = child;
+      child.children.push(leaf);
+    }
     root.children.push(parent);
     vault.getRoot = /** Keep the physical subtree in addition to the file fixtures. */ () => root;
     vault.getFolderByPath = /** A renamed path loses the original binding immediately. */ path =>
@@ -290,7 +299,7 @@ async function retryFolderHeaders(mode) {
   const fallback = mode === 'fallback' || mode === 'bounded';
   let moves = 0, checksums = 0, sweepChecksums = 0;
   const burst = mode === 'burst', compact = mode === 'compact', rearm = mode === 'rearm', global = mode === 'global';
-  const steady = mode === 'paged-steady';
+  const steady = mode === 'paged-steady', destination = returning ? 'Original' : 'Final';
   const interruptions = steady ? [268, 517, 518] : paged ? [268, 517] : rearm ? [12, 22, 8] : [12, 22];
   const ranges = [];
   if (mode === 'paged-unowned') {
@@ -344,7 +353,7 @@ async function retryFolderHeaders(mode) {
         retainedBytes = Math.max(retainedBytes, (a.restartDigests?.used ?? 0) + (a.restartMetadata?.used ?? 0));
       };
     }
-    const borrow = () => a.borrowHydratingFolders({filesByPath: f.files, folderPaths: new Set(['', parent.path, child.path])},
+    const borrow = () => a.borrowHydratingFolders({filesByPath: new Map(f.files), folderPaths: new Set(['', parent.path, child.path])},
       new Map([root, parent, child].map(/** Capture native membership before the first move. */ folder =>
         [folder, {path: folder.path, children: folder.children.length}])));
     let release = borrow();
@@ -365,8 +374,16 @@ async function retryFolderHeaders(mode) {
         // Force actual uncovered membership. A digest hit cannot restore header authority.
         if (fallback && moves === 1) release();
         const oldPath = parent.path;
-        parent.path = parent.name = ++moves === 1 ? 'Middle' : moves === 2 && (burst || rearm || steady) ? 'Later' : 'Final';
+        parent.path = parent.name = ++moves === 1 ? 'Middle' : moves === 2 && (burst || rearm || steady) ? 'Later' : destination;
         child.path = parent.path + '/Nested';
+        if (returning) {
+          const leaf = child.children[0], from = leaf.path;
+          leaf.path = child.path + '/' + leaf.name;
+          for (const map of [f.files, f.texts, f.metadata]) {
+            map.set(leaf.path, map.get(from));
+            map.delete(from);
+          }
+        }
         f.app.vault.trigger('rename', parent, oldPath);
         host.trigger('resolved');
       }
@@ -376,6 +393,8 @@ async function retryFolderHeaders(mode) {
     for (let i = 0; i < (steady ? 3 : 2); i++) {
       ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Moving tree retires the captured proof');
       equal(moves, i + 1, 'Real folder move interrupted the comparison');
+      if (returning) equal(a.getRecoveryDiagnostics().folderProofFailure, null,
+        'The original tree returning to its path is still accounted for');
       if (paged) {
         ok(a.restartPages?.held.size && r.coordinateWindow, 'Only the connection observer spans the interrupted attempt');
         ok(a.restartPages.used <= a.restartRetryLimit / 4 && a.remainingRestartBytes() >= 0, 'Shared retry memory ceiling');
@@ -548,11 +567,12 @@ async function retryFolderHeaders(mode) {
       } else equal([checksums, d.restartDigestReuses], [35, 31], 'Unchanged prefixes share checksums while changed inputs and revisions are recomputed');
     }
     const writes = sequence ? ['replace:' + paths[519], 'replace:' + paths[519]] : steady ? [] : ['replace:' + paths[3]];
-    if (!prose) equal([f.reads, f.parses, f.work.writes], [[], [], writes], 'Only actual alias changes need writes');
+    if (returning) writes.unshift('replace:' + paths[519], 'tombstone:Middle/Nested/Leaf.md');
+    if (!prose) equal([f.reads, f.parses, f.work.writes], [[], [], writes], 'Only changed aliases and the moved note need writes');
     ok(!a.restartDigests && !a.restartMetadata, 'No retained memo after header or inventory handoff');
   } finally { if (scheduler) scheduler.close(); f.close(); }
   for (let i = 0; i < 2; i++) {
-    const warm = await open('Final', !steady && !prose);
+    const warm = await open(destination, !steady && !prose);
     try {
       ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart ' + i);
       const ms = warm.acquisition.getRecoveryDiagnostics().restartTiming;
@@ -564,7 +584,7 @@ async function retryFolderHeaders(mode) {
 }
 
 for (const mode of ['ordinary', 'resolve', 'fallback', 'bounded', 'burst', 'compact', 'unicode', 'rearm', 'global',
-  'paged', 'paged-root', 'paged-steady', 'paged-pause', 'paged-sequence', 'paged-unowned', 'paged-prose', 'paged-prose-prefix']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
+  'paged', 'paged-return', 'paged-root', 'paged-steady', 'paged-pause', 'paged-sequence', 'paged-unowned', 'paged-prose', 'paged-prose-prefix']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
   /** Exercise real storage and the native folder event owner through two supersessions. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {

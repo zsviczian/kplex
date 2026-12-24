@@ -185,10 +185,26 @@ For `unsettled`, `index.hydration.topologyBlock` identifies the first failed che
 | Code | Why the saved stream could not reopen |
 | --- | --- |
 | `build`, `structure`, `dependencies` | A build or tree operation is active, or source dependencies are unavailable. |
-| `journal-missing`, `journal-limit` | The pending graph owner journal is absent or exceeds the batch limit. |
+| `journal-missing`, `journal-limit` | The graph journal is absent or more than 256 owners still require repair. |
 | `window-missing`, `window-replaced` | The original live edit observations are unavailable or belong to another hydration run. |
 | `edit-limit`, `publication-limit` | A distinct edit could not be retained, or the combined publication count exceeded the batch limit. |
 | `saved-endpoint`, `publication-gap` | A rename affected the saved preview, or some intervening publication could not be accounted for. |
+
+`topologyJournal` counts distinct pending Markdown paths at the first recovery
+check, including resolver notifications and affected referrers. It can greatly
+exceed the number of edited files. If that count exceeds 256, a completed source
+sweep can nominate unchanged owners for a fresh comparison. The sweep must have
+authenticated their values, metadata, URLs and individual resolution targets.
+`topologyResolverCandidates` counts nominations that still pass the original
+file and event checks. The comparison retains at most 8,192 fixed-size receipts
+during this recovery. It keeps no note bodies or URLs.
+
+`topologyResolverMatches` counts entries retired only after the new graph was
+published with the same native file and semantic signature. An older saved
+signature or a newer event leaves that path pending. If more than 256 owners
+remain after reading the saved pages, `journal-limit` can also accompany a
+`rejected` retry. A later dependency lookup still checks the expanded repair
+size. A cancelled sweep grants no graph coverage.
 
 `topologyBaselines` counts actual structural publications when the check reached
 publication accounting. `warmPreview.baselines` counts requests. Only after the
@@ -791,6 +807,25 @@ counts can differ across native events and do not by themselves establish
 duplicate database reads. Durations include host scheduling and are not CPU
 measurements. None of these diagnostics contain paths, URLs or labels.
 
+When replay encountered missing signatures, `index.recovery.url.ownerCoverage`
+can report a sample of up to 64 of those owners after discovery completes.
+The prefixes `listed` and `unlisted` refer to membership in the existing
+Markdown enumeration. The suffix describes the primary graph page at that path.
+
+| Suffix | Observation |
+| --- | --- |
+| `Bound` | The page had the same native file. |
+| `Unbound` | The page existed without a file. |
+| `Missing` | There was no page. |
+| `Other` | The page had a different file. |
+| `WithLinks` | The URL owner had connections. This overlaps the preceding counts. |
+
+`changed` counts samples that lost stable comparison evidence, including a
+replaced owner, a new graph signature or loss of the complete graph. `omitted`
+counts misses outside the sample. An unlisted file alone does not establish a
+stale cache entry. The comparison uses the current discovery pass and does
+not purge records.
+
 The five-second background publication timer stays in effect. During a fast
 restore, the reader also checks for at least 8,192 pending paths after a
 completed database page. It yields to foreground work and checks the batch
@@ -808,6 +843,11 @@ K-Plex rechecks that subtree once when native resolution finishes. Compare
 the original membership and identities were verified. Zero counts are omitted.
 The field reports the latest failed check. An eventual sweep or retirement can replace
 an earlier reason. No path, folder name or file identifier is exported.
+
+A move back to the original folder path can qualify for local recovery if the
+same native folder, its earlier move and the returning subtree are verified.
+A replacement folder, another previously occupied destination or an unresolved
+earlier move still requires the ordinary membership checks.
 
 ## Deletion and relationship inspection
 

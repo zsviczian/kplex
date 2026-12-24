@@ -42,6 +42,8 @@
  * before projecting URL-only facts. Exact observation tokens permit hot/queued foreground reuse;
  * only background URL owners add optional durable reads. Optional source receipts never own URL liveness.
  * A delayed URL cursor cannot roll back a live edit or delete its replacement cache entry.
+ * The existing URL discovery pass can classify a bounded sample of missing primary signatures
+ * by Markdown membership and graph binding. Only detached counts survive discovery.
  * Newly compiled ontology cannot remain hidden by an inferred local cover.
  * Startup metadata resolution keeps an unchanged finite read cover only while its replacement
  * is pending. Source/policy/native revision fences and relationship write authority stay separate.
@@ -175,7 +177,7 @@ import {OntologyUsagePager} from '../adapters/obsidian/ontologyUsagePager';
 import { ForegroundWorkScheduler, INDEX_WORK_PRIORITY, type IndexWorkPriority, type IndexingThrottle, type VisibleWork } from "./ForegroundWorkScheduler";
 import { SnapshotNavigationDiagnostics, type NavigationPhaseTiming } from "../application/SnapshotNavigationDiagnostics";
 import { HostMetadataPreview } from "./HostMetadataPreview";
-import { ObsidianSourceAcquisition } from "../adapters/obsidian/sourceAcquisition";
+import { ObsidianSourceAcquisition, type SnapshotResolverProof } from "../adapters/obsidian/sourceAcquisition";
 import { graphCompilerSettingsFromLegacy, graphNodeViewFromLegacy } from "../adapters/obsidian/graphContracts";
 import type { CompiledGraphNode, GraphCompilerRuntime, GraphCompilerSettings } from "../core/graph/compiler";
 import type { NodeId } from "../core/graph/model";
@@ -499,6 +501,16 @@ const SNAPSHOT_HYDRATION_WATCHDOG_POLL_MS = 5 * 1000;
 /** A fast cache reader can otherwise accumulate tens of thousands of changed URL pages
  * in a single five-second display window. Publish only at a completed page boundary. */
 const URL_RESTORE_FLUSH_PATHS = 8192;
+/** Observe exceptional owners only, independent of the number of notes in the vault. */
+const URL_SIGNATURE_SAMPLE_LIMIT = 64;
+/** One native URL publication. Replacement creates a new object even for a same-stamp edit. */
+type UrlOwner = Readonly<{ file: TFile; mtime: number; size: number; event: number }>;
+/** Discovery-time membership and graph binding of stable owners missing a primary signature. */
+type UrlOwnerCoverage = {
+  changed: number; omitted: number;
+  listedBound: number; listedUnbound: number; listedMissing: number; listedOther: number; listedWithLinks: number;
+  unlistedBound: number; unlistedUnbound: number; unlistedMissing: number; unlistedOther: number; unlistedWithLinks: number;
+};
 
 /** One aggregate per shared URL restore. Scheduler and flush intervals can overlap page replay. */
 type UrlRestoreTiming = UrlPageTiming & {
@@ -595,6 +607,9 @@ export type SnapshotHydrationDiagnostics = {
   topologyWaitMs: number;
   topologyBlock?: SnapshotTopologyBlock;
   topologyBaselines?: number;
+  topologyJournal?: number;
+  topologyResolverCandidates?: number;
+  topologyResolverMatches?: number;
   topologyRecovery?: "ineligible" | "saved-endpoint" | "waiting" | "source" | "generation" | "unsettled" |
     "delta" | "proof" | "reopened" | "rejected" | "restored";
   repairAttempts: number;
@@ -681,7 +696,7 @@ export class GraphIndex {
   private urlFlushTimer: number | null = null;
   private urlPresentationFlushes = 0;
   private maxPendingUrlPaths = 0;
-  private urlOwners = new Map<string, Readonly<{ file: TFile; mtime: number; size: number; event: number }>>();
+  private urlOwners = new Map<string, UrlOwner>();
   private urlOwnerEvents = new Map<string, number>();
   private urlAliasOwners = new Map<string, Map<string, readonly string[]>>();
   /** Unique aggregate labels accelerate new-owner append; compiler aliases are never the authority. */
@@ -719,6 +734,8 @@ export class GraphIndex {
   private urlCheckedOwners = 0;
   private urlRestoreMs = 0;
   private urlRestoreTiming?: UrlRestoreTiming;
+  private urlSignatureSample?: Map<UrlOwner, boolean>;
+  private urlOwnerCoverage?: UrlOwnerCoverage;
   private urlDiscoveryMs = 0;
   private onDemandBaselineReady = false;
   /** Finite saved-preview arbitration; never retains a foreground scheduler priority. */
@@ -1029,6 +1046,7 @@ export class GraphIndex {
     resolutionOwners?: Set<string>;
     /** Comparison only. A body-free refresh retires the live graph's proof even for unchanged peers. */
     retiredPeers?: Map<string, {file: TFile; signature: string; event: number; baseline: number}>;
+    resolverProofs?: Map<string, SnapshotResolverProof>;
     /** A native publication during private decoding. A saved endpoint needs ordinary recovery. */
     pageRename?: {count: number; saved: boolean};
   } | null = null;
@@ -1509,6 +1527,7 @@ export class GraphIndex {
     this.snapshotRestoreRequest++;
     this.cancelSnapshotRestoreWait?.();
     this.cancelUrlRestore?.();
+    this.urlSignatureSample = undefined;
     this.cancelRebuild("cache-purge");
     this.cancelPendingPersistence();
     this.cancelSnapshotHydration?.();
@@ -3103,6 +3122,7 @@ export class GraphIndex {
       waitingForSources: incompleteCenters > 0 && !source.dependenciesReady && activeCenterTasks === 0,
       source, url: {...this.getUrlPublicationDiagnostics(), ...this.getUrlIndexProgress(),
         restoreMs: this.urlRestoreMs, discoveryMs: this.urlDiscoveryMs,
+        ...(this.urlOwnerCoverage && {ownerCoverage: {...this.urlOwnerCoverage}}),
         ...(this.urlRestoreTiming && {restoreTiming: {...this.urlRestoreTiming}, liveOwners: this.urlOwners.size})},
       snapshot: this.indexedDb.getSnapshotWriteDiagnostics()};
   }
@@ -5867,7 +5887,8 @@ export class GraphIndex {
    * owners and cooperative publication slices keep healthy work alive. Retiring an optional cache
    * attempt releases startup and its publication queue; independent uncached discovery continues.
    * Never let an earlier cursor batch erase a live owner's durable replacement. Count differences
-   * with the available full graph as observations only, without collecting paths or scanning files.
+   * with the available full graph as observations only. During discovery, retain a small sample
+   * of existing publication references for comparison with the final Markdown enumeration.
    */
   restoreUrlIndex(): Promise<boolean> {
     if (this.urlRestoreTask) return this.urlRestoreTask;
@@ -5943,13 +5964,17 @@ export class GraphIndex {
         }
         await this.publishUrlOwner(file, { urls: record.urls, inlineFieldOccurrences: record.inlineFieldOccurrences, inlineFields: {} }, 0, record.frontmatter, true, lifetime);
         if (!current()) return;
-        if (this.urlOwners.get(record.path)?.event === 0) {
+        const owner = this.urlOwners.get(record.path);
+        if (owner?.event === 0) {
           this.urlRestoredOwners++;
           if (this.fullSnapshotHydrated) {
             timing.graphChecks++;
             if (!this.semanticFingerprints.has(record.path)) {
               timing.missingSignatures++;
               if (this.urlState.pages.get(record.path)?.neighbours.size) timing.missingSignaturesWithLinks++;
+              if (this.urlDiscoveryRunning && (this.urlSignatureSample?.size ?? 0) < URL_SIGNATURE_SAMPLE_LIMIT) {
+                (this.urlSignatureSample ??= new Map()).set(owner, false);
+              }
             }
           }
         }
@@ -6297,9 +6322,38 @@ export class GraphIndex {
     }
   }
 
+  /**
+   * Compare only replayed owners still missing a signature at complete URL discovery. A native
+   * replacement, changed publication or lost full graph is inconclusive. The primary graph can
+   * have a placeholder or another file at a path even when individual host lookup succeeds.
+   * This observation never retires URL records or changes graph or discovery authority.
+   */
+  private recordUrlOwnerCoverage(sample: ReadonlyMap<UrlOwner, boolean>): void {
+    const counts: UrlOwnerCoverage = {
+      changed: 0, omitted: (this.urlRestoreTiming?.missingSignatures ?? sample.size) - sample.size,
+      listedBound: 0, listedUnbound: 0, listedMissing: 0, listedOther: 0, listedWithLinks: 0,
+      unlistedBound: 0, unlistedUnbound: 0, unlistedMissing: 0, unlistedOther: 0, unlistedWithLinks: 0,
+    };
+    for (const [owner, listed] of sample) {
+      const {file} = owner, path = file.path;
+      if (!this.fullSnapshotHydrated || this.semanticFingerprints.has(path) || this.urlOwners.get(path) !== owner
+        || this.app.vault.getFileByPath(path) !== file || file.stat.mtime !== owner.mtime || file.stat.size !== owner.size
+        || owner.event !== (this.urlOwnerEvents.get(path) ?? 0)) {
+        counts.changed++; continue;
+      }
+      const page = this.state.pages.get(path), group = listed ? "listed" : "unlisted";
+      const binding = !page ? "Missing" : !page.file ? "Unbound" : page.file === file ? "Bound" : "Other";
+      counts[`${group}${binding}`]++;
+      if (this.urlState.pages.get(path)?.neighbours.size) counts[`${group}WithLinks`]++;
+    }
+    this.urlOwnerCoverage = counts;
+  }
+
   /** Scan missing/modified owners with bounded reads and the canonical parser. Eager compilation
    * owns primary URL relationships; its independent inventory shares P4 so it cannot starve
-   * source-event maintenance. Local mode retains P3 discovery; requested URL owners still use P2. */
+   * source-event maintenance. Local mode retains P3 discovery; requested URL owners still use P2.
+   * Mark sampled URL publications only in the existing closure pass. A short circuit cannot
+   * establish non-membership, so incomplete discovery never produces a coverage receipt. */
   startBackgroundUrlIndex(): Promise<boolean> {
     if (this.preparationDeferred) return Promise.resolve(false);
     if (this.persistentCachePurged || this.diagnosticsClosed) return Promise.resolve(false);
@@ -6348,16 +6402,22 @@ export class GraphIndex {
       }
       if (this.diagnosticsClosed || this.persistentCachePurged) return false;
       while (this.urlOwnerTasks.size && !this.diagnosticsClosed) await Promise.all([...this.urlOwnerTasks.values()]);
-      const currentFiles = this.app.vault.getMarkdownFiles();
+      const currentFiles = this.app.vault.getMarkdownFiles(), sample = this.urlSignatureSample;
       this.urlDiscoveryComplete = this.urlOwnerFailures.size === 0 && currentFiles.every(/** Closed URL discovery requires exact current owners, including zero-link notes. */
-        file => { const owner = this.urlOwners.get(file.path); return owner?.file === file && owner.mtime === file.stat.mtime
-          && owner.size === file.stat.size && owner.event === (this.urlOwnerEvents.get(file.path) ?? 0); });
+        file => {
+          const owner = this.urlOwners.get(file.path);
+          if (owner && sample?.has(owner)) sample.set(owner, true);
+          return owner?.file === file && owner.mtime === file.stat.mtime && owner.size === file.stat.size
+            && owner.event === (this.urlOwnerEvents.get(file.path) ?? 0);
+        });
+      if (this.urlDiscoveryComplete && sample) this.recordUrlOwnerCoverage(sample);
       this.urlDiscoveryMs += performance.now() - restoredAt;
       this.plugin.startupDiagnostics?.mark("url-background-complete");
       this.flushUrlPublication(true);
       return this.urlDiscoveryComplete;
     }).finally(() => {
       this.urlDiscoveryRunning = false;
+      this.urlSignatureSample = undefined;
       this.flushUrlPublication();
       this.notifyUrlSettlement();
     });
@@ -6709,6 +6769,7 @@ export class GraphIndex {
     this.snapshotRestoreRequest++;
     this.cancelSnapshotRestoreWait?.();
     this.cancelUrlRestore?.();
+    this.urlSignatureSample = undefined;
     this.visiblePresentation.clear();
     this.deferredHostMetadataPaths.clear();
     this.recoveryPresentationLeases.clear();
@@ -7188,6 +7249,22 @@ export class GraphIndex {
       // source closure and per-file compilation must finish before it can grant authority.
       const retainedForeground = new Map<string, string>();
       let foregroundBytes = 0;
+      // The sweep proves source equality only. A different saved graph signature still
+      // needs the normal patch. Keep the entire journal intact until actual publication.
+      if (initialForeground?.resolverProofs?.size) {
+        const candidates = initialForeground.resolverProofs;
+        for (const [path, proof] of candidates) {
+          if (restoredFingerprints.get(path) !== proof.signature || modifiedMarkdownPaths.has(path)
+            || next.pages.get(path)?.file !== proof.file || !this.sourceAcquisition.snapshotResolverCurrent(path, proof)) {
+            candidates.delete(path);
+          }
+        }
+        const pending = this.sourceAcquisition.pendingGraphSources();
+        if (!pending || pending.size - candidates.size > SOURCE_MAX_BATCH_RECORDS) {
+          this.snapshotHydrationDiagnostics.topologyBlock = pending ? "journal-limit" : "journal-missing";
+          return {restored: false, fresh: false, createdAt: meta.createdAt};
+        }
+      }
       /** Retain finite current reads before a cached preview/promotion can replace their graph.
        * No async scope can borrow a newer publication/source revision as its own proof. */
       const retainForegroundReads = async (): Promise<boolean> => {
@@ -7599,8 +7676,10 @@ export class GraphIndex {
    * its remaining live edits to one more private decode. No await separates these
    * observations from taking the new physical and publication fences. */
   private recaptureStartupTopology(run: number, meta: IndexedDbSnapshotMeta, root: IndexedDbSnapshotMeta | null,
-    before: ReadonlyMap<string, SnapshotFileToken>, folders: ReadonlyMap<TFolder, {path: string}>): {
+    before: ReadonlyMap<string, SnapshotFileToken>, folders: ReadonlyMap<TFolder, {path: string}>,
+    candidates?: Map<string, SnapshotResolverProof>): {
       inventory: VaultInventory; proof: Map<string, string>; edits: Map<string, SnapshotFileToken>; resolutionOwners: Set<string>;
+      resolverProofs?: Map<string, SnapshotResolverProof>;
     } | null {
     const window = this.snapshotForegroundWindow, journal = this.sourceAcquisition.pendingGraphSources();
     const receipt = this.snapshotHydrationDiagnostics;
@@ -7616,10 +7695,20 @@ export class GraphIndex {
     if (this.hasPendingStructuralMaintenance()) return block("structure");
     if (!this.sourceAcquisition.hasSemanticDependencies()) return block("dependencies");
     if (!journal) return block("journal-missing");
-    if (journal.size > SOURCE_MAX_BATCH_RECORDS) return block("journal-limit");
     if (!window?.edits) return block("window-missing");
     if (window.run !== run) return block("window-replaced");
     if (window.editOverflow) return block("edit-limit");
+    receipt.topologyJournal = journal.size;
+    const resolverProofs = journal.size > SOURCE_MAX_BATCH_RECORDS ? candidates : undefined;
+    if (resolverProofs) for (const [path, candidate] of resolverProofs) {
+      const token = before.get(path), file = candidate.file;
+      if (token?.file !== file || token.ctime !== file.stat.ctime || !fileRevisionMatches(file, token.revision)
+        || window.edits.has(path) || window.paths.has(path) || window.resolutionOwners?.has(path)
+        || !this.sourceAcquisition.snapshotResolverCurrent(path, candidate)) resolverProofs.delete(path);
+    }
+    receipt.topologyResolverCandidates = resolverProofs?.size ?? 0;
+    receipt.topologyResolverMatches = 0;
+    if (journal.size - receipt.topologyResolverCandidates > SOURCE_MAX_BATCH_RECORDS) return block("journal-limit");
     // The failed private stream is gone. Several demand-driven, body-free baselines can
     // have replaced each other during a folder wave. Account for each real publication
     // before starting a fresh stream. No baseline licenses reuse of old private pages.
@@ -7654,7 +7743,7 @@ export class GraphIndex {
     }
     const resolutionOwners = new Set<string>();
     for (const path of window.resolutionOwners ?? []) if (proof.has(path)) resolutionOwners.add(path);
-    return {inventory, proof, edits, resolutionOwners};
+    return {inventory, proof, edits, resolutionOwners, resolverProofs};
   }
 
   /**
@@ -8051,13 +8140,22 @@ export class GraphIndex {
               receipt.topologyRechecks++;
               receipt.topologyRecovery = "waiting";
               this.setSnapshotHydrationPhase(run, "source-authority");
-              this.enableGlobalSourceInventoryIfConfigured();
-              const closed = this.sourceAcquisition.isInventoryEnabled() && await this.awaitStartupSourceAuthority(isCurrent);
+              let comparison: GraphBuilder | undefined;
+              const finish = this.sourceAcquisition.observeSnapshotResolvers((file, body) => {
+                comparison ??= new GraphBuilder(this.plugin, this.app, this.fieldCache, this.metadataParser,
+                  this.indexedDb, isCurrent, undefined, null, () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background));
+                return comparison.semanticSourceSignatureCooperative(file, body);
+              });
+              let closed: boolean, candidates: Map<string, SnapshotResolverProof> | undefined;
+              try {
+                this.enableGlobalSourceInventoryIfConfigured();
+                closed = this.sourceAcquisition.isInventoryEnabled() && await this.awaitStartupSourceAuthority(isCurrent);
+              } finally { candidates = finish(); }
               if (closed) await this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background);
               const root = closed && isCurrent() ? await this.indexedDb.readSnapshotMeta() : null;
               receipt.topologyWaitMs += performance.now() - started;
               receipt.topologyRecovery = "source";
-              const next = closed && isCurrent() ? this.recaptureStartupTopology(run, meta, root, physicalTokens, folders) : null;
+              const next = closed && isCurrent() ? this.recaptureStartupTopology(run, meta, root, physicalTokens, folders, candidates) : null;
               if (next && isCurrent()) {
                 recapturedStructure = physicalFoldersRevision = this.hostStructuralRevision;
                 inventory = next.inventory;
@@ -8072,13 +8170,23 @@ export class GraphIndex {
                 this.snapshotForegroundWindow = foregroundWindow = {run, publication: this.publicationRevision,
                   structure: recapturedStructure, commits: 0, baselines: 0, paths: new Set<string>(), bindings: null,
                   deferred: null, previewHostRevision: null, edits: next.edits, editCount: foregroundWindow.editCount,
-                  resolutionOwners: next.resolutionOwners};
+                  resolutionOwners: next.resolutionOwners, resolverProofs: next.resolverProofs};
                 this.setSnapshotHydrationPhase(run, "pages");
                 result = await this.restoreFullIndexedDbSnapshot(meta, false, run, inventory, candidateCurrent, upgradePaths,
                   undefined, candidateSemanticsCurrent, physicalCurrent, retainRestoreWork, candidateRecordCurrent,
                   next.proof, physicalFoldersRevision, undefined, patchPolicyCurrent, "topology-retry");
                 receipt.topologyRecovery = result.restored ? "restored" : "rejected";
                 if (result.restored && this.hasIncrementalRestorePatch() && patchPolicyCurrent()) {
+                  // Only the newly published graph can retire its matching resolver-only
+                  // observations. Later events and changed entries stay in the patch input.
+                  if (next.resolverProofs && this.sourceAcquisition.hasSemanticDependencies()) {
+                    let matches = 0;
+                    for (const [path, proof] of next.resolverProofs) {
+                      if (this.semanticFingerprints.get(path) === proof.signature && this.state.pages.get(path)?.file === proof.file
+                        && this.sourceAcquisition.acknowledgeSnapshotResolver(path, proof)) matches++;
+                    }
+                    receipt.topologyResolverMatches = matches;
+                  }
                   this.restoredTopology = {revision: recapturedStructure, resolutionOwners: next.resolutionOwners};
                 }
               }

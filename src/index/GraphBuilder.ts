@@ -407,8 +407,9 @@ export class GraphBuilder {
     return sourceFingerprint(this.sourceFingerprintInputs(file, body));
   }
 
-  /** Full builds and patches hash the same neutral stream cooperatively before publication fences. */
-  private async semanticSourceSignatureCooperative(file: TFile, body: ParsedBodyMetadata): Promise<string | null> {
+  /** Full builds, patches and private startup comparisons hash the same neutral stream.
+   * A digest alone does not grant graph authority or establish literal resolution equality. */
+  async semanticSourceSignatureCooperative(file: TFile, body: ParsedBodyMetadata): Promise<string | null> {
     return sourceFingerprintCooperative(this.sourceFingerprintInputs(file, body), () => this.yieldToHost());
   }
 

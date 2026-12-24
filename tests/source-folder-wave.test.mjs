@@ -2,9 +2,10 @@
  * These host fixtures model event order/tree identity; native timing and resource savings are
  * separate acceptance lanes. Center deletion checks retained pairs through navigation, late
  * events and held evidence loading. Rename coverage includes independent note names followed by
- * delayed child events for a parent move, live file transfers and replacements. An emptied folder
- * must account for each retired child in one native wave. A rejected snapshot exercises a native folder burst while the
- * structural builder is private. No test manufactures complete/fresh graph flags or receipt trust. */
+ * delayed child events for a parent move, verified returns to an original path, live file transfers
+ * and replacements. An emptied folder must account for each retired child in one native wave.
+ * A rejected snapshot exercises a native folder burst while the structural builder is private.
+ * No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -564,6 +565,99 @@ test('root-first folder moves recheck exact membership once at resolver close', 
     for (const mode of ['exact','children','unresolved','replaced','reused','removed','superseded','disposed']) {
       await t.test(mode, /** Exercise one startup lifetime in isolation. */ async () => {
         assert(await browser.evaluate(`(${rootFirstFolderMove.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** Move a captured populated folder away and back. The two resolver closes must each have
+ * complete independent evidence, including when a child changed name before the first move. */
+async function returnedFolder(mode) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {metadataCache: host}, files} = f.f;
+  const {imported, nested, note, attachment} = f.tree;
+  try {
+    f.index.destroy();
+    const destination = imported.path, originalNote = note.path, away = mode === 'cross-parent' ? 'Away' : 'Journal/Away';
+    const other = mode === 'vacated' ? f.folder('Journal/Other', f.established) : null;
+    const folders = new Map([...f.folders.values()].map(/** Preserve each folder's original path independently. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.start();
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    if (mode.startsWith('renamed-')) {
+      f.rename(note, nested.path + '/Renamed.md');
+      host.trigger('resolved');
+    }
+    /** A cross-parent move updates the native parent and both child lists before the rename callback. */
+    const reparent = parent => {
+      imported.parent.children.splice(imported.parent.children.indexOf(imported), 1);
+      imported.parent = parent;
+      parent.children.push(imported);
+    };
+    if (mode === 'cross-parent') reparent(f.root);
+    let clean = mode !== 'failed-close';
+    host.isCacheClean = /** Simulate a real initial resolver wait with a rejected outbound witness. */ () => clean;
+    const waiting = !clean && source.waitForNativeResolution();
+    f.renameTree(away);
+    if (waiting) {
+      files.set(note.path, new window.ContributorFile(note.path));
+      clean = true;
+    }
+    if (mode !== 'unclosed') host.trigger('resolved');
+    if (waiting) {
+      ok(await waiting && source.getRecoveryDiagnostics().folderProofFailure === 'mutation-invalidated',
+        'The initial resolver can close while rejecting the earlier move');
+      files.set(note.path, note);
+    }
+    equal(folders.get(imported).movedTo, away, 'Outbound subtree is still the exact captured native tree');
+    const old = note.path, revision = source.getFileRevision(note), attachmentRevision = source.getFileRevision(attachment);
+    if (other) {
+      f.folders.delete(other.path);
+      f.established.children.splice(f.established.children.indexOf(other), 1);
+    }
+    if (mode === 'replacement') {
+      const replacement = Object.assign(new window.ContributorFolder(), imported);
+      f.established.children[f.established.children.indexOf(imported)] = replacement;
+      f.folders.set(away, replacement);
+      nested.parent = replacement;
+      f.tree.imported = replacement;
+    }
+    if (mode === 'cross-parent') reparent(f.established);
+    if (mode === 'renamed-reuse') files.set(originalNote, new window.ContributorFile(originalNote));
+    const delayed = mode === 'children' || mode === 'unresolved' || mode === 'renamed-late';
+    f.renameTree(other?.path ?? destination, delayed, delayed ? /** A premature close cannot consume an incomplete return. */ () => {
+      if (mode === 'unresolved') host.trigger('resolved');
+    } : undefined);
+    if (mode === 'reused') files.set(old, new window.ContributorFile(old));
+    if (mode === 'changed' || mode === 'renamed-late') files.set(note.path, new window.ContributorFile(note.path));
+    if (mode === 'missing') nested.children.splice(nested.children.indexOf(attachment), 1);
+    if (mode !== 'unresolved') host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    if (['exact', 'cross-parent', 'children', 'renamed-child'].includes(mode)) {
+      equal([d.resolutionUncertain, d.folderProofFailure], [false, null], 'Only exact returns keep local attribution');
+      equal([folders.get(imported).movedTo, folders.get(nested).movedTo], [destination, nested.path], 'Both paths returned');
+      equal([source.getFileRevision(note), source.getFileRevision(attachment)], [revision + 2, attachmentRevision + 2],
+        'Each prior file receives one path change and one event fence');
+      ok(source.pendingKnownFiles.has(note) && source.pendingKnownFiles.has(attachment), 'Both owners still require validation');
+    } else {
+      ok(d.resolutionUncertain, 'Unproved membership still requires global recovery');
+      if (other) equal(d.folderProofFailure, 'startup-destination', 'A different vacated path stays unavailable');
+    }
+    ok(!source.pendingHydratingMove, 'No retained resolver receipt');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Reuse the native file, attachment and folder fixture to challenge object identity at both boundaries. */
+test('only a verified startup folder can return to its original path', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'cross-parent', 'children', 'renamed-child', 'vacated', 'replacement', 'reused',
+      'changed', 'renamed-reuse', 'renamed-late', 'missing', 'unclosed', 'unresolved', 'failed-close']) {
+      await t.test(mode, /** Keep each rename sequence within one startup observation. */ async () => {
+        assert(await browser.evaluate(`(${returnedFolder.toString()})(${JSON.stringify(mode)})`));
       });
     }
   } finally { await browser.cleanup(); }

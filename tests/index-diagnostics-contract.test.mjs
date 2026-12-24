@@ -4,7 +4,7 @@
  * consumer check is not a substitute for npm run build against the installed host dependencies.
  * Compiler-host overlays are memory-only and use TypeScript's slash-normalized paths on Windows.
  * Both public exports must retain safe, complete recovery counts and navigation timings without
- * native file or folder details.
+ * native file or folder details. URL membership exposes only fixed counters for graph binding.
  * The positive lane uses unmodified production source;
  * only the negative control removes declarations. No dependency stub is supplied by this test.
  */
@@ -125,6 +125,11 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   assert.deepEqual(observed.restoreTiming,replay);assert.equal(observed.liveOwners,124);
   const coverage={...replay,liveSkips:3,graphChecks:123,missingSignatures:7,missingSignaturesWithLinks:2,writerPages:1};
   assert.deepEqual(project({url:{...metrics,restoreTiming:{...coverage,owner:'PRIVATE'}}}).url.restoreTiming,coverage);
+  const ownerCoverage={changed:0,omitted:0,listedBound:0,listedUnbound:0,listedMissing:0,listedOther:0,listedWithLinks:0,
+    unlistedBound:0,unlistedUnbound:0,unlistedMissing:7,unlistedOther:0,unlistedWithLinks:2};
+  assert.deepEqual(project({url:{...metrics,ownerCoverage:{...ownerCoverage,source:'PRIVATE.md'}}}).url.ownerCoverage,ownerCoverage);
+  const unsafe={...ownerCoverage,listedBound:Infinity,/** An unsafe report getter must never run. */ get changed(){reads++;throw Error('Private value');}};
+  assert.deepEqual(project({url:{...metrics,ownerCoverage:unsafe}}).url.ownerCoverage,{...ownerCoverage,listedBound:null,changed:null});
   const guarded=project({source:{restartHeaderDiscards:{get sequence(){reads++;throw Error('Private value');}}},
     url:{...metrics,restoreTiming:{get readMs(){reads++;throw Error('Private value');},compiledOwners:-1,maxFlushMs:Infinity}}});
   assert.equal(guarded.source.restartHeaderDiscards.sequence,null);
@@ -238,7 +243,8 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   const evidenceTiming={...pages,visibleBaselineMs:12.9,visiblePatchMs:9,visibleHostMs:4,visibleGateMs:0,sharedChecks:15,
     decodeMs:2.9,get visibleOtherMs(){reads++;throw Error('PRIVATE');}};
   index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation,evidenceTiming,
-    topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1,topologyRecovery:'unsettled',topologyBlock:'publication-gap',topologyBaselines:2});
+    topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1,topologyRecovery:'unsettled',topologyBlock:'publication-gap',topologyBaselines:2,
+    topologyJournal:4949,topologyResolverCandidates:4942,topologyResolverMatches:0,privateResolvers:['PRIVATE']});
   const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
   const support=api.createSupportReport({capturedAt:'2026-12-22T14:11:32.000Z',indexReport:api.captureIndexDiagnostics(index,status,'1.2.3')});
   const raw=JSON.parse(native).index.hydration.navigation,wrapped=JSON.parse(support.slice(support.indexOf('```json\n')+8,-5));
@@ -255,15 +261,17 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   for (const {index:{hydration}} of [JSON.parse(native),wrapped]) {
     assert.deepEqual([hydration.topologyRechecks,hydration.topologyRetries,hydration.topologyWaitMs],[1,0,23]);
     assert.deepEqual([hydration.topologyRecovery,hydration.topologyBlock,hydration.topologyBaselines],['unsettled','publication-gap',2]);
+    assert.deepEqual([hydration.topologyJournal,hydration.topologyResolverCandidates,hydration.topologyResolverMatches],[4949,4942,0]);
   }
   assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
   assert.equal(raw.custom,undefined);
   assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
   index.getSnapshotHydrationDiagnostics=()=>({topologyRechecks:1,topologyRecovery:'unsettled',topologyBlock:'PRIVATE',
-    get topologyBaselines(){reads++;throw Error('PRIVATE');}});
+    get topologyBaselines(){reads++;throw Error('PRIVATE');},get topologyJournal(){reads++;throw Error('PRIVATE');}});
   const rejected=JSON.parse(api.createIndexDiagnosticsReport(index,status,'1.2.3')).index.hydration;
   assert.equal(rejected.topologyBlock,'unavailable');
   assert.equal(rejected.topologyBaselines,undefined);
+  assert.equal(rejected.topologyJournal,undefined);
   assert.equal(reads,0);
 });
 

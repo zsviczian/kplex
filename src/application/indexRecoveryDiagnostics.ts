@@ -1,5 +1,5 @@
 /** Fixed-size, path-free application receipts for restore inventories and cache writes shared
- * by both diagnostics exports and cache history.
+ * by both diagnostics exports and cache history. URL membership reports contain counts only.
  * The session counters own no timers or I/O. Native objects, dynamic keys and errors stay private. */
 import {supportField, supportCode, supportCount, supportDuration} from "./SessionEventRecorder";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
@@ -182,6 +182,7 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const discards = supportField(source, "restartHeaderDiscards");
   const rootFailures = supportField(source, "restartRootFailures");
   const replay = supportField(url, "restoreTiming");
+  const ownerCoverage = supportField(url, "ownerCoverage");
   return {version: 1,
     ...(join == null ? {} : {startupJoin: {
       outcome: supportCode(supportField(join, "outcome"), ["inactive", "preview", "native", "waiting", "ready",
@@ -263,6 +264,9 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
       ...(supportField(url, "restoreMs") == null ? {} : {
         ...counters(url, ["restored", "checked", "reads", "cacheWritesFailed"]), cacheAvailable: boolean(url, "cacheAvailable"),
         restoreMs: supportDuration(supportField(url, "restoreMs")), discoveryMs: supportDuration(supportField(url, "discoveryMs")),
+        ...(ownerCoverage == null ? {} : {ownerCoverage: counters(ownerCoverage, ["changed", "omitted",
+          "listedBound", "listedUnbound", "listedMissing", "listedOther", "listedWithLinks",
+          "unlistedBound", "unlistedUnbound", "unlistedMissing", "unlistedOther", "unlistedWithLinks"])}),
         ...(replay == null ? {} : {liveOwners: supportCount(supportField(url, "liveOwners")), restoreTiming: {
           ...counters(replay, ["pageReads", "records", "invalid", "skipped", "pathMismatches", "alreadyPresent",
             "ownersBefore", "ownersAfter", "emptyOwners", "compiledOwners", "flushes"]),
