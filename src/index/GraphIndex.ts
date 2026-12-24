@@ -83,8 +83,9 @@
  * structural/file publication accounting and saved semantic proofs; the old candidate stays rejected.
  * A bounded Markdown save can recapture changed physical stamps once for source-fenced repair;
  * unchanged owners retain their incarnation checks and no stale body gains authority from that retry.
- * Eager startup admits independent URL replay after the primary graph and shares its long-lived
- * inventory lease with P4 source maintenance. Local-mode URL discovery retains its existing lane.
+ * Eager startup normally admits URL replay after the primary graph. A requested URL can start it
+ * during hydration, when both discovery and its cached compilers share P4 with the graph and
+ * source verification. Local-mode discovery and foreground URL edits retain their own priorities.
  * URL owners share only immutable configured-field selection within a semantic policy revision;
  * native observations, payload cursors, aliases, compiler state and publication remain per owner.
  * Fresh warm source headers admit urgent local maintenance ahead of the independent metadata audit;
@@ -215,7 +216,7 @@ import {centerRelationCounts, type CenterCoverage, type CenterRecoveryDiagnostic
 import { ACTIVITY_CURRENT_COLUMNS, type ActivityKind, type ActivityOutcome, type ActivityReason } from "../application/IndexingActivity";
 import { GraphBuildDiagnostics, type GraphBuildCancellation, type GraphBuildFailure, type GraphBuildRequest } from "../application/GraphBuildDiagnostics";
 import { SnapshotSaveDiagnostics, type RestoreDeltaClass, type SnapshotRepairBlock, type SnapshotSaveReason,
-  type SnapshotTopologyBlock, type WarmPreviewBlock } from "../application/indexRecoveryDiagnostics";
+  type SnapshotTopologyAdmission, type SnapshotTopologyBlock, type WarmPreviewBlock } from "../application/indexRecoveryDiagnostics";
 import type { EvidenceRole, EvidenceSourceKind, RelationEvidence } from "./RelationEvidence";
 import { MetadataParser } from "./MetadataParser";
 import {
@@ -414,14 +415,17 @@ function attachmentLeaf(path: string): string {
 }
 const captureSnapshotFile = (file: TFile): SnapshotFileToken => ({ file, revision: captureFileRevision(file), ctime: file.stat.ctime });
 
-/** Reopening an untouched page stream may account for a small native delta. An unchanged
+/** Reopening from the first page may account for a small native delta. An unchanged
  * name must still refer to the same file or folder. Replacements and unexplained attachment
- * revisions need ordinary recovery, even when the final path signature is identical. */
+ * revisions need ordinary recovery, even when the final path signature is identical.
+ * Only an initially matching tree proves that a missing original file was saved.
+ * Reject that deletion before decoding all pages just to reject it again. */
 function boundedStartupDelta(before: ReadonlyMap<string, SnapshotFileToken>,
-  folders: ReadonlyMap<TFolder, {path: string}>, after: VaultInventory, vault: App["vault"]): boolean {
+  folders: ReadonlyMap<TFolder, {path: string}>, after: VaultInventory, vault: App["vault"], matchedSavedTree: boolean): boolean {
   let changes = 0;
   for (const [path, token] of before) {
     const file = after.filesByPath.get(path);
+    if (!file && matchedSavedTree) return false;
     if (file) {
       if (file !== token.file) return false;
       if (fileRevisionMatches(file, token.revision)) {
@@ -522,11 +526,12 @@ type UrlRestoreTiming = UrlPageTiming & {
 
 /** One shared cache attempt can retire its publications without cancelling independent URL work. */
 type UrlRestoreLifetime = Readonly<{
+  priority: IndexWorkPriority;
   timing: UrlRestoreTiming;
   isCurrent: () => boolean;
   stopped: Promise<void>;
   progress: () => void;
-  retainWork: (priority: IndexWorkPriority) => () => void;
+  retainWork: () => () => void;
 }>;
 /** Aggregate aliases are authoritative independently of compiler-mutated staged page facets. */
 type UrlAliasFacet = Readonly<{ aliases: string[]; labels: Set<string> }>;
@@ -605,6 +610,11 @@ export type SnapshotHydrationDiagnostics = {
   topologyRechecks: number;
   topologyRetries: number;
   topologyWaitMs: number;
+  topologyAdmission?: SnapshotTopologyAdmission;
+  topologyPublications?: number;
+  topologyFilePatches?: number;
+  topologyInitialBaselines?: number;
+  topologyRenames?: number;
   topologyBlock?: SnapshotTopologyBlock;
   topologyBaselines?: number;
   topologyJournal?: number;
@@ -5889,6 +5899,7 @@ export class GraphIndex {
    * Never let an earlier cursor batch erase a live owner's durable replacement. Count differences
    * with the available full graph as observations only. During discovery, retain a small sample
    * of existing publication references for comparison with the final Markdown enumeration.
+   * Capture the lane once so replay cannot jump ahead of verification as hydration finishes.
    */
   restoreUrlIndex(): Promise<boolean> {
     if (this.urlRestoreTask) return this.urlRestoreTask;
@@ -5916,12 +5927,16 @@ export class GraphIndex {
       for (const release of [...releases]) release();
       resolveStopped();
     };
+    // An Eager URL center can open replay early. Retaining P3 through each compiler's idle
+    // waits would also pause the P4 graph and source readers that share the same rest window.
+    const priority = !this.isOnDemandMode() && this.hasPendingSnapshotHydration()
+      ? INDEX_WORK_PRIORITY.background : INDEX_WORK_PRIORITY.urlInventory;
     const lifetime: UrlRestoreLifetime = {
-      isCurrent: current, stopped, timing,
+      priority, isCurrent: current, stopped, timing,
       /** Real completed work advances inactivity; waiting or retrying does not. */
       progress: (): void => { if (current()) lastProgressAt = Date.now(); },
       /** Each cache stage releases synchronously on retirement and again safely on completion. */
-      retainWork: (priority): (() => void) => {
+      retainWork: (): (() => void) => {
         if (!current()) return () => undefined;
         const releaseWork = this.workScheduler.begin(priority);
         const release = (): void => { releases.delete(release); releaseWork(); };
@@ -5981,11 +5996,11 @@ export class GraphIndex {
         lifetime.progress();
       }
       if (this.pendingUrlPaths.size >= URL_RESTORE_FLUSH_PATHS) {
-        await this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.urlInventory, false, timing);
+        await this.workScheduler.checkpoint(priority, false, timing);
         // A foreground request or the ordinary timer may already have drained this batch.
         if (current() && this.pendingUrlPaths.size >= URL_RESTORE_FLUSH_PATHS) this.flushUrlPublication(true);
       }
-    }, current, () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.urlInventory, false, timing), lifetime.progress, timing).then(available => {
+    }, current, () => this.workScheduler.checkpoint(priority, false, timing), lifetime.progress, timing).then(available => {
       if (!current()) return false;
       this.urlCacheAvailable = available;
       this.flushUrlPublication();
@@ -6124,13 +6139,13 @@ export class GraphIndex {
     const alive = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged && (!restore || restore.isCurrent()) && fileRevisionMatches(file, revision)
       && this.app.vault.getFileByPath(revision.path) === file && event === (this.urlOwnerEvents.get(revision.path) ?? 0);
     this.urlPendingPublications++;
-    const priority = background ? INDEX_WORK_PRIORITY.urlInventory : INDEX_WORK_PRIORITY.visibleNeighborhood;
+    const priority = restore?.priority ?? (background ? INDEX_WORK_PRIORITY.urlInventory : INDEX_WORK_PRIORITY.visibleNeighborhood);
     let completedSliceCover = 0;
     // Drain the already-admitted predecessor without a foreground lease. Owning P2 while joining
-    // its paused P3 compiler would self-deadlock; only this bounded stage owns the chosen lane.
+    // its paused background compiler would self-deadlock; only this stage owns the chosen lane.
     const work = this.urlPublicationLane.catch(() => {}).then(async () => {
       if (!alive()) return;
-      const releaseWork = restore?.retainWork(priority) ?? this.workScheduler.begin(priority);
+      const releaseWork = restore?.retainWork() ?? this.workScheduler.begin(priority);
       try {
         while (alive()) {
           const policy = this.semanticPolicyRevision, cache = this.app.metadataCache.getFileCache(file);
@@ -7117,7 +7132,7 @@ export class GraphIndex {
     patchPolicyCurrent: () => boolean = semanticCurrent,
     retainForegroundPatches: boolean | "topology-retry" = false,
   ): Promise<{ restored: boolean; fresh: boolean; createdAt: number | null; interruptedBeforePages?: boolean;
-    emptyPageStream?: boolean; interruptedRename?: boolean }> {
+    emptyPageStream?: boolean; partialPages?: "interrupted" | "reader-failed" }> {
     const releaseWork = retainRestoreWork?.(INDEX_WORK_PRIORITY.background) ?? this.workScheduler.begin(INDEX_WORK_PRIORITY.background);
     const navigation = this.isSnapshotHydrationRunning(run) ? this.snapshotNavigation ??=
       new SnapshotNavigationDiagnostics(/** Monotonic renderer elapsed time. */ () => performance.now()) : undefined;
@@ -7230,17 +7245,10 @@ export class GraphIndex {
       navigation?.end();
       if (!pagesOk || !isCurrent() || !physicalCurrent()) {
         const cancelled = !pagesOk && pageFailure === "cancelled";
-        const move = initialForeground?.pageRename;
-        // A native rename can arrive with child remaps and already published edits.
-        // Every intervening public revision must belong to this window. A storage
-        // error or an unrelated publication can never justify another full decode.
-        const interruptedRename = (pagesOk || cancelled) && next.pages.size > 0 && initialForeground?.run === run
-          && !!move && initialForeground.baselines <= 1
-          && move.count + initialForeground.commits + initialForeground.baselines <= SOURCE_MAX_BATCH_RECORDS
-          && this.publicationRevision - initialForeground.publication === move.count + initialForeground.commits + initialForeground.baselines
-          && patchPolicyCurrent();
-        if (interruptedRename) this.movedPreviewRevision = this.publicationRevision;
-        return { restored: false, fresh: false, createdAt: meta.createdAt, interruptedRename,
+        // Only the fact of interruption survives. No page, binding or cursor is carried
+        // to the caller, which independently observes physical membership and policy.
+        return { restored: false, fresh: false, createdAt: meta.createdAt,
+          partialPages: next.pages.size ? pagesOk || cancelled ? "interrupted" : "reader-failed" : undefined,
           emptyPageStream: cancelled && next.pages.size === 0,
           interruptedBeforePages: cancelled && publicationSuperseded && next.pages.size === 0 };
       }
@@ -7672,12 +7680,40 @@ export class GraphIndex {
     } finally { navigation?.end(); releaseWork(); }
   }
 
+  /** A membership change can arrive between a foreground file commit and the first
+   * native rename. Both cases must account for every live publication. A structural
+   * baseline alone does not establish a foreground edit or a move. */
+  private partialTopologyAdmission(run: number, window: GraphIndex["snapshotForegroundWindow"],
+    state: "interrupted" | "reader-failed", membershipChanged: boolean, patchPolicyCurrent: () => boolean): SnapshotTopologyAdmission {
+    const receipt = this.snapshotHydrationDiagnostics;
+    if (window) {
+      receipt.topologyPublications = this.publicationRevision - window.publication;
+      receipt.topologyInitialBaselines = window.baselines;
+      receipt.topologyFilePatches = window.commits;
+      receipt.topologyRenames = window.pageRename?.count ?? 0;
+    }
+    if (state === "reader-failed") return state;
+    if (!window?.edits) return "window-missing";
+    if (this.snapshotForegroundWindow !== window || window.run !== run) return "window-replaced";
+    if (!window.pageRename && !membershipChanged) return "no-change";
+    if (!window.pageRename && !window.commits) return "no-live-commit";
+    if (!patchPolicyCurrent()) return "policy";
+    const accounted = window.commits + window.baselines + (window.pageRename?.count ?? 0);
+    if (accounted > SOURCE_MAX_BATCH_RECORDS) return "publication-limit";
+    if (this.publicationRevision - window.publication !== accounted) return "publication-gap";
+    if (window.pageRename) {
+      this.movedPreviewRevision = this.publicationRevision;
+      return window.pageRename.saved ? "saved-endpoint" : "rename";
+    }
+    return "membership";
+  }
+
   /** After the existing source owner closes, prove that the original preview can hand
    * its remaining live edits to one more private decode. No await separates these
    * observations from taking the new physical and publication fences. */
   private recaptureStartupTopology(run: number, meta: IndexedDbSnapshotMeta, root: IndexedDbSnapshotMeta | null,
     before: ReadonlyMap<string, SnapshotFileToken>, folders: ReadonlyMap<TFolder, {path: string}>,
-    candidates?: Map<string, SnapshotResolverProof>): {
+    candidates: Map<string, SnapshotResolverProof> | undefined, partialReader: boolean, matchedSavedTree: boolean): {
       inventory: VaultInventory; proof: Map<string, string>; edits: Map<string, SnapshotFileToken>; resolutionOwners: Set<string>;
       resolverProofs?: Map<string, SnapshotResolverProof>;
     } | null {
@@ -7716,12 +7752,12 @@ export class GraphIndex {
     const accounted = window.commits + window.baselines + (window.pageRename?.count ?? 0);
     if (accounted > SOURCE_MAX_BATCH_RECORDS) return block("publication-limit");
     if (window.pageRename?.saved) return block("saved-endpoint");
-    if ((window.pageRename || window.baselines > 1) && this.publicationRevision - window.publication !== accounted) {
+    if ((partialReader || window.pageRename || window.baselines > 1) && this.publicationRevision - window.publication !== accounted) {
       return block("publication-gap");
     }
     receipt.topologyRecovery = "delta";
     const inventory = captureVaultInventory(this.app);
-    if (!boundedStartupDelta(before, folders, inventory, this.app.vault)) return null;
+    if (!boundedStartupDelta(before, folders, inventory, this.app.vault, matchedSavedTree)) return null;
     receipt.topologyRecovery = "proof";
     const proof = new Map<string, string>(), edits = new Map<string, SnapshotFileToken>();
     for (const path of window.paths) {
@@ -8121,22 +8157,31 @@ export class GraphIndex {
                 }
               }
             }
-            // Share one retry across early membership loss and an attributed rename. A
-            // partially decoded candidate is gone before we wait. Never resume its cursor,
-            // reuse its bindings or allow those pages to certify the replacement.
-            const topologyLoss = result.emptyPageStream && membershipChanged || result.interruptedRename;
-            const savedMove = result.interruptedRename && foregroundWindow?.pageRename?.saved;
-            if (topologyLoss && !retried && this.isSnapshotHydrationRunning(run)) {
-              this.snapshotHydrationDiagnostics.topologyRecovery = savedMove ? "saved-endpoint" : "ineligible";
-            }
-            // A visible patch can still be finishing when the retired reader returns. Let the
-            // existing source wait and priority checkpoint run. Recapture itself requires idle.
+            // Share one retry across all page interruptions. The retired reader cannot
+            // certify a replacement. Take a new physical snapshot only after source closure.
             const visiblePatch = this.patchingMarkdown && this.patchWorkPriority !== null
               && this.patchWorkPriority !== INDEX_WORK_PRIORITY.background;
-            if (!retried && topologyLoss && !savedMove && previewPublished && foregroundWindow?.edits
-              && folders?.size === inventory.folderPaths.size && meta === active && meta.schema === 3
-              && decision.reason === "compatible" && !decision.retiredFilepath && isCurrent() && (!this.building || visiblePatch)) {
-              const receipt = this.snapshotHydrationDiagnostics, started = performance.now();
+            const partialReader = !!result.partialPages;
+            const receipt = this.snapshotHydrationDiagnostics;
+            const admission = !result.partialPages || !this.isSnapshotHydrationRunning(run) ? undefined
+              : retried ? "retry-limit"
+              : this.partialTopologyAdmission(run, foregroundWindow, result.partialPages, membershipChanged, patchPolicyCurrent);
+            const topologyLoss = result.emptyPageStream && membershipChanged || admission === "membership" || admission === "rename";
+            const considerRetry = !retried && topologyLoss && this.isSnapshotHydrationRunning(run);
+            let blocked: SnapshotTopologyAdmission | undefined;
+            if (considerRetry) {
+              if (!previewPublished) blocked = "preview";
+              else if (!foregroundWindow?.edits) blocked = "window-missing";
+              else if (folders?.size !== inventory.folderPaths.size) blocked = "folders";
+              else if (meta !== active || meta.schema !== 3 || decision.reason !== "compatible" || decision.retiredFilepath) blocked = "candidate";
+              else if (!isCurrent()) blocked = "superseded";
+              else if (this.building && !visiblePatch) blocked = "build";
+            }
+            if (admission) receipt.topologyAdmission = blocked ?? admission;
+            if (admission === "saved-endpoint") receipt.topologyRecovery = "saved-endpoint";
+            if (considerRetry && blocked) receipt.topologyRecovery = "ineligible";
+            if (considerRetry && !blocked && foregroundWindow?.edits && folders) {
+              const started = performance.now();
               receipt.topologyRechecks++;
               receipt.topologyRecovery = "waiting";
               this.setSnapshotHydrationPhase(run, "source-authority");
@@ -8155,7 +8200,8 @@ export class GraphIndex {
               const root = closed && isCurrent() ? await this.indexedDb.readSnapshotMeta() : null;
               receipt.topologyWaitMs += performance.now() - started;
               receipt.topologyRecovery = "source";
-              const next = closed && isCurrent() ? this.recaptureStartupTopology(run, meta, root, physicalTokens, folders, candidates) : null;
+              const next = closed && isCurrent()
+                ? this.recaptureStartupTopology(run, meta, root, physicalTokens, folders, candidates, partialReader, fresh) : null;
               if (next && isCurrent()) {
                 recapturedStructure = physicalFoldersRevision = this.hostStructuralRevision;
                 inventory = next.inventory;

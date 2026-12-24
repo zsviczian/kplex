@@ -475,6 +475,8 @@ export class ObsidianSourceAcquisition {
     retries: 0, recovered: 0, joined: 0, repaired: 0,
   };
   private restartSequenceContinuations = 0;
+  private readonly restartRangeChanges = {continued: 0, insertions: 0, retirements: 0, coordinates: 0,
+    sequenceGap: 0, projectionGap: 0, ownerMissing: 0, ownerChanged: 0, allTouched: 0, windowRetired: 0};
   private restartRootSequenceChanges = 0;
   private restartRootSequenceUnproven = 0;
   private restartFirstSequenceBlock?: SourceRestartSequenceBlock;
@@ -674,6 +676,7 @@ export class ObsidianSourceAcquisition {
       restartOwnersRetained: this.restartOwnersRetained, restartDigestReuses: this.restartDigestReuses,
       restartHeaderResumes: this.restartHeaderResumes, restartHeadersReused: this.restartHeadersReused,
       restartSequenceContinuations: this.restartSequenceContinuations,
+      ...(Object.values(this.restartRangeChanges).some(Boolean) ? {restartRangeChanges: {...this.restartRangeChanges}} : {}),
       restartHeadersDiscarded: this.restartHeadersDiscarded,
       ...(this.restartHeadersDiscarded ? {restartHeaderDiscards: {...this.restartHeaderDiscards}} : {}),
       restartHeaderInterruptions: this.restartHeaderInterruptions,
@@ -1920,26 +1923,35 @@ export class ObsidianSourceAcquisition {
   /**
    * Reselect the opening root for a parked topology retry. A contiguous interval of
    * same-incarnation replacements cannot change catalog membership or cursor boundaries.
+   * A second, range-only proof can identify inserted keys and tombstones. This proof
+   * never substitutes for the stronger active comparison or closing the new root.
    * Drop every touched range before processing any headers. The remaining pages still owe
    * the full native digest and final dependency checks. Charge discarded bytes until handoff.
    */
   private advanceRestartPages(previous: RestartPages, root: Readonly<{sequence: number; revision: number}>,
     files: ReadonlyMap<string, TFile>): boolean {
-    const writes = previous.coordinates.replacements(previous.sequence, previous.revision, root);
-    if (!writes) return false;
-    for (const write of writes) {
-      const file = files.get(write.sourceId);
-      if (!file || (this.states.get(file)?.revision ?? -1) < write.nativeRevision) return false;
+    const stats = this.restartRangeChanges;
+    const range = previous.coordinates.rangeChanges(previous.sequence, previous.revision, root);
+    if (typeof range === "string") { stats[range]++; return false; }
+    const keys = [...range.keys];
+    for (const [sourceId, nativeRevision] of range.live) {
+      const file = files.get(sourceId);
+      if (!file) { stats.ownerMissing++; return false; }
+      if ((this.states.get(file)?.revision ?? -1) < nativeRevision) { stats.ownerChanged++; return false; }
     }
     for (const [after, page] of previous.held) {
       // headPage uses IndexedDB string keys in the half-open interval (after, next].
-      if (writes.some(/** A range with a live writer always uses the ordinary fresh read. */
-        ({sourceId}) => (after === null || sourceId > after) && sourceId <= page.next)) {
+      if (keys.some(/** A range with a live writer always uses the ordinary fresh read. */
+        sourceId => (after === null || sourceId > after) && sourceId <= page.next)) {
         previous.held.delete(after);
         this.noteRestartHeaderDiscard("sequence", page.files.length);
       }
     }
-    if (!previous.held.size) return false;
+    if (!previous.held.size) { stats.allTouched++; return false; }
+    if (range.rangeOnly) {
+      stats.continued++; stats.insertions += range.insertions;
+      stats.retirements += range.retirements; stats.coordinates += range.coordinates;
+    }
     previous.sequence = root.sequence;
     previous.revision = root.revision;
     this.restartSequenceContinuations++;
@@ -1951,6 +1963,7 @@ export class ObsidianSourceAcquisition {
     const pages = this.restartPages;
     if (!pages) return;
     this.restartPages = undefined;
+    if (reason === "connection" && pages.held.size) this.restartRangeChanges.windowRetired++;
     if (reason) this.noteRestartHeaderDiscard(reason, pages.held.size * SOURCE_MAX_BATCH_RECORDS);
     pages.held.clear();
     if (pages.writer !== this.restartWriterWindow) pages.coordinates.close();
@@ -2217,13 +2230,14 @@ export class ObsidianSourceAcquisition {
       this.repository.observationDigest(inputs.join("\n"));
     /** A fresh range selection also serves a deferred page whose native comparison failed.
      * Its successor must still match, or the cursor would leave a hole in the coverage. */
-    const readPage = async (after: string | null, expectedNext?: string): Promise<{next: string | null} | false> => {
+    const readPage = async (after: string | null, expectedNext?: string, through?: string): Promise<{next: string | null} | false> => {
       await this.backgroundCheckpoint?.(timing); if (!current()) return invalid();
       started = performance.now();
-      const page = await this.repository.headPage(after, undefined, {hostObservations: true, onStorageTurn});
+      const page = await this.repository.headPage(after, undefined, {hostObservations: true, onStorageTurn, through});
       timing.headerReadMs += performance.now() - started;
       if (!current()) return invalid();
-      if (!page.available || page.invalid || expectedNext !== undefined && expectedNext !== page.next) return reject("unavailable");
+      if (!page.available || page.invalid || expectedNext !== undefined && expectedNext !== page.next
+        || through !== undefined && (!page.next || page.next > through)) return reject("unavailable");
       // Account for native references, coordinates, container overhead and both cursors.
       // Bound the entire page ledger to one quarter of the existing retry budget.
       const count = page.heads.length;
@@ -2255,6 +2269,10 @@ export class ObsidianSourceAcquisition {
       return {next: page.next};
     };
     const deferred: RestartPage[] = [];
+    // A new key can shift all following cursor boundaries. Stop at each retained
+    // anchor even when the last fresh page before it contains fewer than 256 rows.
+    const anchors = pages?.held.size ? [...pages.held.keys()].filter((key): key is string => key !== null).sort() : [];
+    let anchor = 0;
     let after: string | null = null;
     do {
       const prior: RestartPage | undefined = pages?.held.get(after);
@@ -2263,7 +2281,8 @@ export class ObsidianSourceAcquisition {
         deferred.push(prior);
         after = prior.next;
       } else {
-        const result = await readPage(after);
+        while (after !== null && anchor < anchors.length && anchors[anchor] <= after) anchor++;
+        const result = await readPage(after, undefined, anchors[anchor]);
         if (!result) return false;
         after = result.next;
       }
@@ -4485,7 +4504,9 @@ export class ObsidianSourceAcquisition {
             && inspection.reason === "ready" && SOURCE_FAMILIES.every(family => inspection.families[family] === "ready")
             && !this.replayRepairRevisions.has(file) && !capture.state.created && !capture.state.oldPath
             && capture.state.initialResolutionRevision === undefined
-            ? {restartWriter: {window: writer, nativeRevision: capture.revision}} : {}),
+            ? {restartWriter: {window: writer, nativeRevision: capture.revision}}
+            : writer && !forceFresh && (capture.state.created || capture.state.oldPath) && expected.kind === "missing"
+              ? {restartWriter: {window: writer, nativeRevision: capture.revision, newSource: true}} : {}),
           observation: optionalAliasesOnly && head ? head.observation : { epoch: this.epoch, revision: capture.hostRevision, environment }, expected,
           ...(optionalAliasesOnly && head ? { aliasUpgradeFrom: { head, sequence: inspection.sequence, saved: inspection.saved } } : {}),
           families: {

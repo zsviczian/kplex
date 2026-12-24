@@ -17,7 +17,8 @@
  * Smaller folder moves retain only checksum work that can be matched against the complete
  * current host fingerprint, including through resolver progress and fallback to a full inventory.
  * Closely spaced folder waves after repeated interruptions must share one restart admission.
- * Between attempts only proved same-membership replacements can preserve untouched pages.
+ * A completely observed insertion and retirement may preserve unrelated ranges across attempts.
+ * Clipping a shorter key range must neither lose its successor nor skip a new owner.
  * Interrupted opening-root reads must recover at most once without assuming source readiness. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -258,7 +259,10 @@ test('bounded metadata retries reuse exact link-heavy selections without masking
  * alias, so a last-input digest memo alone cannot share any asynchronous checksums. */
 async function retryFolderHeaders(mode) {
   const paged = mode.startsWith('paged'), sequence = mode === 'paged-sequence' || mode === 'paged-unowned';
-  const returning = mode === 'paged-return';
+  const returning = mode === 'paged-return', split = mode === 'paged-prefix-insert';
+  const transient = mode.startsWith('paged-transient') || split, link = mode === 'paged-transient-link';
+  const anchor = mode === 'paged-transient-anchor';
+  const temporary = anchor ? 'Header255.md' : split ? 'A-temporary.md' : 'Temporary.md';
   const prose = mode.startsWith('paged-prose'), saves = new Map();
   const paths = Array.from({length: paged ? 520 : 32}, /** Keep the catalog order deterministic. */
     (_, i) => 'Header' + String(i).padStart(paged ? 3 : 2, '0') + '.md');
@@ -269,7 +273,12 @@ async function retryFolderHeaders(mode) {
     // Field names participate in the exact checksum input, including a literal line break
     // and a lone surrogate. A lossy UTF-8 conversion would force unnecessary new digests.
     const fields = mode === 'unicode' ? {['Város\n标签🧭' + String.fromCharCode(0xd800)]: 'value'} : {};
-    for (const path of paths) f.add(path, '', {...fields, aliases: [edited && path === paths[sequence ? 519 : 3] ? 'Edited' : path]});
+    for (const path of paths) if (!anchor || path !== temporary) {
+      f.add(path, '', {...fields, aliases: [edited && path === paths[sequence ? 519 : 3] ? 'Edited' : path]});
+    }
+    // The last native file is the first page's last key in IndexedDB order.
+    // Removing it preserves every other ordinal while retiring the exact cursor.
+    if (anchor && folder === 'Original') f.add(temporary, '', {aliases: ['Live']});
     for (const [path, saved] of saves) {
       Object.assign(f.files.get(path).stat, saved.stat);
       f.texts.set(path, saved.text);
@@ -301,7 +310,15 @@ async function retryFolderHeaders(mode) {
   const burst = mode === 'burst', compact = mode === 'compact', rearm = mode === 'rearm', global = mode === 'global';
   const steady = mode === 'paged-steady', destination = returning ? 'Original' : 'Final';
   const interruptions = steady ? [268, 517, 518] : paged ? [268, 517] : rearm ? [12, 22, 8] : [12, 22];
-  const ranges = [];
+  const ranges = [], deletions = [];
+  if (transient) {
+    const tombstone = r.tombstone.bind(r);
+    r.tombstone = /** Backpressure may queue the absence. Count actual durable commits separately. */ async (...args) => {
+      const result = await tombstone(...args);
+      deletions.push(result.outcome);
+      return result;
+    };
+  }
   if (mode === 'paged-unowned') {
     const replace = r.replace.bind(r);
     r.replace = /** Lose source-writer attribution without changing the transaction or counters. */
@@ -389,7 +406,7 @@ async function retryFolderHeaders(mode) {
       }
       return observe(file, ...args);
     };
-    if (prose || sequence) a.beginGraphPublication();
+    if (prose || sequence || transient) a.beginGraphPublication();
     for (let i = 0; i < (steady ? 3 : 2); i++) {
       ok(!await a.reconcile() && !a.hasSemanticDependencies(), 'Moving tree retires the captured proof');
       equal(moves, i + 1, 'Real folder move interrupted the comparison');
@@ -405,6 +422,45 @@ async function retryFolderHeaders(mode) {
           verifyDiscards({lifecycle: 256});
           return true;
         }
+      }
+      if (transient) {
+        // A prefix insertion shifts every subsequent cursor boundary. Add it only
+        // after both ranges are retained, then retire it before the next selection.
+        if (!anchor && i === (split ? 1 : 0)) {
+          const file = f.add(temporary, '', {aliases: ['Live']});
+          root.children.push(file);
+          f.app.vault.trigger('create', file);
+          host.trigger('changed', file);
+          host.trigger('resolved');
+          ok((await a.acquire(file, M.parseBodyMetadata(''), () => true, true)).saved, 'Activate an inserted owner');
+          if (mode === 'paged-transient-coordinate' || mode === 'paged-transient-gap') {
+            const peer = mode === 'paged-transient-gap' ? new M.KplexIndexedDbCache('restart-folder-headers') : null;
+            try {
+              const moved = peer?.sources ?? r;
+              equal(await moved.ensureLocalDependencies(paths[516], 27, 27), 'ready', 'Intervening coordinate change');
+            } finally { peer?.close(); }
+          }
+        }
+        if (i) {
+          const file = f.files.get(temporary);
+          if (link) {
+            const text = 'Parent:: [[Header001]]';
+            file.stat.mtime++;
+            file.stat.size = text.length;
+            f.texts.set(file.path, text);
+            f.app.vault.trigger('modify', file);
+            host.trigger('changed', file);
+            host.trigger('resolved');
+            ok((await a.acquire(file, M.parseBodyMetadata(text), () => true, true)).saved, 'Change the dependency membership');
+          }
+          root.children.splice(root.children.indexOf(file), 1);
+          f.files.delete(temporary);
+          f.metadata.delete(temporary);
+          f.app.vault.trigger('delete', file);
+          host.trigger('resolved');
+          await a.states.get(file).impact;
+        }
+        continue;
       }
       if (prose) {
         const path = paths[i && mode === 'paged-prose-prefix' ? 3 : 519], file = f.files.get(path);
@@ -502,7 +558,25 @@ async function retryFolderHeaders(mode) {
       ms.attempts = -1;
       equal(a.getRecoveryDiagnostics().restartTiming.attempts, 3, 'Returned timing is detached');
     }
-    if (prose || mode === 'paged-sequence') {
+    if (transient) {
+      ok(!d.inventories.recent.length && !a.restartPages && !r.coordinateWindow, 'No broad sweep or retained state');
+      const writes = anchor ? [] : ['replace:' + temporary];
+      if (link) writes.push('replace:' + temporary);
+      equal([f.reads, f.parses, f.work.writes], [[], [], [...writes, ...deletions.map(() => 'tombstone:' + temporary)]], 'Only the temporary owner changed');
+      ok(deletions.length <= 2 && deletions.at(-1) === 'activated' && (deletions.length === 1 || deletions[0] === 'unsaved'),
+        'One tombstone with at most one queued retry');
+      const gap = mode === 'paged-transient-gap';
+      equal([d.restartHeadersReused, d.restartHeadersDiscarded], [split || anchor ? 256 : 512, split || gap || anchor ? 256 : 0],
+        'Keep unaffected catalog pages ' + JSON.stringify([ranges, d.restartSequenceContinuations, d.restartOwnersRepeated]));
+      const changes = d.restartRangeChanges;
+      equal([changes.continued, changes.insertions, changes.retirements, changes.coordinates, changes.projectionGap],
+        [split || gap || anchor ? 1 : 2, gap || anchor ? 0 : 1, 1, Number(mode === 'paged-transient-coordinate'), Number(gap)],
+        'Only fully observed intervals can preserve ranges');
+      equal([ranges.length, d.restartOwnersRepeated], [split ? 8 : gap || anchor ? 7 : 6, gap ? 787 : anchor ? 530 : 531],
+        'Fresh bound closes at the retained successor with no duplicate header checks');
+      changes.continued = -1;
+      ok(a.getRecoveryDiagnostics().restartRangeChanges.continued > 0, 'Detached interval statistics');
+    } else if (prose || mode === 'paged-sequence') {
       const prefix = mode === 'paged-prose-prefix';
       // The first prose save predates any comparison of this file and has no proof
       // of its former identity. Metadata-only alias changes retain that physical proof.
@@ -513,6 +587,7 @@ async function retryFolderHeaders(mode) {
         [prose ? 1 : 2, prose ? 1 : 2, prefix ? 256 : 512, prefix ? 512 : prose ? 256 : 0, prose ? 787 : 531],
         'Every retained owner is compared in the last pass');
       verifyDiscards(prose ? {sequence: prefix ? 512 : 256} : {});
+      if (prose) equal(d.restartRangeChanges.ownerChanged, 1, 'An unproven incarnation cannot carry a page forward');
       for (const path of saves.keys()) ok(a.pendingGraphSources()?.has(path), 'Graph still owes the live owner');
       ok(a.pendingGraphSources()?.has(paths[519]), 'Retain the actual changed owner');
       equal([f.reads, f.parses, f.work.writes], [[], [], ['replace:' + paths[519], 'replace:' + paths[prefix ? 3 : 519]]],
@@ -525,6 +600,7 @@ async function retryFolderHeaders(mode) {
         d.restartRootSequenceChanges, d.restartRootProjectionChanges, d.restartOwnersRepeated], [0, 0, 768, 0, 0, 787],
         'Between-attempt writes are distinct from supersessions within an attempt');
       verifyDiscards({sequence: 768});
+      equal(d.restartRangeChanges.sequenceGap, 2, 'No source-writer attribution');
       ok(!a.restartPages && !r.coordinateWindow && !d.inventories.recent.length, 'Release all page and connection observers');
     } else if (steady) {
       verifyDiscards({});
@@ -568,11 +644,11 @@ async function retryFolderHeaders(mode) {
     }
     const writes = sequence ? ['replace:' + paths[519], 'replace:' + paths[519]] : steady ? [] : ['replace:' + paths[3]];
     if (returning) writes.unshift('replace:' + paths[519], 'tombstone:Middle/Nested/Leaf.md');
-    if (!prose) equal([f.reads, f.parses, f.work.writes], [[], [], writes], 'Only changed aliases and the moved note need writes');
+    if (!prose && !transient) equal([f.reads, f.parses, f.work.writes], [[], [], writes], 'Only changed aliases and the moved note need writes');
     ok(!a.restartDigests && !a.restartMetadata, 'No retained memo after header or inventory handoff');
   } finally { if (scheduler) scheduler.close(); f.close(); }
   for (let i = 0; i < 2; i++) {
-    const warm = await open(destination, !steady && !prose);
+    const warm = await open(destination, !steady && !prose && !transient);
     try {
       ok(await warm.acquisition.reconcile() && warm.acquisition.hasSemanticDependencies(), 'Unchanged restart ' + i);
       const ms = warm.acquisition.getRecoveryDiagnostics().restartTiming;
@@ -584,7 +660,9 @@ async function retryFolderHeaders(mode) {
 }
 
 for (const mode of ['ordinary', 'resolve', 'fallback', 'bounded', 'burst', 'compact', 'unicode', 'rearm', 'global',
-  'paged', 'paged-return', 'paged-root', 'paged-steady', 'paged-pause', 'paged-sequence', 'paged-unowned', 'paged-prose', 'paged-prose-prefix']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
+  'paged', 'paged-return', 'paged-root', 'paged-steady', 'paged-pause', 'paged-sequence', 'paged-unowned', 'paged-prose', 'paged-prose-prefix',
+  'paged-transient', 'paged-prefix-insert', 'paged-transient-coordinate', 'paged-transient-gap', 'paged-transient-link',
+  'paged-transient-anchor']) test('folder moves reuse verified header digests only for current inputs (' + mode + ')',
   /** Exercise real storage and the native folder event owner through two supersessions. */ async () => {
     const browser = await chromiumHarness(bundle);
     try {

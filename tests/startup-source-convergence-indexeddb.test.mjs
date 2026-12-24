@@ -969,6 +969,10 @@ for (const change of ['folder deletion', 'rename', 'folder rename']) test(change
  * notifications can precede their descendant events or be the only event delivered. Exercise
  * the real source listener first, then the reactive coordinator, including the resolver close. */
 async function mixedFolderRecovery(view, mode, afterPages = false, early = false) {
+  const patchGap = early === 'mid-patch-gap', lateGap = early === 'mid-patch-late-gap';
+  const twoBaselines = early === 'mid-patch-refresh', damaged = early === 'mid-patch-storage';
+  const baselineOnly = early === 'mid-patch-baseline', freshDrop = early === 'mid-patch-deleted';
+  const partialPatch = String(early).startsWith('mid-patch');
   const partial = early === 'mid-page' || early === 'mid-repeat' || early === 'mid-folder';
   const gap = early === 'transaction-gap';
   const overflow = early === 'transaction-overflow', drift = early === 'transaction-drift';
@@ -1022,6 +1026,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
   const late = add('Late.md', 'Parent:: [[B]]');
   const trash = reported ? null : add('Trash.md'), attachment = reported ? null : add('Removed.png');
   const unaffected = [];
+  // Fill a real desktop page chunk without introducing hundreds of Markdown contributors.
+  if (partialPatch) for (let i = 0; i < 512; i++) add('Untouched-' + i + '.png');
   for (let i = 0; i < (wave ? 280 : 24); i++) unaffected.push(add('Untouched-' + i + '.md'));
   vault.getRoot = () => root;
   vault.getFolderByPath = path => folders.get(path) ?? null;
@@ -1279,7 +1285,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       } finally { resume(); release?.(); releasePeer?.(); }
     }
     if (reported) addBranch();
-    else add('Added.md', 'Parent:: [[B]]');
+    else if (!freshDrop) add('Added.md', 'Parent:: [[B]]');
     open();
     p.registerReactiveIndexListeners();
     /** Reproduce the same sequence of native moves before or after recovery takes over. */
@@ -1298,6 +1304,37 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       }
     };
     const progress = index.noteSnapshotHydrationProgress.bind(index);
+    if (partialPatch) {
+      const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+      index.indexedDb.iterateSnapshotPages = /** Hold delivery at a desktop checkpoint without relying on renderer timing. */
+        async (meta, visit, current, fail, ...args) => {
+          if (index.snapshotHydrationDiagnostics.attempts !== 1) return read(meta, visit, current, fail, ...args);
+          let delivered = 0;
+          const complete = await read(meta, /** Only the first chunk reaches the real private decoder. */ page => {
+            if (delivered < 512) { visit(page); delivered++; }
+          }, current, fail, ...args);
+          ok(complete && delivered === 512 && await index.initializeOnDemandBaseline(), 'Complete first chunk and visible baseline');
+          if (patchGap) ok(index.materializeFile(moved.path, moved), 'Unrelated publication before a genuine file patch');
+          if (twoBaselines) ok(await index.refreshOnDemandGraph([], true), 'Second visible baseline before file publication');
+          if (!baselineOnly) {
+            const patch = await index.patchMarkdownPaths(['B.md'], {useDurableCache: true});
+            ok(patch.outcome === 'patched' && index.snapshotForegroundWindow?.paths.has('B.md'), 'Real visible file commit');
+          }
+          vault.trigger('create', add('Temporary.png'));
+          host.trigger('resolved');
+          ok(!current('checkpoint'), 'Membership invalidates the first chunk before a rename is available');
+          fail(damaged ? 'invalid-chunk' : 'cancelled');
+          return false;
+        };
+      if (lateGap) {
+        const join = index.awaitStartupSourceAuthority.bind(index);
+        index.awaitStartupSourceAuthority = /** A new unrelated publication while waiting invalidates a previously exact interval. */
+          async (...args) => {
+            if (branch.path === 'Old') ok(index.materializeFile(moved.path, moved), 'New publication during source closure');
+            return join(...args);
+          };
+      }
+    }
     if (firstRead) {
       let active;
       const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
@@ -1411,6 +1448,11 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       repository[name] = /** Interrupt a header read, a broad inspection or post-header retirement. */ async (...args) => {
         const result = await read(...args);
         retry ??= p.startupDiagnostics.sourceRetry();
+        if (partialPatch && args[2]?.hostObservations && branch.path === 'Old') {
+          remove(f.files.get('Temporary.png'));
+          if (freshDrop) remove(f.files.get('Untouched-509.png'));
+          changeFolder();
+        }
         if (partial && args[2]?.hostObservations && branch.path === 'Old' && moved.path === 'Old/Renamed.md') changeFolder();
         if (name === retirement ? source.getRecoveryDiagnostics().localAuthorityReady
           : args[2]?.hostObservations || source.activeInventoryReceipt) interrupt();
@@ -1442,7 +1484,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       const checkpoint = index.indexedDb.backgroundCheckpoint;
       index.indexedDb.backgroundCheckpoint = /** Move the folder before opening the first page transaction. */ async (...args) => {
         await checkpoint?.(...args);
-        if (!firstRead && !partial && index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') {
+        if (!firstRead && !partial && !partialPatch && index.snapshotHydrationDiagnostics.phase === 'pages' && branch.path === 'Old') {
           changeFolder();
           if (early === 'foreground') {
             host.resolvedLinks[late.path] = {'A.md': 1};
@@ -1458,8 +1500,8 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       };
     }
     const preview = await restore();
-    ok(preview.partial && !preview.fresh, 'Stale preview available');
-    p.indexBacklogReasons.add('startup:stale-snapshot');
+    ok(preview.partial && preview.fresh === freshDrop, 'Expected freshness before the live changes');
+    if (!freshDrop) p.indexBacklogReasons.add('startup:stale-snapshot');
     await index.waitForSnapshotHydration();
     const failure = index.getSnapshotHydrationDiagnostics().firstFailure;
     if (interruptedBuild) {
@@ -1493,6 +1535,9 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
       if (early === 'foreground') equal(liveCommit, ['patched', true], 'Replacement published before retry');
       if (firstRead) equal([failure?.phase, failure?.reason, failure?.publicationCause, failure?.operation, failure?.pages],
         ['pages', 'publication-superseded', 'rename', 'transaction', 0], 'Rename while a physical baseline is visible');
+      else if (partialPatch) equal([failure?.phase, failure?.reason, failure?.publicationCause, failure?.operation, failure?.pages],
+        ['pages', 'physical-membership-changed', baselineOnly ? 'snapshot' : 'file-patch', 'checkpoint', 512],
+        'Physical change at the first page checkpoint');
       else if (partial) equal([failure?.phase, failure?.reason, failure?.publicationCause, failure?.pages],
         ['pages', early === 'mid-folder' ? 'physical-membership-changed' : 'publication-superseded', 'rename', 5],
         'A live rename supersedes the partially decoded graph');
@@ -1511,12 +1556,24 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
         }
       }
       if (firstRead) equal(stats.topologyBaselines, 2, 'Count actual structural publications, not preview requests');
+      if (partialPatch) {
+        equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
+          patchGap || damaged || baselineOnly ? [1, 0, 0, false] : lateGap || freshDrop ? [1, 1, 0, false] : [2, 1, 1, true],
+          'Only a fully accounted partial read may restart');
+        equal([stats.topologyAdmission, stats.topologyPublications, stats.topologyInitialBaselines, stats.topologyFilePatches, stats.topologyRenames],
+          baselineOnly ? ['no-live-commit', 1, 1, 0, 0] :
+          [patchGap ? 'publication-gap' : damaged ? 'reader-failed' : 'membership', patchGap || twoBaselines ? 3 : 2,
+            twoBaselines ? 2 : 1, 1, 0], 'Explain the actual partial read decision');
+        if (lateGap) equal(stats.topologyBlock, 'publication-gap', 'Account for later publications too');
+        else if (freshDrop) equal(stats.topologyRecovery, 'delta', 'Never reopen the known-deleted saved file');
+        else if (!patchGap && !damaged && !baselineOnly) equal(stats.topologyRecovery, 'restored', 'Fresh decode after source closure');
+      }
       if (gap) equal([stats.topologyRecovery, stats.topologyBlock, stats.attempts, stats.topologyRetries],
         ['unsettled', 'publication-gap', 1, 0], 'An unrelated publication still blocks reopening');
       else if (missingPeer) equal([stats.topologyRecovery, stats.attempts, stats.topologyRetries],
         ['proof', 1, 0], 'Only a proven peer may survive the structural refresh');
       else if (partial || firstRead) equal(stats.topologyRecovery, early === 'mid-repeat' || wrongPeer || overflow ? 'rejected' : 'restored', 'Final retry outcome');
-      if (!gap && !missingPeer) equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
+      if (!gap && !missingPeer && !partialPatch) equal([stats.attempts, stats.topologyRechecks, stats.topologyRetries, index.hasIncrementalRestorePatch()],
         [2, 1, 1, early !== 'repeat' && early !== 'mid-repeat' && early !== 'saved' && !wrongPeer && !overflow], 'Recover the original generation at most once ' +
           JSON.stringify([stats.route, stats.topologyRecovery, stats.firstFailure, stats.retryFailure, f.files.has('More.png'), index.getHostStructuralRevision()]));
     } else equal([failure?.phase, failure?.reason], ['relations', 'physical-membership-changed'], 'Private candidate rejected');
@@ -1543,7 +1600,7 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
     const work = p.startupDiagnostics.snapshot().sessionWork;
     equal([work.completeSnapshotSaves, work.fullBuildStarts], [early === 'temporary' ? 0 : 1,
       firstRead && !gap && !missingPeer && !wrongPeer && !overflow || early === true || early === 'temporary' || early === 'foreground'
-        || early === 'mid-page' || early === 'mid-folder' ? 0 : 1],
+        || early === 'mid-page' || early === 'mid-folder' || early === 'mid-patch' || twoBaselines ? 0 : 1],
     'Only one writer for the surviving changes');
     const recovery = source.getRecoveryDiagnostics();
     const passes = recovery.inventories.recent;
@@ -1611,6 +1668,10 @@ async function mixedFolderRecovery(view, mode, afterPages = false, early = false
 const prefixedChildren = ['reported-child-before', 'reported-child-after', 'reported-child-late', 'reported-child-delayed',
   'reported-child-delete', 'reported-child-transfer', 'reported-child-attachment', 'reported-child-import'];
 for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['reported-child-attachment', 'mid-repeat'], ['reported-child-attachment', 'mid-folder'],
+  ['reported-child-attachment', 'mid-patch'], ['reported-child-attachment', 'mid-patch-gap'],
+  ['reported-child-attachment', 'mid-patch-refresh'], ['reported-child-attachment', 'mid-patch-late-gap'],
+  ['reported-child-attachment', 'mid-patch-storage'],
+  ['reported-child-attachment', 'mid-patch-baseline'], ['delete', 'mid-patch-deleted'],
   ['reported-child-attachment', 'transaction'], ['reported-child-attachment', 'transaction-url'],
   ['reported-child-attachment', 'transaction-gap'],
   ['reported-child-attachment', 'transaction-peer'], ['reported-child-attachment', 'transaction-unproven'],
@@ -1621,7 +1682,7 @@ for (const [mode, early] of [['reported-child-attachment', 'mid-page'], ['report
   ['reported-child-attachment', true], ['reported-child-delete', true],
   ['reported-outside', true], ['reported-child-attachment', 'repeat'], ['reported-child-attachment', 'temporary'],
   ['reported-child-attachment', 'foreground'], ['delete', 'saved']]) {
-  test((String(early).startsWith('mid-') ? 'rename during page decoding: ' : 'topology changed before the first page: ') + mode + ' ' + early, async () => {
+  test((String(early).startsWith('mid-') ? 'change during page decoding: ' : 'topology changed before the first page: ') + mode + ' ' + early, async () => {
     const browser = await chromiumHarness(bundle);
     try {
       await browser.evaluate(contributorBrowserInitialize);

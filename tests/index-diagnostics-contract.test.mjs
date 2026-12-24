@@ -80,6 +80,10 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
     resolver:0,environment:0,lifecycle:0,nativeMismatch:0,proofRejected:0};
   assert.deepEqual(project({source:{...resumed,restartHeaderDiscards:{...discarded,path:'PRIVATE.md'}}}).source.restartHeaderDiscards,discarded);
   assert.equal(project({source:{...resumed}}).source.restartHeaderDiscards,undefined);
+  const changes={continued:2,insertions:1,retirements:1,coordinates:0,sequenceGap:0,projectionGap:1,
+    ownerMissing:0,ownerChanged:0,allTouched:0,windowRetired:1};
+  assert.deepEqual(project({source:{restartRangeChanges:{...changes,path:'PRIVATE.md'}}}).source.restartRangeChanges,changes);
+  assert.equal(project({source:{...resumed}}).source.restartRangeChanges,undefined);
   const roots={openingPending:2,openingUnsaved:0,openingSuperseded:1,openingInvalid:0,openingOther:0,
     closingPending:0,closingUnsaved:0,closingSuperseded:1,closingInvalid:0,closingOther:0,joined:1,repaired:1,retries:2,recovered:1};
   const continued=project({source:{restartRootFailures:{...roots,reason:'PRIVATE'},restartSequenceContinuations:3}}).source;
@@ -244,6 +248,7 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
     decodeMs:2.9,get visibleOtherMs(){reads++;throw Error('PRIVATE');}};
   index.getSnapshotHydrationDiagnostics=/** Capture a passive sample without invoking its getters. */ ()=>({navigation,evidenceTiming,
     topologyRechecks:1,topologyRetries:0,topologyWaitMs:23.1,topologyRecovery:'unsettled',topologyBlock:'publication-gap',topologyBaselines:2,
+    topologyAdmission:'membership',topologyPublications:6,topologyFilePatches:4,topologyInitialBaselines:2,topologyRenames:0,
     topologyJournal:4949,topologyResolverCandidates:4942,topologyResolverMatches:0,privateResolvers:['PRIVATE']});
   const native=api.createIndexDiagnosticsReport(index,status,'1.2.3');
   const support=api.createSupportReport({capturedAt:'2026-12-22T14:11:32.000Z',indexReport:api.captureIndexDiagnostics(index,status,'1.2.3')});
@@ -261,15 +266,20 @@ test('both diagnostic exports limit navigation timings to known stages and safe 
   for (const {index:{hydration}} of [JSON.parse(native),wrapped]) {
     assert.deepEqual([hydration.topologyRechecks,hydration.topologyRetries,hydration.topologyWaitMs],[1,0,23]);
     assert.deepEqual([hydration.topologyRecovery,hydration.topologyBlock,hydration.topologyBaselines],['unsettled','publication-gap',2]);
+    assert.deepEqual([hydration.topologyAdmission,hydration.topologyPublications,hydration.topologyFilePatches,
+      hydration.topologyInitialBaselines,hydration.topologyRenames],['membership',6,4,2,0]);
     assert.deepEqual([hydration.topologyJournal,hydration.topologyResolverCandidates,hydration.topologyResolverMatches],[4949,4942,0]);
   }
   assert.equal(raw.physicalChecks,2);assert.equal(raw.physicalCheckMs,2);assert.equal(raw.publishMs,1);
   assert.equal(raw.custom,undefined);
   assert(!native.includes('PRIVATE'));assert(!support.includes('PRIVATE'));
   index.getSnapshotHydrationDiagnostics=()=>({topologyRechecks:1,topologyRecovery:'unsettled',topologyBlock:'PRIVATE',
+    topologyAdmission:'PRIVATE',get topologyPublications(){reads++;throw Error('PRIVATE');},
     get topologyBaselines(){reads++;throw Error('PRIVATE');},get topologyJournal(){reads++;throw Error('PRIVATE');}});
   const rejected=JSON.parse(api.createIndexDiagnosticsReport(index,status,'1.2.3')).index.hydration;
   assert.equal(rejected.topologyBlock,'unavailable');
+  assert.equal(rejected.topologyAdmission,'unavailable');
+  assert.equal(rejected.topologyPublications,null);
   assert.equal(rejected.topologyBaselines,undefined);
   assert.equal(rejected.topologyJournal,undefined);
   assert.equal(reads,0);

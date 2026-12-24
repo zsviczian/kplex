@@ -4,6 +4,7 @@
  * independent failure cleanup. Preview readability remains separate from current write authority.
  * Exercise concurrent snapshot activation, live URL edits and the durability of replacement owners.
  * Separate direct host lookup, listed Markdown membership and graph binding without another scan.
+ * Exercise the Eager URL-center path while a complete saved graph is still restoring.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -42,6 +43,43 @@ test('saved preview does not join shared URL cache replay',async t=>{
           equal(i.getIndexRecoveryDiagnostics().url.restoreTiming.records,4,'Reports are detached and a second observer shares the first restore');
           return true;
         }finally{db.completedGraphStorage=nativeWait;q.close();}
+      })()`));
+    });
+    await t.test('Eager URL center replay yields to navigation and shares startup with the complete graph',async()=>{
+      assert(await browser.evaluate(`(async()=>{
+        const q=await savedPreviewUrlFixture('preview-url-center','eager','compiler',true),i=q.index;
+        const db=i.indexedDb,read=db.iterateSnapshotPages;
+        let release,unlock,entered;
+        const first=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>unlock=resolve);
+        db.iterateSnapshotPages=/** Hold only the full graph before the first transaction. */ async function(...args){
+          entered();await gate;return read.apply(this,args);
+        };
+        try{
+          const preview=await savedPreviewDeadline(i.restorePersistedSnapshot([q.file.path],
+            {deferEagerVocabulary:true,deferEagerUrlRestore:true}),'Saved initial center');
+          ok(preview.restored&&preview.partial,'Genuine saved preview');
+          await savedPreviewDeadline(first,'Full reader started');
+          release=i.acquireSemanticDemand(q.target);
+          await savedPreviewDeadline(q.entered,'URL demand started real cached URL compilation');
+          const discovery=i.startBackgroundUrlIndex();
+          q.releaseSources();unlock();
+          ok((await savedPreviewDeadline(i.waitForSnapshotHydration(),'Graph with URL compiler held')).restored,'Complete graph restored');
+          equal(i.getSnapshotHydrationDiagnostics().attempts,1,'No repeated graph preparation');
+          ok(!i.getUrlIndexProgress().complete,'Primary graph cannot complete the URL inventory');
+          ok(i.getNeighborhood(q.target).parents.some(item=>item.page.path===q.file.path),'Saved URL incidence remains available');
+          await i.withForegroundPriority(/** Resume the actual compiler behind a new navigation request. */ async()=>{
+            const before=i.getWorkPriorityDiagnostics().pausesByLane[4];
+            q.release();
+            await new Promise(/** Let the resumed compiler reach its scheduler checkpoint. */ done=>setTimeout(done,0));
+            ok(i.getWorkPriorityDiagnostics().pausesByLane[4]>before,'The cached compiler retained its shared lane after hydration');
+            equal(i.urlOwners.size,0,'A foreground request preempts replay');
+          },1);
+          ok(await savedPreviewDeadline(discovery,'URL convergence'),'Independent URL inventory closes');
+          equal(i.get(q.target).aliases,['Saved body URL'],'Restored URL label preserved');
+          equal([i.getUrlIndexProgress().reads,q.f.reads.length,q.f.parses.length],[0,0,0],'No Markdown body work');
+          equal(i.getIndexRecoveryDiagnostics().url.restoreTiming.compiledOwners,1,'One cached URL compilation');
+          return true;
+        }finally{release?.();unlock();db.iterateSnapshotPages=read;q.close();}
       })()`));
     });
     await t.test('a primary save may overlap independent URL replay without granting early activation',async()=>{

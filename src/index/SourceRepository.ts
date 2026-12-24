@@ -112,7 +112,12 @@ type SourceHostObservationReceipt = SourceHostObservation & Readonly<{order: num
 /** A committed local owner replacement, transient and scoped to one restart comparison. */
 export type SourceRestartActivation = SourceHostObservationReceipt & Readonly<{projectionRevision: number; nativeRevision: number}>;
 /** The native writer names the active comparison and the revision it actually acquired. */
-type RestartWriter = Readonly<{window: symbol; nativeRevision: number}>;
+type RestartWriter = Readonly<{window: symbol; nativeRevision: number; newSource?: boolean}>;
+/** These commits identify ranges to reread. They cannot renew a selected source or a live root. */
+type RestartRangeWrite = Readonly<{sourceId: string; sequence: number; nativeRevision?: number;
+  kind: "insert" | "retire" | "edit" | "repair" | "identity"}>;
+type RestartRangeInterval = {keys: Set<string>; live: Map<string, number>; rangeOnly: boolean;
+  insertions: number; retirements: number; coordinates: number};
 /** Single-use slot for one restart repair. Only its committed coordinate CAS on the observed
  * connection can fill it, even when cancellation is observed immediately after commit. */
 export type SourceCoordinateCommit = {readonly window: symbol; revision?: number};
@@ -123,6 +128,8 @@ export type SourceCoordinateWindow = Readonly<{
   affected(after: number, through: number): ReadonlySet<string> | null;
   replacement(sequence?: number): SourceRestartActivation | undefined;
   replacements(sequence: number, revision: number, through: Readonly<{sequence: number; revision: number}>): readonly SourceRestartActivation[] | null;
+  rangeChanges(sequence: number, revision: number, through: Readonly<{sequence: number; revision: number}>):
+    RestartRangeInterval | "sequenceGap" | "projectionGap" | "ownerChanged" | "windowRetired";
   close(): void;
 }>;
 const SOURCE_SEQUENCE_KEY = "source-sequence";
@@ -466,7 +473,8 @@ type LocalInventorySelection = Readonly<{sourceId: string; selected: LocalDepend
 export class NeutralSourceRepository {
   private closed = false;
   private inventoryObserver?: InventoryObserver;
-  private coordinateWindow?: {writes: Map<number, string>; replacements: Map<number, SourceRestartActivation>; latest: number;
+  private coordinateWindow?: {writes: Map<number, string>; replacements: Map<number, SourceRestartActivation>;
+    ranges: Map<number, RestartRangeWrite>; latest: number;
     window?: symbol; bytes: number; connection?: IDBDatabase};
   private readonly localInventoryProjections = new WeakMap<SourceLocalInventoryProjection, { total: number; next: number; sequence: number; activations: number; current: () => boolean; selection?: LocalInventorySelection }>();
   private owner = "";
@@ -2416,8 +2424,11 @@ export class NeutralSourceRepository {
               repairs.delete(sourceId);
               meta.put({ ...rawState, revision: rawState.revision + 1, pending: rawState.pending - 1 } satisfies SourceLocalDependencyState);
             } else repairs.put(repair);
-            return { complete, decremented, incremented };
+            return { complete, decremented, incremented, retired: complete ? rawState.revision + 1 : undefined };
           });
+        if (progress.retired && this.coordinateWindow?.window) {
+          this.observeRangeWrite(db, progress.retired, {sourceId, sequence: 0, kind: "repair"});
+        }
         if (progress.decremented) {
           this.runtime.localDependencyCheckpoint?.("after-local-old-count-batch");
           if (!current() || this.closed) return "cancelled";
@@ -2847,12 +2858,13 @@ export class NeutralSourceRepository {
     hostObservationDigest?: string, restartWriter?: RestartWriter): Promise<SourceWriteResult> {
     if (!current() || this.closed) return this.result("cancelled", "cancelled");
     try {
-      let countsReused = false, projectionRevision = 0;
+      let countsReused = false, projectionRevision = 0, inserted = false;
       const stores = [SOURCE_HEAD_STORE, SOURCE_CHUNK_STORE, SOURCE_POSTING_STORE, META_STORE, SOURCE_IMPACT_STORE,
         SOURCE_LOCAL_DEPENDENCY_STORE, SOURCE_LOCAL_OWNER_STORE, SOURCE_LOCAL_REPAIR_STORE];
       const activated = await this.transaction(db, stores, "readwrite", head.sourceId, async (transaction) => {
         const heads = transaction.objectStore(SOURCE_HEAD_STORE); const meta = transaction.objectStore(META_STORE);
         const raw = await unknownValue(heads.get(head.sourceId));
+        inserted = raw === undefined;
         if (!current() || this.closed) throw new SourceFactError("cancelled");
         if (!expectedHeadMatches(expected, raw)) throw new SourceFactError("superseded");
         if (aliasUpgrade && JSON.stringify(raw) !== JSON.stringify({ ...aliasUpgrade.head, sequence: aliasUpgrade.sequence })) throw new SourceFactError("superseded");
@@ -2955,12 +2967,13 @@ export class NeutralSourceRepository {
       // Only a completed transaction with fully authenticated, unchanged memberships can
       // account for both increments. A different writer, incarnation or grammar leaves a gap.
       const capture = this.coordinateWindow, reuse = local?.reuse;
-      if (capture && restartWriter && capture.window === restartWriter.window && countsReused && reuse && !aliasUpgrade
+      const sameOwner = capture && restartWriter && !restartWriter.newSource && capture.window === restartWriter.window && reuse && !aliasUpgrade
         && hostObservationDigest && /^[a-f0-9]{64}$/.test(hostObservationDigest) && current()
         && reuse.head.physical.identity === activated.physical.identity && reuse.head.physical.path === activated.physical.path
-        && reuse.head.bodyParserVersion === activated.bodyParserVersion && reuse.head.observation.environment === activated.observation.environment) {
+        && reuse.head.bodyParserVersion === activated.bodyParserVersion && reuse.head.observation.environment === activated.observation.environment;
+      if (sameOwner && countsReused) {
         capture.bytes += 384 + 2 * (activated.sourceId.length + activated.sourceRevision.length);
-        if (capture.connection !== db || capture.writes.size + capture.replacements.size >= SOURCE_MAX_BATCH_RECORDS
+        if (capture.connection !== db || capture.writes.size + capture.replacements.size + capture.ranges.size >= SOURCE_MAX_BATCH_RECORDS
           || capture.bytes > SOURCE_DECODE_BUDGET_BYTES || capture.replacements.has(activated.sequence)) this.coordinateWindow = undefined;
         else {
           capture.replacements.set(activated.sequence, {sourceId: activated.sourceId, sourceRevision: activated.sourceRevision,
@@ -2968,6 +2981,14 @@ export class NeutralSourceRepository {
             order: reuse.owner.order, markdownOrder: reuse.owner.markdownOrder});
           capture.latest = Math.max(capture.latest, activated.sequence);
         }
+      } else if (capture?.window && (activated.state === "tombstone" || restartWriter?.window === capture.window)) {
+        // A tombstone stays in the catalog. An insertion can split a range, so the reader
+        // will bound the reread by the next unaffected anchor. Unknown replacements leave
+        // the ordinary full selection intact even when both numeric counters line up.
+        const kind = activated.state === "tombstone" ? "retire" : inserted && restartWriter?.newSource ? "insert"
+          : sameOwner ? "edit" : "identity";
+        this.observeRangeWrite(db, projectionRevision, {sourceId: activated.sourceId, sequence: activated.sequence,
+          nativeRevision: restartWriter?.nativeRevision, kind});
       }
       this.runtime.localDependencyCheckpoint?.("after-local-activation");
       // Ordinary reuse owns reclaim before returning, just as ordinary replacement owns selected
@@ -3119,7 +3140,7 @@ export class NeutralSourceRepository {
    * An optional pacing observer receives the end of dispatch on the first successful result
    * of each group. Decoding, receipt validation and sibling requests cannot earn extra credit. */
   async headPage(after: string | null = null, limit = SOURCE_MAX_BATCH_RECORDS, options?: Readonly<{
-    retirementOnly?: boolean; hostObservations?: boolean; sourceId?: string; onStorageTurn?: (startedAt: number) => void;
+    retirementOnly?: boolean; hostObservations?: boolean; sourceId?: string; through?: string; onStorageTurn?: (startedAt: number) => void;
   }>): Promise<Readonly<{ available: boolean; heads: SourceHead[]; invalid: number; next: string | null; hostObservations?: readonly SourceHostObservationReceipt[] }>> {
     if (options?.sourceId !== undefined && (typeof options.sourceId !== "string" || !options.sourceId || after !== null || limit !== 1))
       return {available: false, heads: [], invalid: 0, next: null};
@@ -3128,6 +3149,7 @@ export class NeutralSourceRepository {
     try {
       return await this.transaction(db, options?.hostObservations ? [SOURCE_HEAD_STORE, SOURCE_LOCAL_OWNER_STORE, META_STORE] : [SOURCE_HEAD_STORE], "readonly", "", async (transaction) => {
         const range = options?.sourceId !== undefined ? IDBKeyRange.only(options.sourceId)
+          : options?.through !== undefined ? after === null ? IDBKeyRange.upperBound(options.through) : IDBKeyRange.bound(after, options.through, true)
           : after === null ? undefined : IDBKeyRange.lowerBound(after, true);
         const store = transaction.objectStore(SOURCE_HEAD_STORE), count = Math.max(1, Math.min(limit, SOURCE_MAX_BATCH_RECORDS));
         const notify = this.inventoryObserver ? undefined : options?.onStorageTurn;
@@ -3359,11 +3381,23 @@ export class NeutralSourceRepository {
     return { inspection, dependencyReason };
   }
 
+  /** Account only committed revisions on this connection, under the same byte and count
+   * allowance as the stronger owner receipts. No header or digest survives in this map. */
+  private observeRangeWrite(db: IDBDatabase, revision: number, write: RestartRangeWrite): void {
+    const capture = this.coordinateWindow;
+    if (!capture?.window) return;
+    capture.bytes += 192 + 2 * write.sourceId.length;
+    if (capture.connection !== db || capture.writes.size + capture.replacements.size + capture.ranges.size >= SOURCE_MAX_BATCH_RECORDS
+      || capture.bytes > SOURCE_DECODE_BUDGET_BYTES || capture.ranges.has(revision)) this.coordinateWindow = undefined;
+    else capture.ranges.set(revision, write);
+  }
+
   /** Track completed coordinate writes and attributed source replacements only during the
    * active comparison. Unknown, mixed, foreign or over-budget intervals never qualify for
    * point repair. No durable read, new store or long-lived writer log is required. */
   observeCoordinateChanges(window?: symbol): SourceCoordinateWindow {
-    const capture = {writes: new Map<number, string>(), replacements: new Map<number, SourceRestartActivation>(), latest: 0, bytes: 0, window};
+    const capture = {writes: new Map<number, string>(), replacements: new Map<number, SourceRestartActivation>(),
+      ranges: new Map<number, RestartRangeWrite>(), latest: 0, bytes: 0, window};
     this.coordinateWindow = capture;
     return {
       /** Reopening storage or overflowing this window retires even an otherwise quiet interval. */
@@ -3397,9 +3431,44 @@ export class NeutralSourceRepository {
         }
         return rows;
       },
+      /** Between parked attempts only, prove both contiguous streams independently.
+       * This describes which keys changed, never which owners the new reader can trust. */
+      rangeChanges: (sequence, revision, through) => {
+        if (this.closed || !window || this.coordinateWindow !== capture) return "windowRetired";
+        if (through.sequence <= sequence || through.sequence - sequence > SOURCE_MAX_BATCH_RECORDS) return "sequenceGap";
+        if (through.revision <= revision || through.revision - revision > SOURCE_MAX_BATCH_RECORDS) return "projectionGap";
+        const result: RestartRangeInterval = {keys: new Set(), live: new Map(), rangeOnly: false,
+          insertions: 0, retirements: 0, coordinates: 0};
+        for (let cursor = revision + 1; cursor <= through.revision; cursor++) {
+          const owner = capture.writes.get(cursor);
+          if (owner) { result.keys.add(owner); result.rangeOnly = true; result.coordinates++; continue; }
+          const write = capture.ranges.get(cursor);
+          if (write) {
+            result.rangeOnly = true;
+            if (write.kind === "identity") return "ownerChanged";
+            if (write.kind !== "repair") {
+              sequence++;
+              if (write.sequence !== sequence) return "sequenceGap";
+            }
+            if (write.kind === "insert") result.insertions++;
+            if (write.kind === "retire") { result.retirements++; result.live.delete(write.sourceId); }
+            else if (write.nativeRevision !== undefined) result.live.set(write.sourceId, write.nativeRevision);
+            result.keys.add(write.sourceId);
+            continue;
+          }
+          const replacement = capture.replacements.get(sequence + 1);
+          if (!replacement || replacement.projectionRevision !== cursor) {
+            return sequence < through.sequence && !replacement ? "sequenceGap" : "projectionGap";
+          }
+          sequence++;
+          result.keys.add(replacement.sourceId);
+          result.live.set(replacement.sourceId, replacement.nativeRevision);
+        }
+        return sequence === through.sequence ? result : "sequenceGap";
+      },
       close: () => {
         if (this.coordinateWindow === capture) this.coordinateWindow = undefined;
-        capture.writes.clear(); capture.replacements.clear();
+        capture.writes.clear(); capture.replacements.clear(); capture.ranges.clear();
       },
     };
   }
@@ -3492,7 +3561,7 @@ export class NeutralSourceRepository {
           restartCommit.revision = coordinateRevision;
         } else if (capture) {
           capture.bytes += 128 + 2 * sourceId.length;
-          if (capture.connection !== db || capture.writes.size + capture.replacements.size >= SOURCE_MAX_BATCH_RECORDS || capture.bytes > SOURCE_DECODE_BUDGET_BYTES
+          if (capture.connection !== db || capture.writes.size + capture.replacements.size + capture.ranges.size >= SOURCE_MAX_BATCH_RECORDS || capture.bytes > SOURCE_DECODE_BUDGET_BYTES
             || capture.writes.has(coordinateRevision)) this.coordinateWindow = undefined;
           else capture.writes.set(coordinateRevision, sourceId);
         }

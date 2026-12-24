@@ -65,6 +65,11 @@ export const SNAPSHOT_RESTORE_ROUTES = ["saved-preview", "full-snapshot", "check
 export const SNAPSHOT_TOPOLOGY_BLOCKS = ["build", "structure", "dependencies", "journal-missing", "journal-limit",
   "window-missing", "window-replaced", "publication-limit", "saved-endpoint", "publication-gap", "edit-limit"] as const;
 export type SnapshotTopologyBlock = typeof SNAPSHOT_TOPOLOGY_BLOCKS[number];
+/** The first partial reader's eligibility, before waiting for source reconciliation. */
+export const SNAPSHOT_TOPOLOGY_ADMISSIONS = ["membership", "rename", "reader-failed", "window-missing",
+  "window-replaced", "no-change", "no-live-commit", "policy", "publication-limit", "publication-gap",
+  "saved-endpoint", "preview", "folders", "candidate", "superseded", "build", "retry-limit"] as const;
+export type SnapshotTopologyAdmission = typeof SNAPSHOT_TOPOLOGY_ADMISSIONS[number];
 export const SNAPSHOT_HYDRATION_FAILURES = ["publication-superseded", "physical-membership-changed", "physical-identity-changed",
   "physical-stat-changed", "physical-inventory-changed", "policy-changed", "restore-superseded", "storage-unavailable", "missing-chunk",
   "invalid-chunk", "invalid-record", "read-error", "cancelled"] as const;
@@ -180,6 +185,7 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const join = supportField(input, "startupJoin");
   const restartTiming = supportField(source, "restartTiming");
   const discards = supportField(source, "restartHeaderDiscards");
+  const rangeChanges = supportField(source, "restartRangeChanges");
   const rootFailures = supportField(source, "restartRootFailures");
   const replay = supportField(url, "restoreTiming");
   const ownerCoverage = supportField(url, "ownerCoverage");
@@ -219,6 +225,9 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
         ["sequence", "projection", "connection", "rootUnavailable", "ineligible", "noRetry", "resolver",
           "environment", "lifecycle", "nativeMismatch", "proofRejected"])}),
       ...(supportField(source, "restartSequenceContinuations") == null ? {} : counters(source, ["restartSequenceContinuations"])),
+      ...(rangeChanges == null ? {} : {restartRangeChanges: counters(rangeChanges,
+        ["continued", "insertions", "retirements", "coordinates", "sequenceGap", "projectionGap",
+          "ownerMissing", "ownerChanged", "allTouched", "windowRetired"])}),
       ...(rootFailures == null ? {} : {restartRootFailures: counters(rootFailures,
         ["openingPending", "openingUnsaved", "openingSuperseded", "openingInvalid", "openingOther",
           "closingPending", "closingUnsaved", "closingSuperseded", "closingInvalid", "closingOther",

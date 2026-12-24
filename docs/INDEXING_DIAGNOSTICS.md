@@ -155,11 +155,14 @@ The verifier and navigation timings can overlap. If verification finishes first,
 promotion drains any pending graph repairs. Each relationship write still requires
 current evidence. A completed source check avoids a second warm header walk.
 
-When a move interrupts a compatible snapshot, `index.hydration.topologyRechecks`
+When a tree change interrupts a compatible snapshot, `index.hydration.topologyRechecks`
 counts attempts to recheck the native tree. Before the first page, a membership
-change can request that check. During page decoding, a live rename must also
-account for every intervening publication together with any foreground file
-commits and the initial structural baseline. The partial graph and cursor are
+change can request that check. After decoding starts, the reader needs either
+a live rename or a verified membership change with a foreground file commit.
+Every intervening publication must be accounted for at interruption and again
+after source closure. A structural refresh alone cannot authorize recovery.
+If the initial inventory matched the saved graph, a file still missing after
+source closure disqualifies a retry before another page read. The partial graph and cursor are
 discarded before the wait. Only the same active generation can reopen from the
 beginning after a fresh physical check and source reconciliation.
 `topologyWaitMs` includes the source check, background scheduling and rereading
@@ -172,6 +175,22 @@ that disappear before recovery need no replacement generation on their own.
 If the foreground graph already published a changed link destination, the repair
 recompiles that owner even when aggregate link counts match. The existing
 `lastRepair.forced` includes those owners.
+
+For an interrupted partial page stream, `index.hydration.topologyAdmission`
+records the initial decision. `topologyPublications` counts public graph revisions
+since the preview. The corresponding `topologyFilePatches`,
+`topologyInitialBaselines` and `topologyRenames` count file commits, structural
+refreshes and endpoint remaps in that interval. Later publications can change
+`topologyBaselines` and block recapture even after a successful admission.
+
+| Code | Decision at interruption |
+| --- | --- |
+| `membership`, `rename` | Physical membership or a live rename qualified for the source check. |
+| `no-change`, `no-live-commit` | No membership loss or rename was observed, or the tree changed without a file commit or rename. |
+| `publication-gap`, `publication-limit` | The counts do not account for every revision or exceed the 256-publication limit. |
+| `reader-failed`, `policy`, `saved-endpoint` | A storage read failed, the policy changed, or a rename touched a saved endpoint. |
+| `window-missing`, `window-replaced`, `preview`, `folders` | Live observations, the visible preview or the original folder identities were unavailable. |
+| `candidate`, `superseded`, `build`, `retry-limit` | The generation is ineligible, the request changed, another build is running or the retry was already spent. |
 
 The optional `topologyRecovery` field identifies the last decision. A saved
 preview endpoint (`saved-endpoint`) and an ineligible snapshot (`ineligible`)
@@ -772,6 +791,28 @@ other graph work and any fallback inventory have their own lifetimes. Renderer
 suspension or background throttling can lengthen elapsed times. Compare attempt
 and owner counts across runs before attributing a delay to extra work.
 
+### Changes between header attempts
+
+The optional `index.recovery.source.restartRangeChanges` counters explain why
+an interrupted header comparison could or could not continue across a durable
+sequence change. `continued` counts intervals where a bounded record of committed
+keys allowed the reader to keep untouched ranges. `insertions`, `retirements`
+and `coordinates` count individual operations in those intervals. Each affected
+range gets a fresh read. The reader stops at the next retained key boundary,
+even when new files shifted the page boundaries. Retained headers still require
+native comparison and a final dependency check.
+
+| Counter | Why reuse stopped |
+| --- | --- |
+| `sequenceGap`, `projectionGap` | A durable source or dependency revision was outside the observed interval. |
+| `ownerMissing`, `ownerChanged` | The owner disappeared or its original identity or revision could not be confirmed. |
+| `allTouched` | Every remaining range had a changed key. |
+| `windowRetired` | Continuous observation of the original connection was lost. |
+
+These are interval counts. Use `restartHeaderDiscards.sequence` for the
+number of discarded header slots and `restartHeadersReused` for avoided reads.
+No recovery keys or paths are exported or written to a new store.
+
 ## Background URL inventory
 
 `index.recovery.url` distinguishes time awaiting cached URL restoration (`restoreMs`) from
@@ -779,6 +820,13 @@ the subsequent check of current Markdown owners (`discoveryMs`). These are
 recorded when each phase ends. `restored`, `checked`, `reads`, `cacheAvailable`
 and `cacheWritesFailed` use the existing URL owner counters. A checked owner
 can reuse cached data and require no file read.
+
+Opening a URL while an Eager snapshot is hydrating can start cache replay early.
+That replay now shares the background priority of the graph reader until replay
+finishes. Foreground navigation still takes precedence. Compare the navigation
+and evidence `urlInventoryMs` waits, source readiness and URL completion together.
+Sharing the scheduler can advance primary graph readiness and delay URL completion.
+On-demand replay and ordinary post-hydration replay keep their original priority.
 
 `restoreTiming` measures the shared cache operation from its own start. It can
 begin before a background caller joins it. The counters are independent of
