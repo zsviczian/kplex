@@ -5,6 +5,7 @@
  * delayed child events for a parent move, verified returns to an original path, live file transfers
  * and replacements. An emptied folder must account for each retired child in one native wave.
  * A rejected snapshot exercises a native folder burst while the structural builder is private.
+ * A fully restored cached presentation keeps exact folder evidence through pending source work.
  * No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -493,6 +494,153 @@ test('complete snapshots require exact native structure',async t=>{
       })()`),true);
     });
   }finally{await browser.cleanup();}
+});
+
+/** Keep the native inventory only through verification of a stale graph. Reopen a persisted
+ * snapshot, then move a populated folder after restoring all saved evidence while the source
+ * verifier is still waiting for its first IndexedDB header comparison. */
+async function cachedFolderRepair(mode) {
+  const f = await folderWaveFixture();
+  const {plugin, index: original, folders} = f;
+  const {app, files, texts, metadata} = f.f;
+  let index, release, checking, finishDelete, deleting;
+  try {
+    original.cancelPendingPersistence();
+    ok(await original.persistIndexedDbSnapshot(original.snapshotPersistGeneration), 'Commit the original graph');
+    original.destroy();
+    plugin.initialIndexComplete = false;
+    const branch = mode === 'clean' ? null : f.folder('Offline');
+    const child = branch && f.add('Offline/Late.md', 'Friends:: [[Ref]]');
+    const removed = mode === 'cleanup' ? f.folder('Removed') : null;
+    const empty = mode === 'empty-move' ? f.folder('Empty') : null;
+    if (removed || mode === 'active') plugin.settings.lastActivePath = '';
+    index = plugin.index = new sourceModules.GraphIndex(plugin, app, true);
+    index.admitPreparation();
+    const source = index.sourceAcquisition, repository = source.repository;
+    const read = repository.headPage.bind(repository);
+    let enter;
+    const entered = new Promise(/** Signal the first comparison. */ done => enter = done);
+    const held = new Promise(/** Release storage after the native event. */ done => release = done);
+    repository.headPage = /** Pause only the real header reader; keep the original result and all current checks. */ async (...args) => {
+      const row = await read(...args);
+      if (args[2]?.hostObservations) { enter(); await held; }
+      return row;
+    };
+    f.reset();
+    ok((await index.restorePersistedSnapshot(['Ref.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true})).restored,
+      'Recover the saved preview');
+    ok((await index.waitForSnapshotHydration()).restored && index.isFullSnapshotHydrated(), 'Cached hydration completed');
+    checking = source.flush();
+    await Promise.race([entered, checking.then(/** Reject if this test never reached a real restart header. */ () => {
+      throw Error('Expected a pending header comparison');
+    })]);
+    if (mode === 'clean') {
+      ok(!source.hydratingFolders, 'A clean restart releases the native inventory with hydration');
+    } else {
+      ok(index.hasSourceBackedStartup() && index.hasIncrementalRestorePatch() && !source.hasSemanticDependencies(),
+        'The stale presentation is read-only while sources settle');
+      if (mode === 'policy' || mode === 'disposed') {
+        ok(source.hydratingFolders, 'The in-flight repair retains its captured native membership');
+        if (mode === 'policy') index.invalidateSemanticPolicy();
+        else index.destroy();
+        ok(!source.hydratingFolders, 'Supersession retires the captured tree immediately');
+        return true;
+      }
+    }
+    if (empty) {
+      // Changing parents cannot rely on the same-parent empty rename exception.
+      folders.delete(empty.path);
+      empty.parent.children.splice(empty.parent.children.indexOf(empty), 1);
+      empty.parent = branch;
+      branch.children.push(empty);
+      empty.path = branch.path + '/' + empty.name;
+      folders.set(empty.path, empty);
+      app.vault.trigger('rename', empty, 'Empty');
+      app.metadataCache.trigger('resolved');
+      const state = source.getRecoveryDiagnostics();
+      ok(state.resolutionUncertain && !source.hydratingFolders, 'Moving an empty tree requires fresh membership');
+      equal(state.folderProofFailure, 'startup-origin-empty', 'An empty tree has no supporting child identity');
+      return true;
+    }
+    if (removed || mode === 'active') {
+      // Eager recovery with no remaining canvas must wake on the last prerequisite alone.
+      const signals = [], activity = source.getActivityState.bind(source);
+      plugin.resumeInitialSourceIndex = (owner, key, current) => {
+        ok(owner === index && current(), 'Only a live readiness signal may wake the startup owner');
+        signals.push(key);
+      };
+      if (removed) {
+        const hold = new Promise(/** Delay actual tree cleanup beyond source validation. */ done => finishDelete = done);
+        const update = index.updateHostFolderAvailability.bind(index);
+        index.updateHostFolderAvailability = async path => { await hold; return update(path); };
+        folders.delete(removed.path);
+        removed.parent.children.splice(removed.parent.children.indexOf(removed), 1);
+        deleting = index.removeDeletedFolder(removed);
+        ok(index.hasPendingStructuralMaintenance(), 'Real deletion still owns the cached tree');
+      } else {
+        // A semantic completion can precede release of the inventory that verified it.
+        source.getActivityState = () => ({...activity(), sourceActive: 1});
+      }
+      release();
+      ok(await checking && source.hasSemanticDependencies(), 'Current sources without a compiler');
+      equal(signals, [], 'An earlier notification cannot consume the eventual wake');
+      if (removed) {
+        finishDelete(); await deleting;
+      } else {
+        source.getActivityState = activity;
+        source.inventoryReady();
+      }
+      equal(signals.length, 1, 'No subsequent interval, visibility request or canvas is needed');
+      source.inventoryReady();
+      equal(signals.length, 1, 'Repeated notifications coalesce');
+      return true;
+    }
+    if (child && mode !== 'unchanged') {
+      const prior = branch.path, path = child.path;
+      folders.delete(prior);
+      branch.name = branch.path = 'Moved';
+      folders.set(branch.path, branch);
+      child.path = branch.path + '/' + child.name;
+      for (const map of [files, texts, metadata]) { map.set(child.path, map.get(path)); map.delete(path); }
+      app.vault.trigger('rename', branch, prior);
+      if (mode === 'replacement') {
+        const replacement = Object.assign(new window.ContributorFile(child.path), {parent: branch});
+        branch.children = [replacement];
+        files.set(child.path, replacement);
+      }
+      app.metadataCache.trigger('resolved');
+      const recovery = source.getRecoveryDiagnostics();
+      if (mode === 'replacement') {
+        ok(recovery.resolutionUncertain && !source.hydratingFolders, 'Replacement retires the inventory and requires broad verification');
+        equal(recovery.folderProofFailure, 'mutation-invalidated', 'Check the same file incarnation again at resolver close');
+        return true;
+      }
+      ok(!recovery.resolutionUncertain, 'An exact populated move stays local after hydration: ' + recovery.folderProofFailure);
+    }
+    release();
+    ok(await checking || await source.flush(), 'Current sources close independently of graph repair');
+    ok(source.hasSemanticDependencies() && !source.hydratingFolders, 'Release the native inventory at source closure');
+    equal(f.wholePasses, 0, 'No global source inventory for verified identities');
+    if (child) equal((await repository.inspect(child.path, [])).reason, 'ready', 'Current owner has a durable head');
+    return true;
+  } finally {
+    finishDelete?.(); release?.();
+    index?.destroy();
+    try { await Promise.all([checking, deleting]); } finally { f.close(); }
+  }
+}
+
+test('cached folder membership survives only through the pending source verification', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'replacement', 'policy', 'disposed', 'unchanged', 'clean', 'cleanup', 'active', 'empty-move']) {
+      await t.test(mode, /** Each scenario uses a separate IndexedDB generation. */ async () => {
+        assert(await browser.evaluate(`(${cachedFolderRepair.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
 });
 
 /** A root-first observation may wait for descendant coordinates once, never for a replacement

@@ -240,6 +240,28 @@ native metadata (`native`), or the state of the wait. `waits` is zero or one.
 share the original timeout. `elapsedMs` includes the waits and is recorded at
 completion. Only current source authority selects the compiler.
 
+After successful hydration a cached graph can still need changes before its
+relationships are current. If a folder moves during source verification,
+`index.hydration.lastRepairBlock` can report `structure-changed` even though
+hydration succeeded. This distinguishes a changed native tree from a settings
+or semantic policy change. A busy writer or an unfinished source pass can
+defer an intact repair. A rejected plan cannot be replayed against a new tree.
+During that verification K-Plex can reuse the bounded native folder inventory
+from hydration. It releases the inventory when verification closes. A verified
+Markdown inventory can also confirm that a remembered note disappeared while
+its canvas was closed, even if an unrelated folder changed.
+
+`index.recovery.startupRepair` appears when a rejected repair hands a cached
+display to the startup source verifier. `adoptions` counts attempts to adopt
+current sources. `signals` counts readiness notifications accepted for review,
+and `resumes` counts those still current when startup resumed. A new edit can
+supersede a notification. `builds` counts requests for the startup compiler.
+Compare this with completed and interrupted builds in `index.work.graphBuilds`.
+`firstSignalMs` and `firstBuildMs` are elapsed times from the handoff. Each
+is absent until observed. Already verified sources can start compilation
+without another notification. A gap can include superseded signals, pending
+work or a quiet period. These session counters add no storage writes.
+
 While source verification is still running, a local request can prepare its
 preview without replacing a fully hydrated Eager graph. If the status becomes
 incomplete, `index.status.incompleteReason` reports the first blocking condition

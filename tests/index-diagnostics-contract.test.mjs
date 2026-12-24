@@ -94,6 +94,11 @@ test('selected-source comparison diagnostics export fixed codes and never invoke
   for(const [key,value] of Object.entries(resumed))assert.equal(proof[key],value);
   assert.deepEqual(proof.restartTiming,credited);
   const joined={outcome:'ready',waits:1,handoffs:2,elapsedMs:512};
+  const handoff={adoptions:3,signals:2,resumes:1,builds:1,firstSignalMs:230,firstBuildMs:244};
+  assert.deepEqual(project({startupRepair:{...handoff,index:{path:'PRIVATE.md'},source:'private'}}).startupRepair,handoff);
+  assert.deepEqual(project({startupRepair:{adoptions:Infinity,signals:-1,builds:0,get resumes(){throw Error('private');}}}).startupRepair,
+    {adoptions:null,signals:null,resumes:null,builds:0});
+  assert(!('startupRepair' in project({})));
   assert.deepEqual(project({startupJoin:{...joined,reason:'PRIVATE.md'}}).startupJoin,joined);
   assert.deepEqual(project({startupJoin:{outcome:'PRIVATE.md',waits:-1,handoffs:Infinity,get elapsedMs(){throw Error('Private value');}}}).startupJoin,
     {outcome:'unavailable',waits:null,handoffs:null,elapsedMs:null});

@@ -2,10 +2,10 @@
  * Public per-file resolve and exact native file-topology events attribute their following all-files
  * resolver close without a timing guess. Unknown topology remains global; each close consumes once.
  * A complete graph or the captured native startup inventory must prove pre-insertion absence.
- * During eager hydration and private recovery from an interrupted preview, exact original and live
- * subtree membership can route a mutation through the restart headers or their verified local
- * dependents. A parent rename may precede its descendants. Preserve only a bounded set
- * of verified original identities for one recheck at resolver close. A descendant prefix
+ * During eager hydration, pending source verification of a stale graph and private recovery from
+ * an interrupted preview, exact original and live subtree membership can route a mutation through
+ * restart headers or their verified local dependents. A parent rename may precede its descendants.
+ * Preserve only bounded original identities for one recheck at resolver close. A descendant prefix
  * notification preserves an independently proven filename change only for the same live
  * parent and file. Only a verified move of that same tree can explain a return to its
  * original destination. Moves between two captured parents adjust the expected child counts
@@ -277,8 +277,8 @@ type SourceInventoryAdmission = {
   wait: {result: Promise<boolean>; wake: () => void; cancel: () => void} | null;
 };
 
-/** Borrow the existing maps. An interrupted preview may transfer this bounded observation to
- * source recovery until structural publication. No snapshot pages or file bodies are retained. */
+/** Borrow the existing maps until source closure for a stale restore or until structural
+ * publication for an interrupted preview. Neither retains snapshot pages or file bodies. */
 type HydratingFolders = {
   filesByPath: ReadonlyMap<string, TFile>;
   folderPaths: ReadonlySet<string>;
@@ -288,6 +288,7 @@ type HydratingFolders = {
   /** Direct file deletions only. Null disables reuse for a mixed or interrupted wave. */
   deleted?: {scope: number; paths: Map<TFile, string>} | null;
   retirements?: boolean;
+  untilSourceClosure?: boolean;
   token: symbol;
 };
 /** Source and destination use the parents' original coordinates. The two previous paths are
@@ -994,10 +995,11 @@ export class ObsidianSourceAcquisition {
   /** Files in a still-open create wave have independent native provenance before graph publication. */
   observedNewFolderMember(file: TFile): boolean { return this.emptyFolderCreateWave?.members.get(file) === file.path; }
 
-  /** Borrow only the live restore's observation. A superseded preview can transfer the original
-   * maps by reference until structural publication. Bound retained native entries, never copy or
-   * rewalk them, and reject a late transfer after any supersession or broad invalidation. */
-  borrowHydratingFolders(inventory: Pick<HydratingFolders, "filesByPath" | "folderPaths">, folders: HydratingFolders["folders"]): (transfer?: boolean) => void {
+  /** Transfer the restore's maps by reference only while the same generation still needs them.
+   * A verified source closure ends a completed restore's loan even if graph adoption is pending.
+   * Bound retained native entries without copying or rewalking the inventory. */
+  borrowHydratingFolders(inventory: Pick<HydratingFolders, "filesByPath" | "folderPaths">,
+    folders: HydratingFolders["folders"]): (transfer?: "source-closure" | "publication") => void {
     const token = Symbol();
     if (!this.closed && this.started && !this.restartInventoryChecked && !this.uncertainResolution) {
       this.missingFolderObservation = "startup-retired";
@@ -1010,9 +1012,10 @@ export class ObsidianSourceAcquisition {
         this.missingFolderObservation = "startup-capacity";
         this.releaseHydratingFolders();
       } else if (!transfer || this.closed || this.sourceSweep || this.activeInventoryReceipt || this.uncertainResolution
-        || this.environmentMaintenancePending || this.resolutionBackpressure) {
+        || this.environmentMaintenancePending || this.resolutionBackpressure
+        || transfer === "source-closure" && (!this.enabled || this.hasSemanticDependencies())) {
         this.releaseHydratingFolders();
-      }
+      } else current.untilSourceClosure = transfer === "source-closure";
     };
   }
 
@@ -1159,7 +1162,14 @@ export class ObsidianSourceAcquisition {
       shifts.set(move.parent, (shifts.get(move.parent) ?? 0) + 1);
     }
     const expectedCount = origin.children + (shifts.get(root) ?? 0);
-    if (!origin.children && !expectedCount) return reject("startup-origin-empty");
+    if (!origin.children && !expectedCount) {
+      // An empty tree has no child identities to prove a move. Once cached hydration
+      // has finished, allow only its first exact rename within the captured parent.
+      if (!borrowed.untilSourceClosure || !oldPath || root.children.length || oldPath !== origin.path
+        || !parent || !root.parent || parent.path !== root.parent.path
+        || childCoordinate(parent.path, oldPath.slice(oldPath.lastIndexOf("/") + 1)) !== oldPath
+        || childCoordinate(parent.path, root.name) !== root.path) return reject("startup-origin-empty");
+    }
     if ((origin.movedTo ?? origin.path) !== (oldPath ?? root.path)) return reject("startup-origin-moved");
     // The previous wave must already have closed. The captured object, its last observed
     // location and its original path must all agree. A different vacated path stays unsafe.
@@ -3574,6 +3584,14 @@ export class ObsidianSourceAcquisition {
     return !this.closed && (this.localDependenciesReady || this.canPrepareWarmMaintenance()
       && this.warmMaintenanceRevision === this.maintenanceRevision);
   }
+
+  /** The verified Markdown inventory can prove one absent owner even when an unrelated
+   * folder has moved. Unfinished comparisons and warm maintenance alone cannot prove absence. */
+  hasVerifiedAbsentMarkdown(path: string): boolean {
+    return !this.closed && this.restartInventoryChecked && this.localDependenciesReady
+      && this.localDependencyAuthorityReady && !this.inventory && !this.inventoryAdmission?.wait
+      && !this.sourceCoordinates.has(path);
+  }
   /** Authenticate the existing closed dependency projection using bounded header pages, not body
    * replay or another metadata sweep. Only a caller with a fresh complete graph may admit this
    * path. Native identity/stat drift, unsupported/missing heads, open count journals and
@@ -4711,7 +4729,8 @@ export class ObsidianSourceAcquisition {
    * This does not close either inventory projection or acknowledge the graph change journal.
    * Only a broad sweep can join the backoff for a previously live connection. It reselects an
    * interrupted owner and the full projection must still close under the captured sequence.
-   * A successful current readiness notification runs after releasing the awaited inventory owner.
+   * A successful current readiness notification runs after releasing the awaited inventory owner
+   * and the native folder membership held for that closure.
    */
   async reconcile(automatic = false): Promise<boolean> {
     this.start();
@@ -5374,6 +5393,11 @@ export class ObsidianSourceAcquisition {
         }
       }
       if (this.restartInventoryChecked || this.closed) this.restartExamined = undefined;
+      // Only a replacement pass can still use the same maps after an interruption. Do not
+      // retain a stale restore's inventory across successful closure or a terminal failure.
+      if (this.hydratingFolders?.untilSourceClosure && current() && (readyNotification || !this.requested)) {
+        this.releaseHydratingFolders();
+      }
       if (this.requested) this.requestInventory();
       if (readyNotification && current() && this.hasSemanticDependencies()) this.inventoryReady?.();
       // An unsuccessful sweep may be the last event until the next poll. Stop showing it

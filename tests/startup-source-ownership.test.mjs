@@ -488,6 +488,51 @@ test('native observations are scoped to one startup writer and genuine note prog
   } finally {f.close();}
 });
 
+test('a cold progressive cancellation survives a long burst of host changes without competing with source verification', async () => {
+  const f = fixture({reasons:['startup:no-snapshot'], sourceBacked:false, dirty:['A.md']}), {p} = f;
+  let active = false, verified = false, published = false, starts = 0;
+  p.metadataStabilized = true;
+  p.rebuildTimer = null;
+  Object.assign(p.index, {
+    size: 0, isFullSnapshotHydrated: () => published, hasPhysicalBaseline: () => published,
+    hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+    hasActiveSourcePreparation: () => active, hasPendingSourceAuthority: () => active,
+    hasReusableSourceInventory: () => verified,
+    async rebuildProgressively() {
+      starts++;
+      active = true;
+      p.scheduleRebuild('metadata:changed');
+      return false;
+    },
+    async rebuild(options) {
+      assert(verified && options.retainSourceInventory);
+      assert.equal(options.diagnostics.retryReason, 'source-ready');
+      f.counts.full++; options.onCommitted('A.md');
+      published = true;
+      return true;
+    },
+  });
+  try {
+    await p.ensureInitialIndex();
+    for (let i = 0; i < 81; i++) {
+      p.scheduleRebuild('metadata:changed');
+      p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+      await f.interval(); await f.advance(1200);
+    }
+    assert.equal(starts, 1, 'No competing progressive writer during the pending source pass');
+    assert.equal(f.counts.full, 0);
+    assert.equal(f.pendingTimers(), 0, 'No retry polling');
+    active = false; verified = true;
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    await f.advance(0);
+    assert(p.initialIndexComplete && published && !p.indexDirty);
+    await f.interval(); await f.advance(120000);
+    assert.equal(f.counts.full, 1);
+    assert.equal(f.pendingTimers(), 0);
+  } finally {f.close();}
+});
+
 test('new reusable source authority shortens an extended startup wait and admits only one atomic recovery', async () => {
   const f = fixture({reasons: ['startup:no-snapshot'], sourceBacked: false});
   const {p} = f;
@@ -724,6 +769,96 @@ function repairFixture() {
     return {outcome: 'patched', count: 1};
   };
   return f;
+}
+
+for (const timing of ['after-release', 'during-release', 'revoked', 'second-move', 'resolver-change', 'unload']) {
+  test('stale full hydration keeps startup ownership after a retired repair: ' + timing, async () => {
+    const f = repairFixture(), {p} = f, index = p.index;
+    let plan = true, ready = false, published = false, repairCalls = 0, topology = 1, signal = 0, maintenance = 0;
+    const wake = () => {
+      const current = ++signal;
+      p.resumeInitialSourceIndex(index, 'verified-' + current, () => ready && signal === current);
+      p.resumeAutomaticRebuildAfterSourceRecovery(index);
+    };
+    Object.assign(index, {
+      hasIncrementalRestorePatch: () => plan, hasSourceBackedStartup: () => !published,
+      getHostStructuralRevision: () => topology, canApplyLocalPhysicalCreate: () => published,
+      getSourceMaintenanceRevision: () => maintenance,
+      hasActiveSourcePreparation: () => !ready, hasPendingSourceAuthority: () => !ready,
+      hasReusableSourceInventory: () => ready,
+      async reconcileRestoredSnapshot() {
+        repairCalls++;
+        p.scheduleRebuild('vault:rename-folder');
+        plan = false;
+        return {reconciled: false, patched: 0, retired: true};
+      },
+      async adoptStartupSources() {
+        if (timing === 'during-release' && !ready) {ready = true; wake(); return false;}
+        return ready;
+      },
+      async rebuild(options) {
+        f.counts.full++;
+        assert(ready, 'An automatic writer must not pause outstanding source verification');
+        assert(options.retainSourceInventory && options.startupChanges, 'Use the startup writer with current sources');
+        if (timing === 'second-move' && f.counts.full === 1) {
+          topology++; p.scheduleRebuild('vault:rename-folder'); return false;
+        }
+        if (timing === 'resolver-change' && f.counts.full === 1) {
+          ready = false; maintenance++; return false;
+        }
+        options.onCommitted('A.md');
+        published = true;
+        return true;
+      },
+    });
+    try {
+      await p.ensureInitialIndex();
+      if (timing !== 'during-release') {
+        assert(!p.initialIndexComplete && p.indexDirty);
+        for (let n = 0; n < 3; n++) {await f.interval(); await p.ensureInitialIndex();}
+        await f.advance(120000);
+        assert.equal(f.counts.full, 0, 'Periodic and visibility catch-up cannot borrow the compiler');
+        if (timing === 'unload') p.unloading = true;
+        ready = true; wake(); wake();
+        if (timing === 'revoked') {
+          ready = false; await p.initialSourceRecoveryTask; await f.advance(2200);
+          assert.equal(f.counts.full, 0, 'A stale signal cannot certify changed inputs');
+          ready = true; wake();
+        }
+      }
+      await p.initialSourceRecoveryTask;
+      if (timing === 'second-move') {
+        await f.advance(1099);
+        assert.equal(f.counts.full, 1, 'A new move needs its own quiet window');
+        await f.advance(1);
+      }
+      if (timing === 'resolver-change') {
+        assert(!p.initialIndexComplete && f.counts.full === 1);
+        const revision = p.indexDirtyRevision;
+        await f.advance(2000);
+        assert.equal(f.counts.full, 1, 'No builder while resolver authority is pending');
+        ready = true; wake();
+        await p.initialSourceRecoveryTask;
+        await f.advance(0);
+        assert.equal(p.indexDirtyRevision, revision, 'A resolver-only change creates no synthetic edit');
+      }
+      assert.equal(repairCalls, 1);
+      if (timing === 'unload') {
+        assert(!p.initialIndexComplete && !published);
+        assert.equal(f.counts.full, 0);
+      } else {
+        assert(p.initialIndexComplete && published && !p.indexDirty, 'Source completion alone finishes startup');
+        const receipt = p.initialIndexRepairDiagnostics();
+        assert.equal(receipt.builds, f.counts.full);
+        assert.equal(receipt.firstBuildMs - receipt.firstSignalMs, timing === 'revoked' ? 2200 : 0,
+          'Only a revoked signal waits for the next current proof. No periodic tick is needed');
+        assert.equal(receipt.resumes, timing === 'resolver-change' ? 2 : 1, 'Coalesce multiple ready signals and ignore revoked ones');
+        await f.interval(); await f.advance(120000);
+        assert.equal(f.counts.full, ['second-move', 'resolver-change'].includes(timing) ? 2 : 1);
+      }
+      assert.equal(f.pendingTimers(), 0);
+    } finally {f.close();}
+  });
 }
 
 for (const event of ['none', 'edit-before-proof', 'edit-after-proof', 'folder-before-repair', 'folder', 'unknown']) {

@@ -434,7 +434,7 @@ export default class KplexPlugin extends Plugin {
   private indexDirtyRevision = 0;
   private rebuildTask: Promise<void> | null = null;
   private incompleteAutomaticBuild: Readonly<{ index: GraphIndex; revision: number; sourceReady: boolean; startupTopology: number | null;
-    warmTopology?: number; policyRevision?: number; quietMs?: number; processed?: number }> | null = null;
+    warmTopology?: number; policyRevision?: number; maintenance?: number; quietMs?: number; processed?: number }> | null = null;
   private initialIndexMarkdownChanges: StartupMarkdownChanges | null = null;
   private initialIndexQuietMs = 0;
   private startupGraphQuietUntil = 0;
@@ -450,6 +450,12 @@ export default class KplexPlugin extends Plugin {
   /** Release only the startup observer. The source owner retains its independent lifetime. */
   private initialIndexSourceRelease: (() => void) | null = null;
   private initialIndexJoin: StartupJoinReceipt | undefined;
+  /** A decoded presentation can outlive its repair proof. Retain startup ownership until
+   * source adoption publishes, along with a fixed-size receipt for this one handoff. */
+  private initialIndexRepairRecovery?: {
+    index: GraphIndex; started: number; ready?: number; build?: number;
+    adoptions: number; signals: number; resumes: number; builds: number;
+  };
   /** One intact cache repair can wait for its current writer or retry a stalled source closure. */
   private initialIndexDeferred: Readonly<{ index: GraphIndex; revision: number; reason: "busy" | "source-pending" }> | null = null;
   private initialIndexComplete = false;
@@ -967,6 +973,7 @@ export default class KplexPlugin extends Plugin {
     this.publicApiOwner?.dispose();this.publicApiOwner=null;
     this.initialSourceRecovery = null;
     this.initialIndexSourceRelease?.();
+    this.initialIndexRepairRecovery = undefined;
     this.initialIndexDeferred = null;
     this.savedSettingsRefresh?.close();
     this.settingsReconciliation?.dispose();
@@ -1732,6 +1739,8 @@ export default class KplexPlugin extends Plugin {
   private async adoptInitialSourceIndex(): Promise<void> {
     this.initialSourceIndexIncomplete = false;
     const index = this.index;
+    const recovery = this.initialIndexRepairRecovery?.index === index ? this.initialIndexRepairRecovery : undefined;
+    if (recovery) recovery.adoptions++;
     let adopted: boolean;
     let coveredCreateRevision: number | null = null;
     try {
@@ -1739,8 +1748,13 @@ export default class KplexPlugin extends Plugin {
       if (adopted && !this.unloading && this.index === index && !index.isOnDemandMode()
         && index.hasSourceBackedStartup()) {
         const startupRecovery = this.isInterruptedGraphStartup();
-        if (startupRecovery && this.isStartupGraphRetryDeferred(index)) adopted = false;
+        if ((startupRecovery && this.isStartupGraphRetryDeferred(index))
+          || (recovery && (!index.hasReusableSourceInventory() || index.hasPendingStructuralMaintenance()))) adopted = false;
         else {
+          if (recovery) {
+            recovery.builds++;
+            recovery.build ??= perfNow();
+          }
           coveredCreateRevision = this.pendingCreateRevision;
           adopted = await this.initialIndexBuild(index, "reuse", {
             trigger: "startup:source-adoption", backlog: [...this.indexBacklogReasons], pendingMarkdown: this.dirtyMarkdownPaths.size,
@@ -1801,6 +1815,11 @@ export default class KplexPlugin extends Plugin {
   resumeInitialSourceIndex(index: GraphIndex, key: string, isCurrent: () => boolean): void {
     if (!this.canResumeInitialSourceIndex(index) || !isCurrent()) return;
     if (this.initialSourceRecovery?.index === index && this.initialSourceRecovery.key === key) return;
+    const repair = this.initialIndexRepairRecovery;
+    if (repair?.index === index) {
+      repair.signals++;
+      repair.ready ??= perfNow();
+    }
     this.initialSourceRecovery = { index, key, isCurrent };
     if (this.initialSourceRecoveryTask) return;
     const task: Promise<void> = Promise.resolve().then(/** Drain only newly notified recovery, serially after the original owners. */ async () => {
@@ -1811,6 +1830,7 @@ export default class KplexPlugin extends Plugin {
           if (this.indexPreparationTask) await this.indexPreparationTask.catch(/** Original callers own errors; genuine recovery rechecks the retained source baseline. */ () => undefined);
           if (this.initialIndexTask) await this.initialIndexTask.catch(/** A rejected adopter releases its owner before a meaningful new signal is consumed. */ () => undefined);
           if (!this.initialSourceIndexIncomplete || !this.canResumeInitialSourceIndex(recovery.index) || !recovery.isCurrent()) continue;
+          if (this.initialIndexRepairRecovery?.index === recovery.index) this.initialIndexRepairRecovery.resumes++;
           try { await this.ensureInitialIndex(); }
           catch (error) { console.error('[K-Plex] Initial source recovery failed', error); }
         }
@@ -1959,6 +1979,10 @@ export default class KplexPlugin extends Plugin {
       // Source recovery first preserves current views and vocabulary. Eager startup must also
       // complete global relationships before its coordinator can report the initial index ready.
       if (this.index.hasSourceBackedStartup() && !this.index.hasIncrementalRestorePatch?.()) {
+        // The retiring adopter already joined the live pass. Its release notification will
+        // recheck current authority after this task unwinds, even without a visible canvas.
+        if (this.initialIndexRepairRecovery?.index === this.index && this.initialSourceIndexIncomplete
+          && (this.index.hasActiveSourcePreparation() || this.index.hasQueuedRestartRetry())) return;
         await this.adoptInitialSourceIndex();
         return;
       }
@@ -1991,6 +2015,9 @@ export default class KplexPlugin extends Plugin {
         const patchRevision = this.indexDirtyRevision;
         const patched = await index.reconcileRestoredSnapshot();
         if (this.unloading || this.index !== index) return;
+        if (patched.retired && index.hasSourceBackedStartup() && !index.hasIncrementalRestorePatch()) {
+          this.initialIndexRepairRecovery = {index, started: perfNow(), adoptions: 0, signals: 0, resumes: 0, builds: 0};
+        }
         if (patched.deferred && index.hasIncrementalRestorePatch()) {
           // A busy writer owns its release signal. A source flush can also fail permanently
           // without another notification. Give unchanged, inactive inputs one coalesced retry.
@@ -2105,10 +2132,11 @@ export default class KplexPlugin extends Plugin {
     }
   }
 
-  /** Retain startup ownership after either a failed preview or a cold build without a preview. */
+  /** A retired repair has a complete cached display but still lacks current source authority. */
   private isInterruptedGraphStartup(): boolean {
     const previous = this.incompleteAutomaticBuild;
     return !this.initialIndexComplete && (this.indexBacklogReasons.has("startup:partial-restore-incomplete")
+      || this.initialIndexRepairRecovery?.index === this.index
       || previous?.startupTopology != null && previous.index === this.index);
   }
 
@@ -2126,6 +2154,9 @@ export default class KplexPlugin extends Plugin {
     const capturedTopology = pendingStructure.length ? startupTopology ?? index.getHostStructuralRevision() : null;
     const policyRevision = index.getSemanticPolicyRevision?.();
     const sourceReady = startupTopology !== null && index.hasReusableSourceInventory();
+    // Resolver-only changes can retire a verified source batch without a Markdown dirty event.
+    const maintenance = sourceReady && this.initialIndexRepairRecovery?.index === index
+      ? index.getSourceMaintenanceRevision() : undefined;
     const previous = this.incompleteAutomaticBuild;
     const retry = previous?.index === index && previous.startupTopology != null && startupTopology !== null ? previous : null;
     const retryReason: GraphBuildRequest["retryReason"] = !retry ? undefined : retry.startupTopology !== startupTopology
@@ -2165,8 +2196,10 @@ export default class KplexPlugin extends Plugin {
         && processed <= (retry.processed ?? 0) && startupTopology === index.getHostStructuralRevision();
       const quietMs = repeated ? Math.min((retry.quietMs ?? 1100) * 2, 8800) : 1100;
       this.incompleteAutomaticBuild = published || !this.hasIndexMaintenanceDemand() ? null
-        : {index, revision, sourceReady, startupTopology, policyRevision, quietMs, processed};
-      this.initialIndexQuietMs = !published && revision !== this.indexDirtyRevision ? quietMs : 0;
+        : {index, revision, sourceReady, startupTopology, policyRevision, maintenance, quietMs, processed};
+      const inputsChanged = revision !== this.indexDirtyRevision
+        || maintenance !== undefined && maintenance !== index.getSourceMaintenanceRevision();
+      this.initialIndexQuietMs = !published && inputsChanged ? quietMs : 0;
       this.startupGraphQuietUntil = this.initialIndexQuietMs ? perfNow() + this.initialIndexQuietMs : 0;
     }
     return published;
@@ -2190,6 +2223,7 @@ export default class KplexPlugin extends Plugin {
     const topology = previous.startupTopology ?? previous.warmTopology;
     const sameInput = previous.revision === this.indexDirtyRevision
       && (topology === undefined || topology === index.getHostStructuralRevision())
+      && (previous.maintenance === undefined || previous.maintenance === index.getSourceMaintenanceRevision())
       && (previous.policyRevision === undefined || previous.policyRevision === index.getSemanticPolicyRevision());
     return index.hasActiveSourcePreparation() || startup && index.hasPendingSourceAuthority()
       || sameInput && (previous.sourceReady || !index.hasReusableSourceInventory());
@@ -2255,6 +2289,16 @@ export default class KplexPlugin extends Plugin {
   /** Expose one passive receipt, without retaining paths or asking the source owner for work. */
   initialIndexJoinDiagnostics(): StartupJoinReceipt | undefined {
     return this.initialIndexJoin && {...this.initialIndexJoin};
+  }
+
+  /** Only report measured boundaries. A ready signal can be superseded before adoption. */
+  initialIndexRepairDiagnostics() {
+    const recovery = this.initialIndexRepairRecovery;
+    if (!recovery || recovery.index !== this.index) return undefined;
+    const {adoptions, signals, resumes, builds, started, ready, build} = recovery;
+    return {adoptions, signals, resumes, builds,
+      ...(build === undefined ? {} : {firstBuildMs: build - started}),
+      ...(ready === undefined ? {} : {firstSignalMs: ready - started})};
   }
 
   /** Observe the current source pass outside any compiler or foreground priority lease.
@@ -2341,12 +2385,19 @@ export default class KplexPlugin extends Plugin {
     // can still be awaiting work. Periodic/reactive catch-up must join that owner before deciding
     // on another writer. The owner's own allow-closed fallback must never await itself.
     if (!force && !showNotice && !allowClosed && !this.initialIndexComplete && !this.index.isOnDemandMode()
-      && (this.initialIndexTask || this.index.hasIncrementalRestorePatch?.())) {
+      && (this.initialIndexTask || this.index.hasIncrementalRestorePatch?.() || this.initialIndexRepairRecovery?.index === this.index)) {
       await (this.initialIndexTask ?? this.ensureInitialIndex());
       if (this.unloading || !this.initialIndexComplete) return;
     }
     if (this.index.hasPendingStructuralMaintenance()) await this.index.waitForStructuralMaintenance();
     if (this.unloading) return;
+    // A terminal rejection cannot be retried against the same saved graph. Hand off to
+    // the existing source adopter instead of pausing its inventory with a warm rebuild.
+    if (allowClosed && !force && !showNotice && !this.initialIndexComplete && reason === "startup:initial-index"
+      && this.initialIndexRepairRecovery?.index === this.index && this.index.hasSourceBackedStartup()) {
+      await this.adoptInitialSourceIndex();
+      return;
+    }
     // Reactive backlog can arrive after a preview but before optional cache hydration finishes.
     // The initial coordinator owns the final restore/reconciliation decision; rebuilding the
     // preview here would race that owner and reset a usable cached scene to a cold build.

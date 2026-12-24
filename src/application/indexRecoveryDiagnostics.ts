@@ -183,6 +183,7 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const deletion = supportField(input, "deletion");
   const warm = supportField(input, "warmPreview");
   const join = supportField(input, "startupJoin");
+  const repair = supportField(input, "startupRepair");
   const restartTiming = supportField(source, "restartTiming");
   const discards = supportField(source, "restartHeaderDiscards");
   const rangeChanges = supportField(source, "restartRangeChanges");
@@ -190,6 +191,11 @@ export function projectIndexRecoveryDiagnostics(input: unknown) {
   const replay = supportField(url, "restoreTiming");
   const ownerCoverage = supportField(url, "ownerCoverage");
   return {version: 1,
+    ...(repair == null ? {} : {startupRepair: {
+      ...counters(repair, ["adoptions", "signals", "resumes", "builds"]),
+      ...(supportField(repair, "firstSignalMs") == null ? {} : {firstSignalMs: supportDuration(supportField(repair, "firstSignalMs"))}),
+      ...(supportField(repair, "firstBuildMs") == null ? {} : {firstBuildMs: supportDuration(supportField(repair, "firstBuildMs"))}),
+    }}),
     ...(join == null ? {} : {startupJoin: {
       outcome: supportCode(supportField(join, "outcome"), ["inactive", "preview", "native", "waiting", "ready",
         "incomplete", "failed", "deadline", "cancelled"]),

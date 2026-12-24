@@ -633,7 +633,7 @@ export type SnapshotHydrationDiagnostics = {
   lastRepairBlock: SnapshotRepairBlock | null;
 };
 
-type SnapshotRepairResult = { reconciled: boolean; patched: number; coveredSourceRevision?: number;
+type SnapshotRepairResult = { reconciled: boolean; patched: number; coveredSourceRevision?: number; retired?: boolean;
   coveredTopology?: {revision: number; owners: ReadonlySet<string>}; deferred?: "busy" | "source-pending" };
 
 /** Reset on selection. A subsequent repair writes to the original receipt even if another run supersedes it. */
@@ -1024,6 +1024,7 @@ export class GraphIndex {
   private restoredTopology: {revision: number; resolutionOwners: ReadonlySet<string>} | null = null;
   /** A compatible cached graph can remain read-only while its finite offline edits are assessed. */
   private restoredPatchPolicyCurrent: (() => boolean) | null = null;
+  private restoredPatchStructureRevision?: number;
   private restoredPatchNeedsSourceClosure = false;
   private resumableCheckpointPaths: Set<string> | null = null;
   private snapshotHydrationTask: Promise<{ restored: boolean; fresh: boolean; createdAt: number | null }> | null = null;
@@ -3129,6 +3130,7 @@ export class GraphIndex {
       deletion: { ...this.deletionDiagnostics },
       warmPreview: { ...this.warmPreviewDiagnostics },
       startupJoin: this.plugin.initialIndexJoinDiagnostics?.(),
+      startupRepair: this.plugin.initialIndexRepairDiagnostics?.(),
       waitingForSources: incompleteCenters > 0 && !source.dependenciesReady && activeCenterTasks === 0,
       source, url: {...this.getUrlPublicationDiagnostics(), ...this.getUrlIndexProgress(),
         restoreMs: this.urlRestoreMs, discoveryMs: this.urlDiscoveryMs,
@@ -3319,6 +3321,8 @@ export class GraphIndex {
   hasReusableSourceInventory(): boolean {
     return this.sourceAcquisition.hasSemanticDependencies() && !this.hasActiveSourcePreparation();
   }
+  /** A retry input only. Changed source facts cannot grant readiness to a pending publisher. */
+  getSourceMaintenanceRevision(): number { return this.sourceAcquisition.getMaintenanceRevision(); }
   /**
    * Notify the startup coordinator only after current source authority and requested semantics
    * recover. Source notifications arrive after inventory ownership is released; scope notifications
@@ -3328,6 +3332,7 @@ export class GraphIndex {
    */
   private notifyInitialSourceRecovery(): void {
     if (this.diagnosticsClosed || !this.sourceBackedStartup || this.isOnDemandMode()
+      || this.fullSnapshotHydrated && (this.hasActiveSourcePreparation() || this.hasPendingStructuralMaintenance())
       || !this.sourceAcquisition.hasSemanticDependencies() || this.hasBlockingSemanticPreparation(true)) return;
     const run = this.snapshotHydrationRun, generation = this.generation, publication = this.publicationRevision;
     const policy = this.semanticPolicyRevision, presentation = this.presentationRevision;
@@ -3660,15 +3665,20 @@ export class GraphIndex {
   /** A remembered Markdown path may have disappeared offline. A different mounted center can
    * lose its file during restore and stay open when another canvas becomes active. Only the
    * planned Eager compiler may pass that specific live failure. Both cases require a completed
-   * native inventory, current absence and no remaining canonical or incoming evidence. */
+   * native inventory, current absence and no remaining canonical or incoming evidence.
+   * A closed canvas with a retired patch can use verified Markdown membership to start
+   * the replacement compiler. This never certifies the old tree or a live demand. */
   private canSkipMissingCenter(path: string, compiling: boolean): boolean {
     if (path !== this.plugin.settings.lastActivePath && !(compiling && this.deletedStartupCenters.has(path))) return false;
     if (this.semanticPreparationFailures.get(path)?.reason !== "missing-center") return false;
     if (compiling ? !this.sourceBackedStartup : this.sourceBackedStartup || !this.fullSnapshotHydrated
       || this.fullSemanticPolicyRevision === this.semanticPolicyRevision || this.semanticDemandCounts.has(path)) return false;
-    if (!/^[^:#?]+\.md$/i.test(path) || !this.completePhysicalFolderInventory || this.hasPendingStructuralMaintenance()
+    if (!/^[^:#?]+\.md$/i.test(path) || this.hasPendingStructuralMaintenance()
       || !this.sourceAcquisition.hasSemanticDependencies() || this.currentSemanticPreparationFailure(path) !== "missing-center"
       || this.app.vault.getAbstractFileByPath(path) || this.app.vault.getFileByPath(path) || getGraphPage(this.state, path)) return false;
+    if (!this.completePhysicalFolderInventory && !(compiling && this.fullSnapshotHydrated
+      && !this.hasIncrementalRestorePatch() && !this.semanticDemandCounts.has(path)
+      && this.sourceAcquisition.hasVerifiedAbsentMarkdown(path))) return false;
     // Status reads use only direct lookups. The compiler also checks borrowed preview evidence.
     if (!compiling) return !this.semanticScopes.has(path) && !this.hostPreviewScopes.get(path)?.pages.has(path);
     const preview = this.get(path);
@@ -7650,6 +7660,7 @@ export class GraphIndex {
       this.restoredPatchPlanAvailable = (currentSemantics || patchPolicyCurrent()) && !isCheckpoint && !this.restoredStructuralMismatch;
       // A subscriber may have advanced the tree while the cached presentation was published.
       const patchStructuralRevision = folders ? physicalFoldersRevision : this.hostStructuralRevision;
+      this.restoredPatchStructureRevision = patchStructuralRevision;
       this.restoredPatchPolicyCurrent = this.restoredPatchPlanAvailable ? () => patchPolicyCurrent()
         && this.fullSnapshotHydrated && patchStructuralRevision === this.hostStructuralRevision : null;
       this.restoredPatchNeedsSourceClosure = this.restoredPatchPlanAvailable && !currentSemantics;
@@ -7790,7 +7801,8 @@ export class GraphIndex {
    * At most one early accounted foreground interruption of the complete active generation gets a
    * new attempt: one body-free baseline plus bounded file commits whose fingerprints must match.
    * Checkpoints, unaccounted publishers and missing proof keep the existing conservative fallback.
-   * A membership change rejects the candidate but does not disprove independent subtrees.
+   * An interrupted preview or compatible stale restore can lend exact native folder membership
+   * to the pending source owner. This does not extend any graph publication or repair proof.
    */
   private async restoreIndexedDbSnapshot(seedPaths: readonly string[] = [], deferEagerVocabulary = false): Promise<{ restored: boolean; fresh: boolean; createdAt: number | null; partial?: boolean }> {
     this.cancelSnapshotHydration?.();
@@ -7798,7 +7810,7 @@ export class GraphIndex {
     const semanticPolicy = computeIndexSettingsSignature(this.plugin.settings);
     const policyRevision = this.semanticPolicyRevision;
     let cancelled = false;
-    let releaseStartupFolders: ((transfer?: boolean) => void) | undefined;
+    let releaseStartupFolders: ReturnType<ObsidianSourceAcquisition["borrowHydratingFolders"]> | undefined;
     let interruptedPreview = false;
     const restoreWorkReleases = new Set<() => void>();
     /** Retire priority ownership even when an external cache read cannot be aborted. */
@@ -8274,7 +8286,17 @@ export class GraphIndex {
           }
           if (result.restored && decision.presentationChanged) this.recordIndexDiagnostic("restore", "presentation-settings-adapted",
             { changedKeys: [...decision.changedKeys] });
-          if (result.restored) { this.warmSourceRecoveryAvailable = false; return result; }
+          if (result.restored) {
+            this.warmSourceRecoveryAvailable = false;
+            // A stale graph can finish decoding before restart verification. During that gap
+            // native moves still need the exact original subtree from this restore.
+            if (releaseStartupFolders && deferSourceAudit && meta === active && this.restoredPatchNeedsSourceClosure
+              && isLifetimeCurrent() && patchPolicyCurrent()) {
+              releaseStartupFolders("source-closure");
+              releaseStartupFolders = undefined;
+            }
+            return result;
+          }
           // Source recovery can publish a physical catalog and close the restart headers before
           // the coordinator can take over. Capture this exact interruption before that publication.
           interruptedPreview = deferEagerVocabulary && meta === active && this.previewSnapshotPublished
@@ -8297,7 +8319,7 @@ export class GraphIndex {
         return { restored: false, fresh: false, createdAt };
       } finally {
         releaseStartupFolders?.(interruptedPreview && isLifetimeCurrent() && !this.fullSnapshotHydrated
-          && !this.hasRestoredCheckpoint() && (this.previewSnapshotPublished || this.sourceBackedStartup));
+          && !this.hasRestoredCheckpoint() && (this.previewSnapshotPublished || this.sourceBackedStartup) ? "publication" : undefined);
         releaseStartupFolders = undefined;
         releaseWork();
       }
@@ -8597,6 +8619,7 @@ export class GraphIndex {
     this.restoredAttachments = null;
     this.restoredFolders = null;
     this.restoredPatchPolicyCurrent = null;
+    this.restoredPatchStructureRevision = undefined;
     this.restoredPatchNeedsSourceClosure = false;
   }
 
@@ -8888,6 +8911,7 @@ export class GraphIndex {
     const receipt = this.snapshotHydrationDiagnostics;
     receipt.firstRepairAt ??= Date.now();
     receipt.repairAttempts++;
+    const candidatePolicyCurrent = this.restoredPatchPolicyCurrent;
     /** Only an intact, unstarted patch can wait on another owner. Never retry a partial write on this proof. */
     const blocked = (reason: SnapshotRepairBlock): SnapshotRepairResult => {
       receipt.firstRepairBlock ??= reason;
@@ -8896,10 +8920,15 @@ export class GraphIndex {
         receipt.repairDeferrals++;
         return { reconciled: false, patched: 0, deferred: reason };
       }
+      // Only this candidate can surrender its captured inventory. A later selection may
+      // already own a different repair, even on the same GraphIndex.
+      if (candidatePolicyCurrent && this.restoredPatchPolicyCurrent === candidatePolicyCurrent) {
+        this.retireRestoredPatchPlan();
+        return {reconciled: false, patched: 0, retired: true};
+      }
       return { reconciled: false, patched: 0 };
     };
     try {
-      const candidatePolicyCurrent = this.restoredPatchPolicyCurrent;
       const topology = this.restoredTopology;
       const closesStartupSources = this.restoredPatchNeedsSourceClosure;
       const attachments = this.restoredAttachments;
@@ -8912,6 +8941,7 @@ export class GraphIndex {
         if (this.restoredStructuralMismatch) return "structure-changed";
         if (!this.restoredPatchPlanAvailable) return "no-plan";
         if (this.restoredPatchPolicyCurrent !== candidatePolicyCurrent) return "plan-replaced";
+        if (this.restoredPatchStructureRevision !== this.hostStructuralRevision) return "structure-changed";
         if (candidatePolicyCurrent && !candidatePolicyCurrent()) return "policy-changed";
         if (attachments && !this.attachmentsCurrent(attachments)) return "file-changed";
         if (folders && !currentFolderAdditions(this.app.vault, folders)) return "file-changed";
@@ -11206,6 +11236,7 @@ export class GraphIndex {
       this.folderRenameTasks.delete(folder);
       void this.revalidatePhysicalFolderInventory();
       this.retryDemandedSemanticScopes(); this.emit();
+      this.notifyInitialSourceRecovery();
     });
     this.folderRenameTasks.set(folder, task);
     return task;
@@ -11410,7 +11441,10 @@ export class GraphIndex {
       }
     } catch (error) {
       for (const item of this.deferredFolderDeletes.splice(0)) item.reject(error);
-    } finally { this.folderDeleteCheck = null; }
+    } finally {
+      this.folderDeleteCheck = null;
+      this.notifyInitialSourceRecovery();
+    }
   }
 
   private async applyDeletedFolder(folder: TFolder, started: number, entries: (TFolder | TFile)[] | null,
@@ -11474,6 +11508,8 @@ export class GraphIndex {
       this.retryDemandedSemanticScopes();
       if (touched.size && !this.diagnosticsClosed) this.publishDeletedEndpoints(touched, started);
       else this.emit();
+      // With no demanded center there is no scope task to wake a waiting startup.
+      this.notifyInitialSourceRecovery();
     }
   }
 
