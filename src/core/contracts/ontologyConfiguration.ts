@@ -157,10 +157,31 @@ export function ontologyEndpointState(input:OntologyConfigurationInput, field:st
   return [configuration.roles.get(key),configuration.pairs.get(key),input.ontologyDescriptions&&Object.prototype.hasOwnProperty.call(input.ontologyDescriptions,field)?input.ontologyDescriptions[field]:undefined,...ONTOLOGY_GROUPS.map(/** Retain exact affected declarations without depending on unrelated list positions. */ group=>[group,input.hierarchy[group].filter(/** A pair's implicit endpoint owns its original declaration too. */ entry=>(input.ontologyPairingVersion===1?entryParts(entry):[entry]).some(/** Use established identity, never presentation spelling. */ name=>normalizeFieldName(name)===key))])];
 }
 
+/** Rename one configured identity in place, including the implicit endpoint of a pair. */
+function renameOntologyEndpoint(input:OntologyConfigurationInput, previousField:string, field:string):OntologyConfigurationInput {
+  const config=ontologyConfiguration(input),previousKey=normalizeFieldName(previousField),key=normalizeFieldName(field);
+  if(!config.roles.has(previousKey)||!key||!field.trim())throw new OntologyConfigurationError('malformed');
+  if(previousKey!==key&&config.roles.has(key))throw new OntologyConfigurationError('duplicate');
+  const hierarchy={...input.hierarchy};
+  for(const group of ONTOLOGY_GROUPS)hierarchy[group]=hierarchy[group].map(/** Keep unrelated entries verbatim and preserve the pair's original declaration side. */ entry=>{
+    const parts=entryParts(entry),keys=parts.map(normalizeFieldName);
+    return keys.includes(previousKey) ? parts.map(/** Only the renamed endpoint receives the new literal spelling. */ (part,index)=>
+      escapeOntologyField(keys[index]===previousKey?field.trim():part)).join('/') : entry;
+  });
+  return {...input,hierarchy};
+}
+
 /** Apply a complete editor candidate without touching source properties or unrelated raw entries.
- * New partners and pair-wide role moves are explicit; hidden/excluded pairs must first be unpaired. */
-export function applyOntologyEdit(input:OntologyConfigurationInput, edit:OntologyEdit):Record<OntologyGroup,string[]> {
-  if(input.ontologyPairingVersion===undefined)return applyOntologyEdit({hierarchy:escapeLegacyOntology(input.hierarchy),ontologyPairingVersion:1},edit);
+ * A settings-only rename preserves ordering and pairing before any intentional role or partner changes. */
+export function applyOntologyEdit(input:OntologyConfigurationInput, edit:OntologyEdit, previousField?:string):Record<OntologyGroup,string[]> {
+  if(input.ontologyPairingVersion===undefined)return applyOntologyEdit({...input,hierarchy:escapeLegacyOntology(input.hierarchy),ontologyPairingVersion:1},edit,previousField);
+  if(edit.kind==='assign'&&previousField&&previousField!==edit.field){
+    const renamed=renameOntologyEndpoint(input,previousField,edit.field),configuration=ontologyConfiguration(renamed),key=normalizeFieldName(edit.field);
+    const partner=configuration.pairs.get(key)?.partner;
+    if(!edit.createPartner&&!edit.movePair&&configuration.roles.get(key)===edit.role&&
+      (partner?normalizeFieldName(partner):null)===(edit.partner===null?null:normalizeFieldName(edit.partner)))return {...renamed.hierarchy} as Record<OntologyGroup,string[]>;
+    return applyOntologyEdit(renamed,edit);
+  }
   const config=ontologyConfiguration(input),key=normalizeFieldName(edit.field),oldRole=config.roles.get(key),oldPair=config.pairs.get(key);
   if(!key||!edit.field.trim())throw new OntologyConfigurationError('malformed');
   if(edit.kind==='remove'){

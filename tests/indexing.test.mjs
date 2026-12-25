@@ -145,9 +145,7 @@ assert(newRelatedSource.includes('"aria-label": plugin.translator("addRelated.cr
 assert(newRelatedSource.includes("plugin.createPlaceholderRelatedPage(refreshCapturedPage(plugin, origin), role"), "Placeholder action must create only a relationship-backed virtual node");
 assert(newRelatedSource.includes('else if ((kind ?? creationType) === "placeholder") void createPlaceholder(intent)')
   && newRelatedSource.includes('void createNew(kind === "markdown" || kind === "excalidraw" ? kind : defaultCreateType, intent)'), "Ctrl/Cmd+Enter must follow the selected creation tab, including Placeholder, through the shared submit owner");
-assert(newRelatedSource.includes('if (environment.device === "desktop")'), "Add-related drag affordance must stay desktop-only so phone/tablet modal policy remains unchanged");
-assert(newRelatedSource.includes("enableDraggableDialog({ modalEl: this.modalEl, handleEl: this.titleEl })"), "Add-related must drag through the native modal title shell rather than portable form content");
-assert(newRelatedSource.includes("this.releaseDesktopDrag?.()"), "Add-related modal close must release draggable shell resources");
+assert(newRelatedSource.includes('super(plugin.app, "adaptive")'), "Add-related must use the shared responsive native modal layout");
 assert(draggableDialogSource.includes('ownerDocument.addEventListener("pointermove", onPointerMove, true)'), "Dialog drag must capture active pointer moves in the owning document before the Plex can pan");
 assert(draggableDialogSource.includes('ownerWindow.addEventListener("pagehide", cleanup)'), "Dialog drag must clean itself up when its owning desktop/pop-out window tears down");
 assert(ghostModalSource.includes('this.scope.register(["Mod"], "Enter"'), "Ghost materialization must support the same Ctrl/Cmd+Enter default action as create-related");
@@ -363,10 +361,11 @@ assert(mainSource.includes('const dialog = new MoveNodeModal(this.app, source, t
 assert(thoughtNodeSource.includes('translate("node.gateFolderChild")'), "Folder child gates must explain their creation gesture through localized copy");
 assert(plexGraphSource.includes("plugin.openStructuralNodeDrop(origin, target)"), "Dropping a physical node gate onto a folder must use native move confirmation");
 assert(mainSource.includes("createNewNodeInFolder(folder: GraphPage"), "Folder creation must materialize directly in the selected folder");
-assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared first responsive row");
+assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared responsive row");
 assert(newRelatedSource.includes('className: "kplex-add-related-compose-row" }, nameEditor)') && newRelatedSource.includes('actions: actionArea, status,')
   && newRelatedSource.includes('layout: "inline", controlId: noteId'), "Compact authored name/alias fields must use shared labelled rows followed by the selected type's shared template/action panel");
-assert(newRelatedSource.indexOf("controlRow,") < newRelatedSource.indexOf("composeRow,"), "Relationship controls must render above the focused name row");
+assert(/composeRow,[\s\S]*?className: "kplex-add-related-details", hidden: !showDetails \},\s*controlRow,/.test(newRelatedSource),
+  "Name must precede the collapsible relationship controls");
 assert(newRelatedSource.includes('className: "kplex-create-alias-input"'), "Create-related UI must provide an optional alias field");
 assert(newRelatedSource.includes('import {interpretRelatedTarget} from "../adapters/obsidian/relatedTarget"')
   && newRelatedSource.includes("interpretRelatedTarget(plugin.app,")
@@ -613,6 +612,7 @@ for (const file of [
   "src/adapters/obsidian/KplexModal.ts",
   "src/adapters/obsidian/KplexInputSuggest.ts",
   "src/ui/mobileModalViewport.ts",
+  "src/ui/components/DraggableDialog.ts",
   "src/adapters/obsidian/periodicPins.ts",
   "src/adapters/obsidian/metadataSourceCollector.ts",
   "src/adapters/obsidian/relationshipMetadataWrite.ts",

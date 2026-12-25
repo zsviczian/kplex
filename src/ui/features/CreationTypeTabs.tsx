@@ -13,7 +13,8 @@ export type CreationTypeTabControl = Readonly<{value: CreationType | null; onCha
 export function CreationTypeTabs({value, types, onChange, disabled = false, translate, template, actions, status, children}: {
   value: CreationType; types: readonly CreationType[]; onChange: (type: CreationType) => void;
   disabled?: boolean; translate: Translator; children?: ReactNode; actions?: ReactNode; status?: ReactNode;
-  template?: {choices: DrawingTemplateChoices; value: string; onChange: (path: string) => void; resultsOwnerId?: string};
+  template?: {choices: DrawingTemplateChoices; value: string; onChange: (path: string) => void; resultsOwnerId?: string;
+    onPlainEnter?: (input: HTMLInputElement) => void};
 }) {
   const prefix = useId();
   return <section className="kplex-creation-types">
@@ -25,7 +26,7 @@ export function CreationTypeTabs({value, types, onChange, disabled = false, tran
       }}/>
     {types.map(/** Stable panel references coexist, but inactive controls and their portals retire. */ type => <div key={type} hidden={type !== value} className="kplex-creation-type-panel" id={`${prefix}-panel-${type}`} role="tabpanel" aria-labelledby={`${prefix}-tab-${type}`}>
       {type === value && template && type !== "placeholder" ? <DrawingTemplateSelect choices={template.choices} value={template.value} kind={type}
-        disabled={disabled} translate={translate} actions={actions} resultsOwnerId={template.resultsOwnerId} onChange={/** The active tab owns the output kind; choosing a template changes only its path. */ path => template.onChange(path)}/> : null}
+        disabled={disabled} translate={translate} actions={actions} resultsOwnerId={template.resultsOwnerId} onPlainEnter={template.onPlainEnter} onChange={/** The active tab owns the output kind; choosing a template changes only its path. */ path => template.onChange(path)}/> : null}
       {type === value ? children : null}
       {type === value && actions && (!template || type === "placeholder") ? <div className="kplex-creation-type-actions">{actions}</div> : null}
       {type === value && status ? <div className="kplex-creation-status" role="status">{status}</div> : null}

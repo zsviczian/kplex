@@ -2172,8 +2172,14 @@ button.kplex-sidecar-unfold-plex,
   max-width: min(680px, calc(100vw - 24px));
 }
 .kplex-add-related-form {
+  --kplex-inline-label-width: min(5em, 14%);
   display: grid;
   gap: 12px;
+  min-width: 0;
+}
+.kplex-add-related-details:not([hidden]) {
+  display: grid;
+  gap: var(--kplex-form-gap, 12px);
   min-width: 0;
 }
 .kplex-add-related-form .kplex-fuzzy-search {
@@ -2366,14 +2372,75 @@ button.kplex-sidecar-unfold-plex,
   border-radius: 0;
   overflow: hidden;
 }
-.is-mobile .modal.kplex-mobile-fullscreen-modal > .modal-content {
+.is-mobile .modal-container.kplex-adaptive-keyboard-container {
+  position: fixed;
+  inset: auto;
+  left: var(--kplex-visible-left);
+  top: var(--kplex-visible-top);
+  width: var(--kplex-visible-width);
+  height: var(--kplex-visible-height);
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-phone-adaptive-modal {
+  position: fixed;
+  inset: auto;
+  left: var(--kplex-visible-left, 0px);
+  top: var(--kplex-visible-top, 0px);
+  box-sizing: border-box;
+  width: var(--kplex-visible-width, 100%);
+  max-width: var(--kplex-visible-width, 100%);
+  height: var(--kplex-visible-height, 100%);
+  max-height: var(--kplex-visible-height, 100%);
+  min-height: 0;
+  margin: 0;
+  border-radius: 0;
+  overflow: hidden;
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal:not(.kplex-draggable-dialog, .kplex-phone-adaptive-modal) {
+  width: var(--dialog-width, 100%);
+  max-width: var(--dialog-max-width, 100%);
+  overflow: hidden;
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-keyboard-viewport:not(.kplex-draggable-dialog, .kplex-phone-adaptive-modal) {
+  max-height: min(var(--dialog-max-height, 100%), var(--kplex-visible-height));
+  min-height: 0;
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-keyboard-viewport:not(.kplex-in-modal-container, .kplex-draggable-dialog, .kplex-phone-adaptive-modal) {
+  position: fixed;
+  top: var(--kplex-visible-top);
+  left: var(--kplex-visible-left);
+  max-width: min(var(--dialog-max-width, 100%), var(--kplex-visible-width));
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-draggable-dialog {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  left: var(--kplex-dialog-left, calc(var(--kplex-visible-left, 0px) + var(--kplex-visible-width, 100vw) / 2));
+  top: var(--kplex-dialog-top, calc(var(--kplex-visible-top, 0px) + var(--kplex-visible-height, 100vh) / 2));
+  right: auto;
+  bottom: auto;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: min(680px, calc(var(--kplex-visible-width, 100vw) - 32px));
+  height: auto;
+  min-height: 0;
+  max-height: calc(var(--kplex-visible-height, 100vh) - 32px);
+  margin: 0;
+  overflow: hidden;
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-draggable-dialog:not(.is-positioned) {
+  transform: translate(-50%, -50%);
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal > .modal-title {
+  flex: none;
+}
+.is-mobile .modal:is(.kplex-mobile-fullscreen-modal, .kplex-mobile-adaptive-modal) > .modal-content {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
 }
 
-/* Shared draggable shell geometry. Native modals opt in on desktop; floating filter panels
-   use the same owner-document mechanics across desktop, tablet and phone surfaces. */
+/* Native floating modals and filter panels use the same owner-document drag mechanics. */
 .kplex-draggable-dialog.is-positioned {
   position: fixed;
   left: var(--kplex-dialog-left);
@@ -4339,7 +4406,6 @@ body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-vi
 .kplex-tabs > [aria-selected="true"] { color: var(--text-accent); background: var(--background-modifier-active-hover); outline: 1px solid var(--interactive-accent); }
 /* Creation kinds share one panel; native fields and actions retain their own control chrome. */
 .kplex-creation-types { min-width: 0; }
-.kplex-add-related-footer > .kplex-creation-types + .kplex-creation-completion { margin-top: var(--kplex-form-gap); }
 .kplex-creation-types > .kplex-tabs { gap: 4px; margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
 .kplex-creation-types > .kplex-tabs > [role="tab"] { flex: 1 1 90px; min-width: 0; min-height: var(--input-height); height: auto; white-space: normal; overflow-wrap: anywhere; border-end-start-radius: 0; border-end-end-radius: 0; }
 .kplex-creation-type-panel { min-width: 0; padding: 16px; border: 1px solid var(--background-modifier-border); border-radius: 0 0 var(--radius-m) var(--radius-m); }
@@ -4514,7 +4580,7 @@ body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-vi
 /* Compact authored rows keep a short visible label and all remaining width for the native input. */
 .kplex-modal .kplex-form-inline {
   display: grid;
-  grid-template-columns: minmax(0, 5em) minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--kplex-inline-label-width, 5em)) minmax(0, 1fr);
   align-items: center;
   gap: var(--kplex-control-gap);
   min-width: 0;
@@ -4522,7 +4588,7 @@ body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-vi
 }
 .kplex-form-inline > label { margin: 0; overflow-wrap: anywhere; }
 .kplex-modal .kplex-form-inline > :not(label):not(.kplex-field-actions) { min-width: 0; width: 100%; max-width: none; box-sizing: border-box; }
-.kplex-modal .kplex-form-inline.has-actions { grid-template-columns: minmax(0, 5em) minmax(0, 1fr) auto; }
+.kplex-modal .kplex-form-inline.has-actions { grid-template-columns: minmax(0, var(--kplex-inline-label-width, 5em)) minmax(0, 1fr) auto; }
 .kplex-field-actions { display: flex; align-items: center; justify-content: flex-end; min-width: 0; gap: var(--kplex-control-gap); }
 .kplex-field-actions .kplex-add-related-action-area { min-width: 0; height: auto; }
 .kplex-creation-types { container-type: inline-size; }

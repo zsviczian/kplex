@@ -3,6 +3,27 @@ import assert from 'node:assert/strict';import test from 'node:test';import {col
 import {readFileSync} from 'node:fs';
 const setup=`const p=await createAppearanceHost({ontologyPairingVersion:1,hierarchy:{parents:['Parent'],children:['Child'],leftFriends:['Friend','Ally'],rightFriends:['Challenger'],previous:['replies to','precedes'],next:['replied by','succeeds'],hidden:['Hidden'],exclusions:[]}}),t=p.translator,check=(value,message)=>{if(!value)throw Error(message)},open=field=>{const modal=new sourceModules.AddToOntologyModal(p,field);modal.open();return modal},button=(modal,key)=>[...modal.contentEl.querySelectorAll('button')].find(b=>b.textContent===t(key)),save=modal=>button(modal,'common.save').click(),partner=modal=>modal.contentEl.querySelector('input[aria-label="'+t('ontology.pairWith')+'"]'),role=modal=>modal.roleControl.selectEl;`;
 
+test('Manage ontology can rename a paired endpoint while retaining its role and description',async()=>{
+ assert.equal(await scenario(`(async()=>{${setup}
+ await p.assignFieldToOntology('replies to','previous','replied by');
+ await p.editOntologyConfiguration({kind:'assign',field:'replied by',role:'next',partner:'replies to',description:'Original wording'},p.settings,()=>true);
+ const persistedPair=p.settings.hierarchy.previous.find(value=>value.includes('/')),before=p.writes.length;
+ const manager=new sourceModules.OntologyManagerModal(p);manager.open();
+ const edit=()=>{manager.edit('replied by');return [...manager.children][0];};
+ const name=modal=>modal.contentEl.querySelector('input[aria-label="'+t('ontology.manager.fieldName')+'"]');
+ let modal=edit();check(!name(modal).readOnly,'Manager did not expose a writable property name');
+ input(name(modal),'Precedes');check(button(modal,'common.save').disabled,'Existing configured identity did not block a collision');
+ input(name(modal),'Answer by');button(modal,'common.cancel').click();
+ check(p.writes.length===before&&p.settings.ontologyDescriptions['replied by']==='Original wording','Cancel changed the ontology');
+ modal=edit();input(name(modal),'Answer by');save(modal);await waitFor(()=>!modal.modalEl.isConnected);
+ const config=sourceModules.ontologyConfiguration(p.settings);
+ check(p.writes.length===before+1&&config.roles.get('answer-by')==='next'&&!config.roles.has('replied-by'),'Rename did not commit exactly one configuration change');
+ check(config.pairs.get('answer-by')?.partner==='replies to'&&p.settings.hierarchy.previous.includes(persistedPair.replace('replied by','Answer by')),'Rename moved or detached the stored pair');
+ check(p.settings.ontologyDescriptions['Answer by']==='Original wording'&&p.settings.ontologyDescriptions['replied by']===undefined,'Rename did not move the authored description');
+ manager.close();return true;
+ })()`),true);
+});
+
 test('expanded manager coalesces indexing notifications and preserves unchanged rows',async()=>{
  assert.equal(await scenario(`(async()=>{${setup}
  const catalog=Array.from({length:600},(_,i)=>({normalized:'field'+i,name:'Field '+i,count:1}));

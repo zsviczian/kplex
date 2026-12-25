@@ -213,14 +213,16 @@ export class ExternalFileImportBatchModal extends Modal {
     const actions = formActions(this.contentEl);
     this.feedback = actions.infoEl.createDiv({cls: "kplex-form-status", attr: {role: "status", "aria-live": "polite"}});
     let completionRoot: Root | null = null;
+    let folderDraft = this.folderPath;
     this.renderControls = /** Re-render shared controls without remounting native filename drafts. */ () => {
       const disabled = this.busy || this.locked();
       for (const row of this.rows) if (row.editor) row.editor.disabled = disabled;
-      folderRoot.render(createElement(FolderPathInput, {value: this.folderPath, folders: folders.map(/** Suggestions retain native folder objects for final validation. */ folder => folder.path), translate: t, disabled,
+      folderRoot.render(createElement(FolderPathInput, {value: folderDraft, folders: folders.map(/** Suggestions retain native folder objects for final validation. */ folder => folder.path), translate: t, disabled,
         onChange: /** Common destination changes before confirmation, never after a durable partial copy. */ value => {
           if (this.busy || this.locked()) return;
-          this.folderPath = value === "/" ? "" : value;
-          this.folder = folders.find(folder => folder.path === value || value === "/" && folder === this.plugin.app.vault.getRoot()) ?? null;
+          folderDraft = value;
+          this.folderPath = value.replace(/\/+$/, "");
+          this.folder = value ? folders.find(/** Resolve against the displayed inventory, retaining exact native identity. */ folder => folder.path === (this.folderPath || "/")) ?? null : null;
           this.renderControls?.();
         }}));
       fieldRoot?.render(createElement(RelationshipSelectionControl, {plugin: this.plugin, role: this.roleFilter, field: this.ontology, disabled,

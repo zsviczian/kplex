@@ -805,7 +805,7 @@ test("folder suggestion width expands readable paths but clamps to the owning vi
   ]){
     let style;
     const update=production("updatePosition",{shell:{getBoundingClientRect:()=>({left:250,top:150,bottom:184,width:220})},
-      visualViewport:viewport,ownerWindow:{innerWidth:1200,innerHeight:800},floatingMode:"viewport",
+      visualViewport:viewport,ownerWindow:{innerWidth:1200,innerHeight:800},floatingMode:"viewport",adaptiveModal:null,
       minFloatingWidth:minWidth,maxFloatingHeight:240,setOverlayStyle:value=>{style=value;}},"src/ui/components/FuzzySuggester.tsx");
     update();assert.equal(style.width,expectedWidth);assert.equal(style.left,expectedLeft);
     assert(style.left>=viewport.offsetLeft+8);assert(style.left+style.width<=viewport.offsetLeft+viewport.width-8);

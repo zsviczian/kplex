@@ -1119,8 +1119,9 @@ try {
 /** Exercise the canonical composer selection and disclosure with production React mechanics. */
 function relatedComposerBrowserEntry() {
   const source = ts.createSourceFile("NewRelatedNoteModal.ts", readFileSync(join(root, "src/ui/NewRelatedNoteModal.ts"), "utf8"), ts.ScriptTarget.Latest, true);
+  const composerFunctions = ["RelatedNoteComposer", "isNoteTarget", "captureRelatedEndpoint", "refreshCapturedPage", "focusRelatedField", "advanceRelatedField", "onRelatedFieldKey"];
   const functions = source.statements.filter((statement) => ts.isFunctionDeclaration(statement)
-    && ["RelatedNoteComposer", "isNoteTarget", "captureRelatedEndpoint", "refreshCapturedPage"].includes(statement.name?.text)).map((statement) => statement.getText(source)).join("\n");
+    && composerFunctions.includes(statement.name?.text)).map((statement) => statement.getText(source)).join("\n");
   const production = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.None } }).outputText;
   return `
 import React, { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from "react";
@@ -1134,6 +1135,7 @@ import { CreationTypeTabs } from ${JSON.stringify(join(root, "src/ui/features/Cr
 import {ReciprocalRelationshipWriteError,reciprocalPreflight,reciprocalApprovalCurrent} from ${JSON.stringify(join(root,"src/adapters/obsidian/reciprocalRelationshipWrite.ts"))};
 import {drawingAutomation} from ${JSON.stringify(join(root,"src/adapters/obsidian/drawingTemplates.ts"))};
 import {FormField,FormActions} from ${JSON.stringify(join(root,"src/ui/components/FormField.tsx"))};
+import {TooltipButton} from ${JSON.stringify(join(root,"src/ui/components/TooltipButton.tsx"))};
 import {RelationshipFieldControl} from ${JSON.stringify(join(root,"src/ui/features/RelationshipFieldControl.tsx"))};
 import {RelationshipDirectionControl} from ${JSON.stringify(join(root,"src/ui/features/RelationshipDirectionControl.tsx"))};
 import {eligibleRelationshipOwner} from ${JSON.stringify(join(root,"src/adapters/obsidian/relationshipOwner.ts"))};
@@ -1154,7 +1156,7 @@ ${uiDefinitions("src/adapters/obsidian/relatedTarget.ts",["webTarget","interpret
 const FuzzySearchInput = (props) => createElement(FuzzySuggester, { ...props, icon: null });
 const ObsidianIcon = ({ name }) => createElement("span", null, name);
 ${uiDefinitions("src/ui/components/fuzzyFilterStrings.ts", ["fuzzyFilterStrings"])}
-${uiDefinitions("src/ui/FolderPathInput.tsx", ["FolderPathInput"])}
+${uiDefinitions("src/ui/FolderPathInput.tsx", ["completeFolderPathSegment", "FolderPathInput"])}
 const notices = []; class Notice { constructor(message) { notices.push(message); } }
 ${production}
 (async () => {
@@ -1271,9 +1273,9 @@ ${production}
   check(intents.length===1 && intents[0][1]==='parent' && intents[0][3]==='parent', "All reclassified a known ontology field");
   flushSync(() => root.render(createElement(RelatedNoteComposer, { key: "effective-default", plugin, origin, session, initialRole: "child" })));
   check(host.querySelector('.kplex-add-related-completion select').value==='sidecar', "configured create action must retain Sidecar");
-  const footer=host.querySelector('.kplex-add-related-footer');
-  check(footer.querySelectorAll('select').length===1&&!footer.querySelector('input[type=checkbox]')&&footer===host.querySelector('.kplex-add-related-form').lastElementChild, "After saving must be one control at the bottom");
-  check([...footer.querySelector('select').options].map(option=>option.value).join(',')==='return,another,follow,sidecar,editor,editor-maximized,tab,window',"Unified choices were omitted or reordered");
+  const actionSettings=host.querySelector('.kplex-add-related-completion');
+  check(host.querySelectorAll('.kplex-add-related-completion').length===1&&actionSettings.querySelectorAll('select').length===1&&actionSettings.previousElementSibling.classList.contains('kplex-create-folder-row'), "Action must be one control below Folder");
+  check([...actionSettings.querySelector('select').options].map(option=>option.value).join(',')==='return,another,follow,sidecar,editor,editor-maximized,tab,window',"Unified choices were omitted or reordered");
   changeSelect('.kplex-add-related-completion select','editor-maximized');
   check(plugin.settings.newNodeAfterSaving==='editor-maximized',"Explicit completion preference was not remembered");
   // Switching operation must restore its own choice within this dialog and after a fresh mount.

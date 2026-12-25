@@ -24,10 +24,20 @@ export type FolderPathInputProps = {
   /** A shared visible field label supplies the same input identity and accessible name. */
   inputId?: string;
   labelledBy?: string;
+  onPlainEnter?: (input: HTMLInputElement) => void;
 };
 
+/** Complete the next segment of a rooted match, or the full path of a fuzzy match elsewhere. */
+export function completeFolderPathSegment(query: string, selected: string): string {
+  if (selected === "/") return selected;
+  const parent = query.slice(0, query.lastIndexOf("/") + 1);
+  const boundary = selected.toLocaleLowerCase().startsWith(query.toLocaleLowerCase())
+    ? selected.indexOf("/", parent.length) : -1;
+  return `${boundary < 0 ? selected : selected.slice(0, boundary)}/`;
+}
+
 /** Keep normal quick-create focus in the name field; folders disclose only while deliberately edited. */
-export function FolderPathInput({ value, onChange, folders, translate, disabled, autoFocus, openResultsOnFocus = true, resultsOwnerId, preserveEmpty = false, ariaLabel, inputId, labelledBy }: FolderPathInputProps) {
+export function FolderPathInput({ value, onChange, folders, translate, disabled, autoFocus, openResultsOnFocus = true, resultsOwnerId, preserveEmpty = false, ariaLabel, inputId, labelledBy, onPlainEnter }: FolderPathInputProps) {
   // Vault-relative inventory paths omit a root slash. Keep that input spelling out of search
   // matching/highlighting while retaining the user's destination text for native validation.
   const query = value.replaceAll("\\", "/").replace(/^\/+/, "");
@@ -37,6 +47,8 @@ export function FolderPathInput({ value, onChange, folders, translate, disabled,
     value: preserveEmpty ? value : value || "/", results, inputId, labelledBy,
     onChange,
     onChoose: onChange,
+    suggestionTab: /** Retain the input and continue from the accepted directory segment. */ folder => onChange(completeFolderPathSegment(query, folder)),
+    onPlainEnter,
     getKey: /** A folder's native case-sensitive path is its stable suggestion key. */ folder => folder,
     getLabel: /** Root remains an explicit, localized destination. */ folder => folder === "/" ? translate("common.vaultRoot") : folder,
     placeholder: translate("folderPicker.placeholder"), ariaLabel: ariaLabel ?? translate("folderPicker.label"),

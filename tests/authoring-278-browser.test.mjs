@@ -264,8 +264,8 @@ for(const width of [900,360])for(const locale of ['en','de'])test(`compact relat
  p.translator=M.createTranslator(${JSON.stringify(locale)});p.isExcalidrawAvailable=()=>true;p.settings.newNodeCreationTab='markdown';
  const modal=openComposer();await waitFor(()=>name(modal)&&modal.contentEl.querySelector('.kplex-creation-types'));
  reactInput(name(modal),'A'.repeat(160));await waitFor(()=>modal.contentEl.querySelector('.kplex-creation-status'));
- const rows=[...modal.contentEl.querySelectorAll('.kplex-create-name-pair .kplex-form-inline,.kplex-add-related-form > .kplex-form-inline,.kplex-creation-property-section .kplex-form-inline,.kplex-creation-completion')];
- equal(rows.map(row=>row.querySelector('label').textContent),[p.translator('common.name'),p.translator('creation.noteType'),p.translator('folderPicker.label'),p.translator('creation.alias'),p.translator('creation.action')],'Compact field labels follow the common/type creation order');
+ const rows=[...modal.contentEl.querySelectorAll('.kplex-create-name-pair .kplex-form-inline,.kplex-add-related-details > .kplex-form-inline,.kplex-creation-property-section .kplex-form-inline,.kplex-creation-completion')];
+ equal(rows.map(row=>row.querySelector('label').textContent),[p.translator('common.name'),p.translator('creation.noteType'),p.translator('folderPicker.label'),p.translator('creation.action'),p.translator('creation.alias')],'Compact field labels follow the common/type creation order');
  for(const row of rows){const label=row.querySelector('label'),control=row.querySelector('input,select'),a=label.getBoundingClientRect(),b=control.getBoundingClientRect(),r=row.getBoundingClientRect();
  check(a.right<b.left&&b.width>=r.width*.65,'A short inline label squeezed the input');check(control.id===label.htmlFor,'Compact row lost visible label association');}
  const active=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]');
@@ -494,12 +494,13 @@ test('all native form shells share the keyboard viewport lease and release it ac
  const parent={...origin,path:'folder:Folder',file:null,isFolder:true,name:'Folder'};
  for(const create of [()=>new M.CreateFolderNoteModal(p,parent,leaf,{},true),()=>new M.NewRelatedNoteModal(p,origin,'child',undefined,leaf),()=>new M.CreatePeriodicNoteModal(p,'periodic:day','Today.md',leaf,()=>true,()=>{}),()=>new M.ExternalFileImportBatchModal(p,origin,{files:[new File(['one'],'One.md')],directory:false},'child',leaf,()=>true,()=>{})]){
    const modal=create(),baseline=listenerCount(),windowBaseline=windowLive.size,setProps=modal.modalEl.setCssProps,writes=[];let updates=0,windowResizes=0;
+   const adaptive=modal instanceof M.NewRelatedNoteModal,mobileLayout=adaptive?'kplex-mobile-adaptive-modal':'kplex-mobile-fullscreen-modal';
    // React-mounted controls yield to the browser; a real owner-window resize may arrive during
    // that wait. Count its delivery rather than confusing its legitimate CSS update with a lease.
    const resized=()=>windowResizes++;window.addEventListener('resize',resized,true);
    modal.modalEl.setCssProps=function(values){if('--kplex-visible-height' in values){updates++;writes.push(delivery)}return setProps.call(this,values)};
    try{modal.open();await waitFor(()=>modal.contentEl.querySelector('input,select,button'));
-   check(modal.modalEl.classList.contains('kplex-mobile-fullscreen-modal')&&writes.filter(receipt=>!receipt).length===1&&updates===1+windowResizes,'Shared mobile shell was bypassed or duplicated: '+JSON.stringify({modal:modal.constructor.name,updates,windowResizes,listeners:listenerCount()-baseline}));
+   check(modal.modalEl.classList.contains(mobileLayout)&&writes.filter(receipt=>!receipt).length===1&&updates===1+windowResizes,'Shared mobile shell was bypassed or duplicated: '+JSON.stringify({modal:modal.constructor.name,updates,windowResizes,listeners:listenerCount()-baseline}));
    const beforeResize=updates;
    viewport.height=320;viewport.offsetTop=24;viewport.dispatchEvent(new Event('resize'));
    check(updates===beforeResize+1&&modal.modalEl.style.getPropertyValue('--kplex-visible-height')==='320px'&&modal.modalEl.style.getPropertyValue('--kplex-visible-top')==='24px','Keyboard viewport was not applied exactly once');
@@ -507,8 +508,8 @@ test('all native form shells share the keyboard viewport lease and release it ac
    check(resizeOwner.target==='viewport'&&scrollOwner.target==='viewport'&&windowOwner.target==='window'&&scrollOwner.listener===lease&&windowOwner.listener===lease&&live.get('resize').has(lease)&&live.get('scroll').has(lease)&&windowLive.has(lease),'Three viewport events do not share one exact modal lease callback');
    const content=modal.contentEl;check(getComputedStyle(content).overflowY==='auto','Keyboard-sized content cannot scroll');
    content.scrollTop=content.scrollHeight;const buttons=[...content.querySelectorAll('.kplex-form-actions button')];const last=buttons.at(-1);if(last)check(last.getBoundingClientRect().bottom<=content.getBoundingClientRect().bottom+1,'Actions cannot be reached by scrolling');
-   modal.close();const retiredUpdates=updates;await waitFor(()=>listenerCount()===baseline&&windowLive.size===windowBaseline+1);check(!modal.modalEl.classList.contains('kplex-mobile-fullscreen-modal')&&!live.get('resize').has(lease)&&!live.get('scroll').has(lease)&&!windowLive.has(lease),'Viewport listener leaked on dismissal');
-   viewport.height=780;viewport.dispatchEvent(new Event('resize'));window.dispatchEvent(new Event('resize'));check(updates===retiredUpdates&&modal.modalEl.style.getPropertyValue('--kplex-visible-height')==='320px','Retired modal received viewport work');
+   modal.close();const retiredUpdates=updates;await waitFor(()=>listenerCount()===baseline&&windowLive.size===windowBaseline+1);check(!modal.modalEl.classList.contains(mobileLayout)&&!live.get('resize').has(lease)&&!live.get('scroll').has(lease)&&!windowLive.has(lease),'Viewport listener leaked on dismissal');
+   viewport.height=780;viewport.dispatchEvent(new Event('resize'));window.dispatchEvent(new Event('resize'));check(updates===retiredUpdates&&modal.modalEl.style.getPropertyValue('--kplex-visible-height')===(adaptive?'':'320px'),'Retired modal received viewport work');
    const beforeReopen=updates,resizesBeforeReopen=windowResizes;
    modal.open();await waitFor(()=>modal.contentEl.querySelector('button'));check(updates===beforeReopen+1+windowResizes-resizesBeforeReopen&&modal.modalEl.style.getPropertyValue('--kplex-visible-height')==='780px','Reopened modal did not reacquire exactly one viewport lease');const beforeReopenResize=updates;viewport.dispatchEvent(new Event('resize'));check(updates===beforeReopenResize+1&&writes.at(-1).listener!==lease,'Reopened modal did not acquire one new exact callback');modal.close();await waitFor(()=>listenerCount()===baseline&&windowLive.size===windowBaseline+1);
    }finally{modal.close();window.removeEventListener('resize',resized,true);}
@@ -896,12 +897,12 @@ test('late native editor focus does not disable the reviewed daily-gap Link butt
  `),true);
 });
 
-test('native Move picker rejects replacement and Tab dismisses suggestions without accepting one',async()=>{
+test('native Move picker retains Tab completion and rejects a replaced destination',async()=>{
  assert.equal(await authoringScenario(`
  const modal=new M.MoveNodeModal(p.app,origin.file,t,()=>true,()=>{},host);modal.open();await waitFor(()=>modal.contentEl.querySelector('input'));
  const picker=modal.contentEl.querySelector('input');picker.focus();reactInput(picker,'Folder');await waitFor(()=>document.querySelector('.kplex-folder-path-results'));
  picker.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}));await waitFor(()=>!document.querySelector('.kplex-folder-path-results'));
- check(picker.value==='Folder','Tab changed the typed folder');
+ check(picker.value==='Folder/'&&document.activeElement===picker,'Tab did not retain the completed path in the focused field');
  folders.set('Folder',Object.assign(new M.TFolder(),{path:'Folder',name:'Folder',parent:root,children:[]}));button(modal,'moveNode.move').click();await new Promise(r=>setTimeout(r,0));
  check(!writes.some(row=>row[0]==='move'),'Replacement inherited the selected destination');check(modal.feedback.textContent,'Replacement was silently ignored');modal.close();
  `),true);
@@ -961,7 +962,7 @@ test('creation type tabs preserve shared drafts, isolated template choices and k
  const tab=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]'),picker=()=>modal.contentEl.querySelector('.kplex-template-picker input');
  const alias=modal.contentEl.querySelector('.kplex-create-alias-input'),folderInput=modal.contentEl.querySelector('.kplex-create-folder-row input');reactInput(name(modal),'Unresolved draft');reactInput(alias,'Shared alias');reactInput(folderInput,'/');
  await waitFor(()=>picker().value==='Templates/Article.md');const originalDefault=p.settings.newNodeDefaultType;
- const completion=modal.contentEl.querySelector('.kplex-creation-completion'),types=modal.contentEl.querySelector('.kplex-creation-types');check(types.getBoundingClientRect().bottom<=completion.getBoundingClientRect().top,'Action must follow the full creation type section');
+ const completion=modal.contentEl.querySelector('.kplex-creation-completion'),types=modal.contentEl.querySelector('.kplex-creation-types');check(completion.previousElementSibling.contains(folderInput)&&completion.getBoundingClientRect().bottom<=types.getBoundingClientRect().top,'Action must follow Folder and precede the creation types');
  tab('markdown').focus();tab('markdown').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
  await waitFor(()=>tab('excalidraw').getAttribute('aria-selected')==='true'&&picker().value===t('drawing.blank'));check(document.activeElement===tab('excalidraw'),'Shared tab keyboard selection lost focus');
  picker().focus();reactInput(picker(),'Sketch');await waitFor(()=>document.querySelector('.kplex-search-results button'));check(!document.querySelector('.kplex-search-results').textContent.includes('Article.md'),'Drawing tab exposed Markdown templates');document.querySelector('.kplex-search-results button').click();await waitFor(()=>picker().value==='Drawings/Sketch.md');

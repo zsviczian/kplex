@@ -23,6 +23,19 @@ test('ordinary legacy aliases survive unchanged and paired modal saves',()=>{con
 
 test('ordinary lookup retains existing Hidden-first precedence without changing duplicate role lists',()=>{const source=input({hidden:['Suppressed'],parents:['Suppressed','Visible'],exclusions:['Visible']});const config=c.ontologyConfiguration(source);assert.equal(config.roles.get('suppressed'),'hidden');assert.equal(config.roles.get('visible'),'parent');assert.deepEqual(config.hierarchy.parents,['Suppressed','Visible']);});
 
+test('settings-only ontology rename keeps raw order, duplicate assignments and literal field spelling',()=>{
+ const source=input({children:['Before','Old','Old','After'],exclusions:['Old'],next:['Next']});
+ const edit={kind:'assign',field:'New/field',role:'child',partner:null};
+ const result=c.applyOntologyEdit(source,edit,'Old');
+ assert.deepEqual(result.children,['Before','New\\/field','New\\/field','After']);
+ assert.deepEqual(result.exclusions,['New\\/field']);
+ assert.deepEqual(source.hierarchy.children,['Before','Old','Old','After']);
+ assert.throws(()=>c.applyOntologyEdit(source,{...edit,field:'NEXT'},'Old'),error=>error.issue==='duplicate');
+ const paired=input({previous:['First','A/B','Last'],next:['B','Anchor']});
+ assert.deepEqual(c.applyOntologyEdit(paired,{kind:'assign',field:'b',role:'next',partner:'A'},'B'),
+   {...paired.hierarchy,previous:['First','A/b','Last'],next:['b','Anchor']});
+});
+
 for(const [role,reciprocal] of Object.entries(c.ONTOLOGY_RECIPROCAL))test(`atomic new-pair and pair-wide ${role} edits preserve old partners`,()=>{
  const source=input({parents:['Before','A/B','After'],children:['ChildAnchor'],previous:['P/Q']});
  const fresh=c.applyOntologyEdit(source,{kind:'assign',field:'新/field',role,partner:'New\\partner',createPartner:true});

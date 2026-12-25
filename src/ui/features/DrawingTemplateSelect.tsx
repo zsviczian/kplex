@@ -18,9 +18,10 @@ export interface DrawingTemplateChoices {
 }
 
 /** Typing searches only; choosing a captured catalogue entry commits its exact path and creation kind. */
-export function DrawingTemplateSelect({choices, value, kind, disabled, translate, onChange, actions, resultsOwnerId}: {
+export function DrawingTemplateSelect({choices, value, kind, disabled, translate, onChange, actions, resultsOwnerId, onPlainEnter}: {
   choices: DrawingTemplateChoices; value: string; kind?: TemplateChoiceKind; disabled?: boolean; translate: Translator;
   onChange: (path: string, kind?: TemplateChoiceKind) => void; actions?: ReactNode; resultsOwnerId?: string;
+  onPlainEnter?: (input: HTMLInputElement) => void;
 }) {
   const id=useId(),selected=choices.files.find(file=>file.path===value),currentKind=kind??selected?.kind??"excalidraw";
   const blankLabel=translate(currentKind==="markdown"?"template.none":"drawing.blank");
@@ -33,7 +34,7 @@ export function DrawingTemplateSelect({choices, value, kind, disabled, translate
   },[value,blankLabel]);
   return createElement(FormField,{controlId:id,label:translate("drawing.template"),layout:"inline",actions,className:"kplex-drawing-template",children:
     createElement(FuzzySuggester<DrawingTemplateChoice>,{
-      inputId:id,labelledBy:`${id}-label`,ariaLabel:translate("drawing.template"),value:query,disabled,resultsOwnerId,
+      inputId:id,labelledBy:`${id}-label`,ariaLabel:translate("drawing.template"),value:query,disabled,resultsOwnerId,onPlainEnter,
       onChange:/** Draft query edits never change the creation path or output kind. */ next=>setQuery(next),
       getResults:/** Rank a bounded view of the immutable, folder-scoped catalogue only while disclosed. */ raw=>{
         if(disabled)return [];

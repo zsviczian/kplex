@@ -18,6 +18,195 @@ const controls=`
  const setType=async(modal,value)=>{reactInput(noteTypeInput(modal),value);await waitFor(()=>noteTypeInput(modal).value===value)};
 `;
 
+test('folder Tab completes a path segment while keeping focus and suggesting descendants',async()=>{
+ assert.equal(await authoringScenario(`
+ await p.app.vault.createFolder('Folder/Plans');await p.app.vault.createFolder('Folder/Plans/Annual');
+ const modal=openComposer();await waitFor(()=>modal.contentEl.querySelector('.kplex-folder-path-input input'));
+ const folderField=modal.contentEl.querySelector('.kplex-folder-path-input input');folderField.focus();reactInput(folderField,'Fol');
+ const popup=()=>document.querySelector('.kplex-folder-path-results');
+ const tab=()=>{const event=new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});folderField.dispatchEvent(event);return event.defaultPrevented;};
+ await waitFor(()=>popup()?.querySelector('.is-selected')?.textContent==='Folder');
+ check(tab(),'Tab did not accept the folder segment');
+ await waitFor(()=>folderField.value==='Folder/'&&popup()?.querySelector('.is-selected')?.textContent==='Folder/Plans');
+ check(document.activeElement===folderField&&tab(),'Tab did not retain the focused field for the next segment');
+ await waitFor(()=>folderField.value==='Folder/Plans/'&&popup()?.querySelector('.is-selected')?.textContent==='Folder/Plans/Annual');
+ check(document.activeElement===folderField,'Completing the next segment moved input focus');modal.close();
+ `,{styles:true,width:420}),true);
+});
+
+test('Name Tab completes the highlighted note and leaves the relationship ready to link',async()=>{
+ assert.equal(await authoringScenario(`
+ const other=addFile('Target notes.md');
+ const modal=openComposer();await waitFor(()=>name(modal));
+ const input=name(modal),popup=()=>document.querySelector('.kplex-fuzzy-floating-results');
+ const key=value=>{const event=new KeyboardEvent('keydown',{key:value,bubbles:true,cancelable:true});input.dispatchEvent(event);return event.defaultPrevented;};
+ input.focus();reactInput(input,'Targ');
+ await waitFor(()=>popup()?.querySelectorAll('button').length===2);
+ key('ArrowDown');await waitFor(()=>popup()?.querySelector('.is-selected')?.textContent.includes(other.path));
+ check(key('Tab'),'Tab did not accept the highlighted note');
+ await waitFor(()=>input.value===other.basename&&!popup());
+ const link=modal.contentEl.querySelector('.kplex-add-related-link-button');
+ check(document.activeElement===input&&link&&links.length===0&&writes.length===0,'Completing the note must keep focus without writing or submitting');
+ check(!key('Tab'),'Tab must resume normal focus navigation after completing the note');
+ link.click();await waitFor(()=>links.length===1);
+ check(links[0][2]?.file===other,'Link did not retain the exact highlighted note');
+ `,{styles:true,width:420}),true);
+});
+
+test('keyboard Enter accepts the highlighted ontology value before advancing to the next field',async()=>{
+ assert.equal(await authoringScenario(`${controls}
+ p.settings.hierarchy={...p.settings.hierarchy,children:['similar','related']};
+ const modal=openComposer();await waitFor(()=>field(modal)&&noteTypeInput(modal));
+ const ontology=field(modal),next=noteTypeInput(modal);
+ check(Boolean(name(modal).compareDocumentPosition(ontology)&Node.DOCUMENT_POSITION_FOLLOWING),'Name must precede the ontology picker');
+ check(ontology.enterKeyHint==='enter','The keyboard was allowed to perform a native Next without confirming the picker');
+ ontology.focus();reactInput(ontology,'Simil');
+ await waitFor(()=>document.querySelector('.kplex-ontology-results .is-selected')?.textContent.includes('similar'));
+ const key=(input,key,options={})=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options}));
+ key(ontology,'Enter',{isComposing:true});check(ontology.value==='Simil'&&document.activeElement===ontology,'IME composition was consumed');
+ key(ontology,'Enter');await waitFor(()=>ontology.value==='similar'&&document.activeElement===next);
+ check(!document.querySelector('.kplex-ontology-results')&&links.length===0,'Confirmation left stale suggestions or submitted the dialog');
+ key(next,'Backspace');check(document.activeElement===ontology&&ontology.selectionStart===0&&ontology.selectionEnd==='similar'.length,'Empty Backspace did not select the previous field');modal.close();
+ `,{styles:true,width:420}),true);
+});
+
+test('Add relationship keeps advanced drafts when collapsed and restores the saved disclosure on reopening',async()=>{
+ assert.equal(await authoringScenario(`${controls}
+ p.isExcalidrawAvailable=()=>true;
+ p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'},{path:'Folder/Drawing.md',kind:'excalidraw'}],selected:'',root:''});
+ const toggle=modal=>modal.contentEl.querySelector('button[aria-controls][aria-expanded]');
+ const details=modal=>document.getElementById(toggle(modal).getAttribute('aria-controls'));
+ const icon=modal=>toggle(modal).querySelector('svg')?.getAttribute('data-icon');
+ let modal=openComposer();await waitFor(()=>toggle(modal)&&noteTypeInput(modal));
+ check(icon(modal)==='chevrons-up','Expanded details should show the collapse chevrons');
+ await enterName(modal,'Draft');await setType(modal,'person');
+ const folderField=modal.contentEl.querySelector('.kplex-folder-path-input input');reactInput(folderField,'Folder');
+ const template=()=>modal.contentEl.querySelector('.kplex-template-picker input');template().focus();reactInput(template(),'Plan');
+ await waitFor(()=>document.querySelector('.kplex-search-result.is-selected')?.textContent.includes('Plan'));
+ template().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+ await waitFor(()=>template().value==='Folder/Plan.md');
+ toggle(modal).click();await waitFor(()=>details(modal).hidden);
+ check(icon(modal)==='chevrons-down','Collapsed details should show the expand chevrons');
+ check(template()?.value==='Folder/Plan.md'&&!modal.contentEl.querySelector('.kplex-creation-completion')&&Boolean(button(modal,'addRelated.createMarkdownLink')),'Compact mode must keep the entire Markdown tab and hide Action');
+ check(name(modal).value==='Draft'&&modal.contentEl.querySelector('.kplex-creation-types'),'Compact mode lost the name or creation tabs');
+ const tab=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]');
+ tab('excalidraw').click();await waitFor(()=>template()?.value===t('drawing.blank'));
+ template().focus();reactInput(template(),'Drawing.md');
+ await waitFor(()=>document.querySelector('.kplex-search-result.is-selected')?.textContent.includes('Drawing.md'));
+ template().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+ await waitFor(()=>template()?.value==='Folder/Drawing.md');
+ tab('placeholder').click();await waitFor(()=>!template()&&Boolean(button(modal,'addRelated.createPlaceholder')));
+ tab('markdown').click();await waitFor(()=>template()?.value==='Folder/Plan.md');
+ toggle(modal).click();await waitFor(()=>!details(modal).hidden&&template()?.value==='Folder/Plan.md');
+ check(noteTypeInput(modal).value==='person'&&folderField.value==='Folder'&&field(modal).value==='Child','Expanding lost draft values');
+ toggle(modal).click();await waitFor(()=>details(modal).hidden);modal.close();await p.settingsWriteQueue;
+ check(p.writes.at(-1)?.addRelationshipDetailsExpanded===false,'Disclosure was not durably saved on cancel');
+ modal=openComposer();await waitFor(()=>toggle(modal));
+ check(details(modal).hidden&&toggle(modal).getAttribute('aria-expanded')==='false'&&icon(modal)==='chevrons-down','Next modal ignored the saved disclosure');
+ check(name(modal).value===''&&noteTypeInput(modal).value===''&&modal.contentEl.querySelector('.kplex-folder-path-input input').value==='/'&&links.length===0,
+   'The next dialog must use its own defaults and disclosure must not create notes');modal.close();
+ `,{styles:true,width:420}),true);
+});
+
+test('Add relationship supports touch dragging on a wide tablet and releases it in a compact viewport',async()=>{
+ assert.equal(await authoringScenario(`${controls}
+ document.body.classList.add('is-mobile','is-tablet');
+ const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:10,width:900,height:770});
+ Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
+ p.settings.addRelationshipDetailsExpanded=false;
+ const modal=openComposer();await waitFor(()=>name(modal));
+ const panel=modal.modalEl,title=modal.titleEl,toggle=panel.querySelector('button[aria-controls][aria-expanded]');
+ const pointer=(target,type,x,y)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:5,button:0,clientX:x,clientY:y}));
+ const bounds=()=>panel.getBoundingClientRect();
+ const fits=()=>bounds().top>=viewport.offsetTop&&bounds().bottom<=viewport.offsetTop+viewport.height+1;
+ const start=bounds(),titleRect=title.getBoundingClientRect();
+ check(panel.classList.contains('kplex-mobile-adaptive-modal')&&title.classList.contains('kplex-draggable-dialog-handle')&&start.height<viewport.height&&fits(),'Tablet card did not open within the viewport');
+ await enterName(modal,'Draft while moving');
+ pointer(title,'pointerdown',titleRect.left+12,titleRect.top+6);
+ pointer(document.body,'pointermove',titleRect.left+12,titleRect.top+506);
+ pointer(document.body,'pointerup',titleRect.left+12,titleRect.top+506);
+ check(panel.classList.contains('is-positioned')&&bounds().top>start.top+40&&fits(),'Touch drag did not move the card or keep it in bounds');
+ check(name(modal).value==='Draft while moving'&&links.length===0,'Moving the card lost or submitted the draft');
+ toggle.click();await waitFor(()=>!document.getElementById(toggle.getAttribute('aria-controls')).hidden&&fits());
+ viewport.width=390;viewport.dispatchEvent(new Event('resize'));
+ check(!panel.classList.contains('is-positioned')&&!title.classList.contains('kplex-draggable-dialog-handle')&&getComputedStyle(panel).position!=='fixed','Compact tablet must return to native placement');
+ check(name(modal).value==='Draft while moving','Changing layout lost the name draft');
+ viewport.width=900;viewport.dispatchEvent(new Event('resize'));
+ check(title.classList.contains('kplex-draggable-dialog-handle'),'Restoring the wide viewport did not restore dragging');
+ modal.close();check(!panel.classList.contains('is-positioned')&&!title.classList.contains('kplex-draggable-dialog-handle'),'Closing left drag state attached');
+ `,{styles:true,width:900,height:800}),true);
+});
+
+test('phone Add relationship opens details and keeps the draft when a tap dismisses the keyboard',async()=>{
+ assert.equal(await authoringScenario(`
+ document.body.classList.add('is-mobile','is-phone');
+ p.settings.addRelationshipDetailsExpanded=false;
+ const modal=openComposer();await waitFor(()=>name(modal));
+ const panel=modal.modalEl,input=name(modal),toggle=panel.querySelector('button[aria-controls][aria-expanded]');
+ const details=document.getElementById(toggle.getAttribute('aria-controls'));
+ const pointer=(target,type)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:5,isPrimary:true}));
+ const tap=async(target,during)=>{pointer(target,'pointerdown');await during?.();pointer(target,'pointerup');target.click();};
+ const releaseDuringTap=async()=>{
+  document.body.style.removeProperty('--keyboard-height');
+  await new Promise(resolve=>requestAnimationFrame(resolve));
+  check(panel.classList.contains('kplex-keyboard-viewport'),'The viewport reflowed before the pending touch could click its control');
+ };
+ check(panel.classList.contains('kplex-phone-adaptive-modal')&&details.hidden&&document.activeElement!==input&&!modal.canDismiss(),'Phone must open compact with the keyboard closed and an explicit close action');
+ await tap(toggle);await waitFor(()=>!details.hidden);
+ await tap(toggle);await waitFor(()=>details.hidden);
+ input.focus();reactInput(input,'Targ');await waitFor(()=>document.querySelector('.kplex-fuzzy-floating-results'));
+ document.body.style.setProperty('--keyboard-height','300px');await waitFor(()=>panel.classList.contains('kplex-keyboard-viewport'));
+ await tap(panel.querySelector('.kplex-create-name-pair'),releaseDuringTap);
+ await waitFor(()=>!panel.classList.contains('kplex-keyboard-viewport'));
+ check(panel.isConnected&&details.hidden&&input.value==='Targ'&&!document.querySelector('.kplex-fuzzy-floating-results'),'An ordinary tap closed the dialog or lost its draft');
+ input.focus();document.body.style.setProperty('--keyboard-height','300px');await waitFor(()=>panel.classList.contains('kplex-keyboard-viewport'));
+ await tap(toggle,releaseDuringTap);await waitFor(()=>!details.hidden&&!panel.classList.contains('kplex-keyboard-viewport'));
+ check(panel.isConnected&&input.value==='Targ'&&links.length===0,'Expanding details closed the form or submitted the draft');
+ modal.close();check(!panel.isConnected,'The explicit close still dismisses the phone modal');
+ `,{styles:true,width:390,height:800}),true);
+});
+
+test('expanded Add relationship reveals the focused Template and results above a mobile keyboard',async()=>{
+ assert.equal(await authoringScenario(`
+ document.body.classList.add('is-mobile','is-phone');
+ const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:0,width:390,height:window.innerHeight});
+ Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
+ document.body.style.setProperty('--safe-area-inset-top','24px');
+ const nativeShape=new CSSStyleSheet();nativeShape.replaceSync('body>.modal{display:flex;flex-direction:column;position:relative;max-height:460px}');
+ document.adoptedStyleSheets=[...document.adoptedStyleSheets,nativeShape];
+ p.settings.addRelationshipDetailsExpanded=true;
+ p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'}],selected:'',root:''});
+ const modal=openComposer();await waitFor(()=>modal.contentEl.querySelector('.kplex-template-picker input'));
+ const panel=modal.modalEl,content=modal.contentEl,template=content.querySelector('.kplex-template-picker input');
+ const list=()=>document.getElementById(template.getAttribute('aria-controls'));
+ const insideForm=()=>{
+  const field=template.getBoundingClientRect(),scrollport=content.getBoundingClientRect();
+  const hit=document.elementFromPoint(field.left+field.width/2,field.top+field.height/2);
+  return field.top>=scrollport.top&&field.bottom<=scrollport.bottom+1&&hit===template;
+ };
+ template.focus();reactInput(template,'Plan');await waitFor(()=>list()?.textContent.includes('Plan.md'));
+ const fillsPhone=()=>{const rect=panel.getBoundingClientRect();return rect.left===0&&Math.abs(rect.top-24)<1&&Math.abs(rect.width-390)<1&&Math.abs(rect.bottom-viewport.height)<1};
+ check(insideForm()&&fillsPhone()&&!panel.classList.contains('kplex-draggable-dialog'),'Phone must fill the safe viewport without a floating card');
+ const before=content.scrollTop;
+ document.body.style.setProperty('--keyboard-height',(window.innerHeight-284)+'px');
+ await waitFor(()=>insideForm()&&content.scrollTop>0);
+ const option=()=>list()?.querySelector('[role=option]');
+ await waitFor(()=>{
+  const result=option(),popup=list()?.getBoundingClientRect(),rect=result?.getBoundingClientRect();
+  return rect&&popup.top>=24&&popup.bottom<=285&&
+    result.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+ });
+ check(document.activeElement===template,'Keyboard resize moved focus away from Template');
+ option().click();await waitFor(()=>template.value==='Folder/Plan.md'&&!list());
+ document.body.style.removeProperty('--keyboard-height');
+ await waitFor(()=>!panel.classList.contains('kplex-keyboard-viewport')&&fillsPhone()&&content.scrollTop===before);
+ const tall=content.appendChild(document.createElement('div'));tall.style.cssText='height:700px;flex:none';
+ content.scrollTop=content.scrollHeight;
+ check(content.scrollTop>before&&getComputedStyle(content).overflowY==='auto','The native scrollport cannot scroll after the keyboard closes');
+ check(links.length===0,'Choosing a template submitted the relationship');modal.close();
+ `,{styles:true,width:390,height:800}),true);
+});
+
 test('native creation audit locates all real inline shared fields and rejects a missing section',async()=>{
  assert.equal(await authoringScenario(`${controls}
  const sections=(${nativeSectionLocators[0]}),modal=openComposer();await waitFor(()=>noteTypeInput(modal));

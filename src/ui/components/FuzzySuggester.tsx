@@ -59,6 +59,10 @@ export type FuzzySuggesterProps<T> = {
   resultsOwnerId?: string;
   /** Composer submit keys accept the selected suggestion before invoking their parent form. */
   preferSuggestionOnModifiedEnter?: boolean;
+  /** Tab can choose the highlighted result or complete part of its value while keeping the popup open. */
+  suggestionTab?: "choose" | ((value: T) => void);
+  /** Confirm the field, after accepting any selected suggestion, before the owning form moves focus. */
+  onPlainEnter?: (input: HTMLInputElement) => void;
   resultPrefix?: (value: T) => ReactNode;
   onEnterWithoutResult?: () => void;
   onCtrlEnter?: () => void;
@@ -155,6 +159,8 @@ export function FuzzySuggester<T>({
   matchingQuery,
   resultsOwnerId,
   preferSuggestionOnModifiedEnter = false,
+  suggestionTab,
+  onPlainEnter,
   resultPrefix,
   onEnterWithoutResult,
   onCtrlEnter,
@@ -235,10 +241,11 @@ export function FuzzySuggester<T>({
   /** Outside interaction and native blur retain their existing focus-release behavior. */
   const close = () => closeResults(true);
 
-  const choose = (item: T) => {
+  /** Confirm the highlighted value; keyboard confirmation can transfer focus without a transient blur. */
+  const choose = (item: T, keepInputFocus = false) => {
     onChoose(item);
     if (closeOnChoose) {
-      closeResults(!combobox);
+      closeResults(!combobox && !keepInputFocus);
       return;
     }
     if (advanceOnChoose && visibleResults.length > 0) {
@@ -308,6 +315,7 @@ export function FuzzySuggester<T>({
     if (!shell) return;
     if (!ownerWindow) return;
     const visualViewport = ownerWindow.visualViewport;
+    const adaptiveModal = floatingMode === "viewport" ? shell.closest<HTMLElement>(".kplex-mobile-adaptive-modal") : null;
 
     const updatePosition = () => {
       const shellRect = shell.getBoundingClientRect();
@@ -317,10 +325,15 @@ export function FuzzySuggester<T>({
       if (floatingMode === "viewport") {
         // A mobile software keyboard shrinks the visual viewport without necessarily changing
         // innerHeight. Keep body-portalled suggestions inside the part the user can actually see.
-        const viewportLeft = visualViewport?.offsetLeft ?? 0;
-        const viewportTop = visualViewport?.offsetTop ?? 0;
-        const viewportWidth = visualViewport?.width ?? ownerWindow.innerWidth;
-        const viewportBottom = viewportTop + (visualViewport?.height ?? ownerWindow.innerHeight);
+        // A native sheet may learn its keyboard inset from Obsidian before the browser reports it.
+        const viewportValue = (property: string, fallback: number): number => {
+          const value = Number.parseFloat(adaptiveModal?.style.getPropertyValue(property) ?? "");
+          return Number.isFinite(value) ? value : fallback;
+        };
+        const viewportLeft = viewportValue("--kplex-visible-left", visualViewport?.offsetLeft ?? 0);
+        const viewportTop = viewportValue("--kplex-visible-top", visualViewport?.offsetTop ?? 0);
+        const viewportWidth = viewportValue("--kplex-visible-width", visualViewport?.width ?? ownerWindow.innerWidth);
+        const viewportBottom = viewportTop + viewportValue("--kplex-visible-height", visualViewport?.height ?? ownerWindow.innerHeight);
         const width = Math.min(Math.max(shellRect.width, minFloatingWidth), Math.max(0, viewportWidth - margin * 2));
         const left = Math.max(viewportLeft + margin, Math.min(shellRect.left, viewportLeft + viewportWidth - margin - width));
         const belowTop = Math.max(shellRect.bottom + gap, viewportTop + margin);
@@ -360,6 +373,7 @@ export function FuzzySuggester<T>({
     updatePosition();
     const OwnerResizeObserver = ownerWindow.ResizeObserver;
     const resizeObserver = OwnerResizeObserver ? new OwnerResizeObserver(updatePosition) : null;
+    if (adaptiveModal) resizeObserver?.observe(adaptiveModal.closest(".modal-container") ?? adaptiveModal);
     const app = floatingMode === "app" && portalSelector ? shell.closest<HTMLElement>(portalSelector) : null;
     const topbar = floatingMode === "app" && appTopbarSelector ? shell.closest<HTMLElement>(appTopbarSelector) : null;
     if (app) resizeObserver?.observe(app);
@@ -394,6 +408,16 @@ export function FuzzySuggester<T>({
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
     if (event.nativeEvent.isComposing || event.key === "Dead" || event.getModifierState("AltGraph")) return;
     if (event.key === "Tab") {
+      const selected = visibleResults[clampedSelectedIndex];
+      if (suggestionTab && selected !== undefined && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) {
+          if (suggestionTab === "choose") choose(selected, true);
+          else suggestionTab(selected);
+        }
+        return;
+      }
       // Leave normal browser focus order intact. Tab dismisses suggestions without choosing one;
       // a retained floating list must never cover the next form control after focus has moved.
       dismissResults(); setFocused(false); onFocusChange?.(false);
@@ -424,6 +448,15 @@ export function FuzzySuggester<T>({
     }
     if (event.key === "Enter" && event.repeat) {
       event.preventDefault(); event.stopPropagation(); return;
+    }
+    if (event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onPlainEnter && inputRef.current) {
+      const input = inputRef.current;
+      event.preventDefault(); event.stopPropagation();
+      const selected = visibleResults[clampedSelectedIndex];
+      if (selected !== undefined) choose(selected, true);
+      else {dismissResults(); onEnterWithoutResult?.();}
+      onPlainEnter(input);
+      return;
     }
     if (event.key === "Enter" && visibleResults.length && (!(event.ctrlKey || event.metaKey) || preferSuggestionOnModifiedEnter)) {
       event.preventDefault(); event.stopPropagation();
@@ -511,6 +544,7 @@ export function FuzzySuggester<T>({
       aria-autocomplete={combobox ? "list" : undefined}
       aria-controls={combobox && popupVisible ? popupId : undefined}
       aria-activedescendant={combobox && popupVisible ? `${popupId}-option-${clampedSelectedIndex}` : undefined}
+      enterKeyHint={onPlainEnter ? "enter" : undefined}
       autoComplete="off"
     />
     {disclosure ? <button

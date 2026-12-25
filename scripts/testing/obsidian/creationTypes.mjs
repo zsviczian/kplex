@@ -20,7 +20,7 @@ async function creationTypes(app,c){
   const originalDrawing=p.drawingTemplateOptions,originalAvailability=p.isExcalidrawAvailable;
   p.drawingTemplateOptions=()=>({files:[drawing],selected:drawing.path,root:f.folder});p.isExcalidrawAvailable=()=>true;
   f.restores.push(()=>{p.drawingTemplateOptions=originalDrawing;p.isExcalidrawAvailable=originalAvailability});
-  p.settings.markdownTemplateFolder=f.folder;p.settings.folderCreationTab='note';p.settings.newNodeAfterSaving='return';p.settings.alsoWriteInverseOntology=false;await p.saveSettings(false,false);
+  p.settings.markdownTemplateFolder=f.folder;p.settings.folderCreationTab='note';p.settings.newNodeAfterSaving='return';p.settings.alsoWriteInverseOntology=false;p.settings.addRelationshipDetailsExpanded=true;await p.saveSettings(false,false);
   /** Native buttons and type tabs have distinct roles even when their translated names overlap. */
   const tab=(content,kind)=>content.querySelector('.kplex-creation-types [role=tab][id$="-tab-'+kind+'"]');
   const picker=content=>content.querySelector('.kplex-creation-types .kplex-template-picker input');
@@ -44,9 +44,8 @@ async function creationTypes(app,c){
     f.check(content.scrollWidth<=content.clientWidth+2,label+' horizontal overflow');
     const types=content.querySelector('.kplex-creation-types'),tabs=types?.querySelector('[role=tablist]'),completion=content.querySelector('.kplex-creation-completion');
     f.check(types&&tabs&&completion,label+' shared type and completion controls');
-    const actionBelowTypes=label==='related';
-    f.check(actionBelowTypes ? types.getBoundingClientRect().bottom<=completion.getBoundingClientRect().top+1
-      : completion.getBoundingClientRect().bottom<=tabs.getBoundingClientRect().top+1,label+' Action position relative to the type section');
+    f.check(completion.getBoundingClientRect().bottom<=tabs.getBoundingClientRect().top+1,label+' Action precedes creation type selection');
+    if(label==='related')f.check(completion.previousElementSibling?.classList.contains('kplex-create-folder-row'),'Add relationship Action follows Folder');
     f.check(types.querySelectorAll('[role=tabpanel]:not([hidden])').length===1,label+' multiple active type panels');
     f.check(doc===leaf.view.containerEl.ownerDocument,label+' modal is outside its invoking native window');
     const close=c.close(modal.modalEl);f.check(close&&close.getBoundingClientRect().width>0,label+' native top-right X missing');
@@ -58,7 +57,7 @@ async function creationTypes(app,c){
     const actions=types.querySelector('[role=tabpanel]:not([hidden]) .kplex-field-actions,[role=tabpanel]:not([hidden]) .kplex-creation-type-actions'),button=actions?.querySelector('button'),glyph=button?.querySelector('svg');
     f.check(button&&glyph&&button.getAttribute('aria-label')&&!button.hasAttribute('title'),label+' create glyph/tooltip ownership');
     if(chrome){const a=chrome.getBoundingClientRect(),b=button.getBoundingClientRect();f.check(a.right<b.left&&Math.abs(a.top+a.height/2-b.top-b.height/2)<2,label+' Template and create action do not share a row');}
-    results.push({form:label,theme,width,destination:c.destination,nativeWindow:native.id,actionBelowTypes,fullWidth:true,nativeChrome:true});
+    results.push({form:label,theme,width,destination:c.destination,nativeWindow:native.id,actionAboveTypes:true,fullWidth:true,nativeChrome:true});
     if(c.captureRoot){const shot=await native.webContents.capturePage();require('node:fs').writeFileSync(c.captureRoot+'/'+label+'-'+theme+'-'+width+'-'+c.destination+'.png',shot.toPNG());}
    }}finally{themes.forEach((theme,index)=>doc.body.classList.toggle(theme,original[index]));native.setMinimumSize(...minimum);native.setBounds(bounds);if(maximized)native.maximize();}
   };
@@ -75,11 +74,124 @@ async function creationTypes(app,c){
   await f.until(()=>!modal.opened,'Creation form completed');f.check((await app.vault.read(created)).includes('TypeTabs: retained'),'Selected Markdown template was not applied');
   await f.focus(leaf.view.contentEl.ownerDocument);modal=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf,invocation:{continuation:'return'}});dialogs.push(modal);
   await f.until(()=>modal.contentEl.querySelector('.kplex-creation-types'),'Related creation types');
-  const relatedName=modal.contentEl.querySelector('.kplex-add-related-note-search input');await c.type(f,relatedName,'Related draft');await select(modal.contentEl,'markdown');await choose(modal.contentEl,markdown,drawing);
+  const relatedName=modal.contentEl.querySelector('.kplex-add-related-note-search input'),relatedDoc=relatedName.ownerDocument;
+  await c.type(f,relatedName,markdown.basename.slice(0,-2));
+  await f.until(()=>relatedDoc.querySelector('.kplex-fuzzy-floating-results .is-selected')?.textContent.includes(markdown.path),'Highlighted native Name suggestion');
+  await f.key(relatedDoc,'Tab',[],relatedName);
+  await f.until(()=>relatedName.value===p.index.titleFor(p.index.get(markdown.path))&&modal.contentEl.querySelector('.kplex-add-related-link-button'),'Tab completes the highlighted note');
+  f.check(relatedDoc.activeElement===relatedName&&!relatedDoc.querySelector('.kplex-fuzzy-floating-results'),'Name completion must keep native input focus and dismiss the popup');
+  await c.type(f,relatedName,'Related draft');await select(modal.contentEl,'markdown');await choose(modal.contentEl,markdown,drawing);
   await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl)&&relatedName.value==='Related draft','Placeholder exposes file templates or loses common draft');await select(modal.contentEl,'markdown');f.check(picker(modal.contentEl).value===markdown.path,'Related template draft not restored');await audit(modal,'related');
+  const detailsToggle=modal.contentEl.querySelector('.kplex-create-name-pair button[aria-controls][aria-expanded]');
+  const details=modal.contentEl.ownerDocument.getElementById(detailsToggle.getAttribute('aria-controls'));
+  f.check(detailsToggle.querySelector('svg.lucide-chevrons-up'),'Expanded details show collapse chevrons');
+  await f.click(detailsToggle);await f.until(()=>details.hidden,'Collapse Add relationship details');
+  f.check(detailsToggle.querySelector('svg.lucide-chevrons-down'),'Collapsed details show expand chevrons');
+  f.check(picker(modal.contentEl)?.value===markdown.path&&!modal.contentEl.querySelector('.kplex-creation-completion'),'Collapse lost Markdown template or left Action visible');
+  await select(modal.contentEl,'excalidraw');await choose(modal.contentEl,drawing,markdown);
+  await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl),'Collapsed Placeholder offered a template');
+  await select(modal.contentEl,'markdown');f.check(picker(modal.contentEl)?.value===markdown.path,'Collapsed tab switch lost Markdown template');
+  await f.click(detailsToggle);await f.until(()=>!details.hidden,'Expand Add relationship details');
   await select(modal.contentEl,'placeholder');await f.click(c.close(modal.modalEl));
   /** Reopening and unsupported-surface fallbacks exercise persisted selection without creating anything. */
   const openRelated=async()=>{await f.focus(leaf.view.contentEl.ownerDocument);const value=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf});dialogs.push(value);await f.until(()=>value.contentEl.querySelector('.kplex-creation-types'),'Reopened related types');return value;};
+  /** Check responsive native placement and Obsidian's keyboard inset in the real popout. */
+  const auditAdaptiveRelationship=async()=>{
+   const doc=leaf.view.contentEl.ownerDocument,view=doc.defaultView,native=f.owner(doc),bounds=native.getBounds(),minimum=native.getMinimumSize();
+   const mobileClasses=['is-mobile','is-tablet','is-phone'],originalClasses=mobileClasses.map(name=>doc.body.classList.contains(name));
+   const keyboardStyle=doc.body.style.getPropertyValue('--keyboard-height'),keyboardPriority=doc.body.style.getPropertyPriority('--keyboard-height');
+   const detailsExpanded=p.settings.addRelationshipDetailsExpanded,viewportDescriptor=Object.getOwnPropertyDescriptor(view,'visualViewport');
+   let floating;
+   try{
+    native.setMinimumSize(200,200);native.setContentSize(900,820);doc.body.classList.add('is-mobile','is-tablet');doc.body.classList.remove('is-phone');await f.wait(200);
+    const viewport=Object.assign(new view.EventTarget(),{offsetLeft:0,offsetTop:0,width:view.innerWidth,height:view.innerHeight});
+    Object.defineProperty(view,'visualViewport',{configurable:true,value:viewport});p.settings.addRelationshipDetailsExpanded=false;
+    floating=await openRelated();const tablet=floating.modalEl,title=floating.titleEl,tabletInput=tablet.querySelector('.kplex-add-related-note-search input');
+    await c.type(f,tabletInput,'Draft while moving');
+    const initial=tablet.getBoundingClientRect(),start=f.point(title),end={x:start.x,y:Math.min(start.y+150,view.innerHeight-12)};
+    f.check(tablet.classList.contains('kplex-draggable-dialog')&&initial.height<viewport.height&&initial.top>=viewport.offsetTop,'Wide tablet composer should float inside the viewport');
+    const web=native.webContents;
+    try{
+     web.sendInputEvent({type:'mouseMove',...start});web.sendInputEvent({type:'mouseDown',...start,button:'left',clickCount:1});
+     web.sendInputEvent({type:'mouseMove',...end,modifiers:['leftbuttondown']});
+     await f.until(()=>tablet.classList.contains('is-dragging')&&tablet.getBoundingClientRect().top>initial.top+30,'Native title drag did not move the composer');
+    }finally{web.sendInputEvent({type:'mouseUp',...end,button:'left',clickCount:1});}
+    f.check(tabletInput.value==='Draft while moving','Moving the native composer lost the name draft');floating.close();
+    native.setContentSize(420,600);doc.body.classList.add('is-phone');doc.body.classList.remove('is-tablet');await f.wait(200);
+    // The emulated phone still has native desktop window controls at the top of the popout.
+    const topInset=40,keyboardHeight=260,keyboardBottom=topInset+keyboardHeight;
+    Object.assign(viewport,{offsetTop:topInset,width:view.innerWidth,height:view.innerHeight-topInset});viewport.dispatchEvent(new view.Event('resize'));
+    floating=await openRelated();const panel=floating.modalEl,content=floating.contentEl,input=panel.querySelector('.kplex-add-related-note-search input');
+    const toggle=panel.querySelector('button[aria-controls][aria-expanded]'),details=doc.getElementById(toggle.getAttribute('aria-controls'));
+    const fullPhone=()=>{const rect=panel.getBoundingClientRect();return rect.left===0&&Math.abs(rect.top-topInset)<1&&Math.abs(rect.right-viewport.width)<1&&Math.abs(rect.bottom-view.innerHeight)<1};
+    await f.until(()=>panel.classList.contains('kplex-phone-adaptive-modal')&&!panel.classList.contains('kplex-draggable-dialog')&&fullPhone(),'Phone composer must fill the safe window');
+    const nativeTap=async(element,during)=>{
+     const point=f.point(element),session=web.debugger;
+     f.check(!session.isAttached(),'Phone tap requires its own debugger session');session.attach('1.3');
+     try{
+      await session.sendCommand('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+      await during?.();
+      await session.sendCommand('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await f.wait(100);
+     }finally{if(session.isAttached())session.detach();}
+    };
+    f.check(details.hidden,'Phone composer opens in the saved compact view');
+    await nativeTap(toggle);await f.until(()=>!details.hidden&&panel.isConnected,'First phone tap must open details');
+    await nativeTap(toggle);await f.until(()=>details.hidden,'Phone tap collapses details');
+    await c.type(f,input,'Draft while tapping');
+    doc.body.style.setProperty('--keyboard-height',(view.innerHeight-keyboardBottom)+'px');
+    await f.until(()=>panel.classList.contains('kplex-keyboard-viewport'),'Phone keyboard opened while editing Name');
+    const duringTap=async()=>{
+     doc.body.style.setProperty('--keyboard-height','0px');await f.wait(80);
+     f.check(panel.classList.contains('kplex-keyboard-viewport'),'Keyboard relaid the dialog before the touch could click its control');
+    };
+    await nativeTap(toggle,duringTap);
+    await f.until(()=>!details.hidden&&!panel.classList.contains('kplex-keyboard-viewport')&&fullPhone(),'Phone details tap must survive keyboard dismissal');
+    const backdrop=floating.containerEl.querySelector('.modal-bg');f.check(backdrop,'Native modal backdrop');backdrop.click();
+    f.check(panel.isConnected&&input.value==='Draft while tapping'&&floating.isSessionOpen(),'Backdrop click must not dismiss or invalidate the phone draft');
+    tab(content,'markdown').scrollIntoView({block:'nearest'});
+    await select(content,'markdown');
+    const template=picker(content);
+    template.scrollIntoView({block:'nearest'});
+    await f.click(template);await c.type(f,template,markdown.basename);
+    const templateList=()=>doc.getElementById(template.getAttribute('aria-controls'));
+    const option=()=>[...templateList()?.querySelectorAll('[role=option]')??[]].find(row=>row.textContent.includes(markdown.path));
+    await f.until(()=>option(),'Expanded mobile Markdown search offered its template');
+    const before=content.scrollTop;
+    doc.body.style.setProperty('--keyboard-height',(view.innerHeight-keyboardBottom)+'px');
+    const visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=topInset&&rect.bottom<=keyboardBottom+1};
+    await f.until(()=>visible()&&content.scrollHeight>content.clientHeight,'Keyboard viewport cannot contain a scrollable native composer');
+    const hit=element=>{const box=element?.getBoundingClientRect();return box&&element.contains(doc.elementFromPoint(box.left+box.width/2,box.top+box.height/2));};
+    await f.until(()=>doc.activeElement===template&&hit(template)&&hit(option())&&templateList().getBoundingClientRect().bottom<=keyboardBottom+1,'Keyboard covers the expanded Markdown Template or its choices');
+    if(c.captureRoot)require('node:fs').writeFileSync(c.captureRoot+'/related-native-keyboard.png',(await web.capturePage()).toPNG());
+    await f.click(option());await f.until(()=>template.value===markdown.path&&!templateList(),'Native keyboard-visible template could not be selected');
+    f.check(hit(c.close(panel)),'Keyboard viewport hides the native close button');
+    doc.body.style.setProperty('--keyboard-height','0px');
+    await f.until(()=>!panel.classList.contains('kplex-keyboard-viewport')&&Math.abs(content.scrollTop-before)<1,'Closing keyboard did not restore native placement and scroll');
+    const extra=content.createDiv();extra.style.cssText='height:700px;flex:none';
+    f.check(content.scrollHeight-content.clientHeight>before,'No remaining scroll range after keyboard dismissal');
+    const point=f.point(content),debuggerSession=web.debugger;
+    let touch;const observe=event=>{touch=event};content.addEventListener('touchstart',observe,{capture:true,once:true});
+    f.check(!debuggerSession.isAttached(),'Native touch verification requires its own debugger session');
+    try{
+     debuggerSession.attach('1.3');
+     const dispatch=(type,touchPoints)=>debuggerSession.sendCommand('Input.dispatchTouchEvent',{type,touchPoints});
+     await dispatch('touchStart',[point]);
+     for(let step=1;step<=5;step++){await dispatch('touchMove',[{x:point.x,y:point.y-step*22}]);await f.wait(35);}
+     await dispatch('touchEnd',[]);
+     await f.until(()=>touch?.isTrusted&&content.scrollTop>before,'Trusted swipe did not scroll after keyboard dismissal',5000);
+    }catch(error){throw Error(String(error)+' '+JSON.stringify({trusted:touch?.isTrusted,before,current:content.scrollTop,max:content.scrollHeight-content.clientHeight,overflow:view.getComputedStyle(content).overflowY,touchAction:view.getComputedStyle(content).touchAction,hit:doc.elementFromPoint(point.x,point.y)?.className}));}
+    finally{if(debuggerSession.isAttached())debuggerSession.detach();content.removeEventListener('touchstart',observe,true);extra.remove();}
+    results.push({relationshipTabletDrag:true,fullscreenPhoneModal:true,tapSurvivesKeyboard:true,keyboardViewport:keyboardHeight,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
+    tab(content,'placeholder').scrollIntoView({block:'nearest'});await select(content,'placeholder');
+    await f.click(c.close(panel));await f.until(()=>!panel.isConnected,'Explicit native X closes the phone dialog');
+   }finally{
+    floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;
+    if(viewportDescriptor)Object.defineProperty(view,'visualViewport',viewportDescriptor);else delete view.visualViewport;
+    doc.body.style.setProperty('--keyboard-height',keyboardStyle,keyboardPriority);
+    mobileClasses.forEach((name,index)=>doc.body.classList.toggle(name,originalClasses[index]));native.setMinimumSize(...minimum);native.setBounds(bounds);
+   }
+  };
+  await auditAdaptiveRelationship();
   modal=await openRelated();f.check(tab(modal.contentEl,'placeholder')?.getAttribute('aria-selected')==='true','Related Placeholder not remembered after X');modal.close();
   p.openCreateInFolderModal(p.index.get('folder:'+f.folder),leaf);modal=[...p.actionDialogs.keys()].find(value=>value.allowSubfolders);dialogs.push(modal);
   await f.until(()=>modal?.contentEl.querySelector('.kplex-creation-types'),'Physical fallback form');f.check(!tab(modal.contentEl,'placeholder'),'Physical fallback offered unsupported Placeholder');modal.close();
@@ -118,7 +230,7 @@ async function creationTypes(app,c){
   await f.key(settingsInput.ownerDocument,'Enter',[],settingsInput);await f.until(()=>p.settings.markdownTemplateFolder===f.folder&&settingsInput.value===f.folder,'Folder autocomplete accepted exact path');
   await f.key(settingsInput.ownerDocument,'A',[process.platform==='darwin'?'meta':'control'],settingsInput);await f.key(settingsInput.ownerDocument,'Backspace',[],settingsInput);await f.until(()=>p.settings.markdownTemplateFolder===''&&settingsInput.value==='','Optional blank stays disabled');
   const rootInput=sourceField();c.progress={phase:'Typing explicit source root',owner:f.owner(rootInput.ownerDocument).id,connected:rootInput.isConnected};await c.type(f,rootInput,'/');await f.until(()=>p.settings.markdownTemplateFolder==='/','Explicit root remains distinct');await p.settingsWriteQueue;
-  results.push({folderAutocomplete:true,blankDisabled:true,explicitRoot:true,typeDrafts:true,lastTabAfterCancel:true,unsupportedFallbackPreservesTab:true,actualMarkdownTemplate:true,companion:'Injected availability for UI only'});return{results};
+  results.push({folderAutocomplete:true,blankDisabled:true,explicitRoot:true,typeDrafts:true,compactRelatedTemplates:true,relationshipNameTab:true,relationshipDetailsChevrons:true,lastTabAfterCancel:true,unsupportedFallbackPreservesTab:true,actualMarkdownTemplate:true,companion:'Injected availability for UI only'});return{results};
  }finally{for(const modal of dialogs.reverse())modal?.close();await f.cleanup();}
 }
 
@@ -126,5 +238,5 @@ async function creationTypes(app,c){
 export async function runCreationTypes(){
  const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
  const definitions='c.close='+nativeModalClose.toString()+';c.fixture='+nativeBatch270.toString()+';c.sessions='+nativeDocumentSessions.toString()+';c.type='+nativeText.toString()+';c.fixturePrefix="__kplex_creation_types_";c.destination='+JSON.stringify(process.env.KPLEX_CREATION_WINDOW==='window'?'window':'tab')+';c.captureRoot='+JSON.stringify(process.env.KPLEX_HOST_REPORT_DIR)+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
- return runControlledProbe('creation-types',creationTypes,definitions,['src/main.ts','src/settings.ts','src/ui/FolderPathInput.tsx','src/ui/NewRelatedNoteModal.ts','src/ui/CreateFolderNoteModal.ts','src/ui/MaterializeGhostModal.ts','src/ui/features/CreationTypeTabs.tsx','src/ui/features/DrawingTemplateSelect.tsx','styles.css'],{maximumMs:420000});
+ return runControlledProbe('creation-types',creationTypes,definitions,['src/main.ts','src/settings.ts','src/ui/FolderPathInput.tsx','src/ui/NewRelatedNoteModal.ts','src/ui/CreateFolderNoteModal.ts','src/ui/MaterializeGhostModal.ts','src/ui/mobileModalViewport.ts','src/ui/components/DraggableDialog.ts','src/ui/components/FuzzySuggester.tsx','src/ui/features/CreationTypeTabs.tsx','src/ui/features/DrawingTemplateSelect.tsx','styles.css'],{maximumMs:420000});
 }

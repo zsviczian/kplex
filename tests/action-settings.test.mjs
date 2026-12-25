@@ -165,20 +165,20 @@ test("ontology assignment acquires synchronously and a dismissed durable save ha
   let release, writes = 0;
   const completion = new Promise(resolve => { release = resolve; });
   const context = { opened: true, busy: false, generation: 1, fieldName: "Topic", saveButton: { setDisabled() {} },
-    opening:{}, operation:()=>({kind:"assign",field:"Topic",role:"child",partner:null}), modalEl:{setAttribute(){}},contentEl:{querySelectorAll:()=>[]},selected:"child", partner:"", current:()=>true, valid:()=>true, refresh(){this.saveButton.setDisabled(this.busy)}, onSaved: assert.fail, close: assert.fail, plugin: { editOntologyConfiguration: async edit => { assert.deepEqual(edit,{kind:"assign",field:"Topic",role:"child",partner:null});writes++; await completion;return {refreshPending:false}; } } };
+    opening:{}, operation:()=>({kind:"assign",field:"Topic",role:"child",partner:null}), renamedEndpoint:()=>undefined, modalEl:{setAttribute(){}},contentEl:{querySelectorAll:()=>[]},selected:"child", partner:"", current:()=>true, valid:()=>true, refresh(){this.saveButton.setDisabled(this.busy)}, onSaved: assert.fail, close: assert.fail, plugin: { editOntologyConfiguration: async edit => { assert.deepEqual(edit,{kind:"assign",field:"Topic",role:"child",partner:null});writes++; await completion;return {refreshPending:false}; } } };
   const save = production("save", { Notice: class { constructor() { assert.fail("late Notice"); } } }, "src/ui/AddToOntologyModal.ts").bind(context);
   const first = save("child"), duplicate = save("parent"); assert.equal(writes, 1); assert.equal(context.busy, true);
   context.opened = false; release(); await Promise.all([first, duplicate]); assert.equal(context.busy, false);
 });
 
 test("ontology assignment failure retains its shell and permits explicit retry without unhandled rejection", async () => {
-  const notices = [], disabled = [], feedback = [];
+  const notices = [], disabled = [], feedback = [];let writes=0;
   const context = { opened: true, busy: false, generation: 1, fieldName: "Topic", saveButton: { setDisabled: value => disabled.push(value) },
-    opening:{}, operation:()=>({kind:"assign",field:"Topic",role:"child",partner:null}), modalEl:{setAttribute(){}},contentEl:{querySelectorAll:()=>[]},selected:"child", partner:"", current:()=>true, valid:()=>true, refresh(){this.saveButton.setDisabled(this.busy)}, feedback:{setText:value=>feedback.push(value),toggle(){}},
-    onSaved: assert.fail, close: assert.fail, plugin: { editOntologyConfiguration: async () => { throw new Error("expected save failure"); }, translator: key => key } };
+    opening:{}, operation:()=>({kind:"assign",field:"Topic",role:"child",partner:null}), renamedEndpoint:()=>undefined, modalEl:{setAttribute(){}},contentEl:{querySelectorAll:()=>[]},selected:"child", partner:"", current:()=>true, valid:()=>true, refresh(){this.saveButton.setDisabled(this.busy)}, feedback:{setText:value=>feedback.push(value),toggle(){}},
+    onSaved: assert.fail, close: assert.fail, plugin: { editOntologyConfiguration: async () => { writes++;throw new Error("expected save failure"); }, translator: key => key } };
   const save = production("save", { Notice: class { constructor(message) { notices.push(message); } } }, "src/ui/AddToOntologyModal.ts").bind(context);
   await save(); assert.deepEqual(notices, []); assert.deepEqual(feedback,["styles.operation.notSaved"]); assert.deepEqual(disabled, [true, false]); assert.equal(context.busy, false);
-  context.opened = false; await save(); assert.equal(notices.length, 0); assert.equal(feedback.length,1);
+  context.opened = false; await save(); assert.equal(writes,1); assert.equal(notices.length, 0); assert.equal(feedback.length,1);
 });
 
 test("ontology shells release each native invocation exactly once", () => {
