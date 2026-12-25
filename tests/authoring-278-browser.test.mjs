@@ -494,7 +494,7 @@ test('all native form shells share the keyboard viewport lease and release it ac
  const parent={...origin,path:'folder:Folder',file:null,isFolder:true,name:'Folder'};
  for(const create of [()=>new M.CreateFolderNoteModal(p,parent,leaf,{},true),()=>new M.NewRelatedNoteModal(p,origin,'child',undefined,leaf),()=>new M.CreatePeriodicNoteModal(p,'periodic:day','Today.md',leaf,()=>true,()=>{}),()=>new M.ExternalFileImportBatchModal(p,origin,{files:[new File(['one'],'One.md')],directory:false},'child',leaf,()=>true,()=>{})]){
    const modal=create(),baseline=listenerCount(),windowBaseline=windowLive.size,setProps=modal.modalEl.setCssProps,writes=[];let updates=0,windowResizes=0;
-   const mobileLayout=modal instanceof M.NewRelatedNoteModal?'kplex-mobile-floating-modal':'kplex-mobile-fullscreen-modal';
+   const adaptive=modal instanceof M.NewRelatedNoteModal,mobileLayout=adaptive?'kplex-mobile-adaptive-modal':'kplex-mobile-fullscreen-modal';
    // React-mounted controls yield to the browser; a real owner-window resize may arrive during
    // that wait. Count its delivery rather than confusing its legitimate CSS update with a lease.
    const resized=()=>windowResizes++;window.addEventListener('resize',resized,true);
@@ -509,7 +509,7 @@ test('all native form shells share the keyboard viewport lease and release it ac
    const content=modal.contentEl;check(getComputedStyle(content).overflowY==='auto','Keyboard-sized content cannot scroll');
    content.scrollTop=content.scrollHeight;const buttons=[...content.querySelectorAll('.kplex-form-actions button')];const last=buttons.at(-1);if(last)check(last.getBoundingClientRect().bottom<=content.getBoundingClientRect().bottom+1,'Actions cannot be reached by scrolling');
    modal.close();const retiredUpdates=updates;await waitFor(()=>listenerCount()===baseline&&windowLive.size===windowBaseline+1);check(!modal.modalEl.classList.contains(mobileLayout)&&!live.get('resize').has(lease)&&!live.get('scroll').has(lease)&&!windowLive.has(lease),'Viewport listener leaked on dismissal');
-   viewport.height=780;viewport.dispatchEvent(new Event('resize'));window.dispatchEvent(new Event('resize'));check(updates===retiredUpdates&&modal.modalEl.style.getPropertyValue('--kplex-visible-height')==='320px','Retired modal received viewport work');
+   viewport.height=780;viewport.dispatchEvent(new Event('resize'));window.dispatchEvent(new Event('resize'));check(updates===retiredUpdates&&modal.modalEl.style.getPropertyValue('--kplex-visible-height')===(adaptive?'':'320px'),'Retired modal received viewport work');
    const beforeReopen=updates,resizesBeforeReopen=windowResizes;
    modal.open();await waitFor(()=>modal.contentEl.querySelector('button'));check(updates===beforeReopen+1+windowResizes-resizesBeforeReopen&&modal.modalEl.style.getPropertyValue('--kplex-visible-height')==='780px','Reopened modal did not reacquire exactly one viewport lease');const beforeReopenResize=updates;viewport.dispatchEvent(new Event('resize'));check(updates===beforeReopenResize+1&&writes.at(-1).listener!==lease,'Reopened modal did not acquire one new exact callback');modal.close();await waitFor(()=>listenerCount()===baseline&&windowLive.size===windowBaseline+1);
    }finally{modal.close();window.removeEventListener('resize',resized,true);}

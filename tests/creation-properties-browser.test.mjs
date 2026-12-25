@@ -108,10 +108,10 @@ test('Add relationship keeps advanced drafts when collapsed and restores the sav
  `,{styles:true,width:420}),true);
 });
 
-test('Add relationship can be dragged by touch and remains reachable when the keyboard opens',async()=>{
+test('Add relationship supports touch dragging on a wide tablet and releases it in a compact viewport',async()=>{
  assert.equal(await authoringScenario(`${controls}
- document.body.classList.add('is-mobile');
- const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:10,width:390,height:770});
+ document.body.classList.add('is-mobile','is-tablet');
+ const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:10,width:900,height:770});
  Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
  p.settings.addRelationshipDetailsExpanded=false;
  const modal=openComposer();await waitFor(()=>name(modal));
@@ -120,7 +120,7 @@ test('Add relationship can be dragged by touch and remains reachable when the ke
  const bounds=()=>panel.getBoundingClientRect();
  const fits=()=>bounds().top>=viewport.offsetTop&&bounds().bottom<=viewport.offsetTop+viewport.height+1;
  const start=bounds(),titleRect=title.getBoundingClientRect();
- check(panel.classList.contains('kplex-mobile-floating-modal')&&title.classList.contains('kplex-draggable-dialog-handle')&&start.height<viewport.height&&fits(),'Mobile card did not open within the viewport');
+ check(panel.classList.contains('kplex-mobile-adaptive-modal')&&title.classList.contains('kplex-draggable-dialog-handle')&&start.height<viewport.height&&fits(),'Tablet card did not open within the viewport');
  await enterName(modal,'Draft while moving');
  pointer(title,'pointerdown',titleRect.left+12,titleRect.top+6);
  pointer(document.body,'pointermove',titleRect.left+12,titleRect.top+506);
@@ -128,22 +128,26 @@ test('Add relationship can be dragged by touch and remains reachable when the ke
  check(panel.classList.contains('is-positioned')&&bounds().top>start.top+40&&fits(),'Touch drag did not move the card or keep it in bounds');
  check(name(modal).value==='Draft while moving'&&links.length===0,'Moving the card lost or submitted the draft');
  toggle.click();await waitFor(()=>!document.getElementById(toggle.getAttribute('aria-controls')).hidden&&fits());
- viewport.offsetTop=25;viewport.height=260;viewport.dispatchEvent(new Event('resize'));
- await waitFor(()=>fits()&&modal.contentEl.scrollHeight>modal.contentEl.clientHeight);
- check(getComputedStyle(modal.contentEl).overflowY==='auto'&&title.getBoundingClientRect().top>=viewport.offsetTop,'Keyboard left the title or scrollable form out of reach');
+ viewport.width=390;viewport.dispatchEvent(new Event('resize'));
+ check(!panel.classList.contains('is-positioned')&&!title.classList.contains('kplex-draggable-dialog-handle')&&getComputedStyle(panel).position!=='fixed','Compact tablet must return to native placement');
+ check(name(modal).value==='Draft while moving','Changing layout lost the name draft');
+ viewport.width=900;viewport.dispatchEvent(new Event('resize'));
+ check(title.classList.contains('kplex-draggable-dialog-handle'),'Restoring the wide viewport did not restore dragging');
  modal.close();check(!panel.classList.contains('is-positioned')&&!title.classList.contains('kplex-draggable-dialog-handle'),'Closing left drag state attached');
- `,{styles:true,width:390,height:800}),true);
+ `,{styles:true,width:900,height:800}),true);
 });
 
 test('expanded Add relationship reveals the focused Template and results above a mobile keyboard',async()=>{
  assert.equal(await authoringScenario(`
- document.body.classList.add('is-mobile');
- const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:10,width:390,height:770});
+ document.body.classList.add('is-mobile','is-phone');
+ const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:0,width:390,height:window.innerHeight});
  Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
+ const nativeShape=new CSSStyleSheet();nativeShape.replaceSync('body>.modal{display:flex;flex-direction:column;position:relative;max-height:460px}');
+ document.adoptedStyleSheets=[...document.adoptedStyleSheets,nativeShape];
  p.settings.addRelationshipDetailsExpanded=true;
  p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'}],selected:'',root:''});
  const modal=openComposer();await waitFor(()=>modal.contentEl.querySelector('.kplex-template-picker input'));
- const content=modal.contentEl,template=content.querySelector('.kplex-template-picker input');
+ const panel=modal.modalEl,content=modal.contentEl,template=content.querySelector('.kplex-template-picker input');
  const list=()=>document.getElementById(template.getAttribute('aria-controls'));
  const insideForm=()=>{
   const field=template.getBoundingClientRect(),scrollport=content.getBoundingClientRect();
@@ -151,18 +155,23 @@ test('expanded Add relationship reveals the focused Template and results above a
   return field.top>=scrollport.top&&field.bottom<=scrollport.bottom+1&&hit===template;
  };
  template.focus();reactInput(template,'Plan');await waitFor(()=>list()?.textContent.includes('Plan.md'));
- check(insideForm(),'Initial Template must be visible before the keyboard opens');
- viewport.offsetTop=20;viewport.height=260;viewport.dispatchEvent(new Event('resize'));
- check(!insideForm(),'Fixture did not reproduce the Template being clipped by the keyboard resize');
+ check(insideForm()&&getComputedStyle(panel).position==='relative'&&!panel.classList.contains('kplex-draggable-dialog'),'Phone must open with native placement');
+ const before=content.scrollTop;
+ document.body.style.setProperty('--keyboard-height',(window.innerHeight-260)+'px');
  await waitFor(()=>insideForm()&&content.scrollTop>0);
  const option=()=>list()?.querySelector('[role=option]');
  await waitFor(()=>{
   const result=option(),popup=list()?.getBoundingClientRect(),rect=result?.getBoundingClientRect();
-  return rect&&popup.top>=viewport.offsetTop&&popup.bottom<=viewport.offsetTop+viewport.height+1&&
+  return rect&&popup.top>=0&&popup.bottom<=261&&
     result.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
  });
  check(document.activeElement===template,'Keyboard resize moved focus away from Template');
  option().click();await waitFor(()=>template.value==='Folder/Plan.md'&&!list());
+ document.body.style.removeProperty('--keyboard-height');
+ await waitFor(()=>!panel.classList.contains('kplex-keyboard-viewport')&&getComputedStyle(panel).position==='relative'&&content.scrollTop===before);
+ const tall=content.appendChild(document.createElement('div'));tall.style.cssText='height:300px;flex:none';
+ content.scrollTop=content.scrollHeight;
+ check(content.scrollTop>before&&getComputedStyle(content).overflowY==='auto','The native scrollport cannot scroll after the keyboard closes');
  check(links.length===0,'Choosing a template submitted the relationship');modal.close();
  `,{styles:true,width:390,height:800}),true);
 });

@@ -2,7 +2,7 @@
  * Obsidian owns final dismissal, focus, placement and window lifetime. This adapter supplies
  * exact popup ownership and accessible structure without changing feature validation or mutations. */
 import {Modal, Setting, getIcon, type App, type TextComponent, type TextAreaComponent, type ButtonComponent} from "obsidian";
-import {fitMobileModalToViewport, type MobileModalLayout} from "../../ui/mobileModalViewport";
+import {bindAdaptiveModalViewport, fitMobileModalToViewport} from "../../ui/mobileModalViewport";
 
 let modalSuggestionSequence = 0;
 
@@ -12,7 +12,7 @@ export class KplexModal extends Modal {
   /** Body-portalled suggestions remain interactions of this exact native modal, including popouts. */
   readonly suggestionOwnerId = `kplex-modal-suggestions-${++modalSuggestionSequence}`;
   /** Native Modal creates these elements synchronously in its owning document. */
-  constructor(app: App, private readonly mobileLayout: MobileModalLayout = "fullscreen") {
+  constructor(app: App, private readonly layout: "fullscreen" | "adaptive" = "fullscreen") {
     super(app);
     this.modalEl.addClass("kplex-modal");
     this.contentEl.addClass("kplex-form");
@@ -23,7 +23,10 @@ export class KplexModal extends Modal {
   open(): void {
     this.releaseFormViewport?.(); this.releaseFormViewport = null;
     super.open();
-    if (this.modalEl.isConnected) this.releaseFormViewport = fitMobileModalToViewport(this.modalEl, this.contentEl, this.mobileLayout);
+    if (!this.modalEl.isConnected) return;
+    this.releaseFormViewport = this.layout === "adaptive"
+      ? bindAdaptiveModalViewport(this.modalEl, this.contentEl, this.titleEl, this.containerEl)
+      : fitMobileModalToViewport(this.modalEl);
   }
 
   /** Subclasses keep their own onClose cleanup; native dismissal always releases viewport work. */

@@ -2372,7 +2372,30 @@ button.kplex-sidecar-unfold-plex,
   border-radius: 0;
   overflow: hidden;
 }
-.is-mobile .modal.kplex-mobile-floating-modal {
+.is-mobile .modal-container.kplex-adaptive-keyboard-container {
+  position: fixed;
+  inset: auto;
+  left: var(--kplex-visible-left);
+  top: var(--kplex-visible-top);
+  width: var(--kplex-visible-width);
+  height: var(--kplex-visible-height);
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal:not(.kplex-draggable-dialog) {
+  width: var(--dialog-width, 100%);
+  max-width: var(--dialog-max-width, 100%);
+  overflow: hidden;
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-keyboard-viewport:not(.kplex-draggable-dialog) {
+  max-height: min(var(--dialog-max-height, 100%), var(--kplex-visible-height));
+  min-height: 0;
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-keyboard-viewport:not(.kplex-in-modal-container, .kplex-draggable-dialog) {
+  position: fixed;
+  top: var(--kplex-visible-top);
+  left: var(--kplex-visible-left);
+  max-width: min(var(--dialog-max-width, 100%), var(--kplex-visible-width));
+}
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-draggable-dialog {
   display: flex;
   flex-direction: column;
   position: fixed;
@@ -2390,13 +2413,13 @@ button.kplex-sidecar-unfold-plex,
   margin: 0;
   overflow: hidden;
 }
-.is-mobile .modal.kplex-mobile-floating-modal:not(.is-positioned) {
+.is-mobile .modal.kplex-mobile-adaptive-modal.kplex-draggable-dialog:not(.is-positioned) {
   transform: translate(-50%, -50%);
 }
-.is-mobile .modal.kplex-mobile-floating-modal > .modal-title {
+.is-mobile .modal.kplex-mobile-adaptive-modal > .modal-title {
   flex: none;
 }
-.is-mobile .modal:is(.kplex-mobile-fullscreen-modal, .kplex-mobile-floating-modal) > .modal-content {
+.is-mobile .modal:is(.kplex-mobile-fullscreen-modal, .kplex-mobile-adaptive-modal) > .modal-content {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;

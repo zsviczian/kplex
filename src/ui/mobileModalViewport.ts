@@ -3,46 +3,25 @@
  * shrink VisualViewport without changing window.innerHeight or the modal container's height.
  * Keep this at the host shell; portable input components receive only their own geometry.
  */
-export type MobileModalLayout = "fullscreen" | "floating";
+import { enableDraggableDialog } from "./components/DraggableDialog";
 
-/** Use the same visible area for fullscreen and draggable modal layouts. */
-export function fitMobileModalToViewport(modalEl: HTMLElement, contentEl: HTMLElement, layout: MobileModalLayout): () => void {
+/** Fit a form that fills the usable mobile viewport. */
+export function fitMobileModalToViewport(modalEl: HTMLElement): () => void {
   const ownerDocument = modalEl.ownerDocument;
   const ownerWindow = ownerDocument.defaultView;
   if (!ownerWindow || !ownerDocument.body.classList.contains("is-mobile")) return () => {};
 
-  const layoutClass = `kplex-mobile-${layout}-modal`;
+  const layoutClass = "kplex-mobile-fullscreen-modal";
   modalEl.classList.add(layoutClass);
   const viewport = ownerWindow.visualViewport;
-  let visibleHeight = viewport?.height ?? ownerWindow.innerHeight;
-  let revealFrame: number | null = null;
-
-  /** Reveal a clipped editor within the dialog without scrolling the vault or moving the card. */
-  const revealFocusedEditor = (): void => {
-    revealFrame = null;
-    const active = ownerDocument.activeElement;
-    if (!active || !contentEl.contains(active) || !active.matches('input[type="text"], textarea, [contenteditable="true"]')) return;
-    const top = contentEl.getBoundingClientRect().top + contentEl.clientTop;
-    const height = contentEl.clientHeight;
-    const field = active.getBoundingClientRect();
-    if (field.top >= top && field.bottom <= top + height) return;
-    contentEl.scrollTop += field.top + field.height / 2 - (top + height / 2);
-  };
-
   const update = () => {
     const current = ownerWindow.visualViewport;
-    const nextHeight = current?.height ?? ownerWindow.innerHeight;
     modalEl.setCssProps({
       "--kplex-visible-left": `${current?.offsetLeft ?? 0}px`,
       "--kplex-visible-top": `${current?.offsetTop ?? 0}px`,
       "--kplex-visible-width": `${current?.width ?? ownerWindow.innerWidth}px`,
-      "--kplex-visible-height": `${nextHeight}px`,
+      "--kplex-visible-height": `${current?.height ?? ownerWindow.innerHeight}px`,
     });
-    // A keyboard resize can clip a lower input after the browser has already focused it.
-    if (layout === "floating" && nextHeight < visibleHeight && revealFrame === null) {
-      revealFrame = ownerWindow.requestAnimationFrame(revealFocusedEditor);
-    }
-    visibleHeight = nextHeight;
   };
 
   update();
@@ -50,10 +29,104 @@ export function fitMobileModalToViewport(modalEl: HTMLElement, contentEl: HTMLEl
   viewport?.addEventListener("scroll", update);
   ownerWindow.addEventListener("resize", update);
   return () => {
-    if (revealFrame !== null) ownerWindow.cancelAnimationFrame(revealFrame);
     viewport?.removeEventListener("resize", update);
     viewport?.removeEventListener("scroll", update);
     ownerWindow.removeEventListener("resize", update);
     modalEl.classList.remove(layoutClass);
   };
+}
+
+/** Keep native placement on compact screens and enable title dragging when the form has room. */
+export function bindAdaptiveModalViewport(modalEl: HTMLElement, contentEl: HTMLElement, titleEl: HTMLElement, containerEl: HTMLElement): () => void {
+  const doc = modalEl.ownerDocument, view = doc.defaultView;
+  if (!view) return () => {};
+  const mobile = doc.body.classList.contains("is-mobile"), viewport = view.visualViewport;
+  const container = modalEl.parentElement === containerEl && containerEl.classList.contains("modal-container") ? containerEl : null;
+  const editable = 'input[type="text"], textarea, [contenteditable="true"]';
+  // Smaller differences can be the native status/navigation insets with the keyboard closed.
+  const minimumKeyboardResize = 72;
+  const variables = {left: "--kplex-visible-left", top: "--kplex-visible-top", width: "--kplex-visible-width", height: "--kplex-visible-height"};
+  let releaseDrag: (() => void) | null = null, frame: number | null = null;
+  let layoutWidth = view.innerWidth, normalHeight = view.innerHeight, keyboardOpen = false;
+  let bounds = {left: 0, top: 0, width: view.innerWidth, height: view.innerHeight};
+  let scroll: {before: number; after: number} | null = null;
+  const focusedEditor = () => {
+    const active = doc.activeElement;
+    return active && contentEl.contains(active) && active.matches(editable) ? active : null;
+  };
+
+  /** Restore scroll that we applied for the keyboard, while preserving manual scrolling. */
+  const adjustScroll = (): void => {
+    frame = null;
+    const max = Math.max(0, contentEl.scrollHeight - contentEl.clientHeight);
+    const current = contentEl.scrollTop;
+    const owned = scroll && Math.abs(current - Math.min(scroll.after, max)) < 1;
+    if (!keyboardOpen) {
+      if (owned && scroll) contentEl.scrollTop = scroll.before;
+      scroll = null;
+      return;
+    }
+    const field = focusedEditor()?.getBoundingClientRect();
+    if (!field) return;
+    const top = contentEl.getBoundingClientRect().top + contentEl.clientTop, height = contentEl.clientHeight;
+    if (field.top >= top && field.bottom <= top + height) return;
+    contentEl.scrollTop += field.top + field.height / 2 - (top + height / 2);
+    scroll = {before: owned && scroll ? scroll.before : current, after: contentEl.scrollTop};
+  };
+
+  const update = (): void => {
+    const widthChanged = view.innerWidth !== layoutWidth;
+    layoutWidth = view.innerWidth;
+    // Obsidian's native Android sheet may signal occlusion in CSS without shrinking VisualViewport.
+    const nativeInset = mobile ? Math.max(0, Number.parseFloat(view.getComputedStyle(modalEl).getPropertyValue("--keyboard-height")) || 0) : 0;
+    const layoutHeight = view.innerHeight, visualHeight = viewport?.height ?? layoutHeight;
+    if (widthChanged || layoutHeight > normalHeight || (!nativeInset && !keyboardOpen && !focusedEditor())) normalHeight = layoutHeight;
+    const height = Math.min(visualHeight, Math.max(0, normalHeight - nativeInset));
+    const next = {left: viewport?.offsetLeft ?? 0, top: viewport?.offsetTop ?? 0, width: viewport?.width ?? layoutWidth, height};
+    const changed = next.height !== bounds.height || next.top !== bounds.top || next.width !== bounds.width || next.left !== bounds.left;
+    const wasOpen = keyboardOpen;
+    keyboardOpen = mobile && (nativeInset > 0 || layoutHeight - visualHeight >= minimumKeyboardResize ||
+      (normalHeight - layoutHeight >= minimumKeyboardResize && (Boolean(focusedEditor()) || wasOpen)));
+    bounds = next;
+    // The form is up to 680 px wide. Keep room around it and for a useful vertical drag range.
+    const draggable = !doc.body.classList.contains("is-phone") && next.width >= 720 && next.height >= 480;
+    if (draggable && !releaseDrag) releaseDrag = enableDraggableDialog({modalEl, handleEl: titleEl, getViewportBounds: () => bounds, viewportElement: container ?? undefined});
+    if (!draggable && releaseDrag) {releaseDrag(); releaseDrag = null;}
+    if (!mobile) return;
+
+    modalEl.classList.toggle("kplex-keyboard-viewport", keyboardOpen);
+    container?.classList.toggle("kplex-adaptive-keyboard-container", keyboardOpen);
+    const values = {[variables.left]: `${next.left}px`, [variables.top]: `${next.top}px`, [variables.width]: `${next.width}px`, [variables.height]: `${next.height}px`};
+    modalEl.setCssProps(values);
+    if (keyboardOpen) container?.setCssProps(values);
+    if ((changed || keyboardOpen !== wasOpen) && (keyboardOpen || wasOpen) && frame === null) frame = view.requestAnimationFrame(adjustScroll);
+  };
+
+  if (mobile) modalEl.classList.add("kplex-mobile-adaptive-modal");
+  if (container) modalEl.classList.add("kplex-in-modal-container");
+  // Native keyboard insets can change on either root without dispatching a window resize.
+  const keyboardObserver = mobile ? new view.MutationObserver(update) : null;
+  keyboardObserver?.observe(doc.body, {attributes: true, attributeFilter: ["style"]});
+  keyboardObserver?.observe(doc.documentElement, {attributes: true, attributeFilter: ["style"]});
+  viewport?.addEventListener("resize", update);
+  viewport?.addEventListener("scroll", update);
+  view.addEventListener("resize", update);
+  const release = (): void => {
+    releaseDrag?.(); releaseDrag = null;
+    if (frame !== null) view.cancelAnimationFrame(frame);
+    keyboardObserver?.disconnect();
+    viewport?.removeEventListener("resize", update);
+    viewport?.removeEventListener("scroll", update);
+    view.removeEventListener("resize", update);
+    view.removeEventListener("pagehide", release);
+    modalEl.classList.remove("kplex-mobile-adaptive-modal", "kplex-keyboard-viewport", "kplex-in-modal-container");
+    container?.classList.remove("kplex-adaptive-keyboard-container");
+    for (const variable of Object.values(variables)) {
+      modalEl.style.removeProperty(variable);
+      container?.style.removeProperty(variable);
+    }
+  };
+  view.addEventListener("pagehide", release);
+  update();
+  return release;
 }

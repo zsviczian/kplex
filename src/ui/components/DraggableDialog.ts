@@ -8,6 +8,9 @@ export interface DraggableDialogOptions {
   modalEl: HTMLElement;
   handleEl: HTMLElement;
   viewportMargin?: number;
+  /** Native mobile sheets may report keyboard bounds independently of VisualViewport. */
+  getViewportBounds?: () => ViewportBounds;
+  viewportElement?: HTMLElement;
   /** Let a React shell own matching inline coordinates while native shells retain CSS positioning. */
   onPositionChange?: (position: Readonly<{ left: number; top: number }>) => void;
 }
@@ -82,6 +85,8 @@ export function enableDraggableDialog({
   handleEl,
   viewportMargin = DEFAULT_VIEWPORT_MARGIN,
   onPositionChange,
+  getViewportBounds,
+  viewportElement,
 }: DraggableDialogOptions): () => void {
   const ownerDocument = modalEl.ownerDocument;
   const ownerWindow = ownerDocument.defaultView;
@@ -96,7 +101,7 @@ export function enableDraggableDialog({
   /** Apply fixed dialog coordinates through scoped CSS variables. */
   const setPosition = (left: number, top: number): void => {
     const rect = modalEl.getBoundingClientRect();
-    const bounds = viewportBounds(ownerWindow);
+    const bounds = getViewportBounds?.() ?? viewportBounds(ownerWindow);
     const clampedLeft = clampCoordinate(left, bounds.left, bounds.width, rect.width, viewportMargin);
     const clampedTop = clampCoordinate(top, bounds.top, bounds.height, rect.height, viewportMargin);
     modalEl.style.setProperty("--kplex-dialog-left", `${clampedLeft}px`);
@@ -117,6 +122,7 @@ export function enableDraggableDialog({
   // details or resizing for the software keyboard keeps a moved form within the visible area.
   const resizeObserver = !onPositionChange && ownerWindow.ResizeObserver ? new ownerWindow.ResizeObserver(clampCurrentPosition) : null;
   resizeObserver?.observe(modalEl);
+  if (viewportElement) resizeObserver?.observe(viewportElement);
 
   /** Remove owner-document move/end listeners for the active gesture. */
   const removeActivePointerListeners = (): void => {

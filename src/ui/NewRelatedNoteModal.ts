@@ -18,7 +18,6 @@ import {ontologyConfiguration} from '../core/contracts/ontologyConfiguration';
 import {normalizeFieldName} from '../core/contracts/fieldName';
 import {ontologyFieldViews,ontologyFieldDetail,ontologyFuzzyMatches,ontologySelectionFields} from './features/ontologyPresentation';
 import { FolderPathInput } from "./FolderPathInput";
-import { enableDraggableDialog } from "./components/DraggableDialog";
 import { ObsidianIcon } from "./ObsidianIcon";
 import { PartialRelatedFileError } from "../adapters/obsidian/relatedFileOutcome";
 import type { CompletionIntent } from "../core/plex/actions";
@@ -888,7 +887,6 @@ function RelatedNoteComposer({
 export class NewRelatedNoteModal extends Modal {
   private readonly ontologyEditor: SelectedOntologyEditor;
   private root: Root | null = null;
-  private releaseDrag: (() => void) | null = null;
   private nativeHandlers: Array<ReturnType<Scope["register"]>> = [];
   private opened = false;
   private completing = false;
@@ -923,7 +921,7 @@ export class NewRelatedNoteModal extends Modal {
     private fixedTarget?: GraphPage,
     private invocation: RelatedNoteInvocation = {},
   ) {
-    super(plugin.app, "floating");
+    super(plugin.app, "adaptive");
     this.importSource = invocation.importSource; this.importedFile = invocation.importedFile;
     this.ontologyEditor = new SelectedOntologyEditor(plugin, /** Child callbacks require this exact connected parent invocation. */ () => this.canComplete() && this.opened);
     this.origin = captureRelatedEndpoint(origin);
@@ -1090,7 +1088,6 @@ export class NewRelatedNoteModal extends Modal {
     };
     this.renderTitle();
     this.modalEl.addClass("kplex-add-related-modal");
-    this.releaseDrag = enableDraggableDialog({ modalEl: this.modalEl, handleEl: this.titleEl });
     this.modalEl.setAttr("data-kplex-tooltip-scope", "");
     this.contentEl.empty(); this.root = createRoot(this.contentEl); this.renderComposer();
   }
@@ -1122,7 +1119,6 @@ export class NewRelatedNoteModal extends Modal {
     if (!this.completing) this.invalidated = true;
     this.submitCallback = null;
     for (const handler of this.nativeHandlers) this.scope.unregister(handler); this.nativeHandlers = [];
-    this.releaseDrag?.(); this.releaseDrag = null;
     this.root?.unmount(); this.root = null; this.contentEl.empty();
     if (!this.closedNotified) { this.closedNotified = true; this.invocation.onClosed?.(); }
   }

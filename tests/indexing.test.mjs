@@ -145,9 +145,7 @@ assert(newRelatedSource.includes('"aria-label": plugin.translator("addRelated.cr
 assert(newRelatedSource.includes("plugin.createPlaceholderRelatedPage(refreshCapturedPage(plugin, origin), role"), "Placeholder action must create only a relationship-backed virtual node");
 assert(newRelatedSource.includes('else if ((kind ?? creationType) === "placeholder") void createPlaceholder(intent)')
   && newRelatedSource.includes('void createNew(kind === "markdown" || kind === "excalidraw" ? kind : defaultCreateType, intent)'), "Ctrl/Cmd+Enter must follow the selected creation tab, including Placeholder, through the shared submit owner");
-assert(newRelatedSource.includes('super(plugin.app, "floating")'), "Add-related must use the shared floating mobile viewport layout");
-assert(newRelatedSource.includes("enableDraggableDialog({ modalEl: this.modalEl, handleEl: this.titleEl })"), "Add-related must drag through the native modal title shell rather than portable form content");
-assert(newRelatedSource.includes("this.releaseDrag?.()"), "Add-related modal close must release draggable shell resources");
+assert(newRelatedSource.includes('super(plugin.app, "adaptive")'), "Add-related must use the shared responsive native modal layout");
 assert(draggableDialogSource.includes('ownerDocument.addEventListener("pointermove", onPointerMove, true)'), "Dialog drag must capture active pointer moves in the owning document before the Plex can pan");
 assert(draggableDialogSource.includes('ownerWindow.addEventListener("pagehide", cleanup)'), "Dialog drag must clean itself up when its owning desktop/pop-out window tears down");
 assert(ghostModalSource.includes('this.scope.register(["Mod"], "Enter"'), "Ghost materialization must support the same Ctrl/Cmd+Enter default action as create-related");

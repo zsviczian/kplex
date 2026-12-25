@@ -96,20 +96,21 @@ async function creationTypes(app,c){
   await select(modal.contentEl,'placeholder');await f.click(c.close(modal.modalEl));
   /** Reopening and unsupported-surface fallbacks exercise persisted selection without creating anything. */
   const openRelated=async()=>{await f.focus(leaf.view.contentEl.ownerDocument);const value=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf});dialogs.push(value);await f.until(()=>value.contentEl.querySelector('.kplex-creation-types'),'Reopened related types');return value;};
-  /** Use Obsidian's mobile styles in the real popout and shrink the visible area like a keyboard. */
-  const auditFloatingRelationship=async()=>{
+  /** Check responsive native placement and Obsidian's keyboard inset in the real popout. */
+  const auditAdaptiveRelationship=async()=>{
    const doc=leaf.view.contentEl.ownerDocument,view=doc.defaultView,native=f.owner(doc),bounds=native.getBounds(),minimum=native.getMinimumSize();
-   const mobileClasses=['is-mobile','is-phone'],originalClasses=mobileClasses.map(name=>doc.body.classList.contains(name));
+   const mobileClasses=['is-mobile','is-tablet','is-phone'],originalClasses=mobileClasses.map(name=>doc.body.classList.contains(name));
+   const keyboardStyle=doc.body.style.getPropertyValue('--keyboard-height'),keyboardPriority=doc.body.style.getPropertyPriority('--keyboard-height');
    const detailsExpanded=p.settings.addRelationshipDetailsExpanded,viewportDescriptor=Object.getOwnPropertyDescriptor(view,'visualViewport');
    let floating;
    try{
-    native.setMinimumSize(200,200);native.setContentSize(420,820);doc.body.classList.add(...mobileClasses);await f.wait(200);
-    const viewport=Object.assign(new view.EventTarget(),{offsetLeft:0,offsetTop:10,width:view.innerWidth,height:view.innerHeight-10});
+    native.setMinimumSize(200,200);native.setContentSize(900,820);doc.body.classList.add('is-mobile','is-tablet');doc.body.classList.remove('is-phone');await f.wait(200);
+    const viewport=Object.assign(new view.EventTarget(),{offsetLeft:0,offsetTop:0,width:view.innerWidth,height:view.innerHeight});
     Object.defineProperty(view,'visualViewport',{configurable:true,value:viewport});p.settings.addRelationshipDetailsExpanded=false;
     floating=await openRelated();const panel=floating.modalEl,title=floating.titleEl,input=panel.querySelector('.kplex-add-related-note-search input');
     await c.type(f,input,'Draft while moving');
     const initial=panel.getBoundingClientRect(),start=f.point(title),end={x:start.x,y:Math.min(start.y+150,view.innerHeight-12)};
-    f.check(panel.classList.contains('kplex-mobile-floating-modal')&&initial.height<viewport.height&&initial.top>=viewport.offsetTop,'Mobile composer fills or escapes the viewport');
+    f.check(panel.classList.contains('kplex-draggable-dialog')&&initial.height<viewport.height&&initial.top>=viewport.offsetTop,'Wide tablet composer should float inside the viewport');
     const web=native.webContents;
     try{
      web.sendInputEvent({type:'mouseMove',...start});web.sendInputEvent({type:'mouseDown',...start,button:'left',clickCount:1});
@@ -117,32 +118,40 @@ async function creationTypes(app,c){
      await f.until(()=>panel.classList.contains('is-dragging')&&panel.getBoundingClientRect().top>initial.top+30,'Native title drag did not move the composer');
     }finally{web.sendInputEvent({type:'mouseUp',...end,button:'left',clickCount:1});}
     f.check(input.value==='Draft while moving','Moving the native composer lost the name draft');
+    native.setContentSize(420,600);doc.body.classList.add('is-phone');doc.body.classList.remove('is-tablet');await f.wait(200);
+    Object.assign(viewport,{width:view.innerWidth,height:view.innerHeight});viewport.dispatchEvent(new view.Event('resize'));
+    await f.until(()=>!panel.classList.contains('kplex-draggable-dialog')&&view.getComputedStyle(panel).position==='relative','Narrow phone composer must use Obsidian placement');
     await f.click(panel.querySelector('button[aria-controls][aria-expanded]'));
-    const content=floating.contentEl,normalHeight=viewport.height;
+    const content=floating.contentEl;
     await select(content,'markdown');
     const template=picker(content);
     await f.click(template);await c.type(f,template,markdown.basename);
     const templateList=()=>doc.getElementById(template.getAttribute('aria-controls'));
     const option=()=>[...templateList()?.querySelectorAll('[role=option]')??[]].find(row=>row.textContent.includes(markdown.path));
     await f.until(()=>option(),'Expanded mobile Markdown search offered its template');
-    viewport.height=260;viewport.offsetTop=20;viewport.dispatchEvent(new view.Event('resize'));
-    const visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=20&&rect.bottom<=281};
-    await f.until(()=>visible()&&content.scrollHeight>content.clientHeight,'Keyboard viewport cannot contain a scrollable moved composer');
+    const before=content.scrollTop;
+    doc.body.style.setProperty('--keyboard-height',(view.innerHeight-260)+'px');
+    const visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=0&&rect.bottom<=261};
+    await f.until(()=>visible()&&content.scrollHeight>content.clientHeight,'Keyboard viewport cannot contain a scrollable native composer');
     const hit=element=>{const box=element?.getBoundingClientRect();return box&&element.contains(doc.elementFromPoint(box.left+box.width/2,box.top+box.height/2));};
-    await f.until(()=>doc.activeElement===template&&hit(template)&&hit(option())&&templateList().getBoundingClientRect().bottom<=281,'Keyboard covers the expanded Markdown Template or its choices');
-    if(c.captureRoot)require('node:fs').writeFileSync(c.captureRoot+'/related-floating-keyboard.png',(await web.capturePage()).toPNG());
+    await f.until(()=>doc.activeElement===template&&hit(template)&&hit(option())&&templateList().getBoundingClientRect().bottom<=261,'Keyboard covers the expanded Markdown Template or its choices');
+    if(c.captureRoot)require('node:fs').writeFileSync(c.captureRoot+'/related-native-keyboard.png',(await web.capturePage()).toPNG());
     await f.click(option());await f.until(()=>template.value===markdown.path&&!templateList(),'Native keyboard-visible template could not be selected');
     f.check(hit(c.close(panel)),'Keyboard viewport hides the native close button');
-    results.push({relationshipMobileDrag:true,keyboardViewport:viewport.height,nativeCloseReachable:true,relationshipTemplateReachable:true});
-    viewport.height=normalHeight;viewport.offsetTop=10;viewport.dispatchEvent(new view.Event('resize'));
+    doc.body.style.setProperty('--keyboard-height','0px');
+    await f.until(()=>!panel.classList.contains('kplex-keyboard-viewport')&&Math.abs(content.scrollTop-before)<1,'Closing keyboard did not restore native placement and scroll');
+    const extra=content.createDiv();extra.style.cssText='height:300px;flex:none';
+    content.scrollTop=content.scrollHeight;f.check(content.scrollTop>before,'Native modal cannot scroll after keyboard dismissal');extra.remove();
+    results.push({relationshipTabletDrag:true,nativePhoneModal:true,keyboardViewport:260,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
     content.scrollTop=0;await select(content,'placeholder');
    }finally{
     floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;
     if(viewportDescriptor)Object.defineProperty(view,'visualViewport',viewportDescriptor);else delete view.visualViewport;
+    doc.body.style.setProperty('--keyboard-height',keyboardStyle,keyboardPriority);
     mobileClasses.forEach((name,index)=>doc.body.classList.toggle(name,originalClasses[index]));native.setMinimumSize(...minimum);native.setBounds(bounds);
    }
   };
-  await auditFloatingRelationship();
+  await auditAdaptiveRelationship();
   modal=await openRelated();f.check(tab(modal.contentEl,'placeholder')?.getAttribute('aria-selected')==='true','Related Placeholder not remembered after X');modal.close();
   p.openCreateInFolderModal(p.index.get('folder:'+f.folder),leaf);modal=[...p.actionDialogs.keys()].find(value=>value.allowSubfolders);dialogs.push(modal);
   await f.until(()=>modal?.contentEl.querySelector('.kplex-creation-types'),'Physical fallback form');f.check(!tab(modal.contentEl,'placeholder'),'Physical fallback offered unsupported Placeholder');modal.close();

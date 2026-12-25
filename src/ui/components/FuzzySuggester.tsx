@@ -315,6 +315,7 @@ export function FuzzySuggester<T>({
     if (!shell) return;
     if (!ownerWindow) return;
     const visualViewport = ownerWindow.visualViewport;
+    const adaptiveModal = floatingMode === "viewport" ? shell.closest<HTMLElement>(".kplex-mobile-adaptive-modal") : null;
 
     const updatePosition = () => {
       const shellRect = shell.getBoundingClientRect();
@@ -324,10 +325,15 @@ export function FuzzySuggester<T>({
       if (floatingMode === "viewport") {
         // A mobile software keyboard shrinks the visual viewport without necessarily changing
         // innerHeight. Keep body-portalled suggestions inside the part the user can actually see.
-        const viewportLeft = visualViewport?.offsetLeft ?? 0;
-        const viewportTop = visualViewport?.offsetTop ?? 0;
-        const viewportWidth = visualViewport?.width ?? ownerWindow.innerWidth;
-        const viewportBottom = viewportTop + (visualViewport?.height ?? ownerWindow.innerHeight);
+        // A native sheet may learn its keyboard inset from Obsidian before the browser reports it.
+        const viewportValue = (property: string, fallback: number): number => {
+          const value = Number.parseFloat(adaptiveModal?.style.getPropertyValue(property) ?? "");
+          return Number.isFinite(value) ? value : fallback;
+        };
+        const viewportLeft = viewportValue("--kplex-visible-left", visualViewport?.offsetLeft ?? 0);
+        const viewportTop = viewportValue("--kplex-visible-top", visualViewport?.offsetTop ?? 0);
+        const viewportWidth = viewportValue("--kplex-visible-width", visualViewport?.width ?? ownerWindow.innerWidth);
+        const viewportBottom = viewportTop + viewportValue("--kplex-visible-height", visualViewport?.height ?? ownerWindow.innerHeight);
         const width = Math.min(Math.max(shellRect.width, minFloatingWidth), Math.max(0, viewportWidth - margin * 2));
         const left = Math.max(viewportLeft + margin, Math.min(shellRect.left, viewportLeft + viewportWidth - margin - width));
         const belowTop = Math.max(shellRect.bottom + gap, viewportTop + margin);
@@ -367,6 +373,7 @@ export function FuzzySuggester<T>({
     updatePosition();
     const OwnerResizeObserver = ownerWindow.ResizeObserver;
     const resizeObserver = OwnerResizeObserver ? new OwnerResizeObserver(updatePosition) : null;
+    if (adaptiveModal) resizeObserver?.observe(adaptiveModal.closest(".modal-container") ?? adaptiveModal);
     const app = floatingMode === "app" && portalSelector ? shell.closest<HTMLElement>(portalSelector) : null;
     const topbar = floatingMode === "app" && appTopbarSelector ? shell.closest<HTMLElement>(appTopbarSelector) : null;
     if (app) resizeObserver?.observe(app);
