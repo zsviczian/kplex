@@ -1119,8 +1119,9 @@ try {
 /** Exercise the canonical composer selection and disclosure with production React mechanics. */
 function relatedComposerBrowserEntry() {
   const source = ts.createSourceFile("NewRelatedNoteModal.ts", readFileSync(join(root, "src/ui/NewRelatedNoteModal.ts"), "utf8"), ts.ScriptTarget.Latest, true);
+  const composerFunctions = ["RelatedNoteComposer", "isNoteTarget", "captureRelatedEndpoint", "refreshCapturedPage", "focusRelatedField", "advanceRelatedField", "onRelatedFieldKey"];
   const functions = source.statements.filter((statement) => ts.isFunctionDeclaration(statement)
-    && ["RelatedNoteComposer", "isNoteTarget", "captureRelatedEndpoint", "refreshCapturedPage"].includes(statement.name?.text)).map((statement) => statement.getText(source)).join("\n");
+    && composerFunctions.includes(statement.name?.text)).map((statement) => statement.getText(source)).join("\n");
   const production = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.None } }).outputText;
   return `
 import React, { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from "react";
@@ -1134,6 +1135,7 @@ import { CreationTypeTabs } from ${JSON.stringify(join(root, "src/ui/features/Cr
 import {ReciprocalRelationshipWriteError,reciprocalPreflight,reciprocalApprovalCurrent} from ${JSON.stringify(join(root,"src/adapters/obsidian/reciprocalRelationshipWrite.ts"))};
 import {drawingAutomation} from ${JSON.stringify(join(root,"src/adapters/obsidian/drawingTemplates.ts"))};
 import {FormField,FormActions} from ${JSON.stringify(join(root,"src/ui/components/FormField.tsx"))};
+import {TooltipButton} from ${JSON.stringify(join(root,"src/ui/components/TooltipButton.tsx"))};
 import {RelationshipFieldControl} from ${JSON.stringify(join(root,"src/ui/features/RelationshipFieldControl.tsx"))};
 import {RelationshipDirectionControl} from ${JSON.stringify(join(root,"src/ui/features/RelationshipDirectionControl.tsx"))};
 import {eligibleRelationshipOwner} from ${JSON.stringify(join(root,"src/adapters/obsidian/relationshipOwner.ts"))};
@@ -1154,7 +1156,7 @@ ${uiDefinitions("src/adapters/obsidian/relatedTarget.ts",["webTarget","interpret
 const FuzzySearchInput = (props) => createElement(FuzzySuggester, { ...props, icon: null });
 const ObsidianIcon = ({ name }) => createElement("span", null, name);
 ${uiDefinitions("src/ui/components/fuzzyFilterStrings.ts", ["fuzzyFilterStrings"])}
-${uiDefinitions("src/ui/FolderPathInput.tsx", ["FolderPathInput"])}
+${uiDefinitions("src/ui/FolderPathInput.tsx", ["completeFolderPathSegment", "FolderPathInput"])}
 const notices = []; class Notice { constructor(message) { notices.push(message); } }
 ${production}
 (async () => {
