@@ -82,6 +82,10 @@ test('the Graph Lenses Reflow switch submits independently of the temporary Quic
  const checkbox=key=>[...ui.panel().querySelectorAll('input[type="checkbox"]')].find(input=>input.getAttribute('aria-label')===t(key));
  const savedOption=checkbox('filter.savedLensesReflow'),quickOption=checkbox('filter.reflowAria');
  check(savedOption.closest('fieldset')&&!quickOption.closest('fieldset'),'Controls belong to separate lens sections');
+ for(const option of [savedOption,quickOption]){
+  const label=option.closest('label'),caption=label.firstElementChild.getBoundingClientRect(),toggle=label.lastElementChild.getBoundingClientRect();
+  check(caption.right<toggle.left&&caption.top<toggle.bottom&&toggle.top<caption.bottom,'Both switches keep their captions beside the control');
+ }
  savedOption.click();equal([saved,quick],[1,0],'Saved choice uses its own writer');
  ui.props.savedLensesReflow=true;ui.render();
  check(savedOption.checked&&!quickOption.checked,'Restored saved choice leaves Quick lens unchanged');

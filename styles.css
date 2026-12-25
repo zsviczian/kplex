@@ -2791,7 +2791,8 @@ body.kplex-filter-panel-open .tooltip { z-index: 100300; }
   justify-content: space-between;
   gap: 10px;
 }
-.kplex-filter-heading-row .kplex-filter-layout-toggle {
+.kplex-filter-heading-row .kplex-filter-layout-toggle,
+.kplex-lens-heading .kplex-filter-layout-toggle {
   display: inline-flex;
   align-items: center;
   gap: 7px;
