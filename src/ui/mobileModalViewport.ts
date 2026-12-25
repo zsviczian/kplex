@@ -78,11 +78,15 @@ export function bindAdaptiveModalViewport(modalEl: HTMLElement, contentEl: HTMLE
     const widthChanged = view.innerWidth !== layoutWidth;
     layoutWidth = view.innerWidth;
     // Obsidian's native Android sheet may signal occlusion in CSS without shrinking VisualViewport.
-    const nativeInset = mobile ? Math.max(0, Number.parseFloat(view.getComputedStyle(modalEl).getPropertyValue("--keyboard-height")) || 0) : 0;
+    const nativeStyle = mobile ? view.getComputedStyle(modalEl) : null;
+    const nativeInset = Math.max(0, Number.parseFloat(nativeStyle?.getPropertyValue("--keyboard-height") ?? "") || 0);
+    const safeTop = Number.parseFloat(nativeStyle?.getPropertyValue("--safe-area-inset-top") ?? "") || 0;
     const layoutHeight = view.innerHeight, visualHeight = viewport?.height ?? layoutHeight;
     if (widthChanged || layoutHeight > normalHeight || (!nativeInset && !keyboardOpen && !focusedEditor())) normalHeight = layoutHeight;
-    const height = Math.min(visualHeight, Math.max(0, normalHeight - nativeInset));
-    const next = {left: viewport?.offsetLeft ?? 0, top: viewport?.offsetTop ?? 0, width: viewport?.width ?? layoutWidth, height};
+    const visualTop = viewport?.offsetTop ?? 0, top = Math.max(visualTop, safeTop);
+    const visualBottom = visualTop + visualHeight;
+    const bottom = nativeInset ? Math.min(visualBottom, normalHeight - nativeInset) : visualBottom;
+    const next = {left: viewport?.offsetLeft ?? 0, top, width: viewport?.width ?? layoutWidth, height: Math.max(0, bottom - top)};
     const changed = next.height !== bounds.height || next.top !== bounds.top || next.width !== bounds.width || next.left !== bounds.left;
     const wasOpen = keyboardOpen;
     keyboardOpen = mobile && (nativeInset > 0 || layoutHeight - visualHeight >= minimumKeyboardResize ||

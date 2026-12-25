@@ -119,7 +119,9 @@ async function creationTypes(app,c){
     }finally{web.sendInputEvent({type:'mouseUp',...end,button:'left',clickCount:1});}
     f.check(input.value==='Draft while moving','Moving the native composer lost the name draft');
     native.setContentSize(420,600);doc.body.classList.add('is-phone');doc.body.classList.remove('is-tablet');await f.wait(200);
-    Object.assign(viewport,{width:view.innerWidth,height:view.innerHeight});viewport.dispatchEvent(new view.Event('resize'));
+    // The emulated phone still has native desktop window controls at the top of the popout.
+    const topInset=40,keyboardHeight=260,keyboardBottom=topInset+keyboardHeight;
+    Object.assign(viewport,{offsetTop:topInset,width:view.innerWidth,height:view.innerHeight-topInset});viewport.dispatchEvent(new view.Event('resize'));
     await f.until(()=>!panel.classList.contains('kplex-draggable-dialog')&&view.getComputedStyle(panel).position==='relative','Narrow phone composer must use Obsidian placement');
     await f.click(panel.querySelector('button[aria-controls][aria-expanded]'));
     const content=floating.contentEl;
@@ -132,11 +134,11 @@ async function creationTypes(app,c){
     const option=()=>[...templateList()?.querySelectorAll('[role=option]')??[]].find(row=>row.textContent.includes(markdown.path));
     await f.until(()=>option(),'Expanded mobile Markdown search offered its template');
     const before=content.scrollTop;
-    doc.body.style.setProperty('--keyboard-height',(view.innerHeight-260)+'px');
-    const visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=0&&rect.bottom<=261};
+    doc.body.style.setProperty('--keyboard-height',(view.innerHeight-keyboardBottom)+'px');
+    const visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=topInset&&rect.bottom<=keyboardBottom+1};
     await f.until(()=>visible()&&content.scrollHeight>content.clientHeight,'Keyboard viewport cannot contain a scrollable native composer');
     const hit=element=>{const box=element?.getBoundingClientRect();return box&&element.contains(doc.elementFromPoint(box.left+box.width/2,box.top+box.height/2));};
-    await f.until(()=>doc.activeElement===template&&hit(template)&&hit(option())&&templateList().getBoundingClientRect().bottom<=261,'Keyboard covers the expanded Markdown Template or its choices');
+    await f.until(()=>doc.activeElement===template&&hit(template)&&hit(option())&&templateList().getBoundingClientRect().bottom<=keyboardBottom+1,'Keyboard covers the expanded Markdown Template or its choices');
     if(c.captureRoot)require('node:fs').writeFileSync(c.captureRoot+'/related-native-keyboard.png',(await web.capturePage()).toPNG());
     await f.click(option());await f.until(()=>template.value===markdown.path&&!templateList(),'Native keyboard-visible template could not be selected');
     f.check(hit(c.close(panel)),'Keyboard viewport hides the native close button');
@@ -145,7 +147,7 @@ async function creationTypes(app,c){
     const extra=content.createDiv();extra.style.cssText='height:300px;flex:none';
     web.sendInputEvent({type:'mouseWheel',...f.point(content),deltaY:261});
     await f.until(()=>content.scrollTop>before,'Native modal cannot scroll after keyboard dismissal');extra.remove();
-    results.push({relationshipTabletDrag:true,nativePhoneModal:true,keyboardViewport:260,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
+    results.push({relationshipTabletDrag:true,nativePhoneModal:true,keyboardViewport:keyboardHeight,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
     tab(content,'placeholder').scrollIntoView({block:'nearest'});await select(content,'placeholder');
    }finally{
     floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;

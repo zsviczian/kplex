@@ -142,6 +142,7 @@ test('expanded Add relationship reveals the focused Template and results above a
  document.body.classList.add('is-mobile','is-phone');
  const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:0,width:390,height:window.innerHeight});
  Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
+ document.body.style.setProperty('--safe-area-inset-top','24px');
  const nativeShape=new CSSStyleSheet();nativeShape.replaceSync('body>.modal{display:flex;flex-direction:column;position:relative;max-height:460px}');
  document.adoptedStyleSheets=[...document.adoptedStyleSheets,nativeShape];
  p.settings.addRelationshipDetailsExpanded=true;
@@ -157,12 +158,12 @@ test('expanded Add relationship reveals the focused Template and results above a
  template.focus();reactInput(template,'Plan');await waitFor(()=>list()?.textContent.includes('Plan.md'));
  check(insideForm()&&getComputedStyle(panel).position==='relative'&&!panel.classList.contains('kplex-draggable-dialog'),'Phone must open with native placement');
  const before=content.scrollTop;
- document.body.style.setProperty('--keyboard-height',(window.innerHeight-260)+'px');
+ document.body.style.setProperty('--keyboard-height',(window.innerHeight-284)+'px');
  await waitFor(()=>insideForm()&&content.scrollTop>0);
  const option=()=>list()?.querySelector('[role=option]');
  await waitFor(()=>{
   const result=option(),popup=list()?.getBoundingClientRect(),rect=result?.getBoundingClientRect();
-  return rect&&popup.top>=0&&popup.bottom<=261&&
+  return rect&&popup.top>=24&&popup.bottom<=285&&
     result.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
  });
  check(document.activeElement===template,'Keyboard resize moved focus away from Template');
