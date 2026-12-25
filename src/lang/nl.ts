@@ -2208,6 +2208,8 @@ const dutchTranslations = {
   "graph.maximumNodeWidthShort": "Knooppuntbreedte",
   "graph.nodeThumbnailSize": "Miniatuur in knoop",
   "graph.nodeThumbnailHoverSize": "Voorbeeld bij aanwijzen",
+  "settings.ui.nodeThumbnailSize": "Miniatuurgrootte in het knooppunt",
+  "settings.ui.nodeThumbnailHoverSize": "Miniatuurgrootte bij aanwijzen",
   "settings.ui.base.font.size": "Basislettergrootte",
   "settings.ui.base.font.size.help": "Basisgrootte van labels in pixels. Rollen en aangepaste stijlen behouden hun relatieve grootte.",
   "folderPicker.label": "Map",

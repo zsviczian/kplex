@@ -2801,6 +2801,8 @@ export class KplexSettingTab extends PluginSettingTab {
                 type: "group",
                 heading: translate("settings.ui.node.images"),
                 items: [
+                  { name: translate("settings.ui.nodeThumbnailSize"), control: { type: "slider", key: "nodeThumbnailSize", ...NODE_THUMBNAIL_SIZE.nodeThumbnailSize } },
+                  { name: translate("settings.ui.nodeThumbnailHoverSize"), control: { type: "slider", key: "nodeThumbnailHoverSize", ...NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize } },
                   { name: translate("settings.ui.allowRemoteNodeImages"), desc: translate("settings.ui.allowRemoteNodeImages.help"), control: { type: "toggle", key: "allowRemoteNodeImages" } },
                   { name: translate("settings.ui.generateLocalVideoThumbnails"), desc: translate("settings.ui.generateLocalVideoThumbnails.help"), control: { type: "toggle", key: "generateLocalVideoThumbnails" } },
                   { name: translate("settings.ui.thumbnail.property"), desc: translate("settings.ui.image.link.shown.as.a.small.preview.before.the.node.labe"), control: { type: "text", key: "thumbnailProperty" } },
@@ -3486,6 +3488,11 @@ export class KplexSettingTab extends PluginSettingTab {
     }
     if (key === "propertyFontSize") {
       this.kplexPlugin.settings.propertyFontSize = nodePropertyFontSize(value);
+      await this.kplexPlugin.saveSettings(false);
+      return;
+    }
+    if (key === "nodeThumbnailSize" || key === "nodeThumbnailHoverSize") {
+      this.kplexPlugin.settings[key] = nodeThumbnailSize(key, value);
       await this.kplexPlugin.saveSettings(false);
       return;
     }

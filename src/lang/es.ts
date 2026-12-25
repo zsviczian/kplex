@@ -2212,6 +2212,8 @@ const spanishTranslations = {
   "graph.maximumNodeWidthShort": "Ancho del nodo",
   "graph.nodeThumbnailSize": "Miniatura en nodo",
   "graph.nodeThumbnailHoverSize": "Vista previa al pasar",
+  "settings.ui.nodeThumbnailSize": "Tamaño de miniatura en el nodo",
+  "settings.ui.nodeThumbnailHoverSize": "Tamaño de miniatura al pasar el cursor",
   "settings.ui.base.font.size": "Tamaño de fuente base",
   "settings.ui.base.font.size.help": "Tamaño base de las etiquetas en píxeles. Los roles y estilos personalizados conservan sus tamaños relativos.",
   "folderPicker.label": "Carpeta",

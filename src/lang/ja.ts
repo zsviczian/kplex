@@ -2204,6 +2204,8 @@ const japaneseTranslations = {
   "graph.maximumNodeWidthShort": "ノード幅",
   "graph.nodeThumbnailSize": "ノード内のサムネイル",
   "graph.nodeThumbnailHoverSize": "ホバー時のプレビュー",
+  "settings.ui.nodeThumbnailSize": "ノード内のサムネイルのサイズ",
+  "settings.ui.nodeThumbnailHoverSize": "ホバー時のサムネイルのサイズ",
   "settings.ui.base.font.size": "基本フォントサイズ",
   "settings.ui.base.font.size.help": "ラベルの基本サイズ（ピクセル）。役割やカスタムスタイルの相対的なサイズは維持されます。",
   "folderPicker.label": "フォルダー",

@@ -2204,6 +2204,8 @@ const traditionalChineseTranslations = {
   "graph.maximumNodeWidthShort": "節點寬度",
   "graph.nodeThumbnailSize": "節點內縮圖",
   "graph.nodeThumbnailHoverSize": "游標停留預覽",
+  "settings.ui.nodeThumbnailSize": "節點內縮圖大小",
+  "settings.ui.nodeThumbnailHoverSize": "游標停留時的縮圖大小",
   "settings.ui.base.font.size": "基礎字型大小",
   "settings.ui.base.font.size.help": "標籤的基礎大小（像素）。角色與自訂樣式保留相對大小。",
   "folderPicker.label": "資料夾",

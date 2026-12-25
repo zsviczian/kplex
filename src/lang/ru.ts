@@ -2216,6 +2216,8 @@ const russianTranslations = {
   "graph.maximumNodeWidthShort": "Ширина узла",
   "graph.nodeThumbnailSize": "Миниатюра в узле",
   "graph.nodeThumbnailHoverSize": "Просмотр при наведении",
+  "settings.ui.nodeThumbnailSize": "Размер миниатюры в узле",
+  "settings.ui.nodeThumbnailHoverSize": "Размер миниатюры при наведении",
   "settings.ui.base.font.size": "Базовый размер шрифта",
   "settings.ui.base.font.size.help": "Базовый размер подписей в пикселях. Роли и пользовательские стили сохраняют относительные размеры.",
   "folderPicker.label": "Папка",

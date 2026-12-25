@@ -33,6 +33,39 @@ test('long declarative text settings share stacked fields, preserve their writer
  const before=writes.length;release();input.value='Retired';input.dispatchEvent(new Event('input',{bubbles:true}));check(writes.length===before,'Retired native row wrote settings');host.remove();}
  return true})()`),true);
 });
+
+test('Node images exposes both bounded thumbnail sliders against the shared saved sizes', async () => {
+ assert.equal(await colorEditorScenario(`(async()=>{${setup}
+ const p=await createAppearanceHost({nodeThumbnailSize:24,nodeThumbnailHoverSize:160});
+ p.writes=[];p.viewSettingsRegistry=M.builtInCanvasViewSettings;p.manifest={id:'k-plex'};
+ const tab=new M.KplexSettingTab({workspace:{on:()=>({}),offref:()=>{}}},p);
+ const visual=tab.getSettingDefinitions().find(row=>row.name==='Visual styling'),node=visual.items.find(row=>row.name==='Node styling');
+ const images=node.items.find(group=>group.heading==='Node images');
+ const host=document.body.createDiv(),releases=[];
+ try {
+  const rows=[['Node thumbnail size','nodeThumbnailSize',8,48,24,32],['Hover thumbnail size','nodeThumbnailHoverSize',64,320,160,208]];
+  const inputs=rows.map(([name,key,min,max,opening])=>{
+   const definition=images.items.find(row=>row.name===name),row=new M.Setting(host);
+   check(definition?.render,'Find '+name+' through the native Settings hierarchy');
+   releases.push(definition.render(row));
+   const input=row.controlEl.querySelector('input[type=range]');
+   check(row.settingEl.dataset.kplexSettingKey===key&&+input.min===min&&+input.max===max&&+input.value===opening,'Read the bounded saved size');
+   return input;
+  });
+  check(p.writes.length===0,'Opening the Settings rows does not write');
+  for(let index=0;index<rows.length;index++){
+   const [,key,,,,next]=rows[index], input=inputs[index];
+   input.value=String(next);input.dispatchEvent(new Event('input',{bubbles:true}));
+   await waitFor(()=>p.writes.at(-1)?.[key]===next);
+  }
+  check(p.settings.nodeThumbnailSize===32&&p.settings.nodeThumbnailHoverSize===208,'The Settings controls persist the two canvas fields independently');
+  p.settings.nodeThumbnailSize=20;p.index.notifyPresentation();
+  check(inputs[0].value==='20'&&inputs[1].value==='208','Presentation refresh reads the same live values');
+  return true;
+ } finally {releases.forEach(release=>release());host.remove();tab.hide();}
+ })()`,{width:360}),true);
+});
+
 test('every generic Settings slider has a persistent accessible value and never writes on mount',async()=>{
  assert.equal(await colorEditorScenario(`(async()=>{${setup}
  const p=await createAppearanceHost({});p.writes=[];p.viewSettingsRegistry=M.builtInCanvasViewSettings;p.manifest={id:'k-plex'};

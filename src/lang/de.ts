@@ -2208,6 +2208,8 @@ const germanTranslations = {
   "graph.maximumNodeWidthShort": "Knotenbreite",
   "graph.nodeThumbnailSize": "Miniatur im Knoten",
   "graph.nodeThumbnailHoverSize": "Vorschau beim Zeigen",
+  "settings.ui.nodeThumbnailSize": "Miniaturgröße im Knoten",
+  "settings.ui.nodeThumbnailHoverSize": "Miniaturgröße beim Zeigen",
   "settings.ui.base.font.size": "Grundschriftgröße",
   "settings.ui.base.font.size.help": "Basisgröße der Beschriftung in Pixeln. Rollen und eigene Stile behalten ihre relativen Größen.",
   "folderPicker.label": "Ordner",

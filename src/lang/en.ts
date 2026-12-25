@@ -4411,6 +4411,8 @@ export const englishCatalog = {
   "graph.maximumNodeWidthShort": { message: "Node width", context: "Compact regular-node maximum width caption.", params: [] },
   "graph.nodeThumbnailSize": { message: "Node thumbnail", context: "Slider caption and accessible name for the image or video size inside a node.", params: [] },
   "graph.nodeThumbnailHoverSize": { message: "Hover preview", context: "Slider caption and accessible name for the enlarged image or video frame on hover.", params: [] },
+  "settings.ui.nodeThumbnailSize": { message: "Node thumbnail size", context: "Searchable Settings slider for the image or video size inside a node.", params: [] },
+  "settings.ui.nodeThumbnailHoverSize": { message: "Hover thumbnail size", context: "Searchable Settings slider for the enlarged image or video frame on hover.", params: [] },
   "typography.sharedDefaults": { message: "Shared typography defaults", context: "Native typography settings scope.", params: [] },
   "typography.desktop": { message: "Desktop", context: "Typography device scope.", params: [] },
   "typography.tablet": { message: "Tablet", context: "Typography device scope.", params: [] },

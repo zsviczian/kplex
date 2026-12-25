@@ -2212,6 +2212,8 @@ const frenchTranslations = {
   "graph.maximumNodeWidthShort": "Largeur des nœuds",
   "graph.nodeThumbnailSize": "Miniature du nœud",
   "graph.nodeThumbnailHoverSize": "Aperçu au survol",
+  "settings.ui.nodeThumbnailSize": "Taille de la miniature dans le nœud",
+  "settings.ui.nodeThumbnailHoverSize": "Taille de la miniature au survol",
   "settings.ui.base.font.size": "Taille de police de base",
   "settings.ui.base.font.size.help": "Taille de base des libellés en pixels. Les rôles et styles personnalisés conservent leurs tailles relatives.",
   "folderPicker.label": "Dossier",
