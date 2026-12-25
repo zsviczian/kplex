@@ -145,8 +145,19 @@ async function creationTypes(app,c){
     doc.body.style.setProperty('--keyboard-height','0px');
     await f.until(()=>!panel.classList.contains('kplex-keyboard-viewport')&&Math.abs(content.scrollTop-before)<1,'Closing keyboard did not restore native placement and scroll');
     const extra=content.createDiv();extra.style.cssText='height:300px;flex:none';
-    web.sendInputEvent({type:'mouseWheel',...f.point(content),deltaY:261});
-    await f.until(()=>content.scrollTop>before,'Native modal cannot scroll after keyboard dismissal');extra.remove();
+    f.check(content.scrollHeight-content.clientHeight>before,'No remaining scroll range after keyboard dismissal');
+    const point=f.point(content),debuggerSession=web.debugger;
+    let touch;const observe=event=>{touch=event};content.addEventListener('touchstart',observe,{capture:true,once:true});
+    f.check(!debuggerSession.isAttached(),'Native touch verification requires its own debugger session');
+    try{
+     debuggerSession.attach('1.3');
+     const dispatch=(type,touchPoints)=>debuggerSession.sendCommand('Input.dispatchTouchEvent',{type,touchPoints});
+     await dispatch('touchStart',[point]);
+     for(let step=1;step<=5;step++){await dispatch('touchMove',[{x:point.x,y:point.y-step*22}]);await f.wait(35);}
+     await dispatch('touchEnd',[]);
+     await f.until(()=>touch?.isTrusted&&content.scrollTop>before,'Trusted swipe did not scroll after keyboard dismissal',5000);
+    }catch(error){throw Error(String(error)+' '+JSON.stringify({trusted:touch?.isTrusted,before,current:content.scrollTop,max:content.scrollHeight-content.clientHeight,overflow:view.getComputedStyle(content).overflowY,touchAction:view.getComputedStyle(content).touchAction,hit:doc.elementFromPoint(point.x,point.y)?.className}));}
+    finally{if(debuggerSession.isAttached())debuggerSession.detach();content.removeEventListener('touchstart',observe,true);extra.remove();}
     results.push({relationshipTabletDrag:true,nativePhoneModal:true,keyboardViewport:keyboardHeight,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
     tab(content,'placeholder').scrollIntoView({block:'nearest'});await select(content,'placeholder');
    }finally{
