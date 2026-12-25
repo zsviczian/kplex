@@ -363,10 +363,11 @@ assert(mainSource.includes('const dialog = new MoveNodeModal(this.app, source, t
 assert(thoughtNodeSource.includes('translate("node.gateFolderChild")'), "Folder child gates must explain their creation gesture through localized copy");
 assert(plexGraphSource.includes("plugin.openStructuralNodeDrop(origin, target)"), "Dropping a physical node gate onto a folder must use native move confirmation");
 assert(mainSource.includes("createNewNodeInFolder(folder: GraphPage"), "Folder creation must materialize directly in the selected folder");
-assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared first responsive row");
+assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared responsive row");
 assert(newRelatedSource.includes('className: "kplex-add-related-compose-row" }, nameEditor)') && newRelatedSource.includes('actions: actionArea, status,')
   && newRelatedSource.includes('layout: "inline", controlId: noteId'), "Compact authored name/alias fields must use shared labelled rows followed by the selected type's shared template/action panel");
-assert(newRelatedSource.indexOf("controlRow,") < newRelatedSource.indexOf("composeRow,"), "Relationship controls must render above the focused name row");
+assert(/composeRow,[\s\S]*?className: "kplex-add-related-details", hidden: !showDetails \},\s*controlRow,/.test(newRelatedSource),
+  "Name must precede the collapsible relationship controls");
 assert(newRelatedSource.includes('className: "kplex-create-alias-input"'), "Create-related UI must provide an optional alias field");
 assert(newRelatedSource.includes('import {interpretRelatedTarget} from "../adapters/obsidian/relatedTarget"')
   && newRelatedSource.includes("interpretRelatedTarget(plugin.app,")
