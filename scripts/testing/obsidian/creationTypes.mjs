@@ -141,7 +141,8 @@ async function creationTypes(app,c){
     doc.body.style.setProperty('--keyboard-height','0px');
     await f.until(()=>!panel.classList.contains('kplex-keyboard-viewport')&&Math.abs(content.scrollTop-before)<1,'Closing keyboard did not restore native placement and scroll');
     const extra=content.createDiv();extra.style.cssText='height:300px;flex:none';
-    content.scrollTop=content.scrollHeight;f.check(content.scrollTop>before,'Native modal cannot scroll after keyboard dismissal');extra.remove();
+    web.sendInputEvent({type:'mouseWheel',...f.point(content),deltaY:261});
+    await f.until(()=>content.scrollTop>before,'Native modal cannot scroll after keyboard dismissal');extra.remove();
     results.push({relationshipTabletDrag:true,nativePhoneModal:true,keyboardViewport:260,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
     content.scrollTop=0;await select(content,'placeholder');
    }finally{

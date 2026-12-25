@@ -612,6 +612,7 @@ for (const file of [
   "src/adapters/obsidian/KplexModal.ts",
   "src/adapters/obsidian/KplexInputSuggest.ts",
   "src/ui/mobileModalViewport.ts",
+  "src/ui/components/DraggableDialog.ts",
   "src/adapters/obsidian/periodicPins.ts",
   "src/adapters/obsidian/metadataSourceCollector.ts",
   "src/adapters/obsidian/relationshipMetadataWrite.ts",

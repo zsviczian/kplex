@@ -106,7 +106,7 @@ export function bindAdaptiveModalViewport(modalEl: HTMLElement, contentEl: HTMLE
   if (container) modalEl.classList.add("kplex-in-modal-container");
   // Native keyboard insets can change on either root without dispatching a window resize.
   const keyboardObserver = mobile ? new view.MutationObserver(update) : null;
-  keyboardObserver?.observe(doc.body, {attributes: true, attributeFilter: ["style"]});
+  keyboardObserver?.observe(doc.body, {attributes: true, attributeFilter: ["style", "class"]});
   keyboardObserver?.observe(doc.documentElement, {attributes: true, attributeFilter: ["style"]});
   viewport?.addEventListener("resize", update);
   viewport?.addEventListener("scroll", update);
