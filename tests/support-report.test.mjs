@@ -1,4 +1,4 @@
-/** Pure contracts for bounded passive event capture and publicly shareable allowlisted support text. */
+/** Pure contracts for bounded passive event capture, safe recovery counts and allowlisted support text. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { browserBundle } from "./support/browserTypeScript.mjs";
@@ -65,7 +65,8 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   const builds=new GraphBuildDiagnostics(()=>now);
   const context={hadCompleteGraph:true,sourcePreparationActiveAtStart:true,sourceAuthorityReadyAtStart:false,inventoryPauseRequested:true};
   for(let attempt=0;attempt<7;attempt++){
-    builds.begin('atomic',{trigger:'startup:post-initial-backlog',backlog:['vault:delete',privateText],pendingMarkdown:3},context);
+    builds.begin('atomic',{trigger:'startup:post-initial-backlog',backlog:['vault:delete',privateText],pendingMarkdown:3,
+      retryReason:'source-change',retryQuietMs:2200},context);
     now+=4;builds.phase('notes');builds.progress(3,10);
     now+=9;builds.phase('presentation');now+=5;
     builds.cancel('folder-delete');builds.cancel('view-closed');builds.finish('cancelled',null,true,true);
@@ -73,21 +74,41 @@ test('work receipts include exact phase timing, finite reasons and rotation with
   builds.begin('progressive',{trigger:'startup:initial-index'},context);now+=3;
   const buildWindow=input.indexReport.graphBuilds=builds.snapshot();
   const receipt={startMs:45,elapsedMs:70,trigger:'uncovered-non-file',resolverCause:'retired-folder-proof',endCause:'build-paused',
+    folderProofFailure:privateText,
+    firstProofMiss:privateText,storageWaits:0,storageUnavailable:privateText,unsavedRepairs:-1,resolverReuses:privateText,
     phase:'sources',outcome:'cancelled',visited:4,total:73,scopeChanges:1,path:privateText,
-    sourceSweepMs:{inspection:12.5,dependencies:21,acquisition:privateText,path:privateText},toJSON(){calls++;throw Error(privateText);}};
+    attempt:2,metadataCompared:0,metadataReused:privateText,readTransactions:56,writeTransactions:12,familyVisits:privateText,familyComparisons:32,
+    sourceSweepMs:{inspection:12.5,dependencies:21,acquisition:privateText,path:privateText,storagePending:12,inventoryIdle:32,
+      storageCredited:10,storageUncredited:2,validationPending:4,validationCredited:3,validationUncredited:1,
+      fingerprint:21,fingerprintIdle:17,fingerprintCheckpoint:18,observationWrites:1},toJSON(){calls++;throw Error(privateText);}};
   Object.defineProperty(receipt,'hostChanges',{get(){calls++;throw Error(privateText);}});
+  Object.defineProperty(receipt,'storageRecoveries',{get(){calls++;throw Error(privateText);}});
   Object.defineProperty(buildWindow.active.phaseMs,'notes',{get(){calls++;throw Error(privateText);}});
   buildWindow.active.cancelledBy=privateText;
-  input.indexReport.recovery={source:{inventories:{active:null,recent:[receipt]}}};
+  buildWindow.active.retryReason=privateText;buildWindow.active.retryQuietMs=-3;
+  input.indexReport.recovery={source:{restartFirstSequenceBlock:privateText,folderProofFailure:privateText,inventories:{active:null,recent:[receipt]},
+    waitingForMetadata:privateText,staleOwnersRetired:0,metadataWaits:privateText,inventoryRetriesDeferred:-1,
+    get sameRevisionRetries(){calls++;throw Error(privateText);}}};
   const text=createSupportReport(input),work=payload(text).index.work;
   assert.equal(work.clock,'renderer-monotonic');assert.equal(work.graphBuilds.recent.length,6);assert.equal(work.graphBuilds.omitted,1);
   assert.deepEqual(work.graphBuilds.recent[0].phaseMs,{structure:4,notes:9,presentation:5});
   assert.deepEqual(work.graphBuilds.recent[0].backlog,['vault:delete','unknown']);assert.equal(work.graphBuilds.recent[0].cancelledBy,'folder-delete');
   assert.equal(work.graphBuilds.recent[0].processedNotes,3);assert.equal(work.graphBuilds.recent[0].sourceChanged,true);
+  assert.equal(work.graphBuilds.recent[0].retryReason,'source-change');assert.equal(work.graphBuilds.recent[0].retryQuietMs,2200);
+  assert.equal(work.graphBuilds.active.retryReason,'unavailable');assert.equal(work.graphBuilds.active.retryQuietMs,null);
   assert.equal(work.graphBuilds.active.elapsedMs,3);assert.equal(work.graphBuilds.active.cancelledBy,'unavailable');
   assert.equal(work.graphBuilds.active.phaseMs.notes,undefined);assert.equal(work.sourceInventories.recent[0].hostChanges,null);
   assert.equal(work.sourceInventories.recent[0].endCause,'build-paused');assert.equal(work.sourceInventories.recent[0].resolverCause,'retired-folder-proof');
-  assert.deepEqual(work.sourceInventories.recent[0].sourceSweepMs,{inspection:12,dependencies:21});
+  assert.deepEqual(work.sourceInventories.recent[0].sourceSweepMs,{inspection:12,dependencies:21,storagePending:12,inventoryIdle:32,
+    storageCredited:10,storageUncredited:2,validationPending:4,validationCredited:3,validationUncredited:1,
+    fingerprint:21,fingerprintIdle:17,fingerprintCheckpoint:18,observationWrites:1});
+  const source=payload(text).index.recovery.source, recent=work.sourceInventories.recent[0];
+  assert.equal(recent.folderProofFailure,'unavailable');
+  assert.deepEqual([recent.attempt,recent.metadataCompared,recent.readTransactions,recent.writeTransactions,recent.familyComparisons],[2,0,56,12,32]);
+  assert(!Object.hasOwn(recent,'familyVisits'));
+  assert.deepEqual([source.restartFirstSequenceBlock,source.folderProofFailure,recent.firstProofMiss],Array(3).fill('unavailable'));
+  for(const key of ['storageUnavailable','unsavedRepairs','storageWaits','storageRecoveries','resolverReuses','metadataReused'])assert(!Object.hasOwn(recent,key));
+  for(const key of ['waitingForMetadata','staleOwnersRetired','metadataWaits','inventoryRetriesDeferred','sameRevisionRetries'])assert(!Object.hasOwn(source,key));
   assert.equal(builds.snapshot().active.cancelledBy,null,'Export cannot mutate the live recorder');
   assert.equal(calls,0);assert(!text.includes(privateText));
 });
@@ -103,13 +124,16 @@ test('maximum environment/event/startup pressure preserves the shared activity c
   const build={startMs:max,elapsedMs:max,mode:'atomic',trigger:'startup:partial-restore-incomplete',backlog:GRAPH_BUILD_TRIGGERS,
     pendingMarkdown:max,totalNotes:max,processedNotes:max,phase:'presentation',phaseMs:Object.fromEntries(GRAPH_BUILD_PHASES.map(phase=>[phase,max])),outcome:'running'};
   const inventory={startMs:max,elapsedMs:max,trigger:'uncovered-non-file',resolverCause:'folder-membership-incomplete',outcome:'running',
-    visited:max,total:max,sourceChanges:max,scopeChanges:max,hostChanges:max};
+    firstProofMiss:'dependency-completion',storageUnavailable:max,unsavedRepairs:max,storageWaits:max,storageRecoveries:max,resolverReuses:max,
+    visited:max,total:max,sourceChanges:max,scopeChanges:max,hostChanges:max,metadataCompared:max,metadataReused:max};
   input.indexReport.graphBuilds={active:build,recent:Array.from({length:12},()=>({...build,outcome:'complete'}))};
-  input.indexReport.recovery={source:{inventories:{active:inventory,recent:Array.from({length:12},()=>({...inventory,outcome:'cancelled'}))}}};
+  input.indexReport.recovery={source:{waitingForMetadata:true,staleOwnersRetired:max,metadataWaits:max,inventoryRetriesDeferred:max,
+    sameRevisionRetries:max,inventories:{active:inventory,recent:Array.from({length:12},()=>({...inventory,outcome:'cancelled'}))}}};
   const text=createSupportReport(input,capture),report=payload(text);
   assert(Buffer.byteLength(text)<=SUPPORT_REPORT_BYTE_LIMIT);assert.deepEqual(report.indexingActivity,exportedActivity(capture));assert.equal(report.indexingActivity.lastGlobal[5],capture.lastGlobal[5]);assert.deepEqual(report.indexingActivity.totals,capture.totals);
   assert.equal(report.session.events.length,0);assert(report.truncation.activePluginsOmitted>0);assert(!/[^\u0000-\u007f]/.test(text));
   assert.equal(report.index.work.graphBuilds.active.phase,'presentation');assert.equal(report.index.work.sourceInventories.active.total,max);
+  assert.equal(report.index.work.sourceInventories.active.metadataReused,max);
   assert.equal(report.index.work.graphBuilds.recent.length+report.index.work.graphBuilds.omitted,12);
   assert.equal(report.index.work.sourceInventories.recent.length+report.index.work.sourceInventories.omitted,12);
 });
@@ -136,15 +160,29 @@ test('snapshot attempt attribution survives only through finite allowlisted scal
   Object.assign(h,{attempts:2,route:'full-snapshot',firstFailure:{reason:'publication-superseded',phase:'pages',operation:'checkpoint',
     publicationCause:'file-patch',attempt:1,pages:0,relations:0,evidence:0,expectedPublication:2,actualPublication:3,sourceRevision:0,policyRevision:1,
     path:'private-note.md',signature:'private-source-signature',error:new Error('private-note-body')}});
+  h.observedSaves=5;h.editedFiles=2;
+  const repair={preparationPasses:4,preparationSourceRetries:2,repairAttempts:3,repairDeferrals:2,
+    firstRepairAt:1730000000000,repairElapsedMs:471,firstRepairBlock:'busy',lastRepairBlock:'source-pending'};
+  Object.assign(h,repair);
+  h.retryFailure={...h.firstFailure,reason:'physical-stat-changed',attempt:2,phase:'evidence'};
   const first=payload(createSupportReport(input)).index.hydration;
+  assert.equal(first.observedSaves,5);assert.equal(first.editedFiles,2);
+  for(const [key,value] of Object.entries(repair))assert.equal(first[key],value,key);
+  assert.equal(first.retryFailure.reason,'physical-stat-changed');assert.equal(first.retryFailure.attempt,2);
+  assert.equal(first.retryFailure.phase,'evidence');
   assert.equal(first.attempts,2);assert.equal(first.route,'full-snapshot');
   assert.equal(first.firstFailure.reason,'publication-superseded');assert.equal(first.firstFailure.operation,'checkpoint');
   assert.equal(first.firstFailure.publicationCause,'file-patch');assert.equal(first.firstFailure.expectedPublication,2);
   const serialized=JSON.stringify(first);assert(!serialized.includes('private-'));
   h.firstFailure.reason='private-note.md';h.firstFailure.operation='private-source-signature';h.route='private-note-body';
+  h.firstRepairBlock='private-note.md';h.lastRepairBlock='private-field';h.repairElapsedMs=Number.NaN;
+  h.preparationPasses=-1;
+  assert.equal(payload(createSupportReport(input)).index.hydration.repairElapsedMs,null);
+  assert.equal(payload(createSupportReport(input)).index.hydration.preparationPasses,null);
   const hostile=JSON.stringify(payload(createSupportReport(input)).index.hydration);
   assert(!hostile.includes('private-'));
   let calls=0;
+  Object.defineProperty(h,'retryFailure',{get(){calls++;throw Error('private-retry');}});
   Object.defineProperty(h,'firstFailure',{get(){calls++;throw Error('private-body');}});
   assert.equal(payload(createSupportReport(input)).index.hydration.firstFailure,null);assert.equal(calls,0);
 });
@@ -260,6 +298,14 @@ test("bad injected clocks cannot break capture or move occurrence backwards", /*
 });
 test("maximum hostile-safe report truncates oldest events deterministically before startup rows", /** Bound final clipboard bytes after indented Markdown formatting, not only the raw ring JSON. */ () => {
   const input = inputFixture(), max = Number.MAX_SAFE_INTEGER;
+  input.indexReport.persistence = { admittedCancellations: max, deferredRetries: max, pageRefreshes: max,
+    restoreDelta: { classification: "folders", added: max, removed: max, markdownAdded: max, markdownRemoved: max, foldersAdded: max, foldersRemoved: max },
+    restoreRejection: "checkpoint-evidence-storage-unavailable", buildTrigger: "startup:partial-restore-incomplete", foldedSaves: max,
+    cancellationsByPhase: { none: max, open: max, pages: max, evidence: max, activate: max },
+    cancellationsByKind: { none: max, physical: max, semantic: max, discovery: max, other: max },
+    lastCancellationKind: "discovery", lastCancellationPhase: "evidence" };
+  input.indexReport.recovery = { source: { restartRootSequenceChanges: max, restartRootSequenceReuses: max,
+    restartRootSequenceRechecks: max, restartRootSequenceUnproven: max }, snapshot: { pageRefresh: true } };
   input.startup.enabled = true;
   input.startup.phases = Array.from({ length: 32 }, /** Construct the largest allowed scalar phase fixtures. */ (_, index) => ({ lane: "hydration", phase: "dependency-final-validation", pass: max, processed: max, total: max,
     startedMs: max, endedMs: max, uniqueOwners: max, counters: { physicalRevisionComparisons: max, headPageOwners: max, inventoryFiles: max, inventoryFolders: max } }));
@@ -267,6 +313,12 @@ test("maximum hostile-safe report truncates oldest events deterministically befo
   input.session.events = Array.from({ length: 96 }, /** Arrange oldest-to-newest event identity for trimming assertions. */ (_, index) => ({ code: "semantic-preparation-failure", atMs: index, phase: "dependency-final-validation", category: "navigation", outcome: "superseded", durationMs: max, count: max }));
   const text = createSupportReport(input), report = payload(text); assert.equal(createSupportReport(input), text);
   assert(Buffer.byteLength(text) <= SUPPORT_REPORT_BYTE_LIMIT); assert(report.truncation.oldestEventsOmitted > 0);
+  assert.equal(report.index.cache.persistence.admittedCancellations, max);
+  assert.deepEqual(report.index.cache.persistence.restoreDelta, input.indexReport.persistence.restoreDelta);
+  assert.deepEqual(report.index.cache.persistence.cancellationsByPhase, input.indexReport.persistence.cancellationsByPhase);
+  assert.deepEqual(report.index.cache.persistence.cancellationsByKind, input.indexReport.persistence.cancellationsByKind);
+  assert.equal(report.index.cache.writer.pageRefresh, true);
+  assert.equal(report.index.recovery.source.restartRootSequenceUnproven, max);
   assert.equal(report.truncation.oldestStartupPhasesOmitted, 0); assert.equal(report.truncation.oldestStartupOverlapsOmitted, 0);
   assert.equal(report.session.events.length + report.truncation.oldestEventsOmitted, 96);
   if (report.session.events.length) { assert.equal(report.session.events[0].atMs, report.truncation.oldestEventsOmitted); assert.equal(report.session.events.at(-1).atMs, 95); }
@@ -281,9 +333,9 @@ test("large sparse arrays and dynamic counters are projected with fixed work and
   assert(!JSON.stringify(report).includes("secret")); assert(Buffer.byteLength(createSupportReport(input)) <= SUPPORT_REPORT_BYTE_LIMIT);
 });
 test("predeclared composed reasons remain useful, arbitrary ASCII strings do not", /** Preserve native index categories while refusing an apparently syntactically safe private token. */ () => {
-  const input = inputFixture(); const reasons = ["cold-progressive:startup:no-snapshot", "per-file-patch:metadata:changed|vault:create-markdown", "active-pages-missing-chunk", "checkpoint-quota-exceeded", "my-secret-api-token"];
+  const input = inputFixture(); const reasons = ["cold-progressive:startup:no-snapshot", "per-file-patch:metadata:changed|vault:create-markdown", "active-pages-missing-chunk", "checkpoint-quota-exceeded", "snapshot-structure-mismatch", "my-secret-api-token"];
   input.indexReport.decisions = reasons.map(/** Exercise native diagnostic variants without injecting executable owners. */ reason => ({ stage: "restore", reason, at: 10 }));
-  assert.deepEqual(payload(createSupportReport(input)).index.decisions.map(/** Compare only projected reason codes. */ row => row.reason), [...reasons.slice(0, 4), "unrecognized"]);
+  assert.deepEqual(payload(createSupportReport(input)).index.decisions.map(/** Compare only projected reason codes. */ row => row.reason), [...reasons.slice(0, -1), "unrecognized"]);
 });
 test("deterministic hostile scalar fuzz cannot leak through accepted DTO property names", /** Sweep every user-string boundary using realistic unique private payloads and Unicode escapes. */ () => {
   for (let index = 0; index < 256; index++) {

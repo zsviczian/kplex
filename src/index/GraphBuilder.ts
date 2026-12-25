@@ -3,13 +3,18 @@
  * structure, cached link maps and Markdown semantics into a private snapshot. Complete parser output
  * is shared with source/URL consumers using exact observation tokens on existing
  * hot and batched body records. Parser reuse never grants neutral-source durability or clears dirty state.
- * Current parser tokens supersede equal-mtime hot bodies; graph receipts fence the final source commit.
+ * Full builds retain selected parser inputs only for their lookup batch. Current parser tokens
+ * supersede equal-mtime hot bodies and graph receipts fence the final source commit.
+ * A cold coordinator can distinguish queued Markdown edits from unrelated compiler inputs.
+ * Physical and host digests still fence publication. Edited atomic owners require a later patch.
  * Cold startup can publish a structure/link baseline and then reuse the same atomic per-file patch boundary to add
  * Markdown semantics progressively without exposing half-committed source state. Node-only recovery
  * streams current durable source facts through the same compiler without retaining relationships.
  * On-demand owners reuse this patch boundary and durable body records; independent background URL
  * discovery uses canonical source patches in an independent graph without unrelated document relationships.
  * Both patch paths consume ordered contributions and resolve pairs after merging other owners.
+ * Restart repair binds new folder ancestors, native files and affected Markdown owners in
+ * the same overlay so neither partial incidence nor the staged identities leak to readers.
  * Compiler and collector CPU slices dispatch host event tasks, then retain the existing caller-owned
  * cancellation and optional foreground-priority checkpoints before continuing private preparation.
  * URL-only commits may adopt bounded evidence deltas only after their caller confirms exclusive
@@ -17,7 +22,7 @@
  * Only independent URL-owner staging activates canonical target/kind facts; ordinary Markdown
  * reconciliation keeps its existing iteration and never creates a whole-graph derived index.
  * URL-only pruning uses canonical lazy existence; ordinary Markdown retains its ordered iterator.
- * Sources with matching fingerprints publish field/cache/mtime changes without cloning adjacency
+ * Sources with matching fingerprints and bindings publish field/cache/mtime changes without cloning adjacency
  * or adding evidence layers. Map-depth maintenance stays independent of maintenance for new forks.
  * URL-only staging borrows replace-only facets; owned adjacency forks preserve ordering and bounded
  * private delta replay. Display isolation and exact live ownership are separately certified by GraphIndex.
@@ -94,8 +99,9 @@ export type PatchFileCommit = Readonly<{
   sourcePath: string;
   touchedPagePaths: ReadonlySet<string>;
   semanticChanged: boolean;
-  /** Exact source fingerprint matched; unlike node-only repairs, no compiled incidence changed. */
+  /** Topology matched. A provenance-only recompile still changes durable evidence. */
   unchangedSource?: boolean;
+  provenanceChanged?: boolean;
   /** A semantic no-op can still introduce a field into the persisted discovery catalog. */
   discoveryChanged?: boolean;
   /** A later equal-stat edit or metadata observation cannot be acknowledged by this commit. */
@@ -103,6 +109,11 @@ export type PatchFileCommit = Readonly<{
 }>;
 
 export type PatchFilePublisher = (commit: PatchFileCommit, publishPreparedState: () => void) => void;
+
+/** Only this module can lend the patcher a private, already-forked attachment transaction.
+ * The graph is written there directly. Even hot caches and fingerprints wait for the full batch. */
+const attachmentBatch = Symbol("private attachment repair");
+type AttachmentCommit = { commit: PatchFileCommit; publishMetadata: () => void };
 
 /** A live URL owner alone can certify exclusive adjacency at synchronous commit. */
 export type UrlAdjacencyPrivacy = (path: string, neighbours: Map<string, Relation>) => boolean;
@@ -114,6 +125,14 @@ type FileRevision = {
   ctime: number;
   sourceRevision?: number;
 };
+
+/** Private to one lookup batch. The selected body can outlive eviction but never its native input. */
+type BodyBatchRevision = FileRevision & {
+  inputToken?: string;
+  retained?: FieldCacheEntry;
+  sourceBody?: ParsedBodyMetadata;
+};
+type BodyBatchFailure = "body-input-changed" | "body-unavailable";
 
 /** These original declaration kinds alone sustain the existing URL-origin lifetime policy. */
 const URL_ORIGIN_REFERENCE_KINDS: ReadonlySet<EvidenceSourceKind> = new Set([
@@ -227,6 +246,11 @@ class PatchOverlayMap<K, V> extends Map<K, V> {
     if (this.base.has(key)) return this.base.get(key);
     return this.removed.has(key) ? undefined : this.local.get(key);
   }
+  /** Read the effective staged value without cloning an untouched adjacency. A retired
+   * endpoint has no current value, even if its old identity may be reused at publication. */
+  stagedValue(key: K): V | undefined {
+    return this.removed.has(key) ? undefined : this.local.has(key) ? this.local.get(key) : this.base.get(key);
+  }
   changeCount(): number { return this.local.size + this.removed.size; }
   async flattenCooperative(checkpoint: () => Promise<boolean>): Promise<Map<K, V> | null> {
     const flattened = new Map<K, V>();
@@ -282,6 +306,13 @@ function publishGraphPage(target: GraphPage, staged: GraphPage): void {
   target.transient = staged.transient;
 }
 
+/** Only the cold coordinator can account for native Markdown events with a retained patch owner. */
+export type StartupMarkdownChanges = {
+  count: number;
+  owners: Map<string, number>;
+  processed: number;
+};
+
 /**
  * Builds a complete graph snapshot from vault inputs. It does not publish state or service UI
  * queries; those responsibilities belong to GraphIndex. Collectors emit normalized source facts;
@@ -289,12 +320,22 @@ function publishGraphPage(target: GraphPage, staged: GraphPage): void {
  */
 export class GraphBuilder {
   private sliceStartedAt = perfNow();
+  private batchFailure: BodyBatchFailure | null = null;
   private patchTouchedPagePaths: Set<string> | null = null;
   private readonly sourcePublications = new Map<string, SourceGraphPublication>();
   private readonly semanticFrontmatterFields: Set<string>;
   private readonly semanticInlineFields: Set<string>;
   private readonly metadataSourceHost: ObsidianMetadataSourceHost;
   private readonly metadataSourceSettings: ObsidianMetadataSourceSettings;
+
+  /** Expose one anonymous failure reason for the last full build without retaining any file inputs. */
+  get bodyBatchFailure(): BodyBatchFailure | null { return this.batchFailure; }
+
+  /** Fail closed on a changed or lost selection. Caller cancellation remains a separate outcome. */
+  private abortBodyBatch(reason: BodyBatchFailure = "body-input-changed"): false {
+    this.batchFailure = reason;
+    return false;
+  }
 
   /** Retain finite compatibility facets without selecting ontology/image inputs for collection.
    * An explicit fingerprint map is the sole proof of semantics already applied to its canonical
@@ -309,6 +350,7 @@ export class GraphBuilder {
     private semanticFingerprints?: Map<string, string>,
     private sourceAcquisition: ObsidianSourceAcquisition | null = null,
     private readonly backgroundCheckpoint?: () => Promise<void>,
+    private readonly startupChanges?: StartupMarkdownChanges,
   ) {
     this.metadataSourceHost = createObsidianMetadataSourceHost(app);
     this.metadataSourceSettings = {
@@ -331,6 +373,13 @@ export class GraphBuilder {
    */
   acknowledgePublishedSources(onCommitted?: (path: string) => void, completeEagerGraph = false): void {
     for (const receipt of this.sourcePublications.values()) {
+      // The eager compiler reads host links before the note body. A later host edit can
+      // therefore predate a current body receipt. Require a real owner patch for the pair.
+      // Progressive per-file commits already replace every source family together.
+      if (completeEagerGraph && this.startupChanges?.owners.has(receipt.sourcePath)) {
+        this.semanticFingerprints?.delete(receipt.sourcePath);
+        continue;
+      }
       // Retire the coordinator's matching observation at the same synchronous publication.
       // A later edit/cache replacement must survive even when an unrelated source was covered.
       if (receipt.isCurrent() || (completeEagerGraph && receipt.hasOnlyQueuedDependency())) onCommitted?.(receipt.sourcePath);
@@ -358,8 +407,9 @@ export class GraphBuilder {
     return sourceFingerprint(this.sourceFingerprintInputs(file, body));
   }
 
-  /** Full builds and patches hash the same neutral stream cooperatively before publication fences. */
-  private async semanticSourceSignatureCooperative(file: TFile, body: ParsedBodyMetadata): Promise<string | null> {
+  /** Full builds, patches and private startup comparisons hash the same neutral stream.
+   * A digest alone does not grant graph authority or establish literal resolution equality. */
+  async semanticSourceSignatureCooperative(file: TFile, body: ParsedBodyMetadata): Promise<string | null> {
     return sourceFingerprintCooperative(this.sourceFingerprintInputs(file, body), () => this.yieldToHost());
   }
 
@@ -588,11 +638,11 @@ export class GraphBuilder {
     }
 
     // Preserve the legacy first-meaningful URL label rule without cloning every referenced page.
-    // Inspect the published value and clone only a URL page that actually needs a label upgrade.
+    // Inspect the current value and clone only a URL page that actually needs a label upgrade.
     for (const node of patch.compilation.nodes.values()) {
       if (node.kind !== "url" || !node.semanticPath || !node.name || node.name === node.url) continue;
       const published = isPatchOverlayMap(state.pages)
-        ? state.pages.publicationValue(node.semanticPath)
+        ? state.pages.stagedValue(node.semanticPath)
         : state.pages.get(node.semanticPath);
       if (published?.url && published.name === published.url) {
         const staged = state.pages.get(node.semanticPath);
@@ -748,6 +798,7 @@ export class GraphBuilder {
    */
   async build(options: Readonly<{ acquireSources?: boolean; onProgress?: (processed: number, total: number) => void;
     onPhase?: (phase: "host-links" | "notes" | "verify-structure" | "relationships" | "bind-graph") => void }> = {}): Promise<GraphState | null> {
+    this.batchFailure = null;
     this.plugin.startupDiagnostics?.recordWork("fullBuildStarts");
     const compiler = this.createFullCompiler();
     const structuralRead = await this.collectStructuralSources(compiler);
@@ -811,6 +862,32 @@ export class GraphBuilder {
   }
 
   /**
+   * Prove a small owner has no external property candidates. Both supported external
+   * forms in iterateLinkReferencesFromValue require a literal :// in the raw value.
+   * Keep map-only inline input, nested values and large records on the cooperative
+   * collector. A positive result is only a request to run that collector.
+   */
+  private mayHaveUrlProperties(frontmatter: Record<string, unknown> | undefined, body: ParsedBodyMetadata): boolean {
+    if (body.inlineFieldOccurrences.length > 32) return true;
+    for (const field in body.inlineFields) if (Object.prototype.hasOwnProperty.call(body.inlineFields, field)) return true;
+    let remaining = 32, chars = 8192;
+    const candidate = (value: unknown): boolean => {
+      if (--remaining < 0) return true;
+      if (typeof value !== "string") return value !== null && typeof value === "object";
+      chars -= value.length;
+      return chars < 0 || value.includes("://");
+    };
+    for (const field in frontmatter) {
+      if (field === "position" || !Object.prototype.hasOwnProperty.call(frontmatter, field)) continue;
+      const value = frontmatter[field];
+      if (Array.isArray(value)) {
+        if (--remaining < 0 || value.length > remaining || value.some(candidate)) return true;
+      } else if (candidate(value)) return true;
+    }
+    return body.inlineFieldOccurrences.some(item => candidate(item.value));
+  }
+
+  /**
    * Replace one owner's URL-only contribution in an independent disposable graph. The canonical
    * patch preparer and origin-lifetime reconciliation are shared with ordinary Markdown patches;
    * existing inline/property grammar is restricted to external targets; unrelated note relations and source inventory are not acquired here.
@@ -828,7 +905,19 @@ export class GraphBuilder {
     if (!this.isCurrent() || !(await this.compactPublishedPatchLayers(state))) return null;
     const staged = this.createPatchState(state, true, true, Boolean(canAdoptAdjacency));
     try {
-      if (!staged.pages.has(sourcePath)) this.addPage(staged, this.createPage({ path: sourcePath, name: file.basename, file }));
+      if (!staged.pages.has(sourcePath)) {
+        this.addPage(staged, this.createPage({ path: sourcePath, name: file.basename, file }));
+        // Inline text alone used to run a complete empty evidence patch. Keep the
+        // materialized document and the normal atomic publication, including indexes.
+        // Replacements must still retire any prior incidence, aliases and origins.
+        if (!body.urls.length && !this.mayHaveUrlProperties(this.app.metadataCache.getFileCache(file)?.frontmatter ?? cachedFrontmatter, body)
+          && staged.evidence.declarationsTouchingIterator(sourcePath).next().done) {
+          if (!this.isCurrent() || !this.fileRevisionMatches(file, revision)) return null;
+          const affected = new Set([sourcePath]);
+          this.publishUrlPatch(state, staged, sourcePath, affected, publisher, canAdoptEvidence, canAdoptAdjacency);
+          return affected;
+        }
+      }
       const source = entityFactForFile(file);
       const preparer = new NormalizedSourcePatchPreparer(nodeId(sourcePath), this.fullCompilerSettings(),
         this.patchCompilerRuntime(), this.patchReadPort(staged), referencePolicy);
@@ -843,11 +932,14 @@ export class GraphBuilder {
         if (!(await preparer.acceptBatch(read, { boundary, sequence, final: start + 256 >= body.urls.length, records }))) return null;
       }
       if (!preparer.completeRead(read, boundary)) return null;
-      const references = new ObsidianReferenceSourceCollector(
-        { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
-        { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => 0 }, file,
-        mergeFileMetadata(this.app.metadataCache.getFileCache(file) ?? (cachedFrontmatter ? { frontmatter: cachedFrontmatter } : null), body), { externalOnly: true });
-      if (!(await this.collectPatchFinalSource(preparer, references))) return null;
+      const cache = this.app.metadataCache.getFileCache(file) ?? (cachedFrontmatter ? { frontmatter: cachedFrontmatter } : null);
+      if (this.mayHaveUrlProperties(cache?.frontmatter, body)) {
+        const references = new ObsidianReferenceSourceCollector(
+          { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
+          { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => 0 }, file,
+          mergeFileMetadata(cache, body), { externalOnly: true });
+        if (!(await this.collectPatchFinalSource(preparer, references))) return null;
+      }
       const result = await preparer.finishForMerge();
       if (result.outcome !== "prepared" || !this.fileRevisionMatches(file, revision)) return null;
       const affected = new Set<string>([sourcePath]), urls = new Set<string>();
@@ -1053,11 +1145,11 @@ export class GraphBuilder {
     return {
       entity: (ref: SourceEntityRef): SourceEntityFact | undefined => {
         if (!ref.semanticPath) return undefined;
-        // Preparation reads the stable published value, not a clone in the private transaction.
+        // Read additions, removals and any earlier owner already staged in this transaction.
         // The legacy GraphState is path-keyed; the portable side still retains/refers to the exact
         // producer NodeId supplied in `ref`, and host path binding remains outside core.
         const page = isPatchOverlayMap(state.pages)
-          ? state.pages.publicationValue(ref.semanticPath)
+          ? state.pages.stagedValue(ref.semanticPath)
           : state.pages.get(ref.semanticPath);
         if (!page) return undefined;
         const entity: SourceEntityRef = {
@@ -1106,13 +1198,14 @@ export class GraphBuilder {
       && this.isCurrent();
   }
 
+  /** Read one patch owner's current links independently of other tracked startup observations. */
   private async collectPatchHostLinks(
     preparer: NormalizedSourcePatchPreparer,
     sourcePath: string,
   ): Promise<boolean> {
     const collector = new ObsidianHostLinkSourceCollector(
       { vault: this.app.vault, metadataCache: this.app.metadataCache },
-      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.plugin.getIndexSourceRevision() },
+      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.compilerSourceRevision(sourcePath) },
       sourcePath,
     );
     const read = preparer.beginRead(collector.boundary);
@@ -1139,7 +1232,7 @@ export class GraphBuilder {
     const runtime = {
       isCurrent: this.isCurrent,
       checkpoint: () => this.yieldToHost(),
-      sourceRevision: () => this.plugin.getIndexSourceRevision(),
+      sourceRevision: () => this.compilerSourceRevision(file.path),
     };
     const structural = new ObsidianStructuralPatchSourceCollector(
       { vault: this.app.vault, metadataCache: this.app.metadataCache }, runtime, file,
@@ -1223,13 +1316,23 @@ export class GraphBuilder {
     this.patchTouchedPagePaths?.add(page.path);
   }
 
+  /** Deduct only events retained by this startup writer. Structural digests, exact native
+   * binding and host-link verification still apply. An edit to the source under collection
+   * also invalidates that read even if Obsidian preserved the file's physical timestamps. */
+  private compilerSourceRevision(owner?: string): number {
+    const revision = this.plugin.getIndexSourceRevision();
+    const changes = this.startupChanges;
+    return changes ? revision - changes.count + (owner ? changes.owners.get(owner) ?? 0 : 0) : revision;
+  }
+
+  /** Open a private structure read and retain its physical and tag digest through final binding. */
   private async collectStructuralSources(compiler: NormalizedGraphCompiler): Promise<{
     collector: ObsidianStructuralSourceCollector;
     read: GraphCompilerSourceRead;
   } | null> {
     const collector = new ObsidianStructuralSourceCollector(
       { vault: this.app.vault, metadataCache: this.app.metadataCache },
-      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.plugin.getIndexSourceRevision() },
+      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.compilerSourceRevision() },
     );
     const read = compiler.beginRead(collector.boundary);
     const consumed = await collector.collectBatches((batch) => compiler.acceptBatch(read, batch));
@@ -1247,10 +1350,11 @@ export class GraphBuilder {
       && this.isCurrent();
   }
 
+  /** Verify the complete host-link digest before consuming the separate Markdown sources. */
   private async collectHostLinkSources(compiler: NormalizedGraphCompiler): Promise<boolean> {
     const collector = new ObsidianHostLinkSourceCollector(
       { vault: this.app.vault, metadataCache: this.app.metadataCache },
-      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.plugin.getIndexSourceRevision() },
+      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.compilerSourceRevision() },
     );
     const read = compiler.beginRead(collector.boundary);
     if (!(await collector.collectBatches((batch) => compiler.acceptBatch(read, batch)))) return false;
@@ -1285,7 +1389,7 @@ export class GraphBuilder {
     const runtime = {
       isCurrent: this.isCurrent,
       checkpoint: () => this.yieldToHost(),
-      sourceRevision: () => this.plugin.getIndexSourceRevision(),
+      sourceRevision: () => this.compilerSourceRevision(file.path),
     };
     const metadata = new ObsidianMetadataSourceCollector(
       this.metadataSourceHost, runtime, file, meta, this.metadataSourceSettings, "metadata",
@@ -1357,7 +1461,9 @@ export class GraphBuilder {
     return state;
   }
 
-  /** Acquire bounded body batches, stream neutral facts and hash cooperatively under source/file fences. */
+  /** Acquire bounded body batches, stream neutral facts and hash cooperatively under source/file fences.
+   * Retain references to hot hits skipped by IndexedDB until this batch is consumed. Inserting a
+   * preceding miss can evict a later hit, particularly after an interrupted full build. */
   private async collectMarkdownSources(compiler: NormalizedGraphCompiler, acquireSources: boolean,
     onProgress?: (processed: number, total: number) => void): Promise<boolean> {
     const files = this.app.vault.getMarkdownFiles();
@@ -1413,44 +1519,44 @@ export class GraphBuilder {
     for (let batchStart = 0; batchStart < files.length; batchStart += lookupBatchSize) {
       if (!this.isCurrent()) return false;
       const batchFiles = files.slice(batchStart, batchStart + lookupBatchSize);
-      const revisions = new Map(batchFiles.map((file) => [file, this.captureFileRevision(file)] as const));
-      const misses = batchFiles.filter((file) => {
-        const revision = revisions.get(file)!;
+      const revisions = new Map<TFile, BodyBatchRevision>();
+      const misses: TFile[] = [];
+      const requests: BodyCacheRequest[] = [];
+      for (const file of batchFiles) {
+        const revision: BodyBatchRevision = this.captureFileRevision(file);
+        revisions.set(file, revision);
+        const request: BodyCacheRequest | null = this.sourceAcquisition ? this.sourceAcquisition.getBodyCacheRequest(file)
+          : { path: revision.path, mtime: revision.mtime };
+        revision.inputToken = request?.inputToken;
         const hot = this.fieldCache.get(revision.path);
-        const inputToken = this.sourceAcquisition?.getBodyCacheRequest(file)?.inputToken;
-        return hot?.mtime !== revision.mtime || (inputToken !== undefined
-          ? hot?.inputToken !== inputToken : this.sourceAcquisition?.needsBodyRead(file));
-      });
-      const durable = new Map<string, ParsedBodyMetadata>();
-      const durableTokens = new Map<string, string>();
+        if (request && hot?.mtime === revision.mtime && (request.inputToken === undefined || hot.inputToken === request.inputToken)) {
+          revision.retained = hot;
+        } else {
+          misses.push(file);
+          if (request) requests.push(request);
+        }
+      }
       // Current grammar body-cache records are already batched. On a complete settings rebuild, use those
       // first, then decode neutral chunks only for actual body-cache misses. Reading and pinning
       // every neutral source before the batch lookup made large-vault rebuilds IDB-bound.
-      const legacyRequests = misses.flatMap((file) => {
-        const revision = revisions.get(file)!;
-        const request: BodyCacheRequest | null = this.sourceAcquisition ? this.sourceAcquisition.getBodyCacheRequest(file)
-          : { path: revision.path, mtime: revision.mtime };
-        return request ? [request] : [];
-      });
-      const legacy = await this.bodyCache.getBodies(legacyRequests);
-      for (const [path, body] of legacy) durable.set(path, body);
-      for (const request of legacyRequests) if (request.inputToken !== undefined && legacy.has(request.path)) {
-        durableTokens.set(request.path, request.inputToken);
-      }
+      const durable = await this.bodyCache.getBodies(requests);
       if (this.sourceAcquisition) for (const file of misses) {
         if (durable.has(file.path) || this.sourceAcquisition.needsBodyRead(file)) continue;
         const body = await this.sourceAcquisition.readBody(file, this.isCurrent, true);
-        if (!this.isCurrent() || !this.fileRevisionMatches(file, revisions.get(file)!)) return false;
-        if (body) durable.set(file.path, body);
+        if (!this.isCurrent()) return false;
+        const revision = revisions.get(file)!;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
+        if (body) revision.sourceBody = body;
       }
       if (!this.isCurrent()) return false;
       // TFile.stat is mutable. Never let an old body read be committed under a newer revision.
       // Abort this private full build if a source changed while the durable lookup was in flight;
       // Main.ts retains the dirty backlog and coalesces the replacement build.
-      if (batchFiles.some((file) => !this.fileRevisionMatches(file, revisions.get(file)!))) return false;
+      if (batchFiles.some(/** Reject superseded durable inputs before native reads. */ file =>
+        !this.fileRevisionMatches(file, revisions.get(file)!))) return this.abortBodyBatch();
 
-      const fresh = new Map<string, FieldCacheEntry>();
-      const needsRead = misses.filter((file) => !durable.has(file.path));
+      const needsRead = misses.filter(/** Native reads are the last resort for an uncovered body. */ file =>
+        !durable.has(file.path) && !revisions.get(file)!.sourceBody);
       for (const group of readGroups(needsRead)) {
         if (!this.isCurrent()) return false;
         const contents = await Promise.all(group.map(async (file) => ({
@@ -1466,7 +1572,8 @@ export class GraphBuilder {
           // The worker itself does not checkpoint. Admit this P4 submission before checking whether
           // higher-priority work completed the exact input during native I/O or priority suspension.
           if (this.backgroundCheckpoint) await this.backgroundCheckpoint();
-          if (!this.isCurrent() || !this.fileRevisionMatches(file, revision) || bodyInput?.isCurrent() === false) return false;
+          if (!this.isCurrent()) return false;
+          if (!this.fileRevisionMatches(file, revision) || bodyInput?.isCurrent() === false) return this.abortBodyBatch();
           const request = this.sourceAcquisition?.getBodyCacheRequest(file);
           if (request?.inputToken !== undefined) {
             const hot = this.fieldCache.get(revision.path);
@@ -1474,15 +1581,18 @@ export class GraphBuilder {
               : this.bodyCache.getQueuedBody(revision.path, revision.mtime, request.inputToken);
             if (shared) {
               const entry = { mtime: revision.mtime, body: shared, inputToken: request.inputToken };
-              fresh.set(revision.path, entry);
+              revision.retained = entry;
+              revision.inputToken = entry.inputToken;
               this.rememberFieldCache(revision.path, entry);
               continue;
             }
           }
           const body = await this.parseBody(content);
-          if (!body || !this.isCurrent() || !this.fileRevisionMatches(file, revision) || bodyInput?.accept() === false) return false;
+          if (!body || !this.isCurrent()) return false;
+          if (!this.fileRevisionMatches(file, revision) || bodyInput?.accept() === false) return this.abortBodyBatch();
           const entry = { mtime: revision.mtime, body, inputToken: bodyInput?.inputToken };
-          fresh.set(revision.path, entry);
+          revision.retained = entry;
+          revision.inputToken = entry.inputToken;
           // Complete lexical input may serve URL/foreground work before this private graph's
           // group yield. Durability stays batched; semantic signatures publish only below.
           this.rememberFieldCache(revision.path, entry);
@@ -1496,15 +1606,25 @@ export class GraphBuilder {
       for (const file of batchFiles) {
         if (!this.isCurrent()) return false;
         const revision = revisions.get(file)!;
-        if (!this.fileRevisionMatches(file, revision)) return false;
-        let entry = this.fieldCache.get(revision.path);
-        const inputToken = this.sourceAcquisition?.getBodyCacheRequest(file)?.inputToken;
-        if (!entry || entry.mtime !== revision.mtime || (inputToken !== undefined
-          ? entry.inputToken !== inputToken : this.sourceAcquisition?.needsBodyRead(file))) {
-          const body = durable.get(revision.path) ?? fresh.get(revision.path)?.body;
-          if (!body) return false;
-          entry = { mtime: revision.mtime, body,
-            inputToken: durable.has(revision.path) ? durableTokens.get(revision.path) : fresh.get(revision.path)?.inputToken };
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
+        const request = this.sourceAcquisition?.getBodyCacheRequest(file);
+        if (request === null) return this.abortBodyBatch();
+        // A later completed parser observation can supersede an equal-stat body. Take an
+        // exact live replacement, or require the original selection to remain current.
+        const inputToken = request?.inputToken;
+        let entry = revision.retained;
+        if (inputToken !== revision.inputToken) {
+          const current = this.fieldCache.get(revision.path);
+          if (inputToken === undefined || current?.inputToken !== inputToken || current.mtime !== revision.mtime) return this.abortBodyBatch();
+          entry = current;
+        }
+        // Do not reinsert evicted hits. Doing so would cascade evictions into the next batch.
+        if (!entry) {
+          const body = revision.sourceBody ?? durable.get(revision.path);
+          if (!body) return this.abortBodyBatch("body-unavailable");
+          // A neutral source is independently authenticated. It cannot inherit a parser token
+          // from a body-cache request that missed.
+          entry = { mtime: revision.mtime, body, inputToken: revision.sourceBody ? undefined : inputToken };
           this.rememberFieldCache(revision.path, entry);
         }
 
@@ -1512,14 +1632,17 @@ export class GraphBuilder {
         // Its durable source inventory runs independently after publication; awaiting one source
         // activation per file here would put storage latency on every settings rebuild.
         const acquisition = acquireSources ? await this.sourceAcquisition?.acquire(file, entry.body, this.isCurrent, true) : undefined;
-        if (acquisition?.current === false || !this.isCurrent() || !this.fileRevisionMatches(file, revision)) return false;
+        if (acquisition?.current === false || !this.isCurrent()) return false;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
         const sourcePublication = this.sourceAcquisition?.captureGraphSource(file);
         const meta = mergeFileMetadata(this.app.metadataCache.getFileCache(file), entry.body);
         const signature = await this.semanticSourceSignatureCooperative(file, entry.body);
-        if (!signature || !this.isCurrent() || !this.fileRevisionMatches(file, revision)) return false;
+        if (!signature || !this.isCurrent()) return false;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
         entry.semanticSignature = signature;
         this.semanticFingerprints?.set(revision.path, signature);
         if (!(await this.collectMetadataSources(compiler, file, meta))) return false;
+        if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
         if (!(await this.yieldToHost())) return false;
         if (sourcePublication) this.sourcePublications.set(file.path, sourcePublication);
         onProgress?.(++processed, files.length);
@@ -1527,6 +1650,76 @@ export class GraphBuilder {
     }
     if (!(await flushWrites())) return false;
     return this.isCurrent();
+  }
+
+  /**
+   * Bind an offline endpoint delta and all its Markdown owners in one sparse overlay. Added
+   * folder pages must precede their children and must not replace a published page. Incoming
+   * declarations are replaced by their proven owners, so dropping the old endpoint first lets
+   * the compiler recreate any remaining literal as a normal unresolved node. The same overlay
+   * preserves canonical relation targets for existing identities and keeps the previous read
+   * intact if any owner fails. The caller must recheck the native lifetime before publication.
+   */
+  async prepareEndpointRepair(state: GraphState, files: readonly TFile[], additions: readonly GraphPage[],
+    removals: ReadonlySet<string>, referrers: ReadonlySet<string>): Promise<{
+      touched: ReadonlySet<string>; current: () => boolean; publish: (publisher: PatchFilePublisher) => void;
+    } | null> {
+    const revisions = files.map(file => this.captureFileRevision(file));
+    if (!(await this.compactPublishedPatchLayers(state, true, true))) return null;
+    const staged = this.createPatchState(state), touched = new Set<string>();
+    for (const path of removals) {
+      const page = staged.pages.get(path);
+      if (!page || page.file || page.isFolder || page.isTag || page.url) return null;
+      for (const item of staged.evidence.declarationsTouchingIterator(path)) {
+        if (item.declaredTargetPath !== path || (item.sourceKind !== "file-tree" && !referrers.has(item.declaredByPath))) return null;
+      }
+      for (const neighbour of page.neighbours.keys()) {
+        staged.pages.get(neighbour)?.neighbours.delete(path);
+        touched.add(neighbour);
+      }
+      staged.evidence.removeDeclarationsTouching(path, () => true);
+      staged.pages.delete(path);
+      staged.lowercasePathMap.delete(path.toLowerCase());
+      touched.add(path);
+      if (!(await this.yieldToHost())) return null;
+    }
+    for (const page of additions) {
+      const path = page.path;
+      // The captured extension is ordered parent first. New folders, including empty
+      // branches, have no TFile and must resolve into this same private overlay.
+      const folder = page.isFolder ? path.slice("folder:".length).split("/").slice(0, -1).join("/") : page.file?.parent?.path;
+      const parent = folder && folder !== "/" ? "folder:" + folder : "folder:/";
+      if (!staged.pages.get(parent)?.isFolder) return null;
+      const previous = staged.pages.get(path);
+      if (page.isFolder && previous) return null;
+      if (previous) page.neighbours = previous.neighbours;
+      staged.pages.set(path, page);
+      staged.lowercasePathMap.set(path.toLowerCase(), path);
+      staged.evidence.addPair(parent, path, "child", RelationType.DEFINED, LinkDirection.FROM, {
+        sourceKind: "file-tree", definition: "file-tree",
+      });
+      this.resolvePatchEvidencePair(staged, parent, path);
+      this.resolvePatchEvidencePair(staged, path, parent);
+      touched.add(path);
+      touched.add(parent);
+      if (!(await this.yieldToHost())) return null;
+    }
+    const commits: AttachmentCommit[] = [];
+    const result = await this.patchMarkdownFiles(staged, files, {
+      useDurableCache: true, attachmentReferrers: referrers, [attachmentBatch]: commits,
+    });
+    if (!result.ok || commits.length !== files.length) return null;
+    return {
+      touched,
+      /** An earlier owner can change during compilation of the last one. */
+      current: () => this.isCurrent() && commits.every(({commit}, i) =>
+        this.fileRevisionMatches(files[i], revisions[i]) && commit.sourcePublication?.isCurrent() !== false),
+      /** No asynchronous work can split graph and source receipt publication. */
+      publish: publisher => {
+        this.commitPatchState(state, staged);
+        for (const {commit, publishMetadata} of commits) publisher(commit, publishMetadata);
+      },
+    };
   }
 
   /**
@@ -1538,7 +1731,7 @@ export class GraphBuilder {
    * left a hot body/fingerprint cache entry behind. Structural vault changes remain the caller's
    * responsibility. Cancellation still retains previously committed sources; progress is durable
    * through neutral source heads without pausing ingestion to serialize a full graph.
-   * Matching source fingerprints retain adjacency and evidence; field discovery, mtime, hot body
+   * Matching source fingerprints with unchanged resolution retain adjacency and evidence; field discovery, mtime, hot body
    * and fingerprint still publish together after source acquisition and exact revision/lifetime checks.
    */
   async patchMarkdownFiles(
@@ -1552,8 +1745,13 @@ export class GraphBuilder {
       sourceNodeBaseline?: boolean;
       /** Full cold-start ingestion counts every discovered field exactly once per source. */
       discoveryMode?: "patch" | "rebuild";
-      /** Reinterpret unchanged neutral source facts after a demanded semantic policy change. */
-      forceRecompile?: boolean;
+      /** Reinterpret all owners for policy changes, or just those whose foreground
+       * resolution proof has already been consumed before restoring a saved graph. */
+      forceRecompile?: boolean | ReadonlySet<string>;
+      /** An offline attachment change can alter a property binding without changing its
+       * owner's body. Preserve the normal semantic no-op for unrelated prose edits. */
+      attachmentReferrers?: ReadonlySet<string>;
+      [attachmentBatch]?: AttachmentCommit[];
       /** The owning progressive writer may service visible edits before private source staging.
        * Synchronous no-work/skip decisions add no task yield; a failed nested patch cancels this pass. */
       beforeFile?: (file: TFile) => Promise<"skip" | "cancel" | undefined> | "skip" | undefined;
@@ -1565,6 +1763,7 @@ export class GraphBuilder {
     const useDurableCache = options.useDurableCache === true;
     const awaitBodyWrite = options.awaitBodyWrite === true;
     const discoveryMode = options.discoveryMode ?? "patch";
+    const batch = options[attachmentBatch];
 
     for (const file of files) {
       if (!this.isCurrent()) return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
@@ -1577,17 +1776,23 @@ export class GraphBuilder {
       const fileTouchedPagePaths = new Set<string>();
       let sourcePublication: SourceGraphPublication | undefined;
       this.patchTouchedPagePaths = fileTouchedPagePaths;
-      const publishFileCommit = (semanticChanged: boolean, publishPreparedState: () => void, discoveryChanged = false): void => {
+      const publishFileCommit = (semanticChanged: boolean, publishPreparedState: () => void, discoveryChanged = false,
+        provenanceChanged = false): void => {
         fileTouchedPagePaths.add(sourcePath);
         const commit: PatchFileCommit = {
           sourcePath,
           touchedPagePaths: new Set(fileTouchedPagePaths),
           semanticChanged,
           ...(!semanticChanged ? { unchangedSource: true } : {}),
+          ...(provenanceChanged ? { provenanceChanged: true } : {}),
           ...(discoveryChanged ? {discoveryChanged: true} : {}),
           ...(sourcePublication ? { sourcePublication } : {}),
         };
         for (const path of fileTouchedPagePaths) touchedPagePaths.add(path);
+        if (batch) {
+          batch.push({commit, publishMetadata: publishPreparedState});
+          return;
+        }
         if (!options.publishFileCommit) {
           publishPreparedState();
           if (sourcePublication) this.sourcePublications.set(sourcePath, sourcePublication);
@@ -1681,15 +1886,20 @@ export class GraphBuilder {
       // An explicit receipt map belongs to this canonical graph. A body cache can outlive a
       // replaced/restored state, so its signature cannot certify an added structural-only page.
       // Standalone callers without a canonical map retain the historical cache-based behavior.
-      const previousSignature = discoveryMode === "rebuild" || options.forceRecompile
+      // Aggregate link counts can be identical even when two literals swap destinations.
+      // A changed authenticated resolution must publish before this fingerprint can be reused.
+      const forced = typeof options.forceRecompile === "boolean" ? options.forceRecompile : options.forceRecompile?.has(sourcePath);
+      const previousSignature = discoveryMode === "rebuild" || forced || options.attachmentReferrers?.has(sourcePath)
+        || sourcePublication?.resolutionChanged
         ? undefined
         : this.semanticFingerprints ? this.semanticFingerprints.get(sourcePath) : previousEntry?.semanticSignature;
-      if (!(await this.compactPublishedPatchLayers(state, previousSignature !== signature, true)) || !this.fileRevisionMatches(file, revision)) {
+      if ((!batch && !(await this.compactPublishedPatchLayers(state, previousSignature !== signature, true))) || !this.fileRevisionMatches(file, revision)) {
         return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
       }
-      const stagedState = this.createPatchState(state, previousSignature !== signature);
+      const stagedState = batch ? state : this.createPatchState(state, previousSignature !== signature);
 
       if (previousSignature === signature) {
+        const previousFieldCount = state.discoveredFields.size;
         // Only field discovery needs an overlay. The existing canonical page receives its scalar
         // mtime at commit; reading it through the staging map would clone all of its unchanged
         // adjacency/arrays. No shared page value is mutated during awaited source/field preparation.
@@ -1703,13 +1913,18 @@ export class GraphBuilder {
         if (!(await this.yieldToHost(true)) || !this.fileRevisionMatches(file, revision) || sourcePublication?.isCurrent() === false) {
           return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
         }
+        // A private batch copies page fields into existing identities at its final commit.
+        // Set the staged mtime there before the copy. A normal patch still owns the live page.
+        if (batch) page.mtime = revision.mtime;
         publishFileCommit(false, /** Publish metadata/cache together without an adjacency write. */ () => {
-          this.commitPatchState(state, stagedState);
-          page.mtime = revision.mtime;
+          if (!batch) {
+            this.commitPatchState(state, stagedState);
+            page.mtime = revision.mtime;
+          }
           if (retiredEndpoints) this.sourceAcquisition?.acknowledgeNodeImpacts(sourcePath, retiredEndpoints);
           this.rememberFieldCache(sourcePath, { mtime: revision.mtime, body, inputToken: bodyToken, semanticSignature: signature });
           this.semanticFingerprints?.set(sourcePath, signature);
-        }, stagedState.discoveredFields.size !== state.discoveredFields.size);
+        }, stagedState.discoveredFields.size !== previousFieldCount);
         semanticNoops += 1;
         if (!(await this.yieldToHost())) return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
         continue;
@@ -1750,7 +1965,11 @@ export class GraphBuilder {
           affected.add(item.declaredByPath);
           affected.add(item.declaredTargetPath);
           if (tagMembership) oldTagPaths.add(item.declaredByPath);
-          if (stagedState.pages.get(item.declaredTargetPath)?.url && URL_ORIGIN_REFERENCE_KINDS.has(item.sourceKind)) {
+          const target = stagedState.pages.get(item.declaredTargetPath);
+          if (options.attachmentReferrers && ownedByFile && target && !target.file && !target.url && !target.isTag && !target.isFolder) {
+            oldVirtualPaths.add(target.path);
+          }
+          if (target?.url && URL_ORIGIN_REFERENCE_KINDS.has(item.sourceKind)) {
             oldUrlPaths.add(item.declaredTargetPath);
           }
           return true;
@@ -1786,6 +2005,17 @@ export class GraphBuilder {
       for (const path of oldVirtualPaths) {
         const old = stagedState.pages.get(path);
         if (!old || old.file || old.url || old.isTag || old.isFolder) continue;
+        if (options.attachmentReferrers && !options.sourceNodeBaseline) {
+          // Durable source heads may already describe the new target. The snapshot still
+          // contains the old spelling, and another owner may legitimately still refer to it.
+          if (stagedState.evidence.declarationsTouchingIterator(path).next().done) {
+            stagedState.pages.delete(path);
+            if (stagedState.lowercasePathMap.get(path.toLowerCase()) === path) stagedState.lowercasePathMap.delete(path.toLowerCase());
+            affected.add(path);
+          }
+          if (!(await this.yieldToHost())) return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
+          continue;
+        }
         const ref: SourceEntityRef = { id: nodeId(path), kind: "unresolved", state: "unresolved", semanticPath: path };
         const node = await this.sourceAcquisition?.currentEndpointNode(ref,
           { revision: "source-node-prune", settings: this.fullCompilerSettings(), isCurrent: this.isCurrent },
@@ -1803,11 +2033,11 @@ export class GraphBuilder {
         return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
       }
       publishFileCommit(topologyChanged, () => {
-        this.commitPatchState(state, stagedState);
+        if (!batch) this.commitPatchState(state, stagedState);
         if (retiredEndpoints) this.sourceAcquisition?.acknowledgeNodeImpacts(sourcePath, retiredEndpoints);
         this.rememberFieldCache(sourcePath, { mtime: revision.mtime, body, inputToken: bodyToken, semanticSignature: signature });
         this.semanticFingerprints?.set(sourcePath, signature);
-      });
+      }, false, !topologyChanged);
       if (topologyChanged) semanticChanges += 1;
       else semanticNoops += 1;
       if (!(await this.yieldToHost())) return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
@@ -1838,6 +2068,7 @@ export class GraphBuilder {
     return true;
   }
 
+  /** Discover the patch owner's fields under the same source fence as its semantic collectors. */
   private async applyFieldNameSourceFacts(
     state: GraphState,
     file: TFile,
@@ -1845,7 +2076,7 @@ export class GraphBuilder {
   ): Promise<boolean> {
     const collector = new ObsidianMetadataSourceCollector(
       this.metadataSourceHost,
-      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.plugin.getIndexSourceRevision() },
+      { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.compilerSourceRevision(file.path) },
       file,
       meta,
       this.metadataSourceSettings,

@@ -2,17 +2,170 @@
  * Hydration lifetime/value/publication regressions through the production index and real Chromium
  * IndexedDB. Only explicit reentry/await holds are injected; snapshot decoding, graph semantics and
  * cancellation ownership remain production behavior. Complete warm-cache work counts preserve exact
- * ordered records without granting new source authority. Exercise sparse structured clones and
- * the lifetime of private evidence ingestion. Fixtures/wrappers retire on failure.
+ * ordered records without granting new source authority. Exercise sparse structured clones,
+ * chunk-local sharing, independent live relations, pair retirement and private evidence ingestion.
+ * Bounded navigation timing and body lookup counts cover only private full-graph readers.
+ * Fixtures and wrappers retire on failure.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromiumHarness } from './support/browserTypeScript.mjs';
 import { hydrationWorkBundle, contributorBrowserInitialize, initializeHydrationWork } from './support/hydrationWorkFixture.mjs';
-import {indexPacingHintSource} from './support/indexPacingHost.mjs';
+import {cacheSaveHintSource,indexPacingHintSource} from './support/indexPacingHost.mjs';
 import {probeEvidenceAppends} from './support/evidenceAppendProbe.mjs';
 
 const bundle = await hydrationWorkBundle({}, ['src/index/SectionExpansion.ts', 'src/ui/plexViews/sections.ts', 'src/core/plex/views/sections.ts']);
+
+/** Private hydration must preserve alias lookup, clear stale fields and publish ready empty facets. */
+test('sparse restore avoids per-target vault probes and staging unchanged display fields', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    const result = await browser.evaluate(`(async () => {
+      const M = sourceModules, q = await hydrationWorkFixture('sparse-restore', 2048, 128);
+      const {state, index, f, settings} = q;
+      const lookup = f.app.vault.getAbstractFileByPath, prepare = index.prepareSearchIndex;
+      let probes = 0, staged = 0;
+      try {
+        settings.renderAlias = true;
+        settings.nameFields = 'Display title, Aliases';
+        state.pages.get('Ghost-0').aliases = ['Display alias'];
+        Object.assign(state.pages.get('Ghost-1'), {noteType:'Old', primaryStyleTag:'#old', styleTags:['#old'], maxLabelLength:9});
+        ok(await f.cache.writeSnapshot({createdAt:Date.now(),urlAliasVersion:M.URL_ALIAS_FACET_VERSION,
+          vaultSignature:M.computeVaultSignature(f.app),settingsSignature:M.computeIndexSettingsSignature(settings),discoveredFields:[]},
+          [...state.pages.values()].map(/** Serialize the old display values. */ page=>M.persistedPageFromGraphPage(page)),
+          [...state.evidence.declarations()].map(/** Keep every declaration. */ item=>M.persistedDeclarationFromEvidence(item)),
+          /** Only the fixture writes. */ ()=>true),'Seed');
+        f.app.vault.getAbstractFileByPath = /** Count only full page decode. */ function(path) {
+          if (path.startsWith('Ghost-') && index.getSnapshotHydrationDiagnostics().phase === 'pages') probes++;
+          return lookup.call(this, path);
+        };
+        index.prepareSearchIndex = /** Count the largest staged publication. */ function(...args) {
+          staged = Math.max(staged, args[4]?.facets.size ?? 0);
+          return prepare.apply(this,args);
+        };
+        ok((await index.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Preview');
+        ok((await index.waitForSnapshotHydration()).fresh,'Full graph');
+        const stale = index.state.pages.get('Ghost-1');
+        equal([stale.noteType,stale.primaryStyleTag,stale.styleTags,stale.maxLabelLength],[null,null,[],30],'Ready clears');
+        equal(index.getPresentationStatus(index.state.pages.get('Ghost-2')),{noteType:'ready',styleTags:'ready'},'Ready unchanged');
+        equal(index.searchEntryByPath.get('Ghost-0').name,'display alias','Virtual alias');
+        equal(index.searchEntries.length,state.pages.size,'All pages searchable');
+        equal(hydrationWorkValue(index),hydrationWorkValue({state}),'Exact ordered graph');
+        return { probes, staged };
+      } finally {f.app.vault.getAbstractFileByPath=lookup;index.prepareSearchIndex=prepare;q.close();}
+    })()`);
+    assert.deepEqual(result, {probes:0, staged:2});
+  } finally {await browser.cleanup();}
+});
+
+test('full navigation records only its own waits, excluding targeted preview and later evidence', /** Hold only the first whole-graph read behind higher priority work. */ async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    const result = await browser.evaluate(`(async () => {
+      const q = await hydrationWorkFixture('warm-navigation',1024,8), {index:i} = q;
+      const scheduler = i.workScheduler, checkpoint = scheduler.checkpoint, reader = i.indexedDb.iterateSnapshotEvidence;
+      let held = false, release, evidenceStart;
+      try {
+        scheduler.checkpoint = /** Exercise the real priority wait after the small preview. */ function(...args) {
+          if (!held && i.snapshotHydrationDiagnostics.phase === 'pages') {
+            held = true;
+            release = this.begin(1);
+            window.setTimeout(release, 20);
+          }
+          return checkpoint.apply(this,args);
+        };
+        i.indexedDb.iterateSnapshotEvidence = /** Capture the published work before subsequent scheduling and storage. */ function(...args) {
+          evidenceStart = i.getSnapshotHydrationDiagnostics().navigation;
+          return reader.apply(this,args);
+        };
+        ok((await i.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Seed preview');
+        ok((await i.waitForSnapshotHydration()).fresh,'Fresh unchanged graph');
+        const d = i.getSnapshotHydrationDiagnostics();
+        ok(held && d.navigation, 'Navigation timings in default diagnostics');
+        ok(!('navigation' in i.getSnapshotHydrationDiagnostics(false)), 'Status updates skip timing snapshots');
+        equal(d.navigation,evidenceStart,'Provenance loading must not extend navigation measurements');
+        const saved = d.navigation.pages.reads;
+        d.navigation.pages.reads = -1;
+        equal(i.getSnapshotHydrationDiagnostics().navigation.pages.reads,saved,'Diagnostics are detached');
+        return evidenceStart;
+      } finally {
+        release?.();scheduler.checkpoint = checkpoint;i.indexedDb.iterateSnapshotEvidence = reader;q.close();
+      }
+    })()`);
+    assert(result.pages.priorityMs > 0);
+    assert(result.pages.currentNodeMs > 0 && result.pages.currentNodeMs <= result.pages.priorityMs);
+    assert.equal(result.pages.visibleNeighborhoodMs + result.pages.urlInventoryMs + result.pages.mutationMs,0);
+    assert(result.pages.firstReadAfterMs >= result.pages.priorityMs);
+    assert(result.pages.reads > 0);
+    assert.equal(result.relations.reads,result.pages.reads);
+    for (const stage of ['pages','relations','facets','search']) {
+      const row = result[stage];
+      assert(row.pacingLateMs >= 0 && row.pacingLateMs <= row.pacingMs, stage);
+      assert(row.readCreditMs >= 0 && row.readCreditMs <= row.readMs, stage);
+      assert(row.elapsedMs >= row.priorityMs + row.pacingMs + row.readMs + row.yieldMs - 0.001, stage);
+    }
+    assert(result.pages.readCreditMs + result.relations.readCreditMs > 0, 'Real chunk transaction waits are credited');
+    assert(result.facets.reads > 0 && result.facets.readCreditMs > 0, 'Real body-cache transactions are credited');
+    assert.deepEqual([result.facets.bodyTransactions,result.facets.bodyRequests,result.facets.bodyStoreHits],
+      [1,1,1], 'Only the physical hub requires a body. The targeted preview and unresolved links are excluded.');
+    assert.deepEqual([result.facets.bodyHotHits,result.facets.bodyQueuedHits,result.facets.bodySkipped],[0,0,0]);
+    for (const stage of ['pages','relations','search']) assert(!('bodyRequests' in result[stage]));
+    assert(result.physicalChecks > 0);
+    assert(result.physicalCheckMs >= 0);
+    assert(result.publishMs >= 0);
+    assert(!JSON.stringify(result).includes('Hub'));
+  } finally {await browser.cleanup();}
+});
+
+/** Hold a real P2 reader through both streams and let its stale result finish after publication. */
+for (const reader of ['gate recount','host preview']) test('a held visible '+reader+' cannot starve the full saved graph or overwrite its gates',async()=>{
+  const browser=await chromiumHarness(bundle);
+  try{
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    await browser.evaluate(`(async()=>{
+      const q=await hydrationWorkFixture('gate-contention',2048,8),{index:i,state}=q,host=${reader==='host preview'};
+      const read=i.indexedDb.iterateSnapshotPages.bind(i.indexedDb),build=i.hostPreview.build.bind(i.hostPreview);
+      let entered,release,peer,task,timeout;
+      const started=new Promise(resolve=>entered=resolve),held=new Promise(resolve=>release=resolve);
+      try{
+        i.indexedDb.iterateSnapshotPages=async (...args)=>{
+          if(!task){
+            peer=i.state.pages.get('Hub.md');
+            i.hostPreview.build=async (...params)=>{entered();await held;return build(...params);};
+            if(host){
+              i.semanticDemandCounts.set(peer.path,1);
+              task=i.recheckVisibleCenter(peer.path,[0,0,0,0,0],'initial',()=>true);
+            }else{
+              i.ensureOnDemandGateCounts(peer);
+              task=i.onDemandGateTasks.get(peer.path);
+            }
+            await started;
+          }
+          return read(...args);
+        };
+        const run=async()=>{
+          ok((await i.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Seed preview');
+          ok((await i.waitForSnapshotHydration()).fresh,'Fresh unchanged graph');
+        };
+        await Promise.race([run(),new Promise((_,reject)=>timeout=window.setTimeout(()=>reject(Error('Gate blocked restore')),6000))]);
+        const d=i.getSnapshotHydrationDiagnostics();
+        ok(d.navigation.pages.sharedChecks>0 && d.evidenceTiming.sharedChecks>0,'Both private streams shared the foreground window');
+        ok(d.evidenceTiming.reads>0 && d.evidenceTiming.elapsedMs>=d.evidenceTiming.decodeMs,'Evidence timing covers real transactions');
+        ok(!i.getSnapshotHydrationDiagnostics(false).evidenceTiming,'No additional work on status reads');
+        ok(i.state.pages.get(peer.path)!==peer && (host?i.hostPreviewTasks:i.onDemandGateTasks).has(peer.path),'Superseded reader is still held');
+        release();await task;
+        ok(!i.hostPreviewScopes.has(peer.path),'A late host preview cannot replace the restored graph');
+        ok(!i.onDemandGateCounts.has(peer) && !i.onDemandGateTasks.size,'A late result cannot replace the restored gate');
+        equal(hydrationWorkValue(i),hydrationWorkValue({state}),'Exact pages and all evidence');
+      }finally{window.clearTimeout(timeout);release();await task;q.close();}
+    })()`);
+  }finally{await browser.cleanup();}
+});
 
 /** Exercise real stored rows, including a mixed old/new page and a pair spanning evidence chunks. */
 test('snapshot storage omits absent fields and restores repeated evidence without copying prefixes', async () => {
@@ -38,7 +191,7 @@ test('snapshot storage omits absent fields and restores repeated evidence withou
           discoveredFields: []}, pages, declarations), 'Replacement activated');
         const meta = await f.cache.readSnapshotMeta();
         let absentKeys = 0;
-        /** Count serialized properties after IndexedDB structured cloning, where JSON would hide them. */
+        /** Count absent fields allocated on stored and live objects, where JSON would hide them. */
         const inspect = row => { absentKeys += Object.values(row).filter(value => value === undefined).length; };
         ok(await f.cache.iterateSnapshotPages(meta, page => {
           if (page.path === hub.path) inspect(page.relations[0]);
@@ -54,8 +207,11 @@ test('snapshot storage omits absent fields and restores repeated evidence withou
         const source = index.state.pages.get(hub.path), target = index.state.pages.get(ghost.path);
         ok(source.neighbours.get(ghost.path).target === target && target.neighbours.get(hub.path).target === source,
           'Sparse and legacy relations both bind canonical targets');
+        inspect(source.neighbours.get(ghost.path));
+        inspect(target.neighbours.get(hub.path));
         let n = 0;
         for (const row of store.declarations()) {
+          inspect(row);
           ok(row.line === n++ && row.start === 0 && row.end === 0 && row.definition === '', 'Exact ordered provenance');
         }
         equal([n, f.reads.length, f.parses.length], [count, 0, 0], 'No restart body work');
@@ -64,6 +220,235 @@ test('snapshot storage omits absent fields and restores repeated evidence withou
     })()`);
     assert.deepEqual(result, {absentKeys: 0, copies: 0, appends: 2049});
   } finally { await browser.cleanup(); }
+});
+
+/** A common hub should cost one structured clone per chunk, but every live owner can edit independently. */
+test('equal stored relations share a chunk without merging different metadata or live objects', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    await browser.evaluate(`(async () => {
+      const M = sourceModules, q = await hydrationWorkFixture('shared-snapshot', 600, 4);
+      const {state, f, file} = q;
+      try {
+        const pages = [...state.pages.values()].map(/** Serialize independent rows before storage. */
+          page => M.persistedPageFromGraphPage(page));
+        /** Every spoke targets the same hub. */
+        const isSpoke = page => page.path.startsWith('Ghost-');
+        /** Compare real object identities independently of the array and page wrapper. */
+        const hubRelation = page => page.relations[0];
+        const owners = pages.filter(isSpoke);
+        const edits = [{parentTypeDefinition: ''}, {parentTypeDefinition: 'Parent'}, {direction: null},
+          {isHidden: true}, {childTypeDefinition: undefined}, {isNextFriend: true, nextFriendType: M.RelationType.DEFINED}];
+        edits.forEach(/** Keep deliberately differing rows at the end of the last chunk. */
+          (edit, n) => Object.assign(owners.at(-1 - n).relations[0], edit));
+        const declarations = [...state.evidence.declarations()].map(M.persistedDeclarationFromEvidence);
+        ok(await f.cache.writeSnapshot({createdAt: Date.now(), vaultSignature: M.computeVaultSignature(f.app),
+          settingsSignature: M.computeIndexSettingsSignature(q.settings), discoveredFields: []}, pages, declarations),
+          'Replacement activated');
+        const meta = await f.cache.readSnapshotMeta(), stored = [];
+        ok(await f.cache.iterateSnapshotPages(meta, /** Preserve clone identity across all chunks. */
+          page => stored.push(page)), 'Read stored chunks');
+        equal(stored, pages, 'All ordered values preserved');
+        const rows = stored.filter(isSpoke).map(hubRelation);
+        ok(Object.hasOwn(rows.at(-5), 'childTypeDefinition'), 'Retain explicitly undefined legacy metadata');
+        equal(new Set(rows).size, meta.pageChunkCount + edits.length, 'One common clone per chunk and all exceptions');
+        equal(new Set(owners.map(hubRelation)).size, owners.length, 'No caller-owned rows changed');
+        const points = await f.cache.getPages(meta.generation, [owners[0].path, owners[1].path]);
+        ok(points.get(owners[0].path).relations[0] !== points.get(owners[1].path).relations[0],
+          'Targeted preview rows remain independently readable');
+        const next = M.createGraphState();
+        for (const page of stored) M.addPersistedPageToState(next, page, f.app);
+        ok(M.hydratePersistedRelations(next, stored), 'Same current direction policy');
+        for (const owner of owners) {
+          const live = next.pages.get(owner.path);
+          ok(live.neighbours.get(file.path).target === next.pages.get(file.path), 'Canonical hub target');
+          equal(M.persistedPageFromGraphPage(live).relations, owner.relations, 'Exact roles and independent definitions');
+        }
+        const first = next.pages.get(owners[0].path).neighbours.get(file.path);
+        first.isHidden = true;
+        ok(!rows[0].isHidden && !next.pages.get(owners[1].path).neighbours.get(file.path).isHidden,
+          'Changing a live relation affects neither another owner nor the shared snapshot row');
+        const detached = {...declarations[0], sourcePath: 'Absent.md', targetPath: 'ghost-0', rawValue: ''};
+        M.addPersistedEvidenceToState(next, detached);
+        const only = next.evidence.declarations().next().value;
+        equal([only.sourcePath, only.targetPath, only.rawValue], ['Absent.md', 'ghost-0', ''],
+          'Detached evidence keeps exact paths even when an existing endpoint differs only in case');
+      } finally { q.close(); }
+    })()`);
+  } finally { await browser.cleanup(); }
+});
+
+/** The live resolver can assign an undefined definition that the persisted sparse row omits. */
+test('warm publication retires only an equivalent compiled pair with absent optional metadata', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    await browser.evaluate(`(async () => {
+      const q = await hydrationWorkFixture('warm-pair-equivalence', 1, 4);
+      const {state, index, file, targets} = q, source = file.path, target = targets[0];
+      try {
+        await index.restoreIndexedDbSnapshot([source]);
+        ok((await index.waitForSnapshotHydration()).fresh, 'Current saved graph restored');
+        const forward = {...state.pages.get(source).neighbours.get(target), childTypeDefinition: undefined};
+        const reverse = state.pages.get(target).neighbours.get(source);
+        const relations = new Map([[source, forward], [target, reverse]]);
+        const pair = {paths: [source, target], settings: index.fullSemanticSettings,
+          policyRevision: index.fullSemanticPolicyRevision, relations, evidence: state.evidence, bytes: 42};
+        index.relationshipPairs.set('test', pair);
+        index.relationshipPairBytes = pair.bytes;
+        relations.set(target, {...reverse, parentTypeDefinition: ''});
+        index.retirePublishedRelationshipPairs();
+        equal(index.relationshipPairs.size, 1, 'An explicit empty definition differs from absent metadata');
+        relations.set(target, {...reverse, direction: null});
+        index.retirePublishedRelationshipPairs();
+        equal(index.relationshipPairs.size, 1, 'A direction change retains the pair');
+        relations.set(target, reverse);
+        index.retirePublishedRelationshipPairs();
+        equal([index.relationshipPairs.size, index.relationshipPairBytes], [0, 0],
+          'Equivalent compiler and snapshot values release the pair and its memory budget');
+      } finally { q.close(); }
+    })()`);
+  } finally { await browser.cleanup(); }
+});
+
+for (const effort of [100, 99]) test('unfocused startup save at full effort activates once and survives restart from effort '+effort, async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initializeHydrationWork);
+    assert(await browser.evaluate(`(async () => {
+      const q = await hydrationWorkFixture('startup-save-effort-${effort}', 28, 0, 'eager', true);
+      const {index, plugin, settings, file} = q;
+      let restored;
+      try {
+        q.releaseSources();
+        ok(await index.rebuild(), 'Coherent startup graph');
+        ok(await index.flushSourceRepository(), 'Startup source closure');
+        await index.eagerGraphMaintenanceTask;
+        const previous = await index.indexedDb.readSnapshotMeta();
+        index.cancelPendingPersistence();
+        settings.backgroundIndexingEffort = ${effort};
+        const host = {settings, isKplexIndexingForeground: () => false};
+        index.isCacheSaveForeground = new Function('return (' + ${JSON.stringify(cacheSaveHintSource)} + ');').call(host);
+        index.workScheduler.pacing.isForeground = () => false;
+        const save = index.indexedDb.writeSnapshot.bind(index.indexedDb), persist = index.persistIndexedDbSnapshot.bind(index);
+        let writing, admissions = 0;
+        index.persistIndexedDbSnapshot = (...args) => writing = persist(...args);
+        index.indexedDb.writeSnapshot = (...args) => {
+          admissions++;
+          settings.backgroundIndexingEffort = 0;
+          index.refreshHostActivity();
+          return save(...args);
+        };
+        index.scheduleSnapshotPersist(5000, 'graph-build');
+        index.finishStartupSnapshot();
+        equal(index.getSnapshotPersistenceDiagnostics().waitingForFocus, ${effort} !== 100, 'Immediate admission only at full effort');
+        if (${effort} !== 100) {
+          equal((await index.indexedDb.readSnapshotMeta()).generation, previous.generation, 'Held request preserves prior metadata');
+          settings.backgroundIndexingEffort = 100;
+          index.refreshHostActivity();
+        }
+        let timer;
+        try {
+          ok(await Promise.race([writing, new Promise((_, reject) => timer = setTimeout(() => reject(Error('Held startup save')), 3000))]),
+            'The required writer completes even if background effort drops after admission');
+        } finally { clearTimeout(timer); }
+        const active = await index.indexedDb.readSnapshotMeta();
+        ok(active.generation !== previous.generation, 'The replacement generation activated');
+        equal(index.getSnapshotPersistenceDiagnostics().focusWaits, ${effort} === 100 ? 0 : 1, 'No phantom focus waits');
+        settings.backgroundIndexingEffort = 100;
+        index.refreshHostActivity();
+        const edit = index.persistIndexedDbSnapshot(++index.snapshotPersistGeneration);
+        ok(index.getSnapshotPersistenceDiagnostics().waitingForFocus, 'Unfocused ordinary saves remain deferred even at full effort');
+        index.cancelPendingPersistence();
+        ok(!await edit, 'An unadmitted edit can still be cancelled');
+        equal(admissions, 1, 'Exactly one generation was written');
+        index.destroy();
+        restored = new sourceModules.GraphIndex(plugin, plugin.app);
+        restored.scheduleOrphanCleanup = () => {};
+        ok((await restored.restorePersistedSnapshot([file.path], {deferEagerVocabulary: true})).restored, 'Restored preview');
+        ok((await restored.waitForSnapshotHydration()).fresh, 'Warm restart accepts the new complete graph');
+        equal((await restored.indexedDb.readSnapshotMeta()).generation, active.generation, 'No replacement on restart');
+        return true;
+      } finally { restored?.destroy(); q.close(); }
+    })()`));
+  } finally { await browser.cleanup(); }
+});
+
+test('Sidecar startup save rechecks ownership, survives supersession and stops at durable activation',async()=>{
+ const browser=await chromiumHarness(bundle);
+ try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initializeHydrationWork);
+  assert(await browser.evaluate(`(async()=>{
+   const q=await hydrationWorkFixture('startup-sidecar-save',28,0,'eager',true),i=q.index;
+   try{
+    q.releaseSources();ok(await i.rebuild(),'Complete startup graph');
+    ok(await i.flushSourceRepository(),'Startup source closure');
+    await i.eagerGraphMaintenanceTask;
+    const before=await i.indexedDb.readSnapshotMeta();
+    i.cancelPendingPersistence();
+    let active=false,admissions=0,writing;
+    const write=i.indexedDb.writeSnapshot,persist=i.persistIndexedDbSnapshot;
+    i.indexedDb.writeSnapshot=function(...args){admissions++;return write.apply(this,args);};
+    i.persistIndexedDbSnapshot=function(...args){return writing=persist.apply(this,args);};
+    i.isCacheSaveForeground=startup=>active&&startup===true;
+    i.scheduleSnapshotPersist(300000);i.finishStartupSnapshot();
+    ok(writing&&i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Genuine absence keeps startup waiting');
+    i.cancelPendingPersistence(true);ok(!await writing,'Superseded writer cannot activate');
+    let resumed;const entered=new Promise(resolve=>resumed=resolve);
+    q.plugin.notifyStartupProgress=()=>{if(i.cacheFocusWaiters.size)resumed();};
+    i.scheduleSnapshotPersist(300000);
+    await Promise.race([entered,new Promise((_,reject)=>setTimeout(()=>reject(Error('Lost startup deadline')),3000))]);
+    ok(i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Replacement inherits the consumed deadline');
+    const revision=i.fullSemanticPolicyRevision;
+    i.fullSemanticPolicyRevision=-1;active=true;i.refreshHostActivity();await Promise.resolve();
+    equal(admissions,0,'Sidecar does not override lost policy authority');
+    ok(i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Keep waiting for a coherent generation');
+    i.fullSemanticPolicyRevision=revision;i.refreshStartupCacheFocus();
+    ok(await Promise.race([writing,new Promise((_,reject)=>setTimeout(()=>reject(Error('Sidecar startup writer did not resume')),3000))]),'First required generation activates');
+    const after=await i.indexedDb.readSnapshotMeta();
+    ok(after.generation!==before.generation,'Replacement active in IndexedDB');
+    equal(admissions,1,'One write after supersession');
+    const status=i.getSnapshotPersistenceDiagnostics();
+    equal([status.focusWaits,status.focusSupersessions,status.waitingForFocus],[2,1,false],'Wait history survives success');
+    const ordinary=i.persistIndexedDbSnapshot(++i.snapshotPersistGeneration);
+    ok(i.getSnapshotPersistenceDiagnostics().waitingForFocus,'Regular saves again require direct focus');
+    i.cancelPendingPersistence();ok(!await ordinary,'Retire unadmitted request');
+    equal(admissions,1,'No additional sidecar writes');
+    return true;
+   }finally{q.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
+test('multi-wave snapshot writes account only committed native waits and preserve every point, chunk and evidence row',async()=>{
+ const browser=await chromiumHarness(bundle);
+ try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initializeHydrationWork);
+  assert.equal(await browser.evaluate(`(async()=>{
+   const q=await hydrationWorkFixture('storage-writes',2100,1),{index:i,state,settings,f}=q,M=sourceModules;
+   try{
+    const meta={createdAt:Date.now(),urlAliasVersion:2,vaultSignature:M.computeVaultSignature(f.app),settingsSignature:M.computeIndexSettingsSignature(settings),discoveredFields:[]};
+    const pages=[...state.pages.values()].map(p=>M.persistedPageFromGraphPage(p)),evidence=[...state.evidence.declarations()].map(M.persistedDeclarationFromEvidence);
+    const scheduler=i.workScheduler, checkpoint=()=>scheduler.checkpoint(4,true);
+    await checkpoint();
+    ok(await i.indexedDb.writeSnapshot(meta,pages,evidence,()=>true,'active',undefined,checkpoint),'Activate a real replacement');
+    const d=i.indexedDb.getSnapshotWriteDiagnostics(),active=await i.indexedDb.readSnapshotMeta();
+    ok(d.storageWaitMs>0&&d.storageCreditMs>0&&d.storageCreditMs<=d.storageWaitMs,'Native completion time measured independently of serialization');
+    ok(d.pagesMs>0&&d.evidenceMs>0&&d.checkpointMs>0&&d.checkpointMs<=d.elapsedMs,'Timed waves include their checkpoints');
+    const saved=[],edges=[];
+    ok(await i.indexedDb.iterateSnapshotPages(active,p=>saved.push(p)),'Read persisted chunks');
+    ok(await i.indexedDb.iterateSnapshotEvidence(active,e=>edges.push(e)),'Read persisted evidence');
+    equal(saved,pages,'Page parity');equal(edges,evidence,'Declaration parity');
+    const byPath=await i.indexedDb.getPages(active.generation,pages.map(p=>p.path));
+    equal(pages.map(p=>byPath.get(p.path)),pages,'All point records retained');
+    return true;
+   }finally{q.close();}
+  })()`),true);
+ }finally{await browser.cleanup();}
 });
 
 test('cache saves wait for focus then finish after switching away even with optional indexing paused',async()=>{
@@ -197,6 +582,52 @@ for(const secondPhase of ['pages','relations','evidence-only'])test('fresh saved
  }finally{await browser.cleanup();}
 });
 
+for (const stage of ['header','search']) test('a late native publication during '+stage+' preparation stays in the incremental repair',async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initializeHydrationWork);
+  assert(await browser.evaluate(`(async()=>{
+   const q=await hydrationWorkFixture('late-native-${stage}',32,1,'eager',true),i=q.index,f=q.f;
+   let revision=0,changed=false,injectionError;
+   q.plugin.getIndexSourceRevision=()=>revision;
+   try{
+    ok((await i.sourceAcquisition.acquire(q.file,sourceModules.parseBodyMetadata(f.texts.get(q.file.path)))).saved,'Durable owner');
+    /** A native metadata edit can commit after the evidence pass, without changing body bytes. */
+    const change=async()=>{
+     if(changed)return;
+     changed=true;q.releaseSources();revision++;
+     const owner=q.file,native=f.metadata.get(owner.path);
+     f.metadata.set(owner.path,{...native,frontmatter:{...native.frontmatter,'Dormant parent 0':'[[LateParent]]'}});
+     f.app.metadataCache.trigger('changed',owner);
+     try{
+      equal((await i.patchMarkdownPaths([owner.path],{useDurableCache:true,forceRecompile:true})).outcome,'patched','Actual native repair');
+      ok(i.state.pages.get(owner.path).neighbours.get('LateParent')?.isParent,'The live owner has published');
+     }catch(error){injectionError=error;throw error;}
+    };
+    if('${stage}'==='header'){
+     const admit=i.sourceAcquisition.admitWarmMaintenance;
+     i.sourceAcquisition.admitWarmMaintenance=async function(...args){await change();return admit.apply(this,args);};
+    }else{
+     const pages=i.indexedDb.iterateSnapshotPages,prepare=i.preparePresentationPublication;
+     i.indexedDb.iterateSnapshotPages=async function(...args){
+      return i.snapshotHydrationDiagnostics.phase==='relations'?false:pages.apply(this,args);
+     };
+     i.preparePresentationPublication=async function(...args){
+      if(i.snapshotHydrationDiagnostics.phase==='authoritative-search')await change();
+      return prepare.apply(this,args);
+     };
+    }
+    await i.restoreIndexedDbSnapshot([q.file.path],true);await i.waitForSnapshotHydration();
+    if(injectionError)throw injectionError;
+    ok(changed&&!i.fullSnapshotFresh&&i.hasIncrementalRestorePatch(),'A late change requires a real repair');
+    ok(i.get(q.file.path)?.neighbours.get('LateParent')?.isParent,'The latest published relationship remains visible');
+    ok((await i.reconcileRestoredSnapshot()).reconciled,'Finite source repair');
+    ok(i.state.pages.get(q.file.path)?.neighbours.get('LateParent')?.isParent,'Final state retains the latest owner');
+    equal(i.getSemanticPreparationDiagnostics().fullBuilds,0,'No global compilation');return true;
+   }finally{q.releaseSources();q.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
+
 for (const mode of ['eager', 'on-demand']) test(`${mode}: central sections reuse saved incidence before private evidence hydration`, async () => {
   const browser = await chromiumHarness(bundle);
   try {
@@ -317,7 +748,14 @@ test('hydration guards retain policy/lifetime/physical fences while removing per
       await t.test(`current chunked ${records}-record graph preserves ordered semantics with bounded signature work`, async () => {
         const result=await browser.evaluate(`(async()=>{
           const f=await hydrationWorkFixture('guards-work-${records}',${records},256);
-          const probe=sourceModules.installHydrationWorkProbe(()=>performance.now(),()=>f.index.getSnapshotHydrationDiagnostics().phase);
+          const prepare=f.index.prepareSearchIndex;
+          let preparing=false;
+          // Separate entry preparation from the file and policy checks in the preceding facet batches.
+          f.index.prepareSearchIndex=async function(...args){
+            preparing=true;
+            try{return await prepare.apply(this,args);}finally{preparing=false;}
+          };
+          const probe=sourceModules.installHydrationWorkProbe(()=>performance.now(),()=>preparing?'search-entries':f.index.getSnapshotHydrationDiagnostics().phase);
           try {
             const expected=hydrationWorkValue({state:f.state});
             ok((await f.index.restoreIndexedDbSnapshot(['Hub.md'])).restored,'Preview');
@@ -326,15 +764,49 @@ test('hydration guards retain policy/lifetime/physical fences while removing per
             equal(hydrationWorkValue(f.index),expected,'Exact ordered roles, direction and provenance');
             equal(f.f.reads.length,0,'Warm body reads');equal(f.f.parses.length,0,'Warm parses');
             return {records:${records},phases};
-          } finally {probe.restore();f.close();}
+          } finally {probe.restore();f.index.prepareSearchIndex=prepare;f.close();}
         })()`);
         // Notifications occur every 256 records; storage batches/yields add full checks. This bound
         // detects per-record serialization without asserting scheduler-dependent exact call counts.
-        for (const phase of ['pages','relations','evidence']) {
+        for (const phase of ['pages','relations','evidence','search-entries']) {
           assert.ok(result.phases[phase].calls < records / 8, `${phase}: ${JSON.stringify(result.phases[phase])}`);
         }
       });
     }
+
+    for (const change of ['policy','source','unload']) await t.test(`private preview search rejects obsolete work on ${change}`, async () => {
+      const observed=await browser.evaluate(`(async()=>{
+        const q=await hydrationWorkFixture('guards-search-${change}',1024,24),i=q.index,original=i.makeSearchEntry;
+        let revision=0,calls=0;
+        q.plugin.getIndexSourceRevision=()=>revision;
+        i.makeSearchEntry=function(...args){
+          const entry=original.apply(this,args);
+          if(i.snapshotHydrationDiagnostics.phase==='preview-search'&&i.snapshotHydrationDiagnostics.attempts===1&&++calls===3){
+            if('${change}'==='policy')q.settings.hierarchy.parents.push('New semantic field');
+            if('${change}'==='source')revision++;
+            if('${change}'==='unload')i.destroy();
+          }
+          return entry;
+        };
+        try{
+          await i.restoreIndexedDbSnapshot([q.file.path],true);
+          await i.waitForSnapshotHydration();
+          return {calls,full:i.isFullSnapshotHydrated(),report:i.getSnapshotHydrationDiagnostics()};
+        }finally{i.makeSearchEntry=original;q.close();}
+      })()`);
+      assert.ok(observed.calls>=3,JSON.stringify(observed));
+      if(change==='source'){
+        assert.equal(observed.full,true);
+        assert.equal(observed.report.attempts,1);
+        assert.equal(observed.report.preparationPasses,3,'Targeted preview, interrupted full preparation and one replacement');
+        assert.equal(observed.report.preparationSourceRetries,1);
+      }else{
+        assert.equal(observed.full,false);
+        assert.ok(observed.calls<=256,'Reject before the next batch, even without a timer yield');
+        if(change==='policy')assert.equal(observed.report.firstFailure.reason,'policy-changed');
+        else assert.equal(observed.calls,3,'Lifetime cancellation is checked for each page');
+      }
+    });
 
     for (const mutation of ['in-place','replacement','observed-ABA','invalidate-ABA','unload','purge','supersede','physical-replacement','membership']) {
       await t.test(`${mutation} during a real storage await rejects late hydration`, async () => {
@@ -490,6 +962,11 @@ test('hydration guards retain policy/lifetime/physical fences while removing per
         }finally{index.indexedDb.iterateSnapshotPages=iterate;hold.restore();f.close();}
       })()`);
       assert.equal(result.diagnostic.attempts,['one-save','save-ctime','second-save'].includes(mutation)?2:1,'No third attempt or native replacement shortcut');
+      if(mutation==='second-save'){
+        assert.equal(result.diagnostic.firstFailure.attempt,1);
+        assert.equal(result.diagnostic.retryFailure?.attempt,2);
+        assert.equal(result.diagnostic.retryFailure.reason,'physical-stat-changed','Separate guard result for the unobserved retry edit');
+      }else assert.equal(result.diagnostic.retryFailure,null);
       if(['one-save','save-ctime'].includes(mutation)){assert.equal(result.full,true);assert.equal(result.diagnostic.route,'full-snapshot');assert(result.reads.every(path=>path==='Hub.md'));assert.equal(result.reads.length,1,'Changed physical stamps require one fresh body read');}
       else assert.equal(result.full,false,'Repeated edits and native reincarnation retain conservative recovery');
     });

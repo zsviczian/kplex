@@ -48,8 +48,8 @@ test("metadata-only publication hands a deleted center to its uniquely connected
   const acquire=compile(helpers.get('acquirePendingDocumentDemand'),['plugin','pendingDocumentDemandRef'],[plugin,pendingDocumentDemandRef]);
   const release=compile(helpers.get('releasePendingDocumentDemand'),['pendingDocumentDemandRef'],[pendingDocumentDemandRef]);
   const acknowledge=compile(helpers.get('acknowledgeDocumentDemandHandover'),['plugin','pendingDocumentDemandRef','pendingDocumentFollowRef','activePathRef','releasePendingDocumentDemand'],[plugin,pendingDocumentDemandRef,pendingDocumentFollowRef,activePathRef,release]);
-  const adopt = compile(adoption,["plugin","hostLeaf","activePathRef","activePageRef","activeFileRef","pendingDocumentDemandRef","acquirePendingDocumentDemand","setActivePath","deletedFileNavigationTarget"],
-    [plugin,{},activePathRef,activePageRef,activeFileRef,pendingDocumentDemandRef,acquire,path=>navigations.push(path),deletedFileNavigationTarget]);
+  const adopt = compile(adoption,["plugin","hostLeaf","activePathRef","activePageRef","activeFileRef","pendingDocumentDemandRef","acquirePendingDocumentDemand","setActivePath","deletedFileNavigationTarget","deletedAliasRef"],
+    [plugin,{},activePathRef,activePageRef,activeFileRef,pendingDocumentDemandRef,acquire,path=>navigations.push(path),deletedFileNavigationTarget,{current:null}]);
   const handler = compile(subscription,["plugin","hostLeaf","activatePendingDocumentFollow","activatePendingDocumentUrl","activateDeletedFilePlaceholder","acknowledgeDocumentDemandHandover","forceRender","forcePaint"],
     [plugin,{},()=>{},()=>{},adopt,acknowledge,()=>renders++,()=>paints++]);
   handler({kind:"paint"});assert.equal(paints,1);assert.deepEqual(navigations,[],"Paint-only changes cannot retarget navigation");

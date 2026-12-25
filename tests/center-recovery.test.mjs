@@ -45,6 +45,7 @@ import {canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag} from './src/adapte
 import {isSavedCanvasDestination} from './src/core/plex/savedCanvasDestination';
 /** Close the actual App callbacks over each surface's real refs; no suggestion/navigation behavior is replaced. */
 function appDemandOwners({plugin,hostLeaf,activePathRef,activePageRef,activeFileRef,pendingDocumentFollowRef,pendingDocumentDemandRef,setActivePath}){
+ const deletedAliasRef=useRef(null);
  ${[...demandOwners].map(([name,callback])=>'const '+name+' = '+callback+';').join('\n')}
  return {releasePendingDocumentDemand,activateDeletedFilePlaceholder,acknowledgeDocumentDemandHandover};
 }
@@ -67,7 +68,7 @@ export async function startupHistory(){
  const elasticActive=false,elastic=undefined,activeCanvasPath=undefined;
  const navigateSavedNode=entry=>clicks.push(entry);
  const actionNodeRef=page=>({identity:page.path}),nodeListPresentation=(page,title)=>({label:title,icon:'file-text'}),ObsidianIcon=()=>null;
- const rootRef={current:null},environment={device:'desktop'},canvasNameId='test-canvas',indexStatus={},indexStatusRef={current:null},indexStatusInfoOpen=false,indexStatusMessage=null;
+ const rootRef={current:null},environment={device:'desktop'},canvasNameId='test-canvas',indexStatus={},indexStatusRef={current:null},indexStatusInfoOpen=false,indexStatusMessage=null,graphAvailable=undefined;
  const savedNodePreview={current:{clear(){}}},enterSavedNodePreview=()=>{};
  const savedNodeDrag={current:null},endSavedNodeDrag=${endSavedDrag},beginSavedNodeDrag=${beginSavedDrag};
  const IndexStatusIndicator=()=>null,InfoBubble=()=>null,displayState={zen:false},supportButton=null;

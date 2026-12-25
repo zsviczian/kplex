@@ -1,6 +1,8 @@
 /** Host preview contracts exercise actual collectors/compiler/index readers with native metadata doubles.
+ * Dense neighbors contribute only their center link after reverse lookup, with bounded candidate selection.
  * Canonical structural tags retain their hierarchy over narrower direct-member covers; normal
- * atomic source patches preserve shared tag lifetimes without navigation-driven acquisition. */
+ * atomic source patches preserve shared tag lifetimes without navigation-driven acquisition.
+ * Connection details retains the selected preview's relationship evidence through deletion. */
 import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
 import { createRequire } from "node:module";
@@ -43,6 +45,8 @@ function fixture(options = {}) {
   cache.get(centerPath).frontmatter = Object.fromEntries(["Parent", "Child", "Left", "Right", "Previous", "Next", "Hidden"].map(name => [name, `[[${name}]]`]));
   cache.get(centerPath).tags = [{ tag: "#project/nested" }];
   const app = { vault: { getRoot: () => root, getFolderByPath: path => path === folder.path ? folder : path === root.path ? root : null,
+    /** The startup listener must distinguish a vanished file from any new native occupant. */
+    getAbstractFileByPath(path) { return files.get(path) ?? this.getFolderByPath(path); },
     getFileByPath: path => files.get(path) ?? null, read: () => { throw new Error("body reads forbidden"); }, cachedRead: () => { throw new Error("body reads forbidden"); } }, metadataCache: { resolvedLinks, unresolvedLinks: {}, getFileCache: file => file.extension === "md" ? cache.get(file.path) ?? null : {}, getFirstLinkpathDest: path => files.get(path) ?? files.get(`Notes/${path}`) ?? files.get(`Notes/${path}.md`) ?? null } };
   let yields = 0;
   const preview = new HostMetadataPreview(app, () => options.settings ?? settings, { now: () => 0, yield: async () => { yields++; await options.onYield?.(); }, isCurrent: () => options.isCurrent?.() ?? true, sliceBudgetMs: 7, resolverBatchSize: 96 });
@@ -620,6 +624,115 @@ test("host first-order preview preserves canonical ontology roles, hidden, backl
   f.preview.dispose();
 });
 
+test("backlink priming skips empty maps but honors a resolver removal during a yielded scan", async () => {
+  const owner = "Notes/Backlink.md";
+  let clock = 0, pass = 0, retainedEmpty;
+  const f = fixture({
+    /** Observe the empty prefix, then remove the contributor mid-scan through the normal event path. */
+    onYield() {
+      if (++pass === 1) retainedEmpty = f.preview.outgoing.size;
+      if (pass === 2) {
+        f.app.metadataCache.resolvedLinks[owner] = {};
+        f.preview.refreshSource(owner);
+      }
+    },
+  });
+  try {
+    f.preview.runtime.now = /** Advance the injected slice clock without a real timeout. */ () => clock += 8;
+    const links = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`Empty-${i}.md`, {}]));
+    links[owner] = { [f.centerPath]: 1, ...Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`Neighbor-${i}`, 1])) };
+    f.app.metadataCache.resolvedLinks = links;
+    await f.preview.initializeBacklinks();
+    assert(pass >= 2, "The removal must overlap a real yield");
+    assert.equal(retainedEmpty, 0, "Priming must not temporarily store a Set per empty source");
+    assert(!f.preview.incoming.has(f.centerPath), "The captured positive count cannot overwrite a newer empty resolver result");
+    assert.equal(f.preview.outgoing.size + f.preview.unresolvedOutgoing.size, 0, "Temporary removal markers retire after priming");
+  } finally { f.preview.dispose(); }
+});
+
+test("local covers read exact incoming counts without enumerating unrelated neighbor links", async () => {
+  const f = fixture(), owner = "Notes/Backlink.md", ghost = "Ghost";
+  const { resolvedLinks, unresolvedLinks } = f.app.metadataCache;
+  const other = Array.from({ length: 320 }, (_, i) => [`Other-${i}`, 1]);
+  resolvedLinks[owner] = Object.fromEntries([...other, [f.centerPath, 3]]);
+  unresolvedLinks[owner] = Object.fromEntries([...other, [ghost, 2]]);
+  f.cache.get(owner).frontmatter.aliases = ["Incoming"];
+  try {
+    await f.preview.initializeBacklinks();
+    const capped = await f.preview.build(f.centerPath);
+    assert(!capped.state.pages.get(f.centerPath).neighbours.has(owner), "The tiny initial preview keeps its scan cap");
+    let enumerated = 0;
+    for (const map of [resolvedLinks, unresolvedLinks]) map[owner] = new Proxy(map[owner], {
+      /** Detect full-map scans after reverse lookup while still returning the real host ordering. */
+      ownKeys(target) { enumerated++; return Reflect.ownKeys(target); },
+    });
+    for (const [path, kind] of [[f.centerPath, "obsidian-link"], [ghost, "unresolved-link"]]) {
+      const cover = await f.preview.build(path, { completeHostCover: true });
+      assert(cover.state.pages.get(path).neighbours.get(owner)?.isParent);
+      assert.deepEqual(cover.state.pages.get(owner).aliases, ["Incoming"]);
+      assert(cover.state.evidence.declarationsTouching(path).some(
+        /** The selected pair must still use the real host family. */
+        item => item.declaredByPath === owner && item.sourceKind === kind));
+      assert(!cover.state.pages.has("Other-0"));
+    }
+    assert.equal(enumerated, 0, "A complete cover needs just the exact center's entry in each neighbor map");
+    resolvedLinks[owner][f.centerPath] = 1.5;
+    assert.equal(await f.preview.build(f.centerPath, { completeHostCover: true }), null,
+      "The actual host count must still pass the ordinary collector's integer validation");
+  } finally { f.preview.dispose(); }
+});
+
+test("priority owner selection stops as soon as the requested Markdown budget is full", async () => {
+  const f = fixture();
+  try {
+    await f.preview.initializeBacklinks();
+    let inspected = 0;
+    const incoming = f.preview.incoming.get(f.centerPath);
+    f.preview.incoming.set(f.centerPath, {
+      /** Count traversal of lower-priority incoming owners after center and outgoing selection. */
+      *[Symbol.iterator]() { for (const path of incoming) { inspected++; yield path; } },
+    });
+    assert.deepEqual(await f.preview.candidateMarkdownPaths(f.centerPath, 2), [f.centerPath, "Notes/Parent.md"]);
+    assert.equal(inspected, 0);
+    assert.equal((await f.preview.candidateMarkdownPaths(f.centerPath)).at(-1), "Notes/Backlink.md");
+    assert.equal(inspected, 1, "Incoming candidates remain eligible when there is room");
+  } finally { f.preview.dispose(); }
+});
+
+test("unchanged resolver notifications keep dense incoming owners in their visible priority window", async () => {
+  const f = fixture(), owner = "Notes/Backlink.md", ghost = "Ghost";
+  const { resolvedLinks, unresolvedLinks } = f.app.metadataCache;
+  unresolvedLinks[owner] = { [ghost]: 1 };
+  for (let i = 0; i < 80; i++) {
+    const file = new TFile(`Notes/Incoming-${i}.md`, f.files.get(f.centerPath).parent);
+    f.files.set(file.path, file);
+    f.cache.set(file.path, { frontmatter: {}, tags: [] });
+    resolvedLinks[file.path] = { [f.centerPath]: 1 };
+    unresolvedLinks[file.path] = { [ghost]: 1 };
+  }
+  try {
+    /** Capture both the finite body selection and the earlier host-only scene. */
+    const read = async path => {
+      const candidates = await f.preview.candidateMarkdownPaths(path);
+      const scene = await f.preview.build(path);
+      return { candidates, visible: [...scene.visiblePaths] };
+    };
+    for (const path of [f.centerPath, ghost]) {
+      const before = await read(path);
+      assert(before.candidates.includes(owner) && before.visible.includes(owner));
+      const prior = f.preview.observationRevision();
+      assert(f.preview.refreshSource(owner).has(path));
+      assert(f.preview.observationRevision() > prior, "Unchanged membership still retires stale private work");
+      assert.deepEqual(await read(path), before);
+      delete resolvedLinks[owner][path];
+      delete unresolvedLinks[owner][path];
+      assert(f.preview.refreshSource(owner).has(path));
+      const after = await read(path);
+      assert(!after.candidates.includes(owner) && !after.visible.includes(owner), "A removed backlink must disappear");
+    }
+  } finally { f.preview.dispose(); }
+});
+
 test("navigation uses indexed backlinks and source resolve/delete deltas", async () => {
   const f = fixture();
   await f.preview.initializeBacklinks();
@@ -1045,6 +1158,25 @@ test("caller-specific semantic runtimes preempt lower work without exact mutatio
   }finally{releaseMutation?.();f.close();}
 });
 
+/** A capped folder cover ranks children with current graph facets between compiler yields.
+ * The full graph must not change under that sort, even though a gate-only reader can overlap it. */
+test("a sorted native folder refresh keeps exclusive priority across private hydration checkpoints",async()=>{
+  const f=priorityIndexFixture(),i=f.index,path="folder:Notes";
+  let release,sorting,reading,admitted=false;
+  const held=new Promise(resolve=>{release=resolve;});
+  try{
+    i.semanticDemandCounts.set(path,1);
+    i.dirtyFolderPresentation.add(path);
+    i.publishHostMetadataPreview=()=>held;
+    sorting=i.refreshDemandedFolderPresentation();
+    reading=i.workScheduler.checkpoint(4,false,undefined,true).then(()=>{admitted=true;});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(admitted,false,"Partial folder ranks must not span two graph publications");
+    release();await Promise.all([sorting,reading]);
+    assert(admitted);
+  }finally{release();await Promise.all([sorting,reading]);f.close();}
+});
+
 for(const operation of ["build","folderGates"]){
   test(`visible folder ${operation} carries its caller checkpoint through canonical compiler slices`,{timeout:3000},async()=>{
     const f=folderFixture(),owner=priorityIndexFixture(),i=owner.index;
@@ -1286,6 +1418,21 @@ test('deletion retains the host-preview center and surviving incoming roles whil
   assert.equal(center.neighbours.has('Notes/Next.md'),false,'Deleted-owned declarations disappear immediately');
   assert.equal(center.neighbours.has('folder:Notes'),false,'A placeholder immediately loses physical membership');
   assert.equal(index.isSemanticWriteReady(path,f.centerPath),false,'Read continuity cannot renew semantic write authority');
+  const inspection=index.explainRelationship(path,f.centerPath,{wasPending:false});
+  assert(inspection.decisions.some(item=>item.active&&item.evidence.fieldName==='Child'),'The selected host preview still explains the surviving relationship');
+  assert.equal(inspection.evidencePending,undefined);
+  // Model an incomplete publication by retaining only its generic evidence. The inspector
+  // must not describe a visibly defined connector as inferred or offer stale edits.
+  index.hostPreviewScopes.get(path).evidence.removeDeclarations(item=>item.sourceKind==='frontmatter-ontology');
+  assert.equal(index.getIndexRecoveryDiagnostics().deletion.evidenceMismatches,0);
+  const ordinary=index.explainRelationship(path,f.centerPath);
+  assert(ordinary.decisions.every(item=>item.evidence.sourceKind!=='frontmatter-ontology'));
+  assert.equal(index.getIndexRecoveryDiagnostics().deletion.evidenceMismatches,0,'Ordinary captions do not pay for inspector diagnostics');
+  for(const wasPending of [false,true,true]){
+    const pending=index.explainRelationship(path,f.centerPath,{wasPending});
+    assert.equal(pending.evidencePending,true);assert.deepEqual(pending.decisions,[]);
+  }
+  assert.equal(index.getIndexRecoveryDiagnostics().deletion.evidenceMismatches,1,'One mismatch episode across repeated publications');
  }finally{release();index.destroy();f.preview.dispose();globalThis.window=originalWindow}
 });
 
@@ -1383,6 +1530,20 @@ for(const mode of ['local','warm-selected','settled','settled-body-edit'])test('
   assert.equal(ghost.neighbours.get(f.centerPath)?.parentType,1,'The relationship remains defined');
   assert.equal(deletedFileNavigationTarget(f.app,path,candidate=>index.get(candidate)),ghost,'The established navigation owner finds the connected spelling');
   assert.equal(index.isSemanticWriteReady(unresolved,f.centerPath),false,'The borrowed local read never authorizes writes');
+  // The unresolved endpoint is borrowed from a cover keyed by the old filename. An older
+  // canonical fallback may still describe a generic link for this same lexical pair.
+  const previous=index.state.pages.get(f.centerPath);
+  if(!previous)index.state.pages.set(f.centerPath,{...local.pages.get(f.centerPath),neighbours:new Map()});
+  index.state.evidence.addPair(f.centerPath,unresolved,'child',2,1,{sourceKind:'unresolved-link'});
+  for(const [from,to,role] of [[unresolved,f.centerPath,'parent'],[f.centerPath,unresolved,'child']]){
+    const explanation=index.explainRelationship(from,to);
+    assert(explanation?.decisions.some(item=>item.active&&item.evidence.sourceKind==='frontmatter-ontology'
+      &&item.evidence.declaredByPath===f.centerPath&&item.evidence.fieldName==='Child'),'Borrowed ontology comes from the same publication as the displayed connection');
+    assert(explanation.resolvedRoles.some(item=>item.role===role&&item.relationType===1),'Both explanations preserve the displayed defined role');
+    assert.equal(index.isSemanticWriteReady(from,to),false,'Inspection grants no new mutation authority');
+  }
+  if(!previous)index.state.pages.delete(f.centerPath);
+  index.state.evidence.removeDeclarations(item=>item.declaredTargetPath===unresolved);
   if(mode!=='local')assert.equal(index.borrowedLocalNeighbourPage(f.centerPath),undefined,'Warm recovery does not broaden physical-neighbor borrowing');
   sourceRevision++;
   assert.equal(index.get(unresolved),undefined,'A changed source revision retires unresolved borrowing');

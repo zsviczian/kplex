@@ -14,7 +14,7 @@ const actionBuild=await build({entryPoints:['src/application/ActionManager.ts'],
 const {ActionManager}=await import('data:text/javascript;base64,'+Buffer.from(actionBuild.outputFiles[0].text).toString('base64'));
 const actionNodeRef = page => ({identity:page.path,path:page.path,kind:page.file?"file":"ghost"});
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
-const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
+const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, survivingHistoryTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
   isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory}} =
   loadPortableModules(["src/ui/components/DoubleTapGesture.ts", "src/adapters/obsidian/urlIdentity.ts", "src/core/graph/model.ts",
     "src/adapters/obsidian/deletedFileNavigation.ts", "src/adapters/obsidian/graphFolder.ts", "src/ui/features/urlEmbed.ts",
@@ -23,7 +23,7 @@ const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, g
 /** Extract a real plugin method or App follow callback without invoking native plugin startup. */
 function production(name, dependencies = {}, filename = "src/main.ts") {
   dependencies = {isEmbeddedMarkdownLeaf: leaf => Boolean(leaf?.embedded), nativeLeafId: (_workspace, leaf) => leaf?.id ?? null,
-    isObsidianUri, deletedFileNavigationTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
+    isObsidianUri, deletedFileNavigationTarget, survivingHistoryTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
     isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory, elastic: undefined, ELASTIC_VIEW_ID: "elastic", ...dependencies};
   if(filename === "src/ui/App.tsx" && ["activatePendingDocumentFollow","activateDeletedFilePlaceholder","centerPublication","presentationPublication","reconcileDocumentFollowVisibility"].includes(name)) {
     dependencies.acquirePendingDocumentDemand ??= production("acquirePendingDocumentDemand", dependencies, filename);
@@ -784,7 +784,7 @@ function appFollowFixture(environment = {device: "desktop"}) {
   const pages = new Map([...files].map(([path, file]) => [path, {path, file}]));
   const state = {actionNodeRef,documentSession:{centerPath:null,revision:0,pendingFollow:null,persist(){},footprints:{accept(){}}},visible: true, mode: "recent", current: files.get("B.md"), renderPath: "A.md", activates: [], companions: [], demands: [], releases: [],
     demandCounts: new Map(), ephemeral: new Set(), borrowedFrom: new Map(), graphActionPorts: {current: null}, wander: {pause() {}}, wasLeafVisibleRef: {current: true},
-    pendingDocumentDemandRef: {current: null},
+    pendingDocumentDemandRef: {current: null}, deletedAliasRef: {current:null},
     pendingDocumentFollowRef: {current: null}, pendingFileExplorerDropRef: {current: null},
     activePathRef: {current: "A.md"}, activePageRef: {current: pages.get("A.md")}, activeFileRef: {current: files.get("A.md")}, hostLeaf: {}};
   const plugin = state.plugin = {
@@ -845,6 +845,134 @@ function projectedAppCenter(f){
   const code=ts.transpileModule(declarations.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   return Function(...Object.keys(dependencies),code+';return page;')(...Object.values(dependencies));
 }
+
+/** Deliver real Vault callbacks and App selection while the broad startup proof is deliberately held. */
+function folderCenterFixture() {
+  class TFolder { constructor(path) { this.path = path; } }
+  const f = appFollowFixture(), {state, files, pages, dependencies} = f;
+  const p = state.plugin, s = state.documentSession, v = p.app.vault, handlers = new Map(), receipts = [];
+  const folder = new TFolder("Temp"), file = {path:"Temp/Nested/Center.md"};
+  const page = {path:file.path, file, neighbours:new Map([["C.md",{}]])};
+  files.set(file.path,file); pages.set(file.path,page);
+  pages.set("folder:/",{path:"folder:/",isFolder:true,file:null});
+  p.settings = {lastActivePath:file.path, navigationHistory:["A.md","Temp/Nested/Older.md",{kind:"node",path:"B.md",view:"classic"},file.path],
+    pinnedNodes:[],centralNodeMarkdownZoomModes:{}};
+  state.renderPath = state.activePathRef.current = s.centerPath = file.path;
+  state.activePageRef.current = page; state.activeFileRef.current = file;
+  s.initialized = true; s.footprints.length = 1;
+  p.initialIndexComplete = false; p.persistSettingsSnapshot = async()=>{}; p.registerEvent = ()=>{};
+  v.on = (e,c)=>handlers.set(e,c); v.getAbstractFileByPath = path=>files.get(path)??null; v.getFolderByPath = ()=>null;
+  p.removeSavedNavigationPaths = production("removeSavedNavigationPaths");
+  p.isNavigationFallbackReady = production("isNavigationFallbackReady");
+  p.resolveNavigationFallbackPath = production("resolveNavigationFallbackPath");
+  p.index.notifyNativeFolderDeletion = ()=>state.presentation({kind:"presentation"});
+  p.index.notifyPresentation = p.index.notifyNativeFolderDeletion;
+  p.index.recordDeletionNavigation = result=>receipts.push(result);
+  p.index.getVaultSearchPage = (path,native)=>pages.get(path)??(native && {path,file:native});
+  p.retireDeletedPaths = production("retireDeletedPaths",{removeMarkdownZoomModes:current=>current});
+  p.folderDeletionListeners = new Set();
+  p.subscribeFolderDeletion = production("subscribeFolderDeletion");
+  p.subscribeFolderDeletion(production("redirectDeletedDescendant", {...dependencies,
+    acquirePendingDocumentDemand:production("acquirePendingDocumentDemand",dependencies,"src/ui/App.tsx")}, "src/ui/App.tsx"));
+  production("registerSavedPathListeners",{TFolder}).call(p);
+  return {...f,folder,file,page,receipts,remove:item=>handlers.get("delete")(item)};
+}
+
+for (const childFirst of [true,false]) test(`confirmed folder deletion restores history without navigation or index readiness, child first ${childFirst}`,()=>{
+  const f = folderCenterFixture(), {state,files,pages,file,folder,page,remove} = f;
+  files.delete(file.path);
+  if (childFirst) {
+    page.file = null; page.neighbours.clear(); remove(file);
+    assert.equal(state.renderPath,file.path,"A standalone external Markdown delete preserves the ghost");
+    state.activeFileRef.current = null;
+  }
+  remove(folder);
+  assert.deepEqual(state.plugin.settings.navigationHistory,["A.md",{kind:"node",path:"B.md",view:"classic"}]);
+  assert.equal(state.documentSession.centerPath,"B.md");
+  assert.equal(state.renderPath,"B.md");
+  assert.equal(projectedAppCenter(f),pages.get("B.md"));
+  assert.equal(state.plugin.settings.lastActivePath,"B.md");
+  assert.equal(state.plugin.initialIndexComplete,false);
+  assert.deepEqual(state.companions,[]); assert.deepEqual(state.activates,[]);
+  assert.deepEqual(f.receipts,["history"]);
+  state.activate(pages.get("C.md")); remove(folder); state.plugin.initialIndexComplete = true;
+  state.presentation({kind:"presentation"});
+  assert.equal(state.renderPath,"C.md","A later publication or repeated event cannot undo user navigation");
+});
+
+test("folder deletion recognizes a child already dematerialized to an alias until new navigation",()=>{
+  for (const explicit of [false,true]) {
+    const f = folderCenterFixture(), {state,files,pages,file,folder,page,remove} = f;
+    const alias = {path:"Center",file:null,neighbours:new Map([["C.md",{}]])};
+    pages.set(alias.path,alias); files.delete(file.path); page.file = null; page.neighbours.clear(); remove(file);
+    assert.equal(state.renderPath,alias.path);
+    production("centerPersistence",{...f.dependencies,page:alias,activePath:alias.path,deletedFolderCenter:false},"src/ui/App.tsx")();
+    if (explicit) state.activate(alias);
+    remove(folder);
+    assert.equal(state.renderPath,explicit ? alias.path : "B.md");
+    assert.equal(state.documentSession.centerPath,state.renderPath);
+    assert.equal(alias.neighbours.size,1);
+  }
+});
+
+test("folder deletion follows the remapped native owner before its new center has published",()=>{
+  const f = folderCenterFixture(), {state,files,file,folder,remove} = f;
+  const p = state.plugin, s = state.documentSession, old = file.path, before = folder.path;
+  files.delete(old);
+  folder.path = "Archive/Temp"; file.path = "Archive/" + old;
+  files.set(file.path,file);
+  p.app.workspace = {getLeavesOfType:type=>type==="main"?[state.hostLeaf]:[]};
+  p.documentSession = () => s; s.footprints.remapPaths = ()=>{}; s.preferences = {sidecarLastFilePath:""};
+  p.settings.sidecarLastFilePath = ""; p.dirtyMarkdownPaths = new Set(); p.preRestoreMarkdownPaths = new Map();
+  production("remapNavigationPaths",{KPLEX_VIEW_TYPE:"main", KPLEX_SIDEPANEL_VIEW_TYPE:"side",
+    remapSavedNavigationDestination:entry=>entry, sameSavedNavigationDestination:(a,b)=>a===b}).call(p,before,folder.path,true);
+  assert.equal(s.centerPath,file.path); assert.equal(state.renderPath,old);
+  files.delete(file.path); remove(file); remove(folder);
+  assert.equal(s.centerPath,"B.md"); assert.equal(state.renderPath,"B.md");
+  assert.equal(p.settings.lastActivePath,"B.md"); assert.deepEqual(f.receipts,["history"]);
+});
+
+test("folder deletion prioritizes the latest real history file ahead of its unavailable snapshot page",()=>{
+  const f = folderCenterFixture(), {state,files,pages,file,folder,page,remove} = f;
+  const b = pages.get("B.md"); pages.delete(b.path); files.delete(file.path);
+  page.file = null; // Another source still refers to this semantic endpoint.
+  state.plugin.settings.navigationHistory.push("Vanished.md",{kind:"elastic-canvas",path:"Old.canvas"});
+  pages.set("Vanished.md",{path:"Vanished.md",file:{path:"Vanished.md"}});
+  remove(folder);
+  assert.equal(state.renderPath,b.path); assert.equal(state.documentSession.centerPath,b.path);
+  assert.equal(projectedAppCenter(f).file,b.file,"A detached file preview can precede semantic preparation");
+  assert.deepEqual(f.receipts,["pendingPreview"]); assert.deepEqual(state.demands,[b.path]);
+  assert.equal(page.neighbours.size,1,"Navigation must not delete genuine incoming evidence");
+  pages.set(b.path,b); state.presentation({kind:"presentation"}); state.handover(b.path);
+  assert.equal(state.demandCounts.get(b.path),0,"PlexGraph has taken over the preview");
+  assert.equal(projectedAppCenter(f),b);
+});
+
+test("confirmed folder deletion skips stale history and uses root while startup remains blocked",()=>{
+  const f = folderCenterFixture(), {state,files,pages,file,folder,remove} = f;
+  files.delete(file.path); files.delete("A.md"); files.delete("B.md");
+  remove(folder);
+  assert.equal(state.renderPath,"folder:/"); assert.equal(state.documentSession.centerPath,"folder:/");
+  assert.equal(projectedAppCenter(f),pages.get("folder:/")); assert.deepEqual(f.receipts,["root"]);
+  assert.deepEqual(state.demands,[]);
+});
+
+test("folder deletion cannot replace another canvas, a newer follow, a moved file or a same-path replacement",()=>{
+  for (const reason of ["unrelated","follow","move","replacement","folder-replaced","hidden"]) {
+    const f = folderCenterFixture(), {state,files,pages,file,folder,remove} = f;
+    const previous = file.path; files.delete(previous);
+    if (reason === "unrelated") state.activate(pages.get("C.md"));
+    if (reason === "follow") state.documentSession.pendingUrl = {url:"https://example.test/"};
+    if (reason === "move") { file.path = "Kept.md"; files.set(file.path,file); }
+    if (reason === "replacement") files.set(previous,{path:previous});
+    if (reason === "folder-replaced") files.set(folder.path,{path:folder.path});
+    if (reason === "hidden") state.visible = false;
+    remove(folder);
+    assert.equal(state.renderPath,reason === "unrelated" ? "C.md" : reason === "hidden" ? "B.md" : previous,reason);
+    assert.deepEqual(state.demands,[],reason);
+    assert.deepEqual(f.receipts,reason === "hidden" ? ["history"] : ["unrelated","folder-replaced"].includes(reason) ? [] : ["superseded"],reason);
+  }
+});
 
 test('warm deleted-center handover owns the placeholder across borrowed read loss and early child acknowledgement',()=>{
   const f=appFollowFixture(),{state,files,pages}=f,old=pages.get('A.md'),ghost={path:'A',file:null,neighbours:new Map([['Note.md',{}]])};

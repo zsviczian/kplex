@@ -10,8 +10,9 @@
  * text nor durable sources and never certifies semantic/evidence authority. The index owns event
  * delivery and replacement with canonical scopes. Folder previews use only native direct membership,
  * certifying structural gate counts separately from incomplete semantic incidence. Dense membership
- * is compiled in disposable chunks; only a bounded candidate cover survives. A lifecycle-local reverse
- * resolved/unresolved link maps avoid a whole-vault backlink scan on each navigation. Native folder
+ * is compiled in disposable chunks; only a bounded candidate cover survives. Reverse link maps
+ * avoid a whole-vault backlink scan on each navigation and keep unchanged incoming owners in their
+ * priority window. Local covers read exact counts without scanning neighbors' unrelated links. Native folder
  * covers reuse caller-owned ordering in bounded candidate windows before retaining their cap.
  * Callers may request a bounded sibling candidate pool independently of the visible folder rows.
  * Count-only callers carry their owning scope cancellation through every compiler checkpoint.
@@ -157,8 +158,8 @@ export class HostMetadataPreview {
     return this.initialization;
   }
 
-  /** Select current direct Markdown owners, center first, without body reads or recursive expansion.
-   * The owner cap bounds semantic acquisition only; callers count the complete native baseline. */
+  /** Select current direct Markdown owners, center first, stopping traversal once acquisition is full.
+   * This cap never truncates the separate host cover used for native counts. */
   async candidateMarkdownPaths(centerPath: string, limit = 64): Promise<readonly string[]> {
     await this.initializeBacklinks();
     if (this.disposed || !this.runtime.isCurrent()) return [];
@@ -167,21 +168,27 @@ export class HostMetadataPreview {
     const cap = Math.min(64, Math.max(1, Math.floor(limit)));
     /** Admit exact live Markdown files in priority order, never synthetic or attachment owners. */
     const add = (path: string): void => {
-      if (seen.has(path) || paths.length >= cap) return;
+      if (seen.has(path)) return;
       const file = this.app.vault.getFileByPath(path);
       if (!file || file.extension !== "md") return;
       seen.add(path);
       paths.push(path);
     };
     add(centerPath);
-    for (const path of this.metadataImpactTargets(centerPath) ?? []) add(path);
-    for (const path of this.outgoing.get(centerPath) ?? []) add(path);
-    for (const path of this.incoming.get(centerPath) ?? []) add(path);
-    for (const path of this.unresolvedIncoming.get(centerPath) ?? []) add(path);
+    if (paths.length >= cap) return paths;
+    for (const candidates of [this.metadataImpactTargets(centerPath), this.outgoing.get(centerPath),
+      this.incoming.get(centerPath), this.unresolvedIncoming.get(centerPath)]) {
+      if (!candidates) continue;
+      for (const path of candidates) {
+        add(path);
+        if (paths.length >= cap) return paths;
+      }
+    }
     return paths;
   }
 
-  /** Scan loaded aggregate host facts once; subsequent navigation performs indexed lookups only. */
+  /** Prime reverse lookup only for positive links. Empty sets are reserved for events that
+   * must fence an older in-flight scan, and are released when both families settle. */
   private async scanBacklinks(): Promise<void> {
     let processed = 0;
     let startedAt = this.runtime.now();
@@ -190,9 +197,9 @@ export class HostMetadataPreview {
       const outgoing = unresolved ? this.unresolvedOutgoing : this.outgoing;
       for (const source in links) {
         if (this.disposed || !this.runtime.isCurrent()) return;
-        const targets = new Set<string>();
+        let targets: Set<string> | undefined;
         for (const target in links[source]) {
-          if (links[source]?.[target] > 0) targets.add(target);
+          if (links[source]?.[target] > 0) (targets ??= new Set<string>()).add(target);
           if ((++processed & 255) === 0 && this.runtime.now() - startedAt >= this.runtime.sliceBudgetMs) {
             await this.runtime.yield();
             startedAt = this.runtime.now();
@@ -200,7 +207,7 @@ export class HostMetadataPreview {
           if (this.disposed || !this.runtime.isCurrent()) return;
         }
         // A resolve event during an awaited slice owns the newer source contribution.
-        if (!outgoing.has(source)) this.replaceSource(source, targets, unresolved);
+        if (targets && !outgoing.has(source)) this.replaceSource(source, targets, unresolved);
         if ((++processed & 255) === 0 && this.runtime.now() - startedAt >= this.runtime.sliceBudgetMs) {
           await this.runtime.yield();
           startedAt = this.runtime.now();
@@ -381,11 +388,14 @@ export class HostMetadataPreview {
     return targets;
   }
 
-  /** Replace exactly one source's backlinks, retiring empty target buckets to avoid lifetime leaks. */
+  /** Update one source's backlinks, retiring empty buckets while keeping surviving owners in place.
+   * Re-inserting an unchanged owner at the end of a Set can evict it from a capped preview. */
   private replaceSource(source: string, targets: Set<string>, unresolved = false): void {
     const outgoing = unresolved ? this.unresolvedOutgoing : this.outgoing;
     const incoming = unresolved ? this.unresolvedIncoming : this.incoming;
-    for (const target of outgoing.get(source) ?? []) {
+    const previous = outgoing.get(source);
+    for (const target of previous ?? []) {
+      if (targets.has(target)) continue;
       const owners = incoming.get(target);
       owners?.delete(source);
       if (!owners?.size) incoming.delete(target);
@@ -393,6 +403,7 @@ export class HostMetadataPreview {
     if (targets.size || !this.initialized) outgoing.set(source, targets);
     else outgoing.delete(source);
     for (const target of targets) {
+      if (previous?.has(target)) continue;
       const owners = incoming.get(target) ?? new Set<string>();
       owners.add(source);
       incoming.set(target, owners);
@@ -413,6 +424,7 @@ export class HostMetadataPreview {
   /**
    * Compile one bounded private host scope. Direct center contributions precede incoming owners;
    * dense/oversized enrichment remains incomplete rather than authorizing partial persisted facts.
+   * Complete local covers select only the exact center count from each neighbor's aggregate maps.
    * Folder centers take the separate direct-native-membership path before backlink initialization.
    * Source flush/DB/body acquisition belongs only to the optional caller-supplied body callback;
    * the native folder path neither invokes that callback nor acquires those inputs itself.
@@ -612,18 +624,29 @@ export class HostMetadataPreview {
       // overrides must not be misrepresented as inferred relationships.
       const resolved = Object.create(null) as Record<string, number>;
       const unresolved = Object.create(null) as Record<string, number>;
-      let inspectedTargets = 0;
-      for (const target in metadataAllowed ? this.app.metadataCache.resolvedLinks[path] ?? {} : {}) {
-        // Irrelevant entries consume work too; a dense owner must not synchronously scan its fanout.
-        if (++inspectedTargets > MAX_PREVIEW_TARGETS && !options.completeHostCover) break;
-        if (path === centerPath && !sources.has(target) && this.app.vault.getFileByPath(target)?.extension === "md") continue;
-        if (path !== centerPath && target !== centerPath) continue;
-        resolved[target] = this.app.metadataCache.resolvedLinks[path][target];
-      }
-      if (metadataAllowed) for (const target in this.app.metadataCache.unresolvedLinks?.[path] ?? {}) {
-        if (++inspectedTargets > MAX_PREVIEW_TARGETS && !options.completeHostCover) break;
-        if (path !== centerPath && target !== centerPath) continue;
-        unresolved[target] = this.app.metadataCache.unresolvedLinks?.[path][target];
+      if (metadataAllowed) {
+        const links = this.app.metadataCache.resolvedLinks[path];
+        const missing = this.app.metadataCache.unresolvedLinks?.[path];
+        if (options.completeHostCover && path !== centerPath) {
+          // Reverse lookup selects contributors, never counts. Preserve each current host value,
+          // including zero and malformed counts, for the ordinary collector's validation.
+          if (links && Object.prototype.propertyIsEnumerable.call(links, centerPath)) resolved[centerPath] = links[centerPath];
+          if (missing && Object.prototype.propertyIsEnumerable.call(missing, centerPath)) unresolved[centerPath] = missing[centerPath];
+        } else {
+          // The tiny initial preview retains its shared ordered prefix across both map families.
+          let inspectedTargets = 0;
+          for (const target in links ?? {}) {
+            if (!options.completeHostCover && ++inspectedTargets > MAX_PREVIEW_TARGETS) break;
+            if (path === centerPath && !sources.has(target) && this.app.vault.getFileByPath(target)?.extension === "md") continue;
+            if (path !== centerPath && target !== centerPath) continue;
+            resolved[target] = links[target];
+          }
+          for (const target in missing ?? {}) {
+            if (!options.completeHostCover && ++inspectedTargets > MAX_PREVIEW_TARGETS) break;
+            if (path !== centerPath && target !== centerPath) continue;
+            unresolved[target] = missing[target];
+          }
+        }
       }
       if (!(await consume(new ObsidianHostLinkSourceCollector({ vault: this.app.vault,
         metadataCache: { resolvedLinks: { [path]: resolved }, unresolvedLinks: { [path]: unresolved } } }, collectorRuntime, path)))) return null;

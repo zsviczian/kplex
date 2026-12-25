@@ -276,7 +276,7 @@ function onwardNavigationFixture(){
   documentSession:{plexView:view,footprints:{accept(){}},persist(){}},pendingEditorNavigation:pending,
   graphActionPorts:{current:{prepareEditorTransition:f.prepare,hasPendingEditorTransition:f.hasPending,completeEditorTransition:f.complete}},
   nodeId:id=>id,activePathRef:active,activePageRef:{current:pages.get('A.md')},activeFileRef:{current:f.oldFile},actionNodeRef,resolveActionPage,
-  pendingFileExplorerDropRef:{current:null},pendingDocumentFollowRef:{current:null},pendingDocumentDemandRef:{current:null},
+  pendingFileExplorerDropRef:{current:null},pendingDocumentFollowRef:{current:null},pendingDocumentDemandRef:{current:null},deletedAliasRef:{current:null},
   wander:{pause(){}},setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},releasePendingDocumentDemand(){},hostLeaf:{},
   translate:key=>key,Notice:class{constructor(message){f.notices.push(message)}},activate:(...args)=>activate(...args)};
  activate=production('activate',deps,appSource);

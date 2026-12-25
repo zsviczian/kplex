@@ -1,6 +1,12 @@
 /** Folder-wave admission through the actual create callback, complete GraphIndex and real IDB.
  * These host fixtures model event order/tree identity; native timing and resource savings are
- * separate acceptance lanes. No test manufactures complete/fresh graph flags or receipt trust. */
+ * separate acceptance lanes. Center deletion checks retained pairs through navigation, late
+ * events and held evidence loading. Rename coverage includes independent note names followed by
+ * delayed child events for a parent move, verified returns to an original path, live file transfers
+ * and replacements. An emptied folder must account for each retired child in one native wave.
+ * A rejected snapshot exercises a native folder burst while the structural builder is private.
+ * A fully restored cached presentation keeps exact folder evidence through pending source work.
+ * No test manufactures complete/fresh graph flags or receipt trust. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -48,6 +54,7 @@ const initialize=`(()=>{
   ${pluginSettingsMethodSource('onKplexViewClosed')}
   ${pluginSettingsMethodSource('countDeletedMarkdownFile')}
   ${pluginSettingsMethodSource('retireReactiveMarkdownFile')}
+  ${pluginSettingsMethodSource('requestSnapshotStructureRecovery')}
   ${pluginSettingsMethodSource('remapReactiveFilePath')}
   window.closeLastPlex=plugin_onKplexViewClosed;
   ${externalVaultEventSource('create','makeExternalCreate')}
@@ -65,6 +72,7 @@ const initialize=`(()=>{
     /** Native fixture mutation only: publishing the create event remains the actual host owner. */
     const folder=(path,parent=root)=>{const item=new TFolder();item.path=path;item.name=path.split('/').pop();item.parent=parent;parent.children.push(item);folders.set(path,item);return item;};
     const established=folder('Journal');
+    const expired=options.interrupted?folder('Expired'):null;
     const add=(path,text='',frontmatter={})=>{const file=f.add(path,text,frontmatter),slash=path.lastIndexOf('/'),parent=slash<0?root:folders.get(path.slice(0,slash));ok(parent,'Fixture parent exists');file.parent=parent;parent.children.push(file);return file;};
     const ref=add('Ref.md','Friends:: [[Journal/Date/Note]] [[Alias174]] [[Note]]'),old=add('Note.md',''),other=add('Other.md','Friends:: [[Unchanged]]');
     for(let n=0;n<(options.unrelated??3);n++)add('Unrelated-'+n+'.md','');
@@ -73,7 +81,12 @@ const initialize=`(()=>{
     let tree=null;
     if(options.deleteTree){
       const imported=folder('Journal/Date',established),nested=folder('Journal/Date/Nested',imported);
-      const note=add(nested.path+'/Note.md','Friends:: [[Other]]',{aliases:['Alias174']}),attachment=add(nested.path+'/Picture.svg');
+      const note=add(nested.path+'/Note.md',options.plain?'[[Other]]':'Friends:: [[Other]]',{aliases:['Alias174']}),attachment=add(nested.path+'/Picture.svg');
+      if(options.plain)f.app.metadataCache.resolvedLinks[note.path]={[other.path]:1};
+      if(options.inbound){
+        f.metadata.get(other.path).frontmatter.Friends='[['+note.path+']]';
+        f.app.metadataCache.resolvedLinks[other.path]={[note.path]:1};
+      }
       folder(nested.path+'/Empty',nested);aliases.set('Alias174',note.path);
       f.app.metadataCache.resolvedLinks[ref.path]={'Note.md':1,[note.path]:1};
       f.app.metadataCache.unresolvedLinks[ref.path]={'Journal/Date/Note':1};
@@ -81,11 +94,13 @@ const initialize=`(()=>{
     }
     const settings={...(${centerGateSettings.toString()})({renderSiblings:false}),hierarchy:{hidden:[],parents:[],children:[],leftFriends:['Friends'],rightFriends:[],previous:[],next:[]},
       inferAllLinksAsFriends:false,inverseInfer:false,showFullTagName:true,tagStyleList:[],indexingMode:options.mode??'eager',urlIndexingMode:'on-demand',lastActivePath:'Ref.md',pinnedNodes:[]};
-    let revision=0,wholePasses=0;const rebuildRequests=[];const plugin={app:f.app,settings,getIndexSourceRevision:()=>revision,
+    let revision=0,wholePasses=0;const rebuildRequests=[],confirmedDeletes=[];const plugin={app:f.app,settings,getIndexSourceRevision:()=>revision,
+      retireDeletedPaths(path,folder){confirmedDeletes.push([path,folder]);},
       startupDiagnostics:{mark(){},count(){},phase(){},processed(){},recordWork(key){if(key==='sourceInventoryPasses')wholePasses++;}},
       dirtyMarkdownPaths:new Set(),deletedMarkdownFiles:new WeakSet(),managedCreatedPaths:new Map(),initialIndexComplete:true,rebuildTask:null,
       renameMetadataSuppressions:new Map(),remapNavigationPaths(){return false;},managedMetadataWrites:new Map(),managedCreatedFiles:new WeakSet(),
       countDeletedMarkdownFile:plugin_countDeletedMarkdownFile,retireReactiveMarkdownFile:plugin_retireReactiveMarkdownFile,settlePatchOnlyBacklogIfIdle(){},
+      requestSnapshotStructureRecovery:plugin_requestSnapshotStructureRecovery,
       remapReactiveFilePath:plugin_remapReactiveFilePath,
       pruneManagedMetadataWrites(){},adjustCachedMarkdownFileCount(){},notifyIndexStatus(){},hasVisibleKplexSurface:()=>true,
       hasIndexMaintenanceDemand:plugin_hasIndexMaintenanceDemand,scheduleRebuild(reason){rebuildRequests.push(reason);}};
@@ -118,6 +133,24 @@ const initialize=`(()=>{
       ok(await index.sourceAcquisition.flush(),'Restart source authority closes');
       ok(index.sourceBackedStartup&&index.sourceNodeVocabularyPublished,'Actual source-backed complete node catalog publishes');
       ok(!index.fullSnapshotHydrated&&!index.fullSnapshotFresh,'No manufactured complete semantic graph');
+    }
+    if(expired){
+      index.cancelPendingPersistence();
+      ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration),'Persist the current graph before the offline removal');
+      index.destroy();folders.delete(expired.path);root.children=root.children.filter(item=>item!==expired);index=makeIndex();
+      plugin.initialIndexComplete=false;
+      const build=M.GraphBuilder.prototype.buildStructuralNodeBaseline;
+      /** A real foreground notification retires the optional baseline after the saved tree was rejected. */
+      M.GraphBuilder.prototype.buildStructuralNodeBaseline=async function(...args){
+        const result=await build.apply(this,args);revision++;f.app.metadataCache.trigger('changed',ref);return result;
+      };
+      try{
+        const restored=await index.restorePersistedSnapshot(['Ref.md'],{deferEagerVocabulary:true,deferEagerUrlRestore:true});
+        ok(restored.partial&&!restored.fresh,'Stale preview available');
+        ok(!(await index.waitForSnapshotHydration()).restored,'Structural preview stays read only');
+        ok(index.hasRejectedStructuralPreview(),'No physical graph to qualify folder events');
+        ok(await index.flushSourceRepository(),'The independent restart proof closes');
+      }finally{M.GraphBuilder.prototype.buildStructuralNodeBaseline=build;}
     }
     let heldHydration=null;
     if(options.heldHydration){
@@ -169,6 +202,12 @@ const initialize=`(()=>{
       for(const item of delivered){revision++;f.app.vault.trigger('delete',item);}
       return entries;
     };
+    /** Deliver one observed native deletion with the original identity after removing it from lookup. */
+    const detach=item=>{
+      if(item instanceof TFolder)folders.delete(item.path);else{f.files.delete(item.path);f.metadata.delete(item.path);f.texts.delete(item.path);}
+      item.parent.children=item.parent.children.filter(child=>child!==item);
+      revision++;f.app.vault.trigger('delete',item);
+    };
     /** Publish each native folder while empty, then add the accepted portion of the import. */
     const createImportTree=()=>{
       const imported=folder('Journal/Date',established);createFolder(imported);
@@ -179,21 +218,22 @@ const initialize=`(()=>{
       f.app.metadataCache.unresolvedLinks[ref.path]={'Journal/Date/Note':1};
       tree={imported,nested,note};return tree;
     };
-    /** Move the same native tree in lookup before delivering real root and optional late child events. */
-    const renameTree=(destination,lateChild)=>{
+    /** Move the same native tree with the root event either before or after descendant lookup changes. */
+    const renameTree=(destination,lateChild,afterRoot)=>{
       const previous=tree.imported.path,pending=[tree.imported],changes=[];
       while(pending.length){const item=pending.pop(),old=item.path,path=destination+old.slice(previous.length);changes.push({item,old});
         if(item instanceof TFolder){folders.delete(old);folders.set(path,item);pending.push(...item.children);}
         else{const text=f.texts.get(old),metadata=f.metadata.get(old);f.files.delete(old);f.metadata.delete(old);f.texts.delete(old);
           f.files.set(path,item);f.metadata.set(path,metadata);f.texts.set(path,text);}
         item.path=path;item.name=path.split('/').pop();
+        if(afterRoot&&item===tree.imported){revision++;f.app.vault.trigger('rename',item,previous);afterRoot();}
       }
       aliases.set('Alias174',tree.note.path);f.app.metadataCache.resolvedLinks[ref.path]={'Note.md':1,[tree.note.path]:1};
-      revision++;f.app.vault.trigger('rename',tree.imported,previous);
+      if(!afterRoot){revision++;f.app.vault.trigger('rename',tree.imported,previous);}
       if(lateChild)for(const {item,old} of changes.slice(1)){revision++;f.app.vault.trigger('rename',item,old);}
       return index.folderRenameTasks.get(tree.imported);
     };
-    return {f,index,plugin,root,folders,established,folder,add,ref,old,other,repo,work,target,createFolder,createFile,rename,renameNativeFolder,closeWave,settle,reset,heldHydration,tree,deleteTree,createImportTree,renameTree,rebuildRequests,
+    return {f,index,plugin,root,folders,established,folder,add,ref,old,other,repo,work,target,createFolder,createFile,rename,renameNativeFolder,closeWave,settle,reset,heldHydration,tree,deleteTree,createImportTree,renameTree,rebuildRequests,confirmedDeletes,detach,
       get wholePasses(){return wholePasses;},get summary(){return {wholePasses,markdownEnumerations:f.work.markdownEnumerations,headPages:work.headPages,reads:[...f.reads],parses:parseCalls};},
       close(){f.app.vault.offref(mainRef);if(renameRef)f.app.vault.offref(renameRef);if(deleteRef)f.app.vault.offref(deleteRef);index.destroy();f.close();}};
   };
@@ -202,6 +242,843 @@ const initialize=`(()=>{
   window.installPinSaveFixture=p=>{const saved=[];p.persistSettingsSnapshot=async()=>{saved.push(structuredClone(p.settings));};p.refreshPeriodicPins=()=>{};p.savedSettingsPolicy=captureSettingsPolicy(p.settings);p.saveSettings=plugin_saveSettings;p.refreshSavedSettings=plugin_refreshSavedSettings;return saved;};
   return true;
 })()`;
+
+/** Exercise the real native event callbacks and publication owners, including the interval
+ * between publishing navigable snapshot pages and loading their evidence. */
+async function deleteLinkedCenter({interrupted, heldHydration, order, prepared, inbound, plain, mode, edited, early, startup, replace}) {
+  const f = await folderWaveFixture({deleteTree: true, interrupted, heldHydration, mode, inbound: edited ? !inbound : inbound, plain});
+  const {index, tree: {note, imported}, other} = f;
+  let release;
+  try {
+    const source = note.path, target = other.path;
+    release = index.acquireSemanticDemand(source);
+    await Promise.all([...index.onDemandTasks.values()]);
+    if (edited) {
+      other.stat.mtime++;
+      f.f.metadata.set(target, {frontmatter: inbound ? {Friends: '[[' + source + ']]'} : {}, links: []});
+      f.f.app.metadataCache.resolvedLinks[target] = inbound ? {[source]: 1} : {};
+      f.f.app.metadataCache.trigger('changed', other);
+    }
+    if (prepared) ok(await index.prepareRelationshipPair(source, target), 'Prepare the selected physical relationship');
+    ok(index.get(source)?.neighbours.has(target), 'The temporary center links to the surviving note');
+    const before = index.explainRelationship(target, source);
+    const leftBefore = index.gateStats(index.get(target)).left.visibleCount;
+    if (prepared && !plain) ok(before.decisions.some(
+      /** Check that the selected pair really includes the property being retired. */
+      d => d.evidence.declaredByPath === source && d.evidence.sourceKind === 'inline-ontology'), 'Actual declared ontology');
+    if (edited) equal(before.decisions.some(/** The exact lookup sees the new declaration or removal. */
+      d => d.evidence.declaredByPath === target), inbound, 'The edit is newer than the graph');
+    if (early) {
+      f.f.app.vault.trigger('delete', imported);
+      ok(index.get(source)?.file === note, 'A native file is still present');
+      equal(f.confirmedDeletes, [], 'No navigation callback while the folder still exists');
+    }
+    f.deleteTree(order, /** Simulate a detached subtree whose native children are no longer available. */ () => {
+      if (order === 'folder-only') imported.children.length = 0;
+      delete f.f.app.metadataCache.resolvedLinks[source];
+      if (inbound) {
+        f.f.app.metadataCache.resolvedLinks[target] = {};
+        f.f.app.metadataCache.unresolvedLinks[target] = {[source]: 1};
+      }
+    });
+    if (startup === 'folder') await index.updateHostFolderAvailability(imported.path);
+    if (startup === 'file') index.updateHostFileAvailability(source);
+    await index.waitForStructuralMaintenance();
+    const stats = index.getIndexRecoveryDiagnostics().deletion;
+    equal(stats.earlyEvents, early ? 1 : 0, 'Early events are counted only at intake');
+    equal(f.confirmedDeletes, early ? [[imported.path, true]] : [], 'Only a confirmed early folder delete needs a deferred navigation callback');
+    equal(stats.folderEvents > 0, !startup, 'Only reactive folder notifications contribute to the folder count');
+    ok(stats.maxPublicationMs >= 0, 'Cleanup has an aggregate timing receipt');
+    equal(stats.retiredPairs, prepared ? 1 : 0, 'One exact physical relationship retired across all event orders');
+    if (!prepared && heldHydration && inbound) {
+      ok(index.relationshipPairTasks.size === 1, 'Only the actual incoming note needs evidence during private hydration');
+      await Promise.all(index.relationshipPairTasks.values());
+    }
+    /** A center may remain a ghost. Only an independent reference can keep it connected. */
+    const check = phase => {
+      ok(!index.get(source)?.file, phase + ' releases the deleted native file');
+      for (const [from, to] of [[source, target], [target, source]]) {
+        equal(!!index.get(from)?.neighbours.has(to), !!inbound, phase + ' directed adjacency ' + from);
+        const facts = index.explainRelationship(from, to)?.decisions ?? [];
+        ok(facts.every(/** No old editable source in either direction. */ d => d.evidence.declaredByPath !== source),
+          phase + ' no deleted relationship provenance');
+        if (inbound) ok(facts.some(/** Verified reverse property belongs to the survivor. */ d => d.evidence.declaredByPath === target),
+          phase + ' retains the surviving declaration');
+      }
+      const view = index.getNeighborhood(target);
+      if (view) {
+        const rows = [...view.leftFriends, ...view.rightFriends, ...view.children, ...view.parents];
+        equal(rows.filter(/** The center must occur at most once. */ n => n.page.path === source).length,
+          inbound ? 1 : 0, phase + ' visible incidence');
+      }
+    };
+    check('Deletion');
+    if (!plain && !inbound && !edited) equal(index.gateStats(index.get(target)).left.visibleCount, leftBefore - 1,
+      'Left gate loses only the removed inline friend');
+    release();
+    release = index.acquireSemanticDemand(target);
+    check('Navigation');
+    await Promise.all([...index.onDemandTasks.values()]);
+    f.f.app.metadataCache.trigger('changed', note);
+    f.f.app.metadataCache.trigger('resolve', note);
+    check('Late metadata');
+    if (inbound && !heldHydration) {
+      ok(await index.prepareRelationshipPair(target, source), 'Reinspect the selected ghost in the opposite direction');
+      check('After inspection');
+    }
+    if (heldHydration) {
+      f.heldHydration.release();
+      await f.heldHydration.task;
+      check('After interrupted hydration');
+    }
+    if (replace) {
+      const read = index.sourceAcquisition.prepareRequestedPair.bind(index.sourceAcquisition);
+      let replacement;
+      /** Replace the ghost between selected compilation and the exact publication fence. */
+      index.sourceAcquisition.prepareRequestedPair = async (...args) => {
+        const result = await read(...args);
+        replacement = f.f.add(source, 'New physical owner');
+        return result;
+      };
+      ok(!await index.prepareRelationshipPair(target, source), 'A physical replacement closes the old ghost read');
+      ok(replacement && replacement !== note, 'A different native file now occupies this path');
+      f.f.app.vault.trigger('delete', note);
+      equal(index.getIndexRecoveryDiagnostics().deletion.replacedEvents, 1, 'The stale child event leaves the replacement alone');
+      ok(!index.isSemanticWriteReady(target, source), 'A late relationship cannot authorize edits on the replacement');
+    }
+    return true;
+  } finally {
+    f.heldHydration?.release();
+    release?.();
+    f.close();
+  }
+}
+
+test('deleting a linked center retires the declaring file across native event orders', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(initialize), true);
+    for (const options of [
+      {order: 'folder-only', prepared: true},
+      {order: 'child-first', prepared: true},
+      {order: 'folder-only', prepared: false},
+      {order: 'folder-only', prepared: true, inbound: true},
+      {order: 'child-first', prepared: true, plain: true},
+      {order: 'folder-only', prepared: true, heldHydration: true},
+      {order: 'folder-only', prepared: true, interrupted: true},
+      {order: 'child-first', prepared: true, mode: 'on-demand'},
+      {order: 'folder-only', prepared: true, inbound: true, heldHydration: true},
+      {order: 'folder-only', prepared: false, inbound: true, heldHydration: true},
+      {order: 'folder-only', prepared: false, heldHydration: true},
+      {order: 'folder-only', prepared: true, inbound: true, edited: true},
+      {order: 'folder-only', prepared: true, inbound: false, edited: true},
+      {order: 'no-delivery', prepared: true, early: true},
+      {order: 'no-delivery', prepared: true, heldHydration: true, startup: 'folder'},
+      {order: 'no-delivery', prepared: true, heldHydration: true, startup: 'file'},
+      {order: 'folder-only', prepared: true, replace: true},
+    ]) await t.test(JSON.stringify(options), /** Isolate each native publication sequence. */ async () => {
+      assert.equal(await browser.evaluate('(' + deleteLinkedCenter + ')(' + JSON.stringify(options) + ')'), true);
+    });
+  } finally { await browser.cleanup(); }
+});
+
+/** Exercise native topology drift against a real active generation and the ordinary IDB writer. */
+test('complete snapshots require exact native structure',async t=>{
+  const browser=await chromiumHarness(bundle);
+  try{
+    assert.equal(await browser.evaluate(contributorBrowserInitialize),true);assert.equal(await browser.evaluate(initialize),true);
+    await t.test('a root-only delete with an emptied native children array retires the published subtree',async()=>{
+      assert.equal(await browser.evaluate(`(async()=>{
+        const f=await folderWaveFixture({deleteTree:true});
+        try{
+          const {imported,nested,note,attachment}=f.tree;
+          f.deleteTree('folder-only',()=>{imported.children.length=0;});
+          await f.index.waitForStructuralMaintenance();
+          for(const path of [imported.path,nested.path,nested.path+'/Empty']){
+            ok(!f.index.state.pages.get('folder:'+path)?.isFolder,'Retire stale folder '+path);
+          }
+          for(const file of [note,attachment])ok(!f.index.state.pages.get(file.path)?.file,'Retire stale file '+file.path);
+          ok(!f.index.semanticFingerprints.has(note.path),'Remove retired Markdown fingerprint');
+          ok(f.plugin.deletedMarkdownFiles.has(note),'Deliver missing Markdown retirement to the reactive owner');
+          ok(f.index.state.pages.get(f.ref.path)?.file===f.ref,'Preserve external referrer');
+          f.closeWave();ok(await f.settle(),'Conservative source recovery finishes');
+          await f.index.eagerGraphMaintenanceTask;
+          equal((await f.repo.inspect(note.path,[])).reason,'tombstone','Retire the deleted source');
+          f.index.cancelPendingPersistence();
+          ok(await f.index.persistIndexedDbSnapshot(f.index.snapshotPersistGeneration),'The repaired topology can save immediately');
+          equal(f.rebuildRequests,[],'Local physical cleanup needs no full graph rebuild');
+          const topology=index=>({
+            pages:[...index.state.pages.values()].filter(page=>page.isFolder||page.file)
+              .map(page=>[page.path,page.isFolder?'folder':page.file.path]).sort(),
+            membership:[...index.state.evidence.declarations()].filter(d=>d.sourceKind==='file-tree')
+              .map(d=>[d.declaredByPath,d.declaredTargetPath]).sort(),
+            fingerprints:[...index.semanticFingerprints.keys()].sort(),
+          });
+          const expected=topology(f.index),generation=(await f.index.indexedDb.readSnapshotCatalog()).active.generation;
+          f.index.destroy();
+          for(const boundary of ['restart','restart','cold']){
+            const fresh=new sourceModules.GraphIndex(f.plugin,f.f.app);f.plugin.index=fresh;fresh.scheduleOrphanCleanup=()=>{};
+            try{
+              if(boundary==='cold')ok(await fresh.rebuild(),'Independent compilation from the remaining native files');
+              else{
+                ok((await fresh.restorePersistedSnapshot(['Ref.md'],{deferEagerVocabulary:true})).restored,'The saved preview loads');
+                ok((await fresh.waitForSnapshotHydration()).restored,'Deleted subtree stays absent after hydration');
+                equal(fresh.getSemanticPreparationDiagnostics().fullBuilds,0,'No compilation on unchanged restart');
+                equal((await fresh.indexedDb.readSnapshotCatalog()).active.generation,generation,'No replacement save');
+              }
+              equal(topology(fresh),expected,'Live deletion, durable restore and cold compilation agree on physical membership');
+            }finally{fresh.destroy();}
+          }
+          return true;
+        }finally{f.close();}
+      })()`),true);
+    });
+    for(const mode of ['extra','replacement','missing','during-write'])await t.test('do not activate a stale writer after '+mode,async()=>{
+      assert.equal(await browser.evaluate(`(async()=>{
+        const f=await folderWaveFixture({deleteTree:true}),i=f.index,mode=${JSON.stringify(mode)};
+        let reopened;
+        try{
+          const save=()=>i.persistIndexedDbSnapshot(i.snapshotPersistGeneration);
+          const generation=async owner=>(await owner.indexedDb.readSnapshotCatalog()).active?.generation;
+          i.cancelPendingPersistence();
+          ok(await save(),'Real initial generation');
+          const active=await generation(i);ok(active,'Original generation active');
+          if(mode==='during-write'){
+            const write=i.indexedDb.writeSnapshot;
+            /** Deliver a topology invalidation after admission, without a second writer superseding it. */
+            i.indexedDb.writeSnapshot=function(...args){
+              const result=write.apply(this,args);i.invalidateHostStructure();return result;
+            };
+            ok(!await save(),'A later structural revision retires the writer');
+            equal(await generation(i),active,'Retired writer preserves prior active generation');
+            equal(f.rebuildRequests,[],'The new event owns its own maintenance');
+            return true;
+          }
+          if(mode==='extra')f.deleteTree('no-delivery');
+          else if(mode==='missing')f.folder('New');
+          else{
+            const old=f.tree.attachment;
+            old.parent.children=old.parent.children.filter(item=>item!==old);
+            f.f.files.delete(old.path);
+            f.add(old.path,'');
+          }
+          f.f.work.reset();
+          for(let n=0;n<2;n++){
+            ok(!await save(),'A stale graph cannot borrow the current native stamp');
+            equal(await generation(i),active,'Preserve the previous complete generation');
+            equal(i.getIndexDiagnostics().at(-1)?.reason,'snapshot-structure-mismatch','Record the failed structural proof');
+          }
+          equal(f.f.work.rootEnumerations,2,'Each attempt reuses its single signature traversal');
+          equal(f.rebuildRequests,['vault:snapshot-structure'],'Recovery is bounded even when a save is requested again');
+          i.invalidateHostStructure();
+          ok(!await save(),'An independent structural revision is checked again');
+          equal(f.rebuildRequests,['vault:snapshot-structure','vault:snapshot-structure'],'A later structural event can request fresh recovery');
+          ok(await i.rebuild(),'Real graph recovery');
+          ok(await f.settle(),'Close recovery source work');
+          i.cancelPendingPersistence();f.f.work.reset();
+          ok(await save(),'Reconciled graph can save');
+          equal(f.f.work.rootEnumerations,1,'No added walk for a matching graph');
+          const recovered=await generation(i);ok(recovered&&recovered!==active,'Repaired generation active');
+          i.destroy();
+          for(let n=0;n<2;n++){
+            reopened=new sourceModules.GraphIndex(f.plugin,f.f.app);f.plugin.index=reopened;reopened.scheduleOrphanCleanup=()=>{};
+            ok((await reopened.restorePersistedSnapshot(['Ref.md'],{deferEagerVocabulary:true})).restored,'Restore genuine saved preview');
+            ok((await reopened.waitForSnapshotHydration()).restored,'Hydrate a matching inventory');
+            equal(reopened.getSemanticPreparationDiagnostics().fullBuilds,0,'No full rebuild on unchanged restart');
+            equal(await generation(reopened),recovered,'Keep the same generation across unchanged restarts');
+            reopened.destroy();reopened=null;
+          }
+          return true;
+        }finally{reopened?.destroy();f.close();}
+      })()`),true);
+    });
+  }finally{await browser.cleanup();}
+});
+
+/** Keep the native inventory only through verification of a stale graph. Reopen a persisted
+ * snapshot, then move a populated folder after restoring all saved evidence while the source
+ * verifier is still waiting for its first IndexedDB header comparison. */
+async function cachedFolderRepair(mode) {
+  const f = await folderWaveFixture();
+  const {plugin, index: original, folders} = f;
+  const {app, files, texts, metadata} = f.f;
+  let index, release, checking, finishDelete, deleting;
+  try {
+    original.cancelPendingPersistence();
+    ok(await original.persistIndexedDbSnapshot(original.snapshotPersistGeneration), 'Commit the original graph');
+    original.destroy();
+    plugin.initialIndexComplete = false;
+    const branch = mode === 'clean' ? null : f.folder('Offline');
+    const child = branch && f.add('Offline/Late.md', 'Friends:: [[Ref]]');
+    const removed = mode === 'cleanup' ? f.folder('Removed') : null;
+    const empty = mode === 'empty-move' ? f.folder('Empty') : null;
+    if (removed || mode === 'active') plugin.settings.lastActivePath = '';
+    index = plugin.index = new sourceModules.GraphIndex(plugin, app, true);
+    index.admitPreparation();
+    const source = index.sourceAcquisition, repository = source.repository;
+    const read = repository.headPage.bind(repository);
+    let enter;
+    const entered = new Promise(/** Signal the first comparison. */ done => enter = done);
+    const held = new Promise(/** Release storage after the native event. */ done => release = done);
+    repository.headPage = /** Pause only the real header reader; keep the original result and all current checks. */ async (...args) => {
+      const row = await read(...args);
+      if (args[2]?.hostObservations) { enter(); await held; }
+      return row;
+    };
+    f.reset();
+    ok((await index.restorePersistedSnapshot(['Ref.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true})).restored,
+      'Recover the saved preview');
+    ok((await index.waitForSnapshotHydration()).restored && index.isFullSnapshotHydrated(), 'Cached hydration completed');
+    checking = source.flush();
+    await Promise.race([entered, checking.then(/** Reject if this test never reached a real restart header. */ () => {
+      throw Error('Expected a pending header comparison');
+    })]);
+    if (mode === 'clean') {
+      ok(!source.hydratingFolders, 'A clean restart releases the native inventory with hydration');
+    } else {
+      ok(index.hasSourceBackedStartup() && index.hasIncrementalRestorePatch() && !source.hasSemanticDependencies(),
+        'The stale presentation is read-only while sources settle');
+      if (mode === 'policy' || mode === 'disposed') {
+        ok(source.hydratingFolders, 'The in-flight repair retains its captured native membership');
+        if (mode === 'policy') index.invalidateSemanticPolicy();
+        else index.destroy();
+        ok(!source.hydratingFolders, 'Supersession retires the captured tree immediately');
+        return true;
+      }
+    }
+    if (empty) {
+      // Changing parents cannot rely on the same-parent empty rename exception.
+      folders.delete(empty.path);
+      empty.parent.children.splice(empty.parent.children.indexOf(empty), 1);
+      empty.parent = branch;
+      branch.children.push(empty);
+      empty.path = branch.path + '/' + empty.name;
+      folders.set(empty.path, empty);
+      app.vault.trigger('rename', empty, 'Empty');
+      app.metadataCache.trigger('resolved');
+      const state = source.getRecoveryDiagnostics();
+      ok(state.resolutionUncertain && !source.hydratingFolders, 'Moving an empty tree requires fresh membership');
+      equal(state.folderProofFailure, 'startup-origin-empty', 'An empty tree has no supporting child identity');
+      return true;
+    }
+    if (removed || mode === 'active') {
+      // Eager recovery with no remaining canvas must wake on the last prerequisite alone.
+      const signals = [], activity = source.getActivityState.bind(source);
+      plugin.resumeInitialSourceIndex = (owner, key, current) => {
+        ok(owner === index && current(), 'Only a live readiness signal may wake the startup owner');
+        signals.push(key);
+      };
+      if (removed) {
+        const hold = new Promise(/** Delay actual tree cleanup beyond source validation. */ done => finishDelete = done);
+        const update = index.updateHostFolderAvailability.bind(index);
+        index.updateHostFolderAvailability = async path => { await hold; return update(path); };
+        folders.delete(removed.path);
+        removed.parent.children.splice(removed.parent.children.indexOf(removed), 1);
+        deleting = index.removeDeletedFolder(removed);
+        ok(index.hasPendingStructuralMaintenance(), 'Real deletion still owns the cached tree');
+      } else {
+        // A semantic completion can precede release of the inventory that verified it.
+        source.getActivityState = () => ({...activity(), sourceActive: 1});
+      }
+      release();
+      ok(await checking && source.hasSemanticDependencies(), 'Current sources without a compiler');
+      equal(signals, [], 'An earlier notification cannot consume the eventual wake');
+      if (removed) {
+        finishDelete(); await deleting;
+      } else {
+        source.getActivityState = activity;
+        source.inventoryReady();
+      }
+      equal(signals.length, 1, 'No subsequent interval, visibility request or canvas is needed');
+      source.inventoryReady();
+      equal(signals.length, 1, 'Repeated notifications coalesce');
+      return true;
+    }
+    if (child && mode !== 'unchanged') {
+      const prior = branch.path, path = child.path;
+      folders.delete(prior);
+      branch.name = branch.path = 'Moved';
+      folders.set(branch.path, branch);
+      child.path = branch.path + '/' + child.name;
+      for (const map of [files, texts, metadata]) { map.set(child.path, map.get(path)); map.delete(path); }
+      app.vault.trigger('rename', branch, prior);
+      if (mode === 'replacement') {
+        const replacement = Object.assign(new window.ContributorFile(child.path), {parent: branch});
+        branch.children = [replacement];
+        files.set(child.path, replacement);
+      }
+      app.metadataCache.trigger('resolved');
+      const recovery = source.getRecoveryDiagnostics();
+      if (mode === 'replacement') {
+        ok(recovery.resolutionUncertain && !source.hydratingFolders, 'Replacement retires the inventory and requires broad verification');
+        equal(recovery.folderProofFailure, 'mutation-invalidated', 'Check the same file incarnation again at resolver close');
+        return true;
+      }
+      ok(!recovery.resolutionUncertain, 'An exact populated move stays local after hydration: ' + recovery.folderProofFailure);
+    }
+    release();
+    ok(await checking || await source.flush(), 'Current sources close independently of graph repair');
+    ok(source.hasSemanticDependencies() && !source.hydratingFolders, 'Release the native inventory at source closure');
+    equal(f.wholePasses, 0, 'No global source inventory for verified identities');
+    if (child) equal((await repository.inspect(child.path, [])).reason, 'ready', 'Current owner has a durable head');
+    return true;
+  } finally {
+    finishDelete?.(); release?.();
+    index?.destroy();
+    try { await Promise.all([checking, deleting]); } finally { f.close(); }
+  }
+}
+
+test('cached folder membership survives only through the pending source verification', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'replacement', 'policy', 'disposed', 'unchanged', 'clean', 'cleanup', 'active', 'empty-move']) {
+      await t.test(mode, /** Each scenario uses a separate IndexedDB generation. */ async () => {
+        assert(await browser.evaluate(`(${cachedFolderRepair.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** A root-first observation may wait for descendant coordinates once, never for a replacement
+ * or a later resolver wave. The tree includes multiple folders, a note and an attachment. */
+async function rootFirstFolderMove(mode) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {metadataCache: host}, files, work} = f.f;
+  const {imported, nested, note, attachment} = f.tree;
+  try {
+    f.index.destroy();
+    source.start();
+    if (mode === 'exact') {
+      source.enableInventory();
+      ok(await source.admitWarmMaintenance(new Map(files), () => true) && source.canPrepareWarmMaintenance(),
+        'The original durable owners support a concurrent warm repair');
+    }
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    const release = source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    const prior = note.path, target = 'Journal/NewBranchName';
+    const lateEvents = mode === 'children';
+    work.reset();
+    f.renameTree(target, lateEvents, /** Trigger only after the actual root event, before any child moves. */ () => {
+      ok(source.pendingHydratingMove && !source.hasSemanticDependencies(), 'Fence earlier authority immediately');
+      ok(!source.canPrepareWarmMaintenance(), 'A concurrent source repair cannot consume stale folder membership');
+      ok(!folders.get(imported).movedTo && !source.pendingKnownFiles.size, 'Defer the entire subtree');
+      if (mode === 'unresolved') host.trigger('resolved');
+    });
+    if (mode === 'replaced') {
+      const replacement = Object.assign(new window.ContributorFile(note.path), {parent: nested});
+      nested.children[nested.children.indexOf(note)] = replacement;
+      files.set(note.path, replacement);
+    }
+    if (mode === 'reused') files.set(prior, new window.ContributorFile(prior));
+    if (mode === 'removed') nested.children.splice(nested.children.indexOf(attachment), 1);
+    if (mode === 'superseded') release();
+    if (mode === 'disposed') {
+      source.close();
+      host.trigger('resolved');
+      ok(!source.pendingHydratingMove && !folders.get(imported).movedTo, 'Disposal cannot acknowledge the private move');
+      return true;
+    }
+    if (mode !== 'unresolved') host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics(), accepted = mode === 'exact' || lateEvents;
+    equal([d.folderRechecks,d.folderRecheckSuccesses,d.resolutionUncertain],[1,accepted ? 1 : 0,!accepted],
+      'Exactly one recheck. An unknown subtree still requires a broad audit');
+    equal(work.writes, [], 'No pending child or replaced old path was tombstoned');
+    ok(!source.pendingHydratingMove, 'A resolver close releases all staged member identities');
+    if (accepted) {
+      equal([folders.get(imported).movedTo,folders.get(nested).movedTo],[target,nested.path], 'All nested coordinates applied');
+      ok(source.pendingKnownFiles.has(note) && source.pendingKnownFiles.has(attachment), 'Apply both source kinds');
+      equal(source.getFileRevision(note), 1, 'A late per-child callback cannot duplicate the move');
+    } else {
+      equal(d.folderProofFailure, mode === 'unresolved' ? 'startup-child-path' : 'mutation-invalidated',
+        'Resolver records the failed check without leaking a private name');
+      ok(!folders.get(imported).movedTo && !source.pendingKnownFiles.size, 'Do not partially apply a rejected tree');
+    }
+    host.trigger('resolved');
+    const second = source.getRecoveryDiagnostics();
+    ok(second.resolutionUncertain && second.folderRechecks === 1, 'A later unscoped close cannot reuse this receipt');
+    return true;
+  } finally { f.close(); }
+}
+
+test('root-first folder moves recheck exact membership once at resolver close', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact','children','unresolved','replaced','reused','removed','superseded','disposed']) {
+      await t.test(mode, /** Exercise one startup lifetime in isolation. */ async () => {
+        assert(await browser.evaluate(`(${rootFirstFolderMove.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** Move a captured populated folder away and back. The two resolver closes must each have
+ * complete independent evidence, including when a child changed name before the first move. */
+async function returnedFolder(mode) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {metadataCache: host}, files} = f.f;
+  const {imported, nested, note, attachment} = f.tree;
+  try {
+    f.index.destroy();
+    const destination = imported.path, originalNote = note.path, away = mode === 'cross-parent' ? 'Away' : 'Journal/Away';
+    const other = mode === 'vacated' ? f.folder('Journal/Other', f.established) : null;
+    const folders = new Map([...f.folders.values()].map(/** Preserve each folder's original path independently. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.start();
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    if (mode.startsWith('renamed-')) {
+      f.rename(note, nested.path + '/Renamed.md');
+      host.trigger('resolved');
+    }
+    /** A cross-parent move updates the native parent and both child lists before the rename callback. */
+    const reparent = parent => {
+      imported.parent.children.splice(imported.parent.children.indexOf(imported), 1);
+      imported.parent = parent;
+      parent.children.push(imported);
+    };
+    if (mode === 'cross-parent') reparent(f.root);
+    let clean = mode !== 'failed-close';
+    host.isCacheClean = /** Simulate a real initial resolver wait with a rejected outbound witness. */ () => clean;
+    const waiting = !clean && source.waitForNativeResolution();
+    f.renameTree(away);
+    if (waiting) {
+      files.set(note.path, new window.ContributorFile(note.path));
+      clean = true;
+    }
+    if (mode !== 'unclosed') host.trigger('resolved');
+    if (waiting) {
+      ok(await waiting && source.getRecoveryDiagnostics().folderProofFailure === 'mutation-invalidated',
+        'The initial resolver can close while rejecting the earlier move');
+      files.set(note.path, note);
+    }
+    equal(folders.get(imported).movedTo, away, 'Outbound subtree is still the exact captured native tree');
+    const old = note.path, revision = source.getFileRevision(note), attachmentRevision = source.getFileRevision(attachment);
+    if (other) {
+      f.folders.delete(other.path);
+      f.established.children.splice(f.established.children.indexOf(other), 1);
+    }
+    if (mode === 'replacement') {
+      const replacement = Object.assign(new window.ContributorFolder(), imported);
+      f.established.children[f.established.children.indexOf(imported)] = replacement;
+      f.folders.set(away, replacement);
+      nested.parent = replacement;
+      f.tree.imported = replacement;
+    }
+    if (mode === 'cross-parent') reparent(f.established);
+    if (mode === 'renamed-reuse') files.set(originalNote, new window.ContributorFile(originalNote));
+    const delayed = mode === 'children' || mode === 'unresolved' || mode === 'renamed-late';
+    f.renameTree(other?.path ?? destination, delayed, delayed ? /** A premature close cannot consume an incomplete return. */ () => {
+      if (mode === 'unresolved') host.trigger('resolved');
+    } : undefined);
+    if (mode === 'reused') files.set(old, new window.ContributorFile(old));
+    if (mode === 'changed' || mode === 'renamed-late') files.set(note.path, new window.ContributorFile(note.path));
+    if (mode === 'missing') nested.children.splice(nested.children.indexOf(attachment), 1);
+    if (mode !== 'unresolved') host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    if (['exact', 'cross-parent', 'children', 'renamed-child'].includes(mode)) {
+      equal([d.resolutionUncertain, d.folderProofFailure], [false, null], 'Only exact returns keep local attribution');
+      equal([folders.get(imported).movedTo, folders.get(nested).movedTo], [destination, nested.path], 'Both paths returned');
+      equal([source.getFileRevision(note), source.getFileRevision(attachment)], [revision + 2, attachmentRevision + 2],
+        'Each prior file receives one path change and one event fence');
+      ok(source.pendingKnownFiles.has(note) && source.pendingKnownFiles.has(attachment), 'Both owners still require validation');
+    } else {
+      ok(d.resolutionUncertain, 'Unproved membership still requires global recovery');
+      if (other) equal(d.folderProofFailure, 'startup-destination', 'A different vacated path stays unavailable');
+    }
+    ok(!source.pendingHydratingMove, 'No retained resolver receipt');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Reuse the native file, attachment and folder fixture to challenge object identity at both boundaries. */
+test('only a verified startup folder can return to its original path', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'cross-parent', 'children', 'renamed-child', 'vacated', 'replacement', 'reused',
+      'changed', 'renamed-reuse', 'renamed-late', 'missing', 'unclosed', 'unresolved', 'failed-close']) {
+      await t.test(mode, /** Keep each rename sequence within one startup observation. */ async () => {
+        assert(await browser.evaluate(`(${returnedFolder.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** A late prefix notification may corroborate a filename change only for the exact prior move.
+ * A third move consumes this mapping through the ordinary source listener and resolver close. */
+async function nestedRenameReceipt(mode) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {vault, metadataCache: host}, files} = f.f;
+  const {nested, note} = f.tree;
+  try {
+    f.index.destroy();
+    source.start();
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    f.rename(note, nested.path + '/Changed.md');
+    host.trigger('resolved');
+    const original = note.path;
+    f.renameTree('Journal/First');
+    host.trigger('resolved');
+    const prior = note.path;
+    f.renameTree('Journal/Second');
+    host.trigger('resolved');
+    ok(!source.getRecoveryDiagnostics().resolutionUncertain, 'Two verified parent moves');
+    if (mode === 'reused') files.set(prior, new window.ContributorFile(prior));
+    if (mode === 'parent') f.folders.set(nested.path, new window.ContributorFolder());
+    if (mode === 'replacement') files.set(note.path, new window.ContributorFile(note.path));
+    vault.trigger('rename', note, mode === 'stale' ? original : prior);
+    files.delete(prior);
+    files.set(note.path, note);
+    f.folders.set(nested.path, nested);
+    host.trigger('resolved');
+    f.renameTree('Journal/Third');
+    host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    equal(d.resolutionUncertain, mode !== 'exact', 'Only a proven prefix change can preserve the original file');
+    if (mode !== 'exact') equal(d.folderProofFailure, 'startup-markdown-mapping', 'A lost filename proof requires recovery');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Drive the actual native rename and resolution listeners against nested live objects. */
+test('a late child callback preserves only the latest verified parent move', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'stale', 'reused', 'parent', 'replacement']) {
+      await t.test(mode, /** Isolate the native coordinate defect under test. */ async () => {
+        assert(await browser.evaluate(`(${nestedRenameReceipt.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** Native child-first deletes leave no direct children in the parent's final notification.
+ * The complete set of retired identities and all absences must survive the resolver close. */
+async function emptiedFolderDeletion(mode) {
+  const f = await folderWaveFixture();
+  const {acquisition: source, app: {vault, metadataCache: host}, files} = f.f;
+  try {
+    f.index.destroy();
+    const root = f.folder('Journal/Removed', f.established);
+    const first = f.add(root.path + '/First.md'), second = f.add(root.path + '/Second.md');
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.start();
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    const original = first.path;
+    f.rename(first, root.path + '/Renamed.md');
+    host.trigger('resolved');
+    f.detach(first);
+    if (mode === 'interrupted') host.trigger('resolved');
+    if (mode === 'missing') {
+      files.delete(second.path);
+      root.children = [];
+    } else if (mode === 'replacement') {
+      root.children = [];
+      f.detach(f.add(second.path));
+    } else f.detach(second);
+    if (mode === 'additional') f.detach(f.add(root.path + '/Third.md'));
+    if (mode === 'other-parent') first.parent = f.established;
+    if (mode === 'prior-reused') files.set(original, new window.ContributorFile(original));
+    f.detach(root);
+    if (mode === 'late-replacement') files.set(second.path, new window.ContributorFile(second.path));
+    if (mode === 'late-create') vault.trigger('create', f.add('Later.md'));
+    host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    equal(d.resolutionUncertain, mode !== 'exact', 'Only a complete uninterrupted direct retirement can stay local');
+    if (mode !== 'exact') equal(d.folderProofFailure, mode.startsWith('late-') ? 'mutation-invalidated' : 'startup-membership',
+      'Record the missing proof at intake or the final resolver check');
+    ok(!source.hydratingFolders?.deleted, 'A resolver close releases all detached objects');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Drive the actual file and folder retirement owners and a native resolver close. */
+test('child-first deletion covers only an exactly emptied startup folder', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const mode of ['exact', 'interrupted', 'missing', 'replacement', 'additional', 'other-parent', 'prior-reused',
+      'late-replacement', 'late-create']) {
+      await t.test(mode, /** Isolate the missing proof without manufacturing authority. */ async () => {
+        assert(await browser.evaluate(`(${emptiedFolderDeletion.toString()})(${JSON.stringify(mode)})`));
+      });
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** Move a native file independently before moving its original folder. A missing child can
+ * only be credited to that transfer while both its destination and old coordinates are exact. */
+async function movedFileProof(kind, change) {
+  const f = await folderWaveFixture({deleteTree: true});
+  const {acquisition: source, app: {vault, metadataCache: host}, files} = f.f;
+  const {nested, note, attachment} = f.tree;
+  const file = kind === 'markdown' ? note : attachment, original = file.path;
+  const target = f.folder('Journal/Target', f.established);
+  try {
+    f.index.destroy();
+    source.start();
+    const folders = new Map([...f.folders.values()].map(/** Capture independent pre-event coordinates. */ item =>
+      [item, {path: item.path, children: item.children.length}]));
+    source.borrowHydratingFolders({filesByPath: new Map(files), folderPaths: new Set(f.folders.keys())}, folders);
+    if (change === 'missing' || change === 'replaced') {
+      // Preserve the child count while replacing the physical object without a rename event.
+      nested.children.splice(nested.children.indexOf(file), 1);
+      files.delete(original);
+      f.add(change === 'missing' ? nested.path + '/New.' + file.extension : original);
+    } else if (change === 'mapping') {
+      f.rename(file, nested.path + '/First.' + file.extension);
+      host.trigger('resolved');
+      vault.trigger('rename', file, 'Unobserved/' + file.name);
+      host.trigger('resolved');
+    } else {
+      nested.children.splice(nested.children.indexOf(file), 1);
+      file.parent = target;
+      target.children.push(file);
+      f.rename(file, target.path + '/First.' + file.extension);
+      host.trigger('resolved');
+      f.rename(file, target.path + '/Second.' + file.extension);
+      host.trigger('resolved');
+    }
+    f.renameTree('Journal/New');
+    if (change === 'late-replacement') files.set(file.path, new window.ContributorFile(file.path));
+    if (change === 'late-parent') f.folders.set(target.path, new window.ContributorFolder());
+    if (change === 'late-reuse') files.set(original, new window.ContributorFile(original));
+    if (change === 'late-name' || change === 'late-folder') {
+      // The old paths remain absent and object identities stay the same, but no callback
+      // established this new location between the folder event and resolver close.
+      files.delete(file.path);
+      if (change === 'late-name') file.name = 'Unobserved.' + file.extension;
+      else {
+        f.folders.delete(target.path);
+        target.name = 'Unobserved';
+        target.path = 'Journal/' + target.name;
+        f.folders.set(target.path, target);
+      }
+      file.path = target.path + '/' + file.name;
+      files.set(file.path, file);
+    }
+    host.trigger('resolved');
+    const d = source.getRecoveryDiagnostics();
+    equal(d.resolutionUncertain, change !== 'exact', 'Only a proven transfer counts toward the new membership');
+    if (change !== 'exact') equal(d.folderProofFailure, change.startsWith('late-') ? 'mutation-invalidated' : 'startup-' + kind + '-' + change,
+      'Preserve the specific failure without recording a file or folder name');
+    return true;
+  } finally { f.close(); }
+}
+
+/** Drive the actual observed source and folder changes, including late destination loss. */
+test('a transferred child still needs the same live identity when its original folder moves', async t => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    for (const kind of ['markdown', 'attachment']) {
+      for (const change of ['exact', 'missing', 'replaced', 'mapping', 'late-replacement', 'late-parent', 'late-reuse', 'late-name', 'late-folder']) {
+        await t.test(kind + ' ' + change, /** Isolate same-count corruption and late supersession. */ async () => {
+          assert(await browser.evaluate(`(${movedFileProof.toString()})(${JSON.stringify(kind)}, ${JSON.stringify(change)})`));
+        });
+      }
+    }
+  } finally { await browser.cleanup(); }
+});
+
+/** Keep the same stale graph and foreground edit across exact and ambiguous folder bursts. */
+test('startup folder activity preserves only proven source-local changes',async(t)=>{
+  const browser=await chromiumHarness(bundle);
+  try{
+    assert.equal(await browser.evaluate(contributorBrowserInitialize),true);assert.equal(await browser.evaluate(initialize),true);
+    await t.test('startup folder create and delete invalidate the active compiler without a global source inventory',async()=>{
+      assert.equal(await browser.evaluate(`(async()=>{
+        const f=await folderWaveFixture({interrupted:true,nativeDelete:true}),M=sourceModules;
+        const original=M.GraphBuilder.prototype.collectMarkdownSources;
+        let observed=false;
+        try{
+          M.GraphBuilder.prototype.collectMarkdownSources=/** Inject an exact native burst after private structure capture. */ async function(...args){
+            observed=true;
+            const root=f.folder('Journal/Transient',f.established);f.createFolder(root);
+            const file=f.add(root.path+'/Temp.md','Friends:: [[Other]]');f.createFile(file);
+            f.detach(file);f.detach(root);
+            equal(f.closeWave(),0,'The transient folder needs no wide resolver proof');
+            return original.apply(this,args);
+          };
+          const run=()=>f.index.rebuild({retainSourceInventory:true,startupChanges:{count:0,owners:new Map(),processed:0}});
+          ok(!await run()&&observed,'The structural revision still cancels the private candidate');
+          M.GraphBuilder.prototype.collectMarkdownSources=original;
+          ok(await f.settle(),'The transient subtree leaves no outstanding source work');
+          equal(f.wholePasses,0,'The interrupted writer does not globalize the observed burst');
+          ok(await run(),'A new full candidate may publish after the normal topology retry');
+          ok(!f.index.get('folder:Journal/Transient')&&!f.index.get('Journal/Transient/Temp.md'),'No obsolete membership');
+          equal(f.index.sourceAcquisition.startupFolderNames,null,'Publication releases the native names');
+          equal(f.wholePasses,0,'Fresh graph did not require a global source inventory');
+          return true;
+        }finally{M.GraphBuilder.prototype.collectMarkdownSources=original;f.close();}
+      })()`),true);
+    });
+    for(const mode of ['created','rapid','root-only','existing','replacement','unknown child','unrelated deletion','missing folder','expiry']){
+      await t.test('startup folder '+mode,async()=>{
+        assert.equal(await browser.evaluate(`(async()=>{
+          const mode=${JSON.stringify(mode)},f=await folderWaveFixture({interrupted:true,nativeDelete:true,unrelated:mode==='rapid'?30:3});
+          try{
+            const existing=mode==='existing',rootOnly=mode==='root-only'||mode==='expiry';
+            const a=f.index.sourceAcquisition;
+            ok(a.startupFolderNames?.has('Journal'),'Independent prior folder presence is available');
+            const root=existing?f.established:rootOnly?f.createImportTree().imported:f.folder('Journal/Date',f.established);
+            if(!existing&&!rootOnly){
+              f.createFolder(root);
+              const file=f.add(root.path+'/Temp.md','Friends:: [[Other]]');f.createFile(file);
+              if(mode!=='created')f.detach(file);
+            }
+            if(mode==='unknown child'){
+              const unseen=f.add(root.path+'/Unseen.svg','');
+              f.f.files.delete(unseen.path);
+            }
+            if(mode==='missing folder'){
+              const child=f.folder(root.path+'/Lost',root);f.createFolder(child);
+              root.children=root.children.filter(item=>item!==child);
+            }
+            if(rootOnly)f.deleteTree('folder-only');
+            else if(mode!=='created'&&mode!=='missing folder')f.detach(root);
+            if(mode==='replacement')f.folder(root.path,f.established);
+            if(mode==='unrelated deletion')f.detach(f.established);
+            if(mode==='expiry')await new Promise(/** Let the ordinary wave timer observe the detached tree. */ done=>window.setTimeout(done,80));
+            equal(a.startupFolderNames,null,'Structural change releases the borrowed set immediately');
+            f.f.texts.set(f.other.path,'Friends:: [[Ref]]');f.other.stat.mtime++;
+            f.f.app.vault.trigger('modify',f.other);f.f.app.metadataCache.trigger('changed',f.other);
+            const closed=f.closeWave(),local=['created','rapid','root-only','expiry'].includes(mode);
+            const ready=await f.settle();
+            const d=f.index.sourceAcquisition.getRecoveryDiagnostics();
+            // A root-only delete retires its unreported Markdown descendant exactly once at close.
+            equal([closed,f.wholePasses,d.invalidation.global],[local&&!rootOnly?0:1,local?0:1,!local],
+              'Conservative inventory only for unknown membership '+JSON.stringify({d,summary:f.summary}));
+            ok(ready,'Source work settles');
+            ok(!f.index.hasPhysicalBaseline()&&!f.index.completePhysicalFolderInventory,'Source proof cannot promote a clipped graph');
+            ok((await folderResolution(f,f.other.path)).some(row=>row.target==='Ref.md'),'Independent foreground edit remains current');
+            if(local){
+              equal(f.work.headPages,0,'No global source pages after the initial comparison');
+              equal(f.f.work.markdownEnumerations,0,'No Markdown enumeration');
+              ok(!f.work.inspections.some(path=>path.startsWith('Unrelated-')),'No unrelated source checks');
+              equal(f.closeWave(),1,'One proven wave cannot cover a later unscoped close');
+            }else equal(d.folderProofFailure,existing?'mutation-unqualified':'membership','Rejected folder close records the first missing proof');
+            return true;
+          }finally{f.close();}
+        })()`),true);
+      });
+    }
+  }finally{await browser.cleanup();}
+});
 
 /** A single real browser owns serial cases; resource counts are operation checks, not native CPU claims. */
 test('populated folder structural events retain bounded source authority',async(t)=>{
@@ -305,6 +1182,9 @@ test('populated folder structural events retain bounded source authority',async(
           ok(f.index.get('folder:'+imported.path)?.isFolder&&!f.index.get('folder:'+oldFolder),'Folder membership follows the new path');
           equal(f.wholePasses,0,'Qualified populated rename starts no global source inventory');
           ok(f.summary.reads.every(path=>path===note.path||path==='Ref.md'),'Only actual moved/referrer owners may read');
+          await f.index.eagerGraphMaintenanceTask;
+          f.index.cancelPendingPersistence();
+          ok(await f.index.persistIndexedDbSnapshot(f.index.snapshotPersistGeneration),'The renamed subtree forms a complete snapshot');
           return true;
         }finally{f.close();}
       })()`),true);

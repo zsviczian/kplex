@@ -1,7 +1,8 @@
 /**
  * Extract the unmodified production startup coordinator for real-IDB tests without importing
  * the native plugin UI shell. Field/method text comes directly from TypeScript's AST; host
- * surfaces outside this coordinator remain explicit fixture capabilities. This is test-only.
+ * surfaces outside this coordinator remain explicit fixture capabilities. Mixed startup tests
+ * can opt into the actual reactive listeners as well. This is test-only.
  */
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -10,12 +11,15 @@ import {readFileSync} from 'node:fs';
 const require = createRequire(import.meta.url), ts = require('typescript');
 
 /** Return actual production members, with no handwritten alternate adoption/retry algorithm. */
-export function startupSourceCoordinatorSource() {
+export function startupSourceCoordinatorSource({nativeEvents = false} = {}) {
   const source = readFileSync(new URL('../../src/main.ts', import.meta.url), 'utf8');
   const module = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true);
   const declaration = module.statements.find(/** Select the plugin class, not nested declarations. */ node => ts.isClassDeclaration(node) && node.name?.text === 'KplexPlugin');
   assert(declaration, 'Actual plugin class exists');
   const required = new Set(['scheduleRebuild', 'rebuildIndex', 'runtimePatchDelayMs', 'isBackgroundIndexingPaused', 'hasIndexMaintenanceDemand', 'performRebuild', 'isAutomaticBuildRetryBlocked', 'isInterruptedGraphStartup', 'isStartupGraphRetryDeferred', 'noteInterruptedHydration', 'scheduleStartupGraphRetry', 'resumeAutomaticRebuildAfterSourceRecovery', 'adoptInitialSourceIndex', 'finishStartupIndexPreparation', 'ensureInitialIndex', 'getIndexSourceRevision', 'installPreRestoreChangeFence', 'notifyStartupProgress', 'startIndexPreparation', 'classifyPreRestoreChanges', 'retireCoveredCreateReason', 'pruneMissingDirtyMarkdownPaths', 'retireCoveredMarkdownBacklog']);
+  if (nativeEvents) for (const name of ['registerReactiveIndexListeners', 'retireReactiveMarkdownFile',
+    'countDeletedMarkdownFile', 'adjustCachedMarkdownFileCount', 'settlePatchOnlyBacklogIfIdle',
+    'pruneManagedMetadataWrites', 'scheduleVisibleMetadataRefresh', 'remapReactiveFilePath']) required.add(name);
   const fields = new Set(['rebuildTask', 'rebuildTimer', 'incompleteAutomaticBuild', 'startupGraphQuietUntil', 'layoutReady', 'startupIndexPolicy', 'indexPreparationTask', 'indexPreparationAdmitted',
     'explicitIndexPreparationRequested', 'indexViewOpened', 'openKplexViews', 'indexDirty', 'indexDirtyRevision',
     'indexBacklogReasons', 'pendingCreateRevision', 'dirtyMarkdownPaths', 'preRestoreUncoveredChanges', 'unloading',

@@ -50,7 +50,9 @@ assert(graphBuilderSource.includes("publishFileCommit?: PatchFilePublisher"), "I
 assert(graphIndexSource.includes("private publishIncrementalFile: PatchFilePublisher"), "GraphIndex must own the coherent graph/fingerprint/search/cache observer boundary");
 assert(graphBuilderSource.includes("async buildStructuralBaseline()"), "Cold startup must have a low-cost structure/link baseline before Markdown ingestion");
 assert(graphIndexSource.includes("async rebuildProgressively("), "GraphIndex must own progressive cold-start publication");
-assert(mainSource.includes("rebuiltIndex.rebuildProgressively(this.startupGraphSeedPaths()"), "Initial cold startup must use the progressive index path on its captured index");
+assert(mainSource.includes('this.initialIndexBuild(rebuiltIndex, progressiveStartup ? "progressive"')
+  && /mode === "progressive"\s*\? await index\.rebuildProgressively\(this\.startupGraphSeedPaths\(\)/.test(mainSource),
+  "Initial cold startup must use the progressive index path on its captured index");
 assert(mainSource.includes('this.performRebuild(false, false, "startup:initial-index", true)'), "Cold startup must not accidentally set the force flag that bypasses progressive publication");
 assert(mainSource.includes("this.index.size > 0 && !structuralDirty && this.dirtyMarkdownPaths.size === 0"), "An empty cold index must not take the clean-index early return");
 const startupSeedSource = mainSource.slice(mainSource.indexOf("  private startupGraphSeedPaths()"), mainSource.indexOf("  /** Resolve a missing center", mainSource.indexOf("  private startupGraphSeedPaths()")));
@@ -62,9 +64,9 @@ assert(appSource.includes("onMouseEnter={onHoverStart}") && appSource.includes("
 assert(mainSource.includes('this.translator("index.statusIndexingProgress", { indexed: indexedFiles, total: totalFiles })'), "Progressive indexing status must show localized indexed-file progress");
 assert(mainSource.includes("this.index.indexedMarkdownFileCount()"), "Index status progress must come from published Markdown sources rather than graph node count");
 assert(mainSource.includes("this.settings.startupIndexInfoBubbleSeen = true") && mainSource.includes("void this.saveSettings(false, false)"), "Startup indexing guidance must persist its one-time seen state when claimed");
-assert(appSource.includes('!plugin.index.isOnDemandMode() && ["indexing", "saving-cache", "updating"].includes(indexStatus.phase)')
+assert(appSource.includes('!plugin.index.isOnDemandMode() && indexStatus.phase === "saving-cache"')
   && appSource.includes('translate("index.filesIndexed", { indexed: indexStatus.indexedFiles, total: indexStatus.totalFiles })')
-  && appSource.includes("indexStatus.label"), "Full-index progress must remain visible, but on-demand mode must not show the misleading published-files/whole-vault ratio");
+  && appSource.includes("status.label") && appSource.includes("value={status.progressPercent}"), "Only a full-index checkpoint can use the published-files ratio. Display actual task progress separately.");
 // Exercise the production hook's notification/visibility behavior without loading the full Obsidian UI.
 // It previously retained "Preparing local graph" after the host had reached "Local graph ready"
 // when a readiness event arrived before effect subscription or while native leaf geometry was hidden.
@@ -116,12 +118,22 @@ assert(appSource.includes('!plugin.index.isOnDemandMode() && ["indexing", "savin
   visible = true;
   emit("visibility");
   assert.equal(displayed.label, "Preparing local graph", "A revealed surface must catch up with current progress");
+  const beforeCountChange = commits;
+  assert.equal(beforeCountChange, 2);
+  live = { ...preparing, indexedFiles: 12, totalFiles: 74 };
+  emit("coordinator");
+  assert.equal(commits, beforeCountChange, "An unrelated unpublished count must not rerender the visible graph");
+  live = { ...live, phase: "saving-cache", label: "Saving" };
+  emit("coordinator");
+  live = { ...live, indexedFiles: 13 };
+  emit("index");
+  assert.equal(displayed.indexedFiles, 13, "The checkpoint count must still advance");
   live = ready;
   visible = false; // Obsidian can temporarily report hidden geometry during a native view transition.
   emit("coordinator");
   assert.equal(displayed.label, "Local graph ready", "Terminal readiness must clear stale preparation even when geometry is not settled");
   emit("presentation");
-  assert.equal(commits, 3, "Identical and hidden ready notifications must not enqueue additional renders");
+  assert.equal(commits, 5, "Only the checkpoint, its new count and terminal readiness should add renders");
   cleanup();
   for (const [channel, listeners] of Object.entries(pending)) {
     assert.equal(listeners.size, 0, `Index-status hook must release ${channel} listeners`);
@@ -681,6 +693,7 @@ for (const file of [
   "src/index/GraphBuilder.ts",
   "src/index/UrlAdjacencyMap.ts",
   "src/index/SourceFingerprint.ts",
+  "src/index/SnapshotFolderDelta.ts",
   "src/index/GraphIndex.ts",
   "src/index/ForegroundWorkScheduler.ts",
   "src/index/HostMetadataPreview.ts",
@@ -742,6 +755,7 @@ for (const file of [
   "src/application/ActionManager.ts",
   "src/application/IndexingActivity.ts",
   "src/application/GraphBuildDiagnostics.ts",
+  "src/application/SnapshotNavigationDiagnostics.ts",
   "src/application/IndexingHistory.ts",
   "src/application/diagnosticBuildIdentity.ts",
   "src/application/indexRecoveryDiagnostics.ts",
@@ -1233,7 +1247,8 @@ const indexingStatusContext = {
 // Its real published note count must still be visible as indexing progress, including percentage.
 {
   const context={...indexingStatusContext,rebuildTask:null,cachedMarkdownFileCount:5,
-    index:{...indexingStatusContext.index,isBuilding:()=>true},
+    index:{...indexingStatusContext.index,isBuilding:()=>true,getActiveGraphBuildPhase:()=> "notes",
+      getBuildProgress(){return {processed:this.indexedMarkdownFileCount(),total:5,stage:"notes"}}},
     translator:(key,params)=>key==='index.startupSemantics'?'Applying relationships'
       :key==='index.startupNotesProgress'?`${params.activity}: ${params.processed} / ${params.total} (${params.percent}%)`:key};
   const status=KplexPlugin.prototype.getIndexStatus.call(context);
@@ -1280,7 +1295,7 @@ const indexingStatusContext = {
   diagnostics.processed("source");
   const context = { ...indexingStatusContext, cachedMarkdownFileCount: 5, startupDiagnostics: diagnostics,
     index: { isOnDemandMode: () => false, ...indexingStatusContext.index, hasPendingSnapshotHydration: () => true,
-      getSnapshotHydrationDiagnostics: () => ({ phase: "source-authority" }) },
+      getSnapshotHydrationDiagnostics: () => ({ phase: "source-authority" }), hasActiveSourcePreparation: () => true },
     translator: (key, params) => key === "index.startupChecking" ? "Verifying cached notes"
       : key === "index.startupRechecking" ? "Processing pending changes"
       : key === "index.startupHostComparison" ? "Validating note metadata"
@@ -1298,20 +1313,26 @@ const indexingStatusContext = {
   diagnostics.processed("source");
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "Processing pending changes — 1 / 5 notes (20%)");
   diagnostics.phase("hydration", "evidence");diagnostics.processed("hydration");
+  context.index.hasActiveSourcePreparation = () => false;
   context.index.getSnapshotHydrationDiagnostics = () => ({ phase: "evidence" });
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "Loading relationship evidence — 1 records loaded");
   // Complete hydration must not hide the still-running source pass behind a generic label.
   context.index.hasPendingSnapshotHydration = /** The cached graph has finished loading. */ () => false;
+  context.index.hasActiveSourcePreparation = () => true;
   context.rebuildTask = null;
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).phase, "preparing");
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "Processing pending changes — 1 / 5 notes (20%)");
   context.rebuildTask = Promise.resolve();
+  context.index.getActiveGraphBuildPhase = () => "notes";
+  context.index.hasActiveSourcePreparation = () => false;
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "index.statusIndexingProgress",
     "An active graph compilation owns the label rather than a paused source pass");
   context.rebuildTask = null;
+  context.index.getActiveGraphBuildPhase = () => null;
   context.index.isCheckpointSaving = /** A real save takes presentation priority. */ () => true;
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "index.statusSavingCache");
   context.index.isCheckpointSaving = /** The save has finished. */ () => false;
+  context.index.hasActiveSourcePreparation = () => true;
   context.index.getUrlIndexProgress = /** Optional URL work keeps its existing label. */ () => ({ active: true, failed: false, processed: 2, total: 5 });
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "Processing pending changes — 1 / 5 notes (20%)\nindexing.urlsProgress");
   context.index.getUrlIndexProgress = indexingStatusContext.index.getUrlIndexProgress;
@@ -1319,6 +1340,7 @@ const indexingStatusContext = {
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "indexing.localPreparing");
   context.index.isOnDemandMode = indexingStatusContext.index.isOnDemandMode;
   diagnostics.phase("source", "complete");
+  context.index.hasActiveSourcePreparation = () => false;
   assert.equal(KplexPlugin.prototype.getIndexStatus.call(context).label, "index.statusPreparing",
     "A completed source pass cannot claim ongoing validation");
   context.initialIndexComplete = true;context.indexDirty = false;
@@ -1339,6 +1361,7 @@ const indexingStatusContext = {
   assert.equal(indexingStatusContext.markdownFileCountReads, beforeEnumeration, "Reading startup diagnostics must not enumerate notes");
 
 }
+indexingStatusContext.index.getActiveGraphBuildPhase = () => "notes";
 assert.deepEqual(KplexPlugin.prototype.getIndexStatus.call(indexingStatusContext), {
   upToDate: false,
   activeWork: true,
@@ -1352,6 +1375,7 @@ assert.deepEqual(KplexPlugin.prototype.getIndexStatus.call(indexingStatusContext
 assert.equal(indexingStatusContext.markdownFileCountReads, 1, "First status read must capture the Markdown total once");
 KplexPlugin.prototype.getIndexStatus.call(indexingStatusContext);
 assert.equal(indexingStatusContext.markdownFileCountReads, 1, "Progress publications must reuse the cached Markdown total");
+delete indexingStatusContext.index.getActiveGraphBuildPhase;
 
 // Durable editor-node preferences follow physical paths even before an index baseline exists. The
 // actual registered callbacks must neither read graph state nor turn local choices into index work.
@@ -2183,7 +2207,14 @@ for (const [adopted, completed] of [[true, true], [true, false], [false, false]]
     finishStartupSnapshot: () => {},
     size: 1, hasPendingSnapshotHydration: () => false, hasPhysicalBaseline: () => true,
     hasSourceBackedStartup: () => true, adoptStartupSources: async () => adopted,
-    rebuild: async () => { progressiveBuilds++; return completed; },
+    getHostStructuralRevision: () => 1, hasReusableSourceInventory: () => adopted,
+    hasActiveSourcePreparation: () => false, hasPendingSourceAuthority: () => !adopted,
+    rebuild: async options => {
+      assert.equal(options.retainSourceInventory, true, "The startup compiler must reuse the adopted source inventory");
+      assert.equal(options.startupChanges.owners.size, 0, "A new writer starts with no native events");
+      progressiveBuilds++;
+      return completed;
+    },
     isFullSnapshotHydrated: () => false,
   };
   startup.app = app; startup.layoutReady = true; startup.indexPreparationAdmitted = true; startup.indexDirty = true;
@@ -2195,6 +2226,7 @@ for (const [adopted, completed] of [[true, true], [true, false], [false, false]]
   await startup.ensureInitialIndex();
   assert.equal(fullBuilds, 0, "Source-backed startup retains its own coordinator instead of an unrelated fallback");
   assert.equal(progressiveBuilds, adopted ? 1 : 0, "Only recovered sources admit eager relationship completion");
+  assert.equal(startup.rebuildTimer, null, "Identical incomplete inputs must wait for new work before retrying");
   assert.equal(startup.initialIndexComplete, completed, "Unavailable/incomplete graph recovery remains explicit");
   assert.equal(optionalUrlStarts, Number(completed), "Only completed primary Eager graph recovery admits independent URL inventory");
   assert.equal(startup.indexDirty, !completed, "Only completed eager graph recovery retires the startup backlog");
@@ -2648,7 +2680,7 @@ try {
   try {
     await unsupportedWarmDelta.restoreIndexedDbSnapshot(["Note A.md"]);
     assert.equal((await unsupportedWarmDelta.waitForSnapshotHydration()).restored, false,
-      "Attachment additions still need a structural rebuild");
+      "Attachment additions without a source-fenced repair plan still need a structural rebuild");
     assert(unsupportedWarmDelta.getIndexDiagnostics().some((entry) =>
       entry.reason === "non-markdown-file-added" && entry.added === 1));
   } finally {

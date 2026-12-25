@@ -63,7 +63,7 @@ import {PublicApiError} from '../application/publicApiContracts';
 import {publicCanvasState, type PublicScenePublication} from './publicCanvasScene';
 import type { GraphPage, PositionedEdge } from "../types";
 import {eligibleRelationshipOwner} from "../adapters/obsidian/relationshipOwner";
-import {deletedFileNavigationTarget} from "../adapters/obsidian/deletedFileNavigation";
+import {deletedFileNavigationTarget, survivingHistoryTarget} from "../adapters/obsidian/deletedFileNavigation";
 import type { PresentationEnvironment } from "../core/contracts/presentationEnvironment";
 import { isGraphSplitCommandAvailable } from "../core/plex/viewPresentation";
 import { type ActionContext } from "../application/ActionManager";
@@ -146,18 +146,21 @@ function useIndexStatus(plugin: KplexPlugin, hostLeaf: WorkspaceLeaf): IndexStat
       // Terminal readiness must clear a stale indicator even if native leaf geometry has not
       // settled yet. Skip intermediate hidden-view progress to avoid background render churn.
       const visible = plugin.isKplexLeafVisible(hostLeaf);
-      if (!visible && (!next.upToDate || next.activeWork
+      if (!visible && next.phase !== "incomplete" && next.hasIssue === lastStatusRef.current.hasIssue && (!next.upToDate || next.activeWork
         || lastStatusRef.current.upToDate && !lastStatusRef.current.activeWork
           && lastStatusRef.current.cacheSavePending === next.cacheSavePending)) return;
       const previous = lastStatusRef.current;
       if (previous.upToDate === next.upToDate
         && previous.activeWork === next.activeWork
+        && previous.hasIssue === next.hasIssue
         && previous.cacheSavePending === next.cacheSavePending
         && previous.effortPercent === next.effortPercent
+        && previous.progressPercent === next.progressPercent
         && previous.phase === next.phase
         && previous.label === next.label
-        && previous.indexedFiles === next.indexedFiles
-        && previous.totalFiles === next.totalFiles) return;
+        // Only a checkpoint renders the independent published-file count.
+        && (next.phase !== "saving-cache" || previous.indexedFiles === next.indexedFiles
+          && previous.totalFiles === next.totalFiles)) return;
       lastStatusRef.current = next;
       setStatus(next);
     };
@@ -177,10 +180,28 @@ function useIndexStatus(plugin: KplexPlugin, hostLeaf: WorkspaceLeaf): IndexStat
   return status;
 }
 
-/** Scale CSS blink frequency with live effort, keeping paused work red without UI timers.
+/** Keep the meter next to its activity, separate from concurrent work with different units. */
+function IndexStatusDetails({status, available, checkpoint}: {
+  status: IndexStatus;
+  available?: string;
+  checkpoint?: string;
+}) {
+  const [first, ...others] = status.label.split("\n");
+  return <div className="kplex-index-status-details">
+    {available && <strong>{available}</strong>}
+    <div>{first}</div>
+    {status.progressPercent !== undefined &&
+      <progress aria-hidden="true" max={100} value={status.progressPercent} />}
+    {checkpoint && <div>{checkpoint}</div>}
+    {others.length > 0 && <div className="kplex-index-activities">{others.join("\n")}</div>}
+  </div>;
+}
+
+/** Scale the amber activity halo with live effort. Reserve solid red for a reported problem.
  * Show one status callout on hover/long press; double-tap and keyboard open the vault summary. */
 function IndexStatusIndicator({
   status,
+  available,
   indicatorRef,
   open,
   onHoverStart,
@@ -188,6 +209,7 @@ function IndexStatusIndicator({
   onToggle,
 }: {
   status: IndexStatus;
+  available?: string;
   indicatorRef?: RefObject<HTMLButtonElement | null>;
   open: boolean;
   onHoverStart: () => void;
@@ -206,12 +228,14 @@ function IndexStatusIndicator({
     control.addEventListener(KPLEX_CONTROL_LONG_PRESS_EVENT, onHoverStart);
     return () => control.removeEventListener(KPLEX_CONTROL_LONG_PRESS_EVENT, onHoverStart);
   }, [controlRef, onHoverStart]);
+  const state = status.hasIssue || status.phase === "incomplete" ? "is-incomplete"
+    : status.activeWork ? "is-updating" : status.upToDate ? "is-ready" : "is-waiting";
   return <>
-    <span id={nameId} className="kplex-accessible-name">{status.label}</span>
+    <span id={nameId} className="kplex-accessible-name">{available && available + "\n"}{status.label}</span>
     <button
       ref={controlRef}
       type="button"
-      className={`kplex-index-status${status.upToDate && !status.activeWork ? " is-ready" : status.phase === "incomplete" ? " is-incomplete" : " is-updating"}${status.effortPercent === 0 ? " is-paused" : ""}`}
+      className={`kplex-index-status ${state}${available ? " is-available" : ""}${status.effortPercent === 0 ? " is-paused" : ""}`}
       style={{animationDuration: `${100 / Math.max(1, status.effortPercent)}s`}}
       aria-labelledby={nameId}
       data-kplex-tooltip="callout"
@@ -426,6 +450,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     );
   });
   const activePathRef = useRef(activePath);
+  // Child deletion can hand a file to its unresolved spelling before the parent event arrives.
+  const deletedAliasRef = useRef<{source: string; alias: string} | null>(null);
   const activePageRef = useRef<GraphPage | null>(plugin.index.get(activePath) ?? null);
   const [navigationOrigin, setNavigationOrigin] = useState<"user" | "wander" | "follow">("user");
   const pendingDocumentFollowRef = useRef<TFile | null>(documentSession.pendingFollow?.file ?? null);
@@ -448,6 +474,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       const path = documentSession.pendingFollow?.file.path ?? documentSession.centerPath;
       if (!documentSession.initialized) return;
       if (!path || path === activePathRef.current) {forceRender(value => value + 1);return;}
+      deletedAliasRef.current = null;
       activePathRef.current = path;activePageRef.current = plugin.index.get(path) ?? null;
       activeFileRef.current = activePageRef.current?.file ?? null;setActivePath(path);
     };
@@ -525,6 +552,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       graphActionPorts.current?.prepareNavigation?.(target.path, origin);
     }
     // Any newer explicit navigation supersedes a note waiting for partial indexing.
+    deletedAliasRef.current = null;
     pendingFileExplorerDropRef.current = null;
     activePathRef.current = target.path;
     activePageRef.current = target;
@@ -707,6 +735,49 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
 
   useEffect(subscribePendingFileExplorerDrop, [subscribePendingFileExplorerDrop]);
 
+  /** A confirmed folder removal retires this canvas's physical descendant even if its semantic
+   * placeholder still exists. Do not record a visit or sync native tabs during passive recovery. */
+  const redirectDeletedDescendant = useCallback((folder: string, started: number): void => {
+    const previous = activePathRef.current;
+    // A folder move updates the TFile and the saved session before the graph can publish its new path.
+    const tracked = activeFileRef.current;
+    const source = tracked && tracked.path === documentSession.centerPath ? tracked.path
+      : deletedAliasRef.current?.alias === previous ? deletedAliasRef.current.source : previous;
+    if (!source.startsWith(folder + "/") || documentSession.disposed || !documentSession.initialized
+      || documentSession.plexView.definition.id === ELASTIC_VIEW_ID) return;
+    if (documentSession.pendingFollow || documentSession.pendingUrl
+      || documentSession.centerPath !== previous && documentSession.centerPath !== source
+      || plugin.app.vault.getAbstractFileByPath(source)
+      || source !== previous && plugin.app.vault.getFileByPath(previous)
+      || tracked && plugin.app.vault.getFileByPath(tracked.path) === tracked) {
+      plugin.index.recordDeletionNavigation("superseded", started);
+      return;
+    }
+    const target = survivingHistoryTarget(plugin.app, plugin.settings.navigationHistory,
+      (path, file) => plugin.index.getVaultSearchPage(path, file));
+    const path = target?.path ?? "folder:/";
+    const view = documentSession.plexView;
+    if (view.definition.navigation === "rooted") {
+      const root = view.layoutRoot(nodeId(previous));
+      if (root === previous || root === source) view.setRoot(nodeId(path));
+    }
+    const visible = plugin.isKplexLeafVisible(hostLeaf);
+    deletedAliasRef.current = null;
+    activePathRef.current = path;
+    activePageRef.current = target ?? null;
+    activeFileRef.current = target?.file ?? null;
+    documentSession.centerPath = path;
+    if (plugin.settings.lastActivePath === previous || plugin.settings.lastActivePath === source) plugin.settings.lastActivePath = path;
+    documentSession.persist();
+    setActivePath(path);
+    const pending = target?.file && plugin.index.get(path)?.file !== target.file;
+    plugin.index.recordDeletionNavigation(pending ? "pendingPreview" : path === "folder:/" ? "root" : "history", started);
+    // Acquire after changing the refs. A synchronous preview publication now observes the new owner.
+    if (visible && target?.file) acquirePendingDocumentDemand(path, target.file);
+    else releasePendingDocumentDemand();
+  }, [plugin, documentSession, hostLeaf, acquirePendingDocumentDemand, releasePendingDocumentDemand]);
+  useEffect(() => plugin.subscribeFolderDeletion(redirectDeletedDescendant), [plugin, redirectDeletedDescendant]);
+
   /** Semantic and metadata-only publications share the same unambiguous deleted-file navigation handover. */
   const activateDeletedFilePlaceholder = useCallback((): void => {
     if (!plugin.isKplexLeafVisible(hostLeaf)) return;
@@ -715,6 +786,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     const previousPath = activePathRef.current;
     acquirePendingDocumentDemand(placeholder.path, null, placeholder);
     if (activePathRef.current !== previousPath || pendingDocumentDemandRef.current?.path !== placeholder.path) return;
+    deletedAliasRef.current = {source: previousPath, alias: placeholder.path};
     activePathRef.current = placeholder.path;
     activePageRef.current = placeholder;
     activeFileRef.current = null;
@@ -997,12 +1069,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   }, []);
 
   const indexStatusInfoOpen = indexStatusInfoMode !== "closed";
-  const indexStatusMessage = <div className="kplex-index-status-details">
-    {!plugin.index.isOnDemandMode() && ["indexing", "saving-cache", "updating"].includes(indexStatus.phase) &&
-      <div>{translate("index.filesIndexed", { indexed: indexStatus.indexedFiles, total: indexStatus.totalFiles })}</div>
-    }
-    <div className="kplex-index-activities">{indexStatus.label}</div>
-  </div>;
+  const graphAvailable = indexStatus.upToDate && indexStatus.activeWork ? translate("index.graphAvailable") : undefined;
+  const indexStatusMessage = <IndexStatusDetails status={indexStatus} available={graphAvailable}
+    checkpoint={!plugin.index.isOnDemandMode() && indexStatus.phase === "saving-cache"
+      ? translate("index.filesIndexed", { indexed: indexStatus.indexedFiles, total: indexStatus.totalFiles }) : undefined} />;
 
   // The first render can show the empty indexing view, which has no rootRef. Attach once the
   // graph root appears, and release the document-scoped hover/long-press owner on teardown.
@@ -2097,6 +2167,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         <div className="kplex-index-status-empty">
           <IndexStatusIndicator
             status={indexStatus}
+            available={graphAvailable}
             indicatorRef={indexStatusRef}
             open={indexStatusInfoOpen}
             onHoverStart={showIndexStatusOnHover}
@@ -2192,6 +2263,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         <header className="kplex-topbar">
           <IndexStatusIndicator
             status={indexStatus}
+            available={graphAvailable}
             indicatorRef={indexStatusRef}
             open={indexStatusInfoOpen}
             onHoverStart={showIndexStatusOnHover}

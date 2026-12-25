@@ -51,9 +51,12 @@ Obsidian CPU or large-vault latency acceptance. Run it separately from the hidde
 Inactive effort is a live 0–100 preference (default 10), separate from restart-applied preparation
 and Eager/On-demand strategy. Cover zero-effort timer-free pause/resume, the full foreground endpoint,
 focus loss to another application and owning-window migration. Initial preparation remains exempt.
-Complete cache saves wait for actual K-Plex focus before starting; once started they must finish
-after switching away, including at zero effort. Verify preserved prior metadata while waiting,
-edit/unload supersession, actual replacement activation and subsequent unchanged warm reuse.
+Ordinary cache saves wait for actual K-Plex focus before starting. A coherent, completed startup
+graph may also start its required save with focus in an attached, visible Sidecar at positive
+effort, or without focus at 100% effort. Test the live transition to full effort and verify that
+later edits still wait for focus. Once admitted, a save must finish after switching away, even if
+effort drops to zero. Verify preserved prior metadata while waiting, edit/unload supersession,
+actual replacement activation and subsequent unchanged warm reuse.
 The inactive brand mark is 0.5 opacity; inspect it alongside the waiting-for-focus cache status.
 For native prose/idle continuity, set `KPLEX_PROSE_PAUSED=true` when running
 `verify:obsidian:prose-scene`; repeat with `KPLEX_PROSE_INCOMING=true`. The lane includes folder
@@ -1294,8 +1297,13 @@ guard/observer/cancellation tests run in the ordinary non-host test lane.
 ### Local folder wave validation
 
 After exact-build staging, run `npm run verify:obsidian:folder-wave -- <fresh-absolute-report-directory>`
-with the three explicit disposable `kplex-test-small` vault variables. The driver requires the
-107-file baseline used by the matched fixture and refuses collisions before mutation. Run native,
+with the three explicit disposable `kplex-test-small` vault variables. The default profile requires the
+107-file baseline used by the original matched fixture. Select `KPLEX_NATIVE_FOLDER_PROFILE=small-117`
+for the 117-file fixture with 98 Markdown notes. This profile checks that active work settles
+within 90 seconds, then waits separately for the production edit timer and verifies one
+complete save and a full drain before each subsequent edit. Allow about 35 minutes for
+seven production timers. Compare builds within the same profile.
+The driver refuses collisions before mutation. Run native,
 browser and resource lanes serially with the original foreground/throttling policy.
 
 Set `KPLEX_NATIVE_QUIET_SECONDS=610` for the post-drain quiet control (`0` omits it). Optional

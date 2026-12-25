@@ -1,4 +1,4 @@
-/** Production restart adoption, source repair, bounded snapshot reclamation and exact
+/** Production restart adoption, interrupted body batches, cached resolver authentication, source repair, bounded snapshot reclamation and exact
  * resource-observer forwarding through real browser IndexedDB. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -768,6 +768,114 @@ test('finite alias preparation rejects supersession, cyclic values and the exist
   }finally{await browser.cleanup();}
 });
 
+/** Use the production body reader, source receipts and compiler. A fallback parse would
+ * conceal a lost batch hit, so reject it even if the resulting graph looks correct. */
+function fullBatchBuilder(f, hot, current) {
+  const settings = { hierarchy: { hidden: [], parents: [], children: ['Child'], leftFriends: [],
+    rightFriends: [], previous: [], next: [] }, noteTypeField: 'Type', primaryTagField: 'Style', tagStyleList: [],
+    baseNodeStyle: {maxLabelLength: 30} };
+  const plugin = { settings, app: f.app,
+    /** Expose the acquisition's current generation to structural collection. */
+    getIndexSourceRevision: () => f.acquisition.getMaintenanceRevision() };
+  const parser = { /** These workloads always have valid cached bodies. */ parse: () => { throw Error('Unexpected parse'); }};
+  return new sourceModules.GraphBuilder(plugin, f.app, hot, parser, f.cache, current, new Map(), f.acquisition);
+}
+
+/** The desktop hot set spans 1,200 files. Interrupt an otherwise fully durable build
+ * after the 1,236th entry is remembered but before progress advances from 1,235.
+ * Its retry must survive the first 36 insertions evicting later hits in that batch. */
+test("full compiler retries an interrupted hot batch without rereading its evicted bodies", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert(await browser.evaluate(contributorBrowserInitialize));
+    assert(await browser.evaluate(`(async () => {
+      const M = sourceModules, f = await fixture('full-batch-eviction');
+      try {
+        const builder = ${fullBatchBuilder.toString()};
+        const files = Array.from({length: 1280}, (_, i) => f.add(i + '.md', i === 36 ? 'Child:: [[0.md]]' : ''));
+        for (let i = 0; i < files.length; i += 256) {
+          ok(await f.cache.putBodies(files.slice(i, i + 256).map(file => ({ path: file.path, mtime: file.stat.mtime,
+            body: M.parseBodyMetadata(f.texts.get(file.path)) }))), 'Seed real IndexedDB bodies');
+        }
+        const hot = new Map();
+        let done = 0, interrupt = true;
+        const current = () => !(interrupt && done === 1235 && hot.has('1235.md'));
+        const build = () => builder(f, hot, current)
+          .build({acquireSources: false, onProgress: count => {done = count;}});
+        equal(await build(), null, 'Interrupted private graph stays unpublished');
+        equal([done, hot.size, hot.keys().next().value], [1235, 1200, '36.md'], 'Exact warm retry boundary');
+        const lookup = f.cache.getBodies.bind(f.cache), requests = [];
+        f.cache.getBodies = async batch => {
+          requests.push(...batch.map(request => request.path));
+          return lookup(batch);
+        };
+        interrupt = false;
+        const graph = await build();
+        equal(done, files.length, 'Unchanged retry must complete in one pass');
+        ok(graph?.pages.get('36.md')?.neighbours.has('0.md'), 'Evicted hot body contributes its authored link');
+        equal([hot.size, requests.length, requests.includes('36.md')], [1200, 80, false], 'Only original misses need IndexedDB');
+        equal(f.reads, [], 'No vault reads');
+      } finally {f.close();}
+      return true;
+    })()`));
+  } finally {await browser.cleanup();}
+});
+
+/** A batch hit is a parser input, never a lifetime guarantee. Change the pending
+ * second file while compiling the first and independently check each source fence. */
+test("full compiler rejects stale retained bodies and reports the failed selection", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert(await browser.evaluate(contributorBrowserInitialize));
+    assert(await browser.evaluate(`(async () => {
+      const M = sourceModules;
+      for (const change of ['same-stat-edit', 'replacement', 'parser-token', 'retired-token', 'new-hot-token']) {
+        const f = await fixture('full-batch-' + change);
+        try {
+          const first = f.add('A.md'), next = f.add('B.md');
+          ok(await f.cache.putBody(first.path, first.stat.mtime, M.parseBodyMetadata('')), 'Seed first durable body');
+          const initial = f.acquisition.captureBodyInput(next, () => true);
+          ok(initial.accept(), 'Initial accepted input');
+          const hot = new Map([[next.path, {mtime: next.stat.mtime, inputToken: initial.inputToken, body: M.parseBodyMetadata('')}]]);
+          const builder = (${fullBatchBuilder.toString()})(f, hot, () => true);
+          let changed = false;
+          const graph = await builder.build({acquireSources: false, onProgress: count => {
+            if (count !== 1) return;
+            changed = true;
+            hot.delete(next.path);
+            if (change === 'same-stat-edit') f.app.vault.trigger('modify', next);
+            else if (change === 'replacement') f.add(next.path);
+            else if (change === 'retired-token') f.acquisition.retireBodyInput(next);
+            else {
+              const token = f.acquisition.captureBodyInput(next, () => true);
+              ok(token.accept(), 'Superseding equal-stat parser input');
+              if (change === 'new-hot-token') hot.set(next.path, {mtime: next.stat.mtime,
+                inputToken: token.inputToken, body: M.parseBodyMetadata('Child:: [[A.md]]')});
+            }
+          }});
+          ok(changed, 'Mid-batch transition occurred');
+          if (change === 'new-hot-token') {
+            ok(graph?.pages.get(next.path)?.neighbours.has(first.path), 'Prefer a newer exact body when available');
+            equal(builder.bodyBatchFailure, null, 'A replacement hit is usable');
+          } else {
+            equal(graph, null, 'Reject stale input: ' + change);
+            equal(builder.bodyBatchFailure, 'body-input-changed', 'Bounded abort reason: ' + change);
+            ok(!hot.has(next.path), 'Do not reinstate an invalidated hot entry');
+            if (change === 'parser-token') {
+              const request = f.acquisition.getBodyCacheRequest(next);
+              ok(await f.cache.putBodies([{...request, body: M.parseBodyMetadata('Child:: [[A.md]]')}]), 'Store new observation');
+              const retry = await builder.build({acquireSources: false});
+              ok(retry?.pages.get(next.path)?.neighbours.has(first.path), 'Later durable replacement reopens the input');
+              equal(builder.bodyBatchFailure, null, 'Failure reason expires on the next build');
+            }
+          }
+        } finally {f.close();}
+      }
+      return true;
+    })()`));
+  } finally {await browser.cleanup();}
+});
+
 /** Storage repair may accept fresh lexical input before its delayed native notification. */
 test('eager published native input retires when a newer completed parser token is selected',async()=>{
   const browser=await chromiumHarness(bundle);
@@ -1010,9 +1118,12 @@ for (const { cancel, retry } of [{ cancel: false, retry: false }, { cancel: true
           await wait(()=>entered);equal(index.getSnapshotHydrationDiagnostics().phase,'source-authority','Observable priority phase');
           equal(pagePasses,0,'No full page reads during source adoption');equal(evidencePasses,0,'No evidence retention during source adoption');
           ok(!index.search('RemoteGhost',10).length,'Unloaded global vocabulary not claimed early');
+          // Also cover the ordering where the finite foreground preflight wins the race
+          // against source adoption. The orphan belongs only to vault search.
+          if (!cancel && !retry) await wait(()=>index.onDemandTasks.size===0&&index.onDemandBaselineTask===null);
           index.search('Orph',10,'visible');
           equal(index.search('Orphan.png',10,'vault-files').map(p=>p.path),['Orphan.png'],'Orphan attachment searchable before full vocabulary hydration');
-          equal(index.search('Orphan.png',10,'visible'),[],'Vault prefix matches cannot leak filename-only facets into graph search');
+          equal(index.search('Orphan.png',10,'visible').map(p=>p.path),[],'Vault prefix matches cannot leak filename-only facets into graph search');
           equal(index.search('Orphan.png',10,'vault-files').map(p=>p.path),['Orphan.png'],'Alternating search scopes preserve independent prefix coverage');
           ok(index.getVaultSearchPage('Orphan.png')?.file===f.files.get('Orphan.png'),'Filename-only hit binds the exact current file');
           ok(!index.state.pages.has('Orphan.png'),'Physical search does not publish a canonical graph page');
@@ -1047,6 +1158,262 @@ for (const { cancel, retry } of [{ cancel: false, retry: false }, { cancel: true
     } finally { await browser.cleanup(); }
   });
 }
+
+/** A global close during native startup may coincide with per-file observations on only some owners.
+ * Count actual protected reads after the independent restart metadata comparison has ended. */
+test("global restart reuses one protected selection across body, metadata and binding verification", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('startup-verified-components'),r=f.repository;
+      const pin=r.pin,visit=r.visitFamily,read=r.readSingleFamilyChunk,visits={},pins={},chunks={};let owner,preliminaryVisits=0;
+      const digest=r.familyContentDigest,select=r.localDependencySelection,inspect=r.inspect;
+      let canonicalDigests=0,localSelections=0,headOnly=0;
+      try{
+        for(let i=0;i<8;i++) f.add('Note'+i+'.md','Friends:: [[Note0]] [Link](https://example.com/'+i+')',{Parents:'[[Note1]]'});
+        await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+        owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+        owner.enableInventory();
+        const files=[...f.files.values()];
+        f.app.metadataCache.trigger('resolved');
+        for(const file of files.slice(0,5)) f.app.metadataCache.trigger('resolve',file);
+        r.localDependencySelection=function(...args){
+          if(owner.restartInventoryChecked)localSelections++;
+          return select.apply(this,args);
+        };
+        r.inspect=function(id,families,...args){
+          if(owner.restartInventoryChecked&&families?.length===0)headOnly++;
+          return inspect.call(this,id,families,...args);
+        };
+        r.pin=async function(...args){
+          const result=await pin.apply(this,args);
+          if(owner.restartInventoryChecked&&result.view?.leases.length) pins[args[0]]=(pins[args[0]]??0)+1;
+          return result;
+        };
+        r.visitFamily=function(view,family,...args){
+          if(owner.restartInventoryChecked) (visits[view.head.sourceId]??=[]).push(family);
+          else preliminaryVisits++;
+          return visit.call(this,view,family,...args);
+        };
+        r.readSingleFamilyChunk=/** Track the actual IDB transactions used for protected component reads. */
+          function(transaction,view,family,...args){
+            if(owner.restartInventoryChecked)(chunks[view.head.sourceId]??=[]).push({transaction,family});
+            return read.call(this,transaction,view,family,...args);
+          };
+        r.familyContentDigest=/** Count canonical hashing separately from mandatory storage authentication. */
+          function(...args){if(owner.restartInventoryChecked)canonicalDigests++;return digest.apply(this,args);};
+        ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'One audit closes');
+        const receipt=owner.getRecoveryDiagnostics().inventories.recent.at(-1);
+        equal(receipt.resolverReuses,5,'All initial observations retired');
+        equal([localSelections,headOnly],[files.length,files.length],
+          'Resolver-only owners share the initial dependency selection and retain their independent final head check');
+        equal([receipt.familyVisits-preliminaryVisits,receipt.familyComparisons],[32,18],'Authenticated once, compare only inputs that can vary');
+        equal(canonicalDigests,18,'Each one-batch canonical stored digest leaves only its fresh producer to hash');
+        ok(receipt.readTransactions>0&&receipt.writeTransactions>=16&&receipt.sourceSweepMs.storagePending>=0,
+          'Includes completed reads and both ends of each protected selection');
+        equal([owner.getCounters().reusedBodies,f.work.writes,f.reads],[files.length,[],[]],'Cached comparisons leave every source intact');
+        for(const file of files){
+          equal([pins[file.path],visits[file.path]?.sort()],[1,[...M.SOURCE_FAMILIES].sort()],'Each component is authenticated once for '+file.path);
+          const reads=chunks[file.path];
+          equal(reads.map(row=>row.family).sort(),[...M.SOURCE_FAMILIES].sort(),'All four compact components are nonempty');
+          equal(new Set(reads.map(row=>row.transaction)).size,1,'Compact component reads share the activation and lease transaction');
+        }
+        equal([r.readers.size,r.decodeBytes],[0,0],'No live reader or decode reservation');
+        const db=await f.cache.open(),keys=await value(db.transaction('meta').objectStore('meta').getAllKeys());
+        ok(!keys.some(key=>String(key).startsWith('source-lease:')),'No durable reader leases remain');
+        return true;
+      }finally{r.pin=pin;r.visitFamily=visit;r.readSingleFamilyChunk=read;r.familyContentDigest=digest;
+        r.localDependencySelection=select;r.inspect=inspect;owner?.close();f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** A partial multi-component preparation must release every reservation. Large owners should
+ * retain the existing serial reader when several small components would exceed the total cap. */
+test("compact verification drains on cancellation and keeps large and dense components serial", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('bounded-verification-components'),r=f.repository;
+      const read=r.readSingleFamilyChunk,pin=r.pin;
+      let owner,reads=0,current=true,produced=false;
+      try{
+        const small=f.add('Compact.md','Friends:: [[Dense]] [Link](https://example.com/a)',{Parents:'[[Large]]'});
+        const large=f.add('Large.md','Description:: '+'x'.repeat(70000));
+        const dense=f.add('Dense.md',Array.from({length:160},(_,i)=>'Friends:: [[Other'+i+']]').join('\\n'));
+        f.app.metadataCache.resolvedLinks[small.path]={'Large.md':2,'Dense.md':1};
+        await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+        const selected=await r.inspect(small.path,[]),db=await f.cache.open();
+        r.readSingleFamilyChunk=/** Retire after two actual protected reads, before validation. */ async function(...args){
+          const prepared=await read.apply(this,args);
+          if(++reads===2)current=false;
+          return prepared;
+        };
+        const cancelled=await r.verifiedInventoryBody(selected,true,()=>{produced=true;throw Error('retired');},()=>current);
+        equal([cancelled,reads,produced,r.readers.size,r.decodeBytes],[null,2,false,0,0],'Cancellation drains both chunks without a producer');
+        r.readSingleFamilyChunk=read;
+        // The small stored resolution has an unsorted count map. Its wire digest cannot
+        // stand in for the order-normalized comparison after this native map reordering.
+        f.app.metadataCache.resolvedLinks[small.path]={'Dense.md':1,'Large.md':2};
+        const prepared={};
+        r.pin=/** Inspect only the bounded keys prepared at the end of the actual lease transaction. */
+          async function(...args){
+            const result=await pin.apply(this,args);
+            if(args[5]==='inventory')prepared[args[0]]=Object.keys(result.view?.prepared??{}).sort();
+            return result;
+          };
+        owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+        owner.enableInventory();f.app.metadataCache.trigger('resolved');
+        ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'A fresh pass proves all three owners');
+        equal(prepared[small.path],[...M.SOURCE_FAMILIES].sort(),'Compact selection has every component');
+        equal([prepared[large.path],prepared[dense.path]],[['metadata'],['metadata']],'Byte and record limits keep exceptional owners serial');
+        equal([r.readers.size,r.decodeBytes,f.work.writes,f.reads],[0,0,[],[]],'Cached verification drained without rewrites');
+        owner.close();reads=0;
+        r.readSingleFamilyChunk=/** Close while a later request has a private reservation awaiting transfer. */ async function(...args){
+          const prepared=await read.apply(this,args);
+          if(++reads===2)r.close();
+          return prepared;
+        };
+        const closed=await r.verifiedInventoryBody(selected,true,()=>{produced=true;throw Error('closed');},()=>true);
+        equal([closed,reads,produced,r.readers.size,r.decodeBytes],[null,2,false,0,0],'Unload drains transferred and private reservations');
+        const keys=await value(db.transaction('meta').objectStore('meta').getAllKeys());
+        ok(!keys.some(key=>String(key).startsWith('source-lease:')),'No leases left after rollback or successful retry');
+        return true;
+      }finally{r.pin=pin;r.readSingleFamilyChunk=read;owner?.close();f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** The selected body cannot carry a positive proof through a silent cache swap, native event,
+ * concurrent writer or local disk mask in the gap between selection and acquisition. */
+test("resolver verification retires the handoff on cache, activation or local authority changes", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules;
+      for(const mode of ['cache','same-stat','activation','mask']){
+        const name='resolver-handoff-'+mode,f=await fixture(name),r=f.repository;
+        let owner,peer,injected=false,observed;
+        try{
+          const file=f.add('A.md','Friends:: [[B]]',{Parents:'[[B]]'});
+          await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+          const before=await r.inspect(file.path,[]);
+          owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+          const acquire=owner.acquire;
+          owner.acquire=/** Introduce a change only after a genuine protected comparison and release. */
+          async function(input,body,...args){
+            if(injected||!this.bodySelections.get(body)?.confirmResolver)return acquire.call(this,input,body,...args);
+            injected=true;
+            if(mode==='cache')f.metadata.set(file.path,{...f.metadata.get(file.path),frontmatter:{Parents:'[[C]]'}});
+            if(mode==='same-stat'){f.texts.set(file.path,'Friends:: [[C]]');f.app.vault.trigger('modify',file);}
+            if(mode==='activation'){
+              peer=new M.KplexIndexedDbCache(name);ok(await peer.open(),'Independent connection');
+              equal((await peer.sources.replace({sourceId:file.path,physical:before.head.physical,observation:before.head.observation,
+                expected:before.expected,families:before.head.families})).outcome,'activated','Competing activation with identical physical input');
+            }
+            if(mode==='mask')r.unsaved.add(file.path);
+            observed=await acquire.call(this,input,body,...args);
+            return observed;
+          };
+          owner.enableInventory();f.app.metadataCache.trigger('resolved');f.app.metadataCache.trigger('resolve',file);
+          equal(await owner.reconcile(),false,mode+' interrupts verification');
+          ok(injected&&observed&&!observed.current&&!observed.saved&&!owner.hasSemanticDependencies(),mode+' cannot authorize readiness');
+          equal([r.readers.size,r.decodeBytes,f.work.writes],[0,0,[]],mode+' releases parser and selection without writing');
+          if(mode==='same-stat')ok(owner.needsBodyRead(file),'The native edit still requires a real body read');
+        }finally{owner?.close();peer?.close();f.close();}
+      }
+      return true;
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** Identical file stats and a resolver event cannot establish intrinsic equality. */
+test("resolver-only startup preserves changed metadata and repairs a corrupt family", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('resolver-intrinsic-repair'),r=f.repository,verify=r.verifiedInventoryBody;
+      let owner;
+      try{
+        const a=f.add('A.md','Friends:: [[B]]',{aliases:['Old']}),b=f.add('B.md','Friends:: [[A]]');
+        const c=f.add('C.md','Friends:: [[B]]',{aliases:['Original']});
+        await f.acquire();ok(await f.acquisition.reconcile(),'Baseline');f.acquisition.close();f.work.reset();
+        const before=await r.inspect(b.path,[]),db=await f.cache.open();
+        await edit(db,['sourcePostings'],tx=>tx.objectStore('sourcePostings').delete([b.path,before.head.families.resolution.revision,'resolution',0]));
+        f.metadata.get(a.path).frontmatter.aliases=['New'];
+        let damaged=false;
+        r.verifiedInventoryBody=/** Alter a valid compact frame only after the preliminary metadata comparison.
+          * Its original digest still matches the live producer. A reader must authenticate the stored bytes. */
+          async function(selection,...args){
+            if(!damaged&&selection.head?.sourceId===c.path){
+              const key=[c.path,selection.head.families.metadata.revision,'metadata',0];
+              const chunk=await value(db.transaction('sourceChunks').objectStore('sourceChunks').get(key));
+              const data=chunk.data.replace('Original','Tampered');
+              ok(data!==chunk.data&&data.length===chunk.data.length,'Inject equal-size stale bytes');
+              await edit(db,['sourceChunks'],tx=>tx.objectStore('sourceChunks').put({...chunk,data}));
+              damaged=true;
+            }
+            return verify.call(this,selection,...args);
+          };
+        owner=new M.ObsidianSourceAcquisition(f.app,f.cache,M.parseBodyMetadata);
+        owner.enableInventory();f.app.metadataCache.trigger('resolved');
+        for(const file of [a,b,c])f.app.metadataCache.trigger('resolve',file);
+        ok(await owner.reconcile()&&owner.hasSemanticDependencies(),'Changed or damaged input takes normal repair');
+        const facts=[];
+        equal(await r.visit(a.path,'metadata',batch=>{facts.push(...batch);return true;}),'ready','Authenticated metadata');
+        ok(facts.some(row=>row.kind==='alias'&&row.value==='New'),'Fresh alias survives identical physical input');
+        equal((await r.inspect(b.path)).reason,'ready','Missing posting repaired');
+        ok(damaged&&(await r.inspect(c.path)).reason==='ready','A matching digest never hides stale stored bytes');
+        equal([f.work.writes.sort(),f.reads,r.readers.size,r.decodeBytes],[['replace:A.md','replace:B.md','replace:C.md'],[],0,0],
+          'Only damaged or changed sources replaced using authenticated bodies');
+        return true;
+      }finally{r.verifiedInventoryBody=verify;owner?.close();f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
+
+/** Storage pacing and counters are bounded observations. A callback has no storage authority. */
+test("source storage turns cover native requests and retire with their observer", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const f=await fixture('storage-turn-observation'),r=f.repository;
+      try{
+        const file=f.add('A.md','Friends:: [[B]]');await f.acquire();
+        const counts={readTransactions:0,writeTransactions:0,familyVisits:0,familyComparisons:0},prior={...counts};
+        const first=r.observeInventoryWork(prior,()=>{throw Error('retired')});
+        let turns=0,invalid=false;
+        const release=r.observeInventoryWork(counts,startedAt=>{
+          turns++;invalid||=!Number.isFinite(startedAt)||startedAt>performance.now();throw Error('simulated listener failure');
+        });
+        first();
+        ok((await r.inspect(file.path,[])).saved,'Observer errors never affect a stored selection');
+        equal([turns,invalid,counts.readTransactions,counts.writeTransactions,prior.readTransactions],[2,false,1,0,0],
+          'One native head request and one transaction completion observed by the current scope only');
+        release();ok((await r.inspect(file.path,[])).saved,'Can still read after observation');
+        equal([turns,counts.readTransactions],[2,1],'Retired scope remains unchanged');
+        const stop=r.observeInventoryWork(Object.freeze(prior));
+        ok((await r.inspect(file.path,[])).saved,'Frozen diagnostics cannot stall transaction completion');
+        stop();
+        let validations=0;
+        const watch=()=>r.observeInventoryWork(counts,undefined,()=>{validations++;throw Error('listener failure');});
+        const retire=watch(),pending=r.observationDigest('opaque');
+        retire();
+        const resume=watch(),expected=await pending;
+        equal(validations,0,'Late digest completion cannot credit a retired or replacement observer');
+        equal(await r.observationDigest('opaque'),expected,'Observation failure cannot alter the native digest');
+        equal(validations,1,'Current validation observer sees one actual completion');
+        resume();
+        return true;
+      }finally{f.close();}
+    })()`), true);
+  } finally { await browser.cleanup(); }
+});
 
 /** An unchanged resolver wave authenticates each resolution family once; changed targets still use canonical repair. */
 test("restart resolver waves retain identical heads and automatically update genuinely changed bindings", async () => {

@@ -1,6 +1,7 @@
 /** Exact-artifact #302 cache acceptance in the approved disposable Small vault. All saves use
  * production deadlines/owners. Plugin reload preserves this controller; full application reloads
- * belong to the Node-owned warmRestart driver and require the separately proven isolated session. */
+ * belong to the Node-owned warmRestart driver and require the separately proven isolated session.
+ * The folder lanes own only their new trees and verify the unchanged original inventory. */
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
@@ -25,7 +26,7 @@ function cacheFixture(app,c){
    await f.wait(250);
   }
  };
- /** Read the actual immutable schema-3 generation, retaining owned owners/provenance only. */
+ /** Read the active schema-3 generation, retaining owned owners/provenance only. */
  const saved=async(paths)=>{
   const cache=f.p.index.indexedDb,meta=await cache.readSnapshotMeta(),owned=new Set(paths),pages=[],evidence=[];
   if(!meta)return{meta:null,pages,evidence};
@@ -164,6 +165,224 @@ async function pending(app,c){
  }catch(error){throw Error(String(error)+'; cache cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
 }
 
+/** Paste a bounded nested tree immediately before restart. Verify both the real repair
+ * and its durable reuse, then confirm that deleting an empty branch still uses fallback. */
+async function folders(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h,created=[],notes=[];
+ try{
+  const {a,b,baseline}=await h.initialize();
+  f.restores.push(/** Remove only exact native identities, deepest folders first. */ async()=>{
+   for(const file of notes)if(app.vault.getFileByPath(file.path)===file)await app.vault.delete(file,true);
+   for(const folder of created.reverse())if(app.vault.getFolderByPath(folder.path)===folder){
+    f.check(folder.children.length===0,'Only remove the empty owned fixture');
+    await app.vault.delete(folder,true);
+   }
+  });
+  const tree=f.folder+'/Imported',branch=tree+'/Branch';
+  for(const path of [tree,branch,tree+'/Empty'])created.push(await app.vault.createFolder(path));
+  for(let n=0;n<9;n++)notes.push(await app.vault.create(branch+'/Pasted '+n+'.md',
+   '---\nOpposes302: '+JSON.stringify('[['+b.path+']]')+'\n---\n'));
+  const paths=[a.path,b.path,...notes.map(file=>file.path),...created.map(folder=>'folder:'+folder.path)];
+  const restart=/** Reacquire the live plugin, then check durable and current relationships. */ async phase=>{
+   await f.reload();await f.canvas(a);await f.ready();
+   await h.until(/** Wait for the normal startup writer to settle. */ ()=>{
+    const p=f.p.index.getSnapshotPersistenceDiagnostics();
+    return h.coherent()&&!p.pending&&!p.active;
+   },'Settled folder restart '+phase);
+   const state=h.capture(phase,paths),current=await h.saved(paths),index=f.p.index;
+   for(const file of notes){
+    f.check(h.pair(file.path,b.path),'Added ontology survived '+phase);
+    f.check(index.get('folder:'+branch)?.neighbours.get(file.path)?.target===index.get(file.path),'Canonical folder child');
+    f.check(index.get(file.path)?.neighbours.has('folder:'+branch),'Native parent');
+    f.check(current.evidence.some(row=>row.sourcePath===file.path&&row.targetPath===b.path
+     &&row.kind==='frontmatter-ontology'),'Durable authored link');
+   }
+   f.check(h.pair(a.path,b.path),'Preserved previous relationship');
+   f.check(current.pages.some(page=>page.path==='folder:'+branch),'Durable new branch');
+   if(phase!=='folder-removal'){
+    f.check(index.get('folder:'+tree)?.neighbours.has('folder:'+tree+'/Empty'),'Empty branch visible');
+    f.check(current.pages.some(page=>page.path==='folder:'+tree+'/Empty'),'Durable empty branch');
+    f.check(state.work.fullBuildStarts===0&&state.semantic.fullBuilds===0&&state.work.sourceInventoryPasses===0,'Local folder repair');
+   }
+   return {state,meta:current.meta};
+  };
+  const {state,meta}=await restart('folder-additions'),p=state.persistence;
+  f.check(p.restoreDelta?.foldersAdded===3&&p.restoreDelta?.foldersRemoved===0&&p.restoreDelta?.markdownAdded===9
+   &&p.writerReason==='restore-repair'&&p.lastRepair.targets===9,'Nine new Markdown owners and three new folders');
+  f.check(state.work.completeSnapshotSaves===1&&meta.generation!==baseline.meta.generation,'One repaired generation activated');
+  for(let n=1;n<=2;n++){
+   const current=await restart('after-folders-'+n);
+   f.check(current.meta.generation===meta.generation&&current.state.work.completeSnapshotSaves===0,'Warm folder reuse');
+   f.check(!current.state.persistence.restoreDelta&&!current.state.source.vaultReads&&!current.state.source.parses,'No repeated folder work');
+  }
+  const empty=created[2];
+  f.check(empty.children.length===0&&app.vault.getFolderByPath(empty.path)===empty,'Owned empty folder');
+  await app.vault.delete(empty,true);
+  const fallback=await restart('folder-removal'),rejected=fallback.state.persistence;
+  f.check(rejected.restoreRejection==='folder-structure-changed'&&rejected.restoreDelta?.foldersRemoved===1
+   &&rejected.restoreDelta.foldersAdded===0,'Removal still rejects the old folder tree');
+  f.check(!f.p.index.state.pages.has('folder:'+tree+'/Empty')&&fallback.meta.generation!==meta.generation,'Removal durably reconciled');
+  return{cases};
+ }catch(error){throw Error(String(error)+'; folder results: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
+/** Reproduce the reported single new folder and non-Markdown file. The diagnostic did not
+ * record their relative placement, so check both layouts against a settled custom ontology. */
+async function folderAttachments(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h,owned=[];
+ try{
+  const {a,b,baseline}=await h.initialize();
+  f.restores.push(/** Remove an owned asset before checking that its owned folder is empty. */ async()=>{
+   for(const item of owned.reverse()){
+    if(app.vault.getAbstractFileByPath(item.path)!==item)continue;
+    f.check(!item.children?.length,'Preserve folders with unexpected content');
+    await app.vault.delete(item,true);
+   }
+  });
+  let generation=baseline.meta.generation;
+  for(const placement of ['nested','separate']){
+   const folder=await app.vault.createFolder(f.folder+'/'+placement);
+   owned.push(folder);
+   const parent=placement==='nested'?folder.path:f.folder;
+   const asset=await app.vault.create(parent+'/'+placement+'.svg','<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+   owned.push(asset);
+   const folderKey='folder:'+folder.path,parentKey='folder:'+parent,paths=[a.path,b.path,folderKey,parentKey,asset.path];
+   for(let n=0;n<3;n++){
+    await f.reload();await f.canvas(a);await f.ready();
+    await h.until(/** Wait for the production writer, without initiating a save. */ ()=>{
+     const p=f.p.index.getSnapshotPersistenceDiagnostics();
+     return h.coherent()&&!p.pending&&!p.active;
+    },'Stable folder and attachment '+placement+' '+n);
+    const state=h.capture(placement+'-'+n,paths),index=f.p.index,current=await h.saved(paths),delta=state.persistence.restoreDelta;
+    f.check(h.pair(a.path,b.path)&&index.get(folderKey)?.isFolder,'Custom ontology and folder remain available');
+    f.check(index.get(asset.path)?.file===asset&&index.get(parentKey)?.neighbours.get(asset.path)?.target===index.get(asset.path)
+     &&index.get(asset.path)?.neighbours.get(parentKey)?.target===index.get(parentKey),'Canonical attachment and parent');
+    f.check(current.pages.some(page=>page.path===folderKey)&&current.pages.some(page=>page.path===parentKey
+     &&page.relations.some(relation=>relation.targetPath===asset.path)),'Durable tree and attachment');
+    f.check(!state.work.fullBuildStarts&&!state.work.sourceInventoryPasses&&!state.semantic.fullBuilds,'No global fallback');
+    f.check(!state.source.vaultReads&&!state.source.parses,'No Markdown body needed for an unreferenced asset');
+    if(!n){
+     f.check(delta?.foldersAdded===1&&delta.foldersRemoved===0&&delta.added===1&&!delta.removed&&delta.markdownAdded===0,
+      'Exactly one new folder and attachment');
+     f.check(state.persistence.writerReason==='restore-repair'&&state.work.completeSnapshotSaves===1
+      &&current.meta.generation!==generation,'One durable local repair');
+     generation=current.meta.generation;
+    }else f.check(!delta&&!state.work.completeSnapshotSaves&&current.meta.generation===generation,'Reuse active generation twice');
+   }
+  }
+  return{cases};
+ }catch(error){throw Error(String(error)+'; attachment tree results: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
+/** Stretch a genuine startup save to the duration of a large vault write. The only injected
+ * delay is between completed IndexedDB batches. All edits, navigation and admission are native. */
+async function fold(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h;
+ try{
+  const {a,b,baseline}=await h.initialize(),added=[];
+  for(let n=0;n<8;n++)added.push(await f.note('Pasted '+n,'---\nOpposes302: '+JSON.stringify('[['+b.path+']]')+'\n---\n'));
+  const paths=[a.path,b.path,...added.map(file=>file.path)];
+  await f.reload(false);
+  const index=f.p.index,cache=index.indexedDb,write=cache.writeSnapshot;
+  let writers=0,phase,release,started;
+  const resume=()=>{release?.();release=undefined;};
+  cache.writeSnapshot=function(...args){
+   if(args[4]==='active'){
+    writers++;started=Date.now();
+    const checkpoint=args[6];
+    args[6]=async()=>{
+     await checkpoint();
+     const current=cache.getSnapshotWriteDiagnostics().phase;
+     if(writers===1&&current!==phase){
+      phase=current;
+      await new Promise(done=>{release=done;});
+     }
+    };
+   }
+   return write.apply(this,args);
+  };
+  f.restores.push(()=>{cache.writeSnapshot=write;resume();});
+  const leaf=await f.canvas(a);
+  for(const wave of ['pages','evidence']){
+   await h.until(()=>phase===wave&&!!release&&h.coherent(),'Startup save held after '+wave);
+   f.check(writers===1&&(await cache.readSnapshotMeta()).generation===baseline.meta.generation,'Replacement remains private');
+   f.check(index.getSnapshotPersistenceDiagnostics().lastRepair?.targets===8,'Eight locally repaired additions');
+   for(let n=0;n<4;n++){
+    const previous=a.stat.mtime;
+    await app.vault.append(a,'\nProse '+wave+' '+n+'.');
+    await h.until(()=>a.stat.mtime!==previous&&index.get(a.path)?.mtime===a.stat.mtime&&h.coherent(),'Native prose publication');
+    f.check(h.pair(a.path,b.path)&&writers===1&&!index.getSnapshotPersistenceDiagnostics().pending,'Prose retains relationship and writer');
+    if(n===1){
+     const center=wave==='pages'?added[7]:a;
+     f.p.notifyNavigation(center.path,leaf);
+     await h.until(()=>leaf.view.contentEl.querySelector('[data-kplex-path="'+center.path+'"]'),'Navigate during the save');
+    }
+    await f.wait(500);
+   }
+   await f.wait(Math.max(0,started+(wave==='pages'?12500:25000)-Date.now()));
+   h.capture('during-'+wave,paths);resume();
+  }
+  await h.until(()=>h.coherent()&&!index.getSnapshotPersistenceDiagnostics().active,'Final activation');
+  const current=h.capture('folded-activation',paths),saved=await h.saved(paths);
+  f.check(writers===1&&current.persistence.foldedSaves===1&&current.persistence.admittedCancellations===0
+   &&current.work.completeSnapshotSaves===1&&!current.persistence.pending,'One durable generation without cancellation');
+  f.check(current.work.fullBuildStarts===0&&current.work.sourceInventoryPasses===0,'No global graph or source rebuild');
+  f.check(saved.meta.generation!==baseline.meta.generation&&saved.pages.find(row=>row.path===a.path)?.mtime===a.stat.mtime,'Latest stamp durable');
+  for(const file of [a,...added])f.check(saved.evidence.some(row=>row.sourcePath===file.path&&row.targetPath===b.path
+   &&row.kind==='frontmatter-ontology'),'Durable evidence for each owner');
+  cases.push({phase:'eight-edits-and-navigation',writers,elapsedMs:Date.now()-started,saved});
+  for(let n=0;n<2;n++){
+   await f.reload();await f.canvas(a);await f.ready();
+   await h.until(()=>h.coherent()&&h.pair(a.path,b.path),'Warm ontology after folded activation');
+   const state=h.capture('after-fold-'+n,paths),meta=await f.p.index.indexedDb.readSnapshotMeta();
+   f.check(meta.generation===saved.meta.generation&&f.p.index.get(a.path)?.mtime===a.stat.mtime,'Reused latest stamp and root');
+   f.check(!state.persistence.pending&&!state.persistence.active&&!state.source.parses&&!state.source.vaultReads,'No repeat save or body work');
+   for(const name of ['fullBuildStarts','sourceInventoryPasses','completeSnapshotSaves'])f.check(state.work[name]===0,'No repeated '+name);
+   for(const file of added)f.check(h.pair(file.path,b.path),'Pasted relationship after restart');
+  }
+  return{cases};
+ }catch(error){throw Error(String(error)+'; fold cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
+/** Edit one warm owner twice. Wait for the ordinary five-minute deadline and verify both the
+ * refreshed physical marker and the unchanged ontology/evidence through two plugin reloads. */
+async function prose(app,c){
+ const h=c.cacheFixture(app,c),{f,cases}=h;
+ try{
+  const {a,b,baseline}=await h.initialize(),paths=[a.path,b.path];
+  const reopen=async(phase,expected)=>{
+   await f.reload();await f.canvas(a);await f.ready();
+   await h.until(()=>h.coherent()&&h.pair(a.path,b.path),'Warm ontology after '+phase);
+   const state=h.capture(phase,paths),current=await h.saved(paths);
+   f.check(current.meta.generation===baseline.meta.generation&&current.meta.createdAt===expected.createdAt,'Reused active root');
+   f.check(!state.persistence.pending&&!state.persistence.active,'No repeated writer');
+   f.check(state.source.vaultReads===0&&state.source.parses===0,'No body reread or reparse');
+   for(const name of ['fullBuildStarts','sourceInventoryPasses','completeSnapshotSaves'])f.check(state.work[name]===0,'Unchanged restart repeated '+name);
+   f.check(f.p.index.get(a.path)?.mtime===a.stat.mtime,'Current physical stamp after '+phase);
+  };
+  await reopen('before-prose',baseline.meta);
+  for(const sentence of ['First line.','Second line.']){
+   await app.vault.append(a,'\n'+sentence);
+   await h.until(()=>h.coherent()&&h.pair(a.path,b.path)&&f.p.index.get(a.path)?.mtime===a.stat.mtime
+    &&f.p.index.getSnapshotPersistenceDiagnostics().pending,'Prose edit queued without losing the explicit pair');
+  }
+  h.capture('prose-pending',paths);
+  await h.until(async()=>{
+   const p=f.p.index.getSnapshotPersistenceDiagnostics();
+   return h.coherent()&&!p.pending&&!p.active&&(await f.p.index.indexedDb.readSnapshotMeta())?.createdAt>baseline.meta.createdAt;
+  },'Natural single-page activation',360000);
+  const saved=await h.saved(paths),state=h.capture('prose-activated',paths);
+  f.check(state.persistence.pageRefreshes===1&&state.persistence.writer.pageRefresh
+   &&state.persistence.writer.pageChunks===1&&state.persistence.writer.evidenceChunks===0,'One page chunk and zero evidence writes');
+  f.check(state.work.completeSnapshotSaves===0&&saved.meta.generation===baseline.meta.generation,'No full generation write');
+  f.check(saved.meta.vaultSignature!==baseline.meta.vaultSignature&&saved.pages.find(p=>p.path===a.path)?.mtime===a.stat.mtime,'Durable current file');
+  f.check(JSON.stringify(saved.evidence)===JSON.stringify(baseline.evidence),'Unchanged saved provenance');
+  cases.push({phase:'refreshed-physical-page',saved});
+  await reopen('after-prose-1',saved.meta);await reopen('after-prose-2',saved.meta);
+  return{cases};
+ }catch(error){throw Error(String(error)+'; prose cases: '+JSON.stringify(cases));}finally{await f.cleanup();}
+}
+
 /** One declared write-boundary failure must preserve the previous active pointer. A genuine later
  * document edit is the retry trigger; this lane does not assume automatic retry with no new event. */
 async function failureRetry(app,c){
@@ -278,7 +497,7 @@ async function mutations(app,c){
 
 if(process.env.KPLEX_TEST_VAULT_NAME!=='kplex-test-small')throw Error('Explicit disposable Small required');
 const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
-const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet}[lane];
+const lane=process.env.KPLEX_CACHE_LANE??'pending',scenario={pending,'failure-retry':failureRetry,mutations,quiet,prose,fold,folders,'folder-attachments':folderAttachments}[lane];
 if(!scenario)throw Error('Unknown authoring cache lane');
 const userDataPath=process.env.KPLEX_OBSIDIAN_USER_DATA??(process.platform==='win32'?join(process.env.APPDATA,'obsidian'):process.platform==='darwin'?join(homedir(),'Library','Application Support','obsidian'):join(process.env.XDG_CONFIG_HOME??join(homedir(),'.config'),'obsidian'));
 const lock=acquireHostLock({userDataPath});

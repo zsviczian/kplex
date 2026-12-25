@@ -1,10 +1,14 @@
-/** Eager foreground availability and authority fences through production GraphIndex with real browser IndexedDB. */
+/** Eager foreground availability and authority fences through production GraphIndex with real browser IndexedDB.
+ * Compare fallback decisions, mixed attachment recovery, additive folder repairs and post-activation
+ * prose saves across fresh restarts, including superseded unpublished changes.
+ * A late local bootstrap must preserve complete Eager hydration during a resolver wave.
+ * A speculative contributor refresh may observe a different host interval from its older center. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
 import { chromiumHarness } from "./support/browserTypeScript.mjs";
 import { hostOracle, collect } from "./support/cachedSourceFixture.mjs";
-import { fullCenterIndex, centerGateSettings } from "./support/requestedCenterGateFixture.mjs";
+import { fullCenterIndex, centerGateSettings, currentNeighborhoodView } from "./support/requestedCenterGateFixture.mjs";
 
 const bundle = await contributorBrowserBundle(["src/index/GraphIndex.ts", "src/index/GraphBuilder.ts", "src/index/IndexSnapshot.ts", "src/index/ForegroundWorkScheduler.ts",
   "src/core/graph/compiler.ts", "src/adapters/obsidian/metadataSourceCollector.ts", "src/adapters/obsidian/ontologySourceCollector.ts", "src/adapters/obsidian/startupDiagnostics.ts", "src/ui/components/centerWatchdog.ts"]);
@@ -18,6 +22,7 @@ const initialize = `(() => {
       const a=input.centerPath??'A.md',b=input.otherPath??'B.md',c=input.incomingPath??'C.md';
       f.text=f.texts;f.add(a,input.body??'[Evidence URL](https://example.com/startup-evidence)',input.frontmatter??{Parent:'[[B]]'});f.add(b,input.otherBody??'');f.add(c,input.incomingBody??'',input.incomingFrontmatter??{});
       if(input.attachment)f.add('Picture.png','');
+      for(let i=0;i<(input.backgroundNotes??0);i++)f.add('Background-'+i+'.md','',{Status:'Context '+i});
       f.app.metadataCache.resolvedLinks=input.hostLinks??{[a]:{[b]:1}};f.app.vault.getName=()=>name;
       if(input.incomingBody&&!input.hostLinks)f.app.metadataCache.resolvedLinks[c]={[a]:1};
       const folders=new Map();
@@ -42,6 +47,815 @@ const initialize = `(() => {
   };
   return true;
 })()`;
+
+/** Exercise the real complete-snapshot writer, restore inventory, and repair against a separate cold graph.
+ * The exchange-saves case holds closing header reads across foreground saves while attachment repair is pending. */
+async function attachmentRestore(mode, settings, view) {
+  const M = window.sourceModules, center = 'Assets/A.md', image = 'Assets/chart.png', pdf = 'Assets/report.pdf';
+  const mixed = mode === 'mixed', referenced = mode === 'unresolved' || mixed;
+  const saves = mode === 'exchange-saves', exchange = mode === 'exchange' || saves;
+  const removed = exchange || ['move', 'delete', 'orphan', 'removed-owner', 'case-only', 'case-shadow',
+    'returned', 'interrupted', 'edited-owner'].includes(mode);
+  const archive = 'Archive/chart.png', old = mode === 'removed-owner' ? 'Assets/map.canvas' : image;
+  const added = saves ? 6 : exchange ? 2 : mode === 'delete' || mode === 'orphan' ? 0 : 1;
+  const removedCount = saves ? 5 : removed ? 1 : 0;
+  /** Reproduce the final saved note in the independently compiled cold vault. */
+  const appendProse = (vault, number) => {
+    const file = vault.files.get('Typing.md'), text = vault.texts.get(file.path) + '\nProse ' + number;
+    vault.texts.set(file.path, text);
+    file.stat.mtime++;
+    file.stat.size = text.length;
+    return file;
+  };
+  const paperLink = mixed ? 'report.pdf' : pdf;
+  const setup = async name => {
+    const f = await fixture(name), { vault, metadataCache: host } = f.app;
+    vault.getName = () => name;
+    const root = vault.getRoot(), folders = new Map([['', root], ['/', root]]);
+    vault.getRoot = () => root;
+    vault.getFolderByPath = path => folders.get(path) ?? null;
+    vault.getAbstractFileByPath = path => f.files.get(path) ?? vault.getFolderByPath(path);
+    const add = (path, body = '') => {
+      const file = f.add(path, body);
+      file.stat.size = body.length || 100;
+      const folder = path.includes('/') ? path.split('/')[0] : '';
+      if (!folders.has(folder)) {
+        const parent = Object.assign(new window.ContributorFolder(), { path: folder, name: folder, parent: root });
+        folders.set(folder, parent);
+        root.children.push(parent);
+      }
+      file.parent = folders.get(folder);
+      file.parent.children.push(file);
+      return file;
+    };
+    host.getFirstLinkpathDest = literal => f.files.get(literal) ?? f.files.get(literal + '.md')
+      ?? f.files.get('Assets/' + literal) ?? f.files.get('Archive/' + literal) ?? null;
+    const resolve = (owner, link) => {
+      const target = host.getFirstLinkpathDest(link, owner);
+      host.resolvedLinks[owner] = target ? { [target.path]: 1 } : {};
+      host.unresolvedLinks[owner] = target ? {} : { [link]: 1 };
+    };
+    const embed = (owner, link, displayText) => {
+      const original = '![[' + link + (displayText ? '|' + displayText : '') + ']]';
+      add(owner, original);
+      f.metadata.get(owner).embeds = [{ link, original, displayText, position: {
+        start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: original.length, offset: original.length },
+      } }];
+      resolve(owner, link);
+    };
+    if (mixed) {
+      add('Archive/chart.png');
+      embed('Fixed.md', 'Archive/chart.png');
+    }
+    if (mode === 'incoming') {
+      add('Assets/map.canvas');
+      resolve('Assets/map.canvas', 'report.pdf');
+    }
+    if (removed) {
+      if (mode === 'case-shadow') add('Assets/Chart.png');
+      add(old);
+      add('Archive/Keep.md');
+      if (mode === 'removed-owner') host.resolvedLinks[old] = { [center]: 1 };
+      if (mode === 'orphan' || mode === 'removed-owner') add(center);
+      else {
+        // A basename changes destination while an explicit path becomes a ghost. The old
+        // graph and the current source catalog must both contribute the right owners.
+        if (exchange) add(archive);
+        embed(center, 'chart.png', 'Chart');
+        embed('Explicit.md', image, 'Old chart');
+        embed('Paper.md', 'report.pdf', 'Preview');
+        add('Relationship.md', 'Ancestor:: [[chart.png|Old chart]]');
+        resolve('Relationship.md', 'chart.png');
+      }
+    } else if (referenced) {
+      embed(center, 'chart.png');
+      embed('Paper.md', paperLink, 'Preview');
+    } else add(center);
+    if (mixed) {
+      embed('Unrelated.md', 'missing.pdf');
+      embed('Changed.md', 'missing.pdf');
+      add('Typing.md', 'Original text');
+      add('Journal.md', 'Original text');
+    } else add('Unrelated.md');
+    if (saves) {
+      add('Typing.md', 'Ancestor:: [[Anchor]]');
+      add('Inbound.md', 'Ancestor:: [[Typing]]');
+      add('Anchor.md');
+      resolve('Typing.md', 'Anchor');
+      resolve('Inbound.md', 'Typing');
+      // Cross a real 256-head catalog page without adding unrelated candidates to the repair.
+      for (let n = 0; n < 260; n++) add('Note-' + n + '.md');
+      for (let n = 1; n < removedCount; n++) add('Assets/old-' + n + '.jpg');
+    }
+    if (mode === 'folder-rename' || mode === 'folder-removed') {
+      const oldFolder = Object.assign(new window.ContributorFolder(), { path: 'Prior', name: 'Prior', parent: root });
+      root.children.push(oldFolder);
+      folders.set(oldFolder.path, oldFolder);
+    }
+    f.offline = /** Change the host tree after the previous graph and sources are durable. */ () => {
+      if (mode === 'folder-rename' || mode === 'folder-removed') {
+        root.children.splice(root.children.indexOf(folders.get('Prior')), 1);
+        folders.delete('Prior');
+        if (mode === 'folder-removed') return;
+        const folder = Object.assign(new window.ContributorFolder(), { path: 'New', name: 'New', parent: root });
+        root.children.push(folder);
+        folders.set(folder.path, folder);
+        return;
+      }
+      if (removed) {
+        for (let n = 0; n < removedCount; n++) {
+          const path = n ? 'Assets/old-' + n + '.jpg' : old, file = f.files.get(path);
+          file.parent.children.splice(file.parent.children.indexOf(file), 1);
+          f.files.delete(path);
+          f.metadata.delete(path);
+          f.texts.delete(path);
+          delete host.resolvedLinks[path];
+          delete host.unresolvedLinks[path];
+          if (n) add('Assets/new-' + n + '.jpg');
+        }
+        if (exchange) { add(pdf); add('Assets/unused.jpg'); }
+        else if (mode === 'case-only') add('Assets/Chart.png');
+        else if (added) add(archive);
+        if (f.files.has('Explicit.md')) {
+          resolve(center, 'chart.png');
+          resolve('Explicit.md', image);
+          resolve('Paper.md', 'report.pdf');
+          resolve('Relationship.md', 'chart.png');
+        }
+        return;
+      }
+      if (mode === 'outgoing') {
+        const owner = add('Assets/map.canvas');
+        host.resolvedLinks[owner.path] = { 'Unrelated.md': 1 };
+        return;
+      }
+      add(image);
+      add(pdf);
+      if (mode === 'incoming') resolve('Assets/map.canvas', 'report.pdf');
+      if (referenced) {
+        host.resolvedLinks[center] = { [image]: 1 };
+        host.resolvedLinks['Paper.md'] = { [pdf]: 1 };
+        host.unresolvedLinks[center] = host.unresolvedLinks['Paper.md'] = {};
+      }
+      if (mixed) {
+        embed('New.md', pdf);
+        // Match the reported 16 additions and three modified owners. Two notes changed only
+        // in prose and must keep their semantic no-op path even while attachments are arriving.
+        for (let i = 0; i < 13; i++) add('Assets/extra-' + i + '.png');
+        for (const path of ['Typing.md', 'Journal.md']) {
+          const note = f.files.get(path), text = 'Revised text';
+          note.stat.mtime++;
+          note.stat.size = text.length;
+          f.texts.set(path, text);
+        }
+        const file = f.files.get('Changed.md'), text = 'Child:: [[New]]';
+        file.stat.mtime++;
+        file.stat.size = text.length;
+        f.texts.set(file.path, text);
+        f.metadata.get(file.path).embeds = [];
+        host.resolvedLinks[file.path] = { 'New.md': 1 };
+        host.unresolvedLinks[file.path] = {};
+      }
+    };
+    f.open = () => {
+      const index = new M.GraphIndex({ app: f.app, settings, getIndexSourceRevision: () => 0 }, f.app);
+      index.scheduleOrphanCleanup = () => {};
+      return index;
+    };
+    return f;
+  };
+  const f = await setup('attachments-' + mode);
+  let index, oracle, cold;
+  try {
+    index = f.open();
+    ok(await index.rebuild(), 'Seed full graph');
+    ok(await index.flushSourceRepository(), 'Seed source closure');
+    if (referenced) {
+      ok(index.get(center).neighbours.has(mixed ? 'Archive/chart.png' : 'chart.png'), 'Original basename target');
+      ok(index.get('Paper.md').neighbours.has(paperLink) && !index.get(paperLink).file, 'Originally virtual PDF');
+    }
+    index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration), 'Seed generation active');
+    const before = (await f.cache.readSnapshotMeta()).generation;
+    index.destroy();
+    f.offline();
+    if (mixed || exchange || mode === 'move') {
+      // Another plugin lifetime may have closed its neutral source journal before it could
+      // replace the graph. The next lifetime must rediscover the unchanged inbound owners.
+      f.acquisition.enableInventory();
+      ok(await f.acquisition.flush(), 'Offline source changes are already durable');
+      f.acquisition.close();
+      equal((await f.cache.readSnapshotMeta()).generation, before, 'Graph still predates source closure');
+    }
+    const reads = f.reads.length;
+    index = f.open();
+    let edits = 0;
+    if (saves) {
+      const source = index.sourceAcquisition, repository = source.repository, host = f.app.metadataCache;
+      const page = repository.headPage.bind(repository), lookup = repository.lookupLocalDependencyCounts.bind(repository);
+      let held = false;
+      repository.headPage = /** Interrupt after the initial catalog and each real point recheck. */ async (...args) => {
+        const selected = await page(...args);
+        if (args[2]?.hostObservations && selected.next === null) held = true;
+        return selected;
+      };
+      repository.lookupLocalDependencyCounts = /** Commit an actual foreground input before the closing root is read. */ async (...args) => {
+        if (held && args[2] === true && edits < 13) {
+          held = false;
+          const file = appendProse(f, ++edits);
+          f.app.vault.trigger('modify', file);
+          host.trigger('changed', file);
+          host.trigger('resolve', file);
+          host.trigger('resolved');
+          const parsed = await source.loadBody(file, () => true, true);
+          ok(parsed && (await source.acquire(file, parsed, () => true, true)).saved, 'Foreground owner activated');
+          ok(!source.hasSemanticDependencies() && !index.isSemanticWriteReady(center, image), 'Held source and graph stay read-only');
+        }
+        return lookup(...args);
+      };
+    }
+    const restore = async () => {
+      await index.restorePersistedSnapshot([center], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
+      return deadline(index.waitForSnapshotHydration(), 'Attachment hydration');
+    };
+    const stale = await restore();
+    const rejection = {
+      'folder-rename': 'folder-structure-changed', 'folder-removed': 'folder-structure-changed',
+      outgoing: 'non-markdown-file-added', incoming: 'non-markdown-file-added',
+      'removed-owner': 'unsupported-physical-change', 'case-only': 'possible-file-rename', 'case-shadow': 'possible-file-rename',
+    }[mode];
+    if (rejection) {
+      ok(!index.hasIncrementalRestorePatch(), 'An unsupported owner or ambiguous identity requires complete recovery');
+      ok(index.getIndexDiagnostics().some(row => row.reason === 'source-backed-physical-baseline'),
+        'Use source recovery for an unsafe attachment delta');
+      const d = index.getSnapshotPersistenceDiagnostics();
+      equal([d.restoreRejection, d.restoreRoute], [rejection, 'source-recovery'],
+        'Successful source recovery preserves the initiating rejection for history');
+      if (mode === 'folder-rename' || mode === 'folder-removed') {
+        const hydration = index.getSnapshotHydrationDiagnostics();
+        ok(hydration.pages > 0, 'Decode the saved pages before comparing folders');
+        equal([d.restoreDelta, hydration.firstFailure, hydration.relations, hydration.evidence], [{
+          classification: 'folders', added: 0, removed: 0, foldersAdded: Number(mode === 'folder-rename'),
+          foldersRemoved: 1, markdownAdded: 0, markdownRemoved: 0,
+        }, null, 0, 0],
+          'Folder drift needs neither a file delta nor a storage failure to reject the candidate');
+      } else equal(d.restoreDelta?.classification, 'unsupported', 'Unsupported attachment classification');
+      equal((await f.cache.readSnapshotMeta()).generation, before, 'Unsafe candidate cannot replace the old generation');
+      return true;
+    }
+    ok(stale.restored && !stale.fresh && index.hasIncrementalRestorePatch(),
+      'Stale graph offers a local patch ' + JSON.stringify(index.getIndexDiagnostics()));
+    const receipt = index.getIndexDiagnostics().find(row => row.reason === 'startup-host-wave-cached-presentation');
+    equal([receipt?.added, receipt?.removed, receipt?.modified], removed ? [added, removedCount, 0] : mixed ? [16, 0, 3] : [2, 0, 0],
+      'Physical delta appears in restore diagnostics');
+    equal(index.getSnapshotPersistenceDiagnostics().restoreDelta, {
+      classification: 'attachments', added: removed ? added : mixed ? 16 : 2, removed: removedCount,
+      markdownAdded: mixed ? 1 : 0, markdownRemoved: 0,
+    }, 'Attachment diagnostics distinguish unchanged Markdown from new notes');
+    ok(!index.isSemanticWriteReady(center, image), 'Stale snapshot cannot authorize writes');
+    if (mode === 'returned' || mode === 'interrupted' || mode === 'edited-owner') {
+      const source = index.sourceAcquisition, lookup = source.snapshotResolutionSources.bind(source);
+      const beforePages = [...index.state.pages.values()].map(page => M.persistedPageFromGraphPage(page));
+      const beforeEvidence = [...index.state.evidence.declarations()].map(item => M.persistedDeclarationFromEvidence(item));
+      const beforeFingerprints = [...index.semanticFingerprints];
+      if (mode === 'returned') source.snapshotResolutionSources = async (...args) => {
+        const owners = await lookup(...args);
+        f.add(old);
+        return owners;
+      };
+      else {
+        const patch = M.GraphBuilder.prototype.patchMarkdownFiles;
+        M.GraphBuilder.prototype.patchMarkdownFiles = async function (state, files, options) {
+          if (mode === 'edited-owner') {
+            const prepared = await patch.call(this, state, files, options);
+            ok(prepared.ok, 'All owners prepared');
+            files[0].stat.mtime++;
+            return prepared;
+          }
+          const first = await patch.call(this, state, files.slice(0, 1), options);
+          ok(first.ok && files.length > 1, 'First inbound owner prepared');
+          return { ...first, ok: false, cancelled: true };
+        };
+      }
+      const interrupted = await deadline(index.reconcileRestoredSnapshot(), 'Interrupted removal repair');
+      // An independent demanded-center proof can finish during the flush. The discarded
+      // attachment transaction must not publish authority for the full graph.
+      ok(!interrupted.reconciled && !index.hasCurrentFullSemanticGraph(), 'No interrupted global authority');
+      equal([...index.state.pages.values()].map(page => M.persistedPageFromGraphPage(page)), beforePages,
+        'Interrupted repair leaves the prior read intact');
+      equal([...index.state.evidence.declarations()].map(item => M.persistedDeclarationFromEvidence(item)), beforeEvidence,
+        'Interrupted repair preserves prior declarations');
+      equal([...index.semanticFingerprints], beforeFingerprints, 'Interrupted repair preserves applied fingerprints');
+      equal((await f.cache.readSnapshotMeta()).generation, before, 'Interrupted repair keeps the old generation');
+      return true;
+    }
+    if (mode === 'replaced') {
+      const source = index.sourceAcquisition, lookup = source.snapshotResolutionSources.bind(source);
+      const original = f.files.get(image);
+      source.snapshotResolutionSources = async (...args) => {
+        const impacted = await lookup(...args);
+        const replacement = Object.assign(new window.ContributorFile(image), { parent: original.parent, stat: { ...original.stat } });
+        original.parent.children[original.parent.children.indexOf(original)] = replacement;
+        f.files.set(image, replacement);
+        return impacted;
+      };
+      const result = await deadline(index.reconcileRestoredSnapshot(), 'Interrupted attachment repair');
+      ok(f.files.get(image) !== original && !result.reconciled, 'Same-stat replacement cancels after lookup');
+      ok(!index.isSemanticWriteReady(center, image), 'Interrupted repair cannot grant authority');
+      equal((await f.cache.readSnapshotMeta()).generation, before, 'Interrupted repair cannot activate a generation');
+      return true;
+    }
+    const commits = new Map(), publish = index.commitPreparedFile.bind(index);
+    index.commitPreparedFile = (commit, apply) => {
+      commits.set(commit.sourcePath, commit.semanticChanged);
+      return publish(commit, apply);
+    };
+    const result = await deadline(index.reconcileRestoredSnapshot(), 'Attachment repair');
+    if (mixed) equal([commits.get('Typing.md'), commits.get('Journal.md')], [false, false], 'Prose-only owners skip graph rewrites');
+    ok(result.reconciled && result.coveredSourceRevision === 0, 'Source-fenced patch ' + JSON.stringify(result));
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full rebuild for attachment changes');
+    ok(index.isSemanticWriteReady(center, image), 'Repaired graph regains authority');
+    ok(f.reads.slice(reads).every(path => path.endsWith('.md')), 'Attachments never require body reads');
+    if (removed) {
+      equal(f.reads.slice(reads), saves ? Array(13).fill('Typing.md') : [], 'Only actual foreground saves read Markdown');
+      const repair = index.getSnapshotPersistenceDiagnostics().lastRepair;
+      const owners = saves ? 6 : mode === 'orphan' ? 0 : exchange ? 4 : 3;
+      equal([result.patched, repair.targets], [owners, owners], 'Repair scope matches actual edits and inbound owners');
+      if (saves) {
+        const d = index.sourceAcquisition.getRecoveryDiagnostics();
+        equal([edits, d.restartRootSequenceChanges, d.restartRootSequenceReuses, d.restartRootSequenceUnproven],
+          [13, 13, 13, 0], 'Every real interruption closes under the selected root');
+        equal([d.restartOwnersExamined, d.restartOwnersRepeated, d.restartRootSequenceRechecks],
+          [f.app.vault.getMarkdownFiles().length + 13, 13, 13], 'No full scan repeated');
+        equal(d.inventories.recent, [], 'No broad source inventory');
+        equal([...commits.keys()].sort(), [center, 'Explicit.md', 'Paper.md', 'Relationship.md', 'Typing.md', 'Inbound.md'].sort(),
+          'No unrelated owner enters the mixed repair');
+        equal(commits.get('Typing.md'), false, 'Prose-only changes preserve the compiled relationships');
+        ok(index.get('Typing.md').neighbours.get('Anchor.md')?.isParent, 'Outgoing ontology survives');
+        ok(index.get('Typing.md').neighbours.get('Inbound.md')?.isChild, 'Incoming ontology survives');
+      }
+      if (mode === 'move' || mode === 'exchange') {
+        equal(repair.extraReferrers, owners, 'An already closed journal still recovers old and new referrers');
+      }
+      if (mode === 'orphan') ok(!index.state.pages.has(image), 'A deleted orphan leaves no phantom page');
+      else {
+        const destination = added ? archive : 'chart.png';
+        ok(index.get(center).neighbours.has(destination), 'Basename re-resolved');
+        ok(!index.get(image)?.file && index.get('Explicit.md').neighbours.has(image), 'Explicit path is a ghost');
+        ok(index.get('Relationship.md').neighbours.get(destination)?.isParent, 'Non-default ontology owner re-resolved');
+      }
+    } else if (!mixed) equal(result.patched, referenced ? 2 : 0, 'Only referrers require Markdown patches');
+    if (referenced) {
+      ok(index.get(center).neighbours.has(image) && index.get(image).neighbours.has(center), 'Basename now resolves both ways');
+      ok(index.get('Paper.md').neighbours.has(pdf) && index.get(pdf).neighbours.has('Paper.md'), 'Resolved PDF embed');
+    }
+    if (mixed) {
+      ok(!index.get(center).neighbours.has('Archive/chart.png'), 'Nearby file supersedes the basename collision');
+      ok(index.get('Fixed.md').neighbours.has('Archive/chart.png'), 'Explicit archive path is unaffected');
+      ok(index.get('missing.pdf')?.neighbours.has('Unrelated.md'), 'A shared virtual survives losing one owner');
+    }
+    let writing;
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = (...args) => writing = persist(...args);
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Replacement write'), 'Startup consumes pending replacement');
+    const replacement = (await f.cache.readSnapshotMeta()).generation;
+    ok(replacement && replacement !== before, 'Repaired graph activated');
+    cold = await setup('cold-attachments-' + mode);
+    cold.offline();
+    if (saves) for (let n = 1; n <= 13; n++) appendProse(cold, n);
+    oracle = cold.open();
+    ok(await oracle.rebuild(), 'Independent cold graph');
+    ok(await oracle.flushSourceRepository(), 'Cold source closure');
+    const declarations = graph => [...graph.state.evidence.declarations()]
+      .map(item => JSON.stringify(M.persistedDeclarationFromEvidence(item))).sort();
+    const search = (graph, query) => graph.search(query, 20, 'vault').map(page => page.path).sort();
+    const relations = page => M.persistedPageFromGraphPage(page).relations.sort((a, b) => a.targetPath.localeCompare(b.targetPath));
+    const parity = () => {
+      const { pages } = index.state;
+      equal([...pages.keys()].sort(), [...oracle.state.pages.keys()].sort(), 'Cold page inventory');
+      for (const query of ['chart', 'report']) equal(search(index, query), search(oracle, query), 'Cold search for ' + query);
+      for (const [path, expected] of oracle.state.pages) {
+        equal(relations(pages.get(path)), relations(expected), 'Cold relation roles and directions for ' + path);
+        for (const [target, relation] of pages.get(path).neighbours) {
+          ok(relation.target === pages.get(target), 'Canonical relation target ' + target + ' on ' + path);
+        }
+      }
+      equal(declarations(index), declarations(oracle), 'Cold provenance including removed virtual declarations');
+      for (const path of removed ? [...pages.keys()].filter(path => !pages.get(path).isFolder) : [center, image, pdf]) {
+        ok(index.get(path).file === (f.files.get(path) ?? null), 'Live file identity for ' + path);
+        const page = M.persistedPageFromGraphPage(index.get(path)), expected = M.persistedPageFromGraphPage(oracle.get(path));
+        equal({ ...page, relations: undefined }, { ...expected, relations: undefined }, 'Cold presentation for ' + path);
+        equal(view(index, path), view(oracle, path), 'Cold visible neighborhood and gates for ' + path);
+      }
+    };
+    parity();
+    index.destroy();
+    index = f.open();
+    const warm = await restore();
+    ok(warm.restored && warm.fresh && index.isFullSnapshotHydrated(),
+      'Replacement restarts fresh ' + JSON.stringify(index.getIndexDiagnostics()));
+    ok(await index.flushSourceRepository(), 'Warm source closure');
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'Warm restart does not rebuild');
+    const counters = index.getSourceAcquisitionCounters();
+    for (const key of ['vaultReads', 'parses', 'repaired']) equal(counters[key], 0, 'Warm reuse avoids ' + key);
+    /** A fresh generation should need one native header pass and no more source or graph work. */
+    const checkReuse = () => {
+      const source = index.getSourceAcquisitionCounters(), recovery = index.sourceAcquisition.getRecoveryDiagnostics();
+      equal([source.checked, source.vaultReads, source.parses, source.repaired, source.resolutionRefreshes], [0, 0, 0, 0, 0],
+        'No reacquisition after mixed recovery');
+      equal([recovery.restartOwnersExamined, recovery.restartOwnersRepeated, recovery.inventories.recent.length],
+        [f.app.vault.getMarkdownFiles().length, 0, 0], 'Only one unchanged restart comparison');
+      equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No follow-up rebuild');
+    };
+    if (saves) checkReuse();
+    parity();
+    index.finishStartupSnapshot();
+    equal((await f.cache.readSnapshotMeta()).generation, replacement, 'Warm graph keeps its generation');
+    const persistence = index.getSnapshotPersistenceDiagnostics();
+    ok(!persistence.pending && !persistence.active, 'No outstanding warm rewrite');
+    if (removed) {
+      index.destroy();
+      index = f.open();
+      ok((await restore()).fresh && await index.flushSourceRepository(), 'Second warm restart stays fresh');
+      if (saves) checkReuse();
+      parity();
+      index.finishStartupSnapshot();
+      equal((await f.cache.readSnapshotMeta()).generation, replacement, 'Second warm restart reuses the activation');
+      const second = index.getSnapshotPersistenceDiagnostics();
+      ok(!second.pending && !second.active, 'Second restart schedules no additional write');
+    }
+    return true;
+  } finally {
+    index?.destroy();
+    oracle?.destroy();
+    cold?.close();
+    f.close();
+  }
+}
+
+/** Exercise the same warm Eager settings for startup repairs and post-activation edits. */
+function eagerRestartSettings(lastActivePath) {
+  return centerGateSettings({
+    indexingMode: 'eager', urlIndexingMode: 'background', lastActivePath, pinnedNodes: [],
+    hierarchy: { hidden: ['Hidden'], parents: ['Parent', 'Ancestor'], children: ['Child'], leftFriends: ['Friend'],
+      rightFriends: ['Right'], previous: ['Previous'], next: ['Next'], exclusions: [] },
+    inferAllLinksAsFriends: false, inverseInfer: false, showFullTagName: true, tagStyleList: [], renderSiblings: false,
+  });
+}
+
+for (const mode of ['unresolved', 'mixed', 'unreferenced', 'folder-rename', 'folder-removed', 'outgoing', 'incoming', 'replaced',
+  'move', 'exchange', 'exchange-saves', 'delete', 'orphan', 'removed-owner', 'case-only', 'case-shadow', 'returned', 'interrupted', 'edited-owner'
+]) test('Eager attachment changes on restart (' + mode + ')', /** Run each host delta in its own IndexedDB profile. */ async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    const settings = eagerRestartSettings('Assets/A.md');
+    assert(await browser.evaluate(`(${attachmentRestore})(${JSON.stringify(mode)}, ${JSON.stringify(settings)}, ${currentNeighborhoodView})`));
+  } finally { await browser.cleanup(); }
+});
+
+/** Seed a real saved graph, change the native tree while the plugin is absent and compare
+ * the repaired index with a separate cold compilation, including search and both edge directions. */
+async function addedFolderRestore(mode, settings) {
+  const M = window.sourceModules;
+  const attachment = mode.startsWith('attachment');
+  const combined = mode === 'attachment and Markdown';
+  const image = (mode === 'attachment separate' ? 'Library/' : 'Library/New/') + 'diagram.png';
+  const setup = /** Each side of the comparison has an independent native tree and database. */ async name => {
+    const f = await fixture(name), { vault, metadataCache: host } = f.app;
+    const root = vault.getRoot(), folders = new Map([['', root], ['/', root]]);
+    vault.getName = () => name;
+    vault.getRoot = () => root;
+    vault.getFolderByPath = path => folders.get(path) ?? null;
+    vault.getAbstractFileByPath = path => f.files.get(path) ?? vault.getFolderByPath(path);
+    const folder = /** Construct actual nested parent and child identities. */ path => {
+      if (folders.has(path)) return folders.get(path);
+      const parts = path.split('/'), leaf = parts.pop(), parent = folder(parts.join('/'));
+      const value = Object.assign(new window.ContributorFolder(), { path, name: leaf, parent });
+      parent.children.push(value);
+      folders.set(path, value);
+      return value;
+    };
+    const add = /** Keep the flat file inventory in agreement with traversal. */ (path, text = '') => {
+      const file = f.add(path, text);
+      file.parent = folder(path.split('/').slice(0, -1).join('/'));
+      file.parent.children.push(file);
+      file.stat.size = text.length;
+      return file;
+    };
+    folder('Library');
+    add('Anchor.md');
+    add('Waiting.md', 'Ancestor:: [[Child0]]');
+    if (attachment && mode !== 'attachment alone') {
+      add('Embed.md', '![[diagram.png]]');
+      f.metadata.get('Embed.md').embeds = [{link:'diagram.png',original:'![[diagram.png]]',position:{
+        start:{line:0,col:0,offset:0},end:{line:0,col:16,offset:16},
+      }}];
+      host.unresolvedLinks['Embed.md'] = {'diagram.png':1};
+    }
+    const target = mode === 'existing' || mode === 'unrelated' ? 'Library' : 'Library/New/Branch';
+    const child = target + '/Child0.md';
+    host.getFirstLinkpathDest = literal => f.files.get(literal) ?? f.files.get(literal + '.md')
+      ?? (literal === 'Child0' ? f.files.get(child) : literal === 'diagram.png' ? f.files.get(image) : null);
+    host.unresolvedLinks['Waiting.md'] = { Child0: 1 };
+    f.offline = /** Change the tree and resolver bindings while K-Plex is closed. */ () => {
+      if (mode === 'case collision') { folder('library'); return; }
+      if (mode === 'unbounded') { for (let n = 0; n < 257; n++) folder('Set' + n); return; }
+      if (mode === 'missing parent') { folder('Library/New').parent = null; return; }
+      if (attachment) {
+        folder('Library/New');
+        const file = add(image);
+        file.stat.size = 128;
+        if (mode === 'attachment outgoing') host.resolvedLinks[image] = {'Anchor.md':1};
+        if (mode === 'attachment collision') add('Library/New/Diagram.png');
+        if (mode !== 'attachment alone') {
+          host.unresolvedLinks['Embed.md'] = {};
+          host.resolvedLinks['Embed.md'] = {[image]:1};
+        }
+        if (!combined) return;
+      }
+      if (mode === 'unrelated') folder('Elsewhere');
+      else if (mode !== 'existing') folder('Library/New/Empty');
+      if (mode === 'empty') return;
+      if (mode === 'unsupported file') { add('Library/New/map.canvas'); return; }
+      for (let n = 0; n < 9; n++) {
+        const file = add(target + '/Child' + n + '.md', 'Ancestor:: [[Anchor]]');
+        host.resolvedLinks[file.path] = { 'Anchor.md': 1 };
+      }
+      host.unresolvedLinks['Waiting.md'] = {};
+      host.resolvedLinks['Waiting.md'] = { [child]: 1 };
+    };
+    f.open = /** Reuse durable state only. */ () => new M.GraphIndex({ app: f.app, settings, getIndexSourceRevision: () => 0 }, f.app);
+    f.replaceFolder = /** Swap native object identity without a structural notification. */ () => {
+      const path = 'Library/New/Empty', old = folders.get(path);
+      const replacement = Object.assign(new window.ContributorFolder(), {path, name: old.name, parent: old.parent});
+      old.parent.children[old.parent.children.indexOf(old)] = replacement;
+      folders.set(path, replacement);
+    };
+    return f;
+  };
+  const f = await setup('addition-' + mode);
+  let index, cold, oracle;
+  try {
+    index = f.open();
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'Seed complete input');
+    index.cancelPendingPersistence();
+    ok(await index.persistIndexedDbSnapshot(index.snapshotPersistGeneration), 'Seed generation durable');
+    const previous = await f.cache.readSnapshotMeta();
+    index.destroy();
+    f.offline();
+    const open = /** Preserve Eager admission and wait for private hydration. */ async () => {
+      index = f.open();
+      await index.restorePersistedSnapshot(['Anchor.md'], {deferEagerVocabulary:true, deferEagerUrlRestore:true});
+      return index.waitForSnapshotHydration();
+    };
+    const result = await open();
+    const receipt = index.getSnapshotPersistenceDiagnostics();
+    if (['case collision','unbounded','unsupported file','missing parent','attachment outgoing','attachment collision'].includes(mode)) {
+      ok(!index.hasIncrementalRestorePatch(), 'Ambiguous or unsupported additions require a rebuild');
+      equal(receipt.restoreRejection, 'folder-structure-changed', 'Retain the initiating rejection');
+      equal((await f.cache.readSnapshotMeta()).generation, previous.generation, 'Old generation preserved');
+      return true;
+    }
+    ok(result.restored && !result.fresh && index.hasIncrementalRestorePatch(), 'A fully accounted new tree must support local repair');
+    const added = mode === 'existing' ? 0 : mode === 'unrelated' || attachment && !combined ? 1 : mode === 'empty' ? 2 : 3;
+    equal([receipt.restoreDelta.classification, receipt.restoreDelta.foldersAdded, receipt.restoreDelta.foldersRemoved,
+      receipt.restoreDelta.markdownAdded], [added ? 'folders' : 'markdown', added || undefined, added ? 0 : undefined,
+      mode === 'empty' || attachment && !combined ? 0 : 9], 'Folder and note counts');
+    if (attachment) equal(receipt.restoreDelta.added, combined ? 10 : 1, 'Count the attachment once');
+    ok(!index.hasCurrentFullSemanticGraph() && (!added || !index.completePhysicalFolderInventory), 'Stale tree cannot grant authority');
+    if (mode === 'replaced') f.replaceFolder();
+    const interrupt = ['interrupted','unlinked','late edit','attachment edited','attachment replaced','attachment new link'].includes(mode);
+    let prepared = false;
+    if (interrupt) {
+      const original = M.GraphBuilder.prototype.prepareEndpointRepair;
+      M.GraphBuilder.prototype.prepareEndpointRepair = /** Invalidate the tree immediately before activation. */ async function (...args) {
+        const batch = await original.apply(this, args);
+        prepared = !!batch?.current();
+        ok(!index.state.pages.has('folder:Library/New'), 'Staged tree is still private');
+        if (mode === 'unlinked') f.app.vault.getFolderByPath('Library/New/Branch').children.pop();
+        else if (mode === 'late edit') f.files.get('Library/New/Branch/Child0.md').stat.mtime++;
+        else if (mode === 'attachment edited') f.files.get(image).stat.size++;
+        else if (mode === 'attachment new link') f.app.metadataCache.unresolvedLinks[image] = {'unknown':1};
+        else if (mode === 'attachment replaced') f.files.set(image, Object.assign(new window.ContributorFile(image), f.files.get(image)));
+        else f.replaceFolder();
+        return batch;
+      };
+    }
+    const repair = await index.reconcileRestoredSnapshot();
+    if (mode === 'replaced' || interrupt) {
+      if (interrupt) ok(prepared, 'Revision changed after preparation');
+      ok(!repair.reconciled && !index.hasCurrentFullSemanticGraph(), 'Invalidated plan cannot publish');
+      ok(!index.state.pages.has('folder:Library/New'), 'No leaked folder pages on rollback');
+      equal((await f.cache.readSnapshotMeta()).generation, previous.generation, 'No stale activation');
+      return true;
+    }
+    ok(repair.reconciled && repair.coveredSourceRevision === 0, 'Close source journal and patch '+JSON.stringify(repair));
+    ok(index.completePhysicalFolderInventory, 'Physical tree confirmed at publication');
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full compiler');
+    ok(await index.flushSourceRepository(), 'Current sources');
+    index.acknowledgeHostPresentation();
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    let writing;
+    index.persistIndexedDbSnapshot = (...args) => writing = persist(...args);
+    index.finishStartupSnapshot();
+    ok(await writing, 'Activate immediately even for empty folders');
+    const active = await f.cache.readSnapshotMeta();
+    ok(active.generation !== previous.generation && active.vaultSignature === M.computeVaultSignature(f.app), 'Durable current inventory');
+    cold = await setup('oracle-' + mode);
+    cold.offline();
+    oracle = cold.open();
+    ok(await oracle.rebuild() && await oracle.flushSourceRepository(), 'Independent cold graph');
+    const graph = /** Compare stored values independently of page and declaration iteration order. */ source => ({
+      pages: [...source.state.pages.values()].map(page => {
+        const row = M.persistedPageFromGraphPage(page);
+        row.relations.sort((a,b) => a.targetPath.localeCompare(b.targetPath));
+        return JSON.stringify(row);
+      }).sort(),
+      evidence: [...source.state.evidence.declarations()].map(row => JSON.stringify(M.persistedDeclarationFromEvidence(row))).sort(),
+      search: ['New','Empty','Child0','Branch','diagram'].map(query => source.search(query,20,'vault').map(page => page.path).sort()),
+    });
+    const expected = graph(oracle);
+    const parity = /** Check both persisted facets and live canonical endpoint identities. */ () => {
+      if (attachment) {
+        ok(index.get(image)?.file === f.files.get(image), 'Bound attachment');
+        if (mode !== 'attachment alone') ok(index.get('Embed.md').neighbours.get(image)?.target === index.get(image), 'Embed resolved');
+      }
+      const actual = graph(index);
+      for (const key of Object.keys(expected)) equal(actual[key], expected[key], 'Cold '+key+' equivalence');
+      for (const page of index.state.pages.values()) for (const [path, edge] of page.neighbours) {
+        ok(edge.target === index.state.pages.get(path), 'Canonical endpoint for '+path);
+      }
+    };
+    parity();
+    for (let repeat = 0; repeat < 2; repeat++) {
+      index.destroy();
+      ok((await open()).fresh, 'Warm restart '+repeat);
+      ok(await index.flushSourceRepository(), 'Warm source authority');
+      index.acknowledgeHostPresentation();
+      index.finishStartupSnapshot();
+      const p = index.getSnapshotPersistenceDiagnostics(), counters = index.getSourceAcquisitionCounters();
+      ok(!p.pending && !p.active && !p.restoreRejection && !p.restoreDelta, 'No recurrent rejection or save');
+      equal([counters.vaultReads, counters.parses, index.getSemanticPreparationDiagnostics().fullBuilds], [0,0,0], 'No repeated work');
+      equal((await f.cache.readSnapshotMeta()).generation, active.generation, 'Same active generation');
+      parity();
+    }
+    return true;
+  } finally { index?.destroy(); oracle?.destroy(); cold?.close(); f.close(); }
+}
+
+for (const mode of ['existing','unrelated','nested','empty','case collision','unsupported file','missing parent',
+  'attachment alone','attachment nested','attachment separate','attachment and Markdown','attachment outgoing',
+  'attachment collision','attachment edited','attachment replaced','attachment new link',
+  'unbounded','replaced','interrupted','unlinked','late edit']) {
+  test('Eager folder changes on restart (' + mode + ')', /** Isolate the native tree and any fault injection. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      await browser.evaluate(initialize);
+      const settings = eagerRestartSettings('Anchor.md');
+      assert(await browser.evaluate(`(${addedFolderRestore})(${JSON.stringify(mode)}, ${JSON.stringify(settings)})`));
+    } finally { await browser.cleanup(); }
+  });
+}
+
+/** Drive whole-graph startup activation, then exercise the separate single-page refresh path. */
+async function durableProse(settings, view) {
+  const M = window.sourceModules, name = 'durable-prose', f = await fixture(name);
+  const { vault, metadataCache: host } = f.app;
+  vault.getName = /** Share only this fixture's IndexedDB across restarts. */ () => name;
+  const owner = f.add('Typing.md', 'Parent:: [[Anchor]]'), parent = f.add('Anchor.md');
+  host.resolvedLinks[owner.path] = { [parent.path]: 1 };
+  let index, revision, writing;
+  /** Recreate the runtime and observe its actual asynchronous writes, including cleanup. */
+  const open = () => {
+    revision = 0;
+    writing = undefined;
+    index = new M.GraphIndex({ app: f.app, settings,
+      getIndexSourceRevision: /** Advance once per native save. */ () => revision }, f.app);
+    index.scheduleOrphanCleanup = /** Keep fixture teardown independent of idle maintenance. */ () => {};
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = /** Join the startup or edit writer without changing admission. */
+      (...args) => writing = persist(...args);
+  };
+  /** Await promotion after the preview, retaining only the native vault and durable stores. */
+  const restart = async () => {
+    index.destroy();
+    open();
+    await index.restorePersistedSnapshot([owner.path], { deferEagerVocabulary: true, deferEagerUrlRestore: true });
+    return deadline(index.waitForSnapshotHydration(), 'Durable prose restart');
+  };
+  try {
+    open();
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'Initial authoritative graph');
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Seed write'), 'Initial snapshot activation');
+    const before = await f.cache.readSnapshotMeta();
+    for (let n = 0; n < 8; n++) {
+      const file = f.add('Added-' + n + '.md', 'Parent:: [[Anchor]]');
+      host.resolvedLinks[file.path] = { [parent.path]: 1 };
+    }
+    const stale = await restart();
+    ok(stale.restored && !stale.fresh && index.hasIncrementalRestorePatch(), 'Pending local additions');
+    const repair = await deadline(index.reconcileRestoredSnapshot(), 'Eight additions');
+    ok(repair.reconciled && repair.patched === 8, 'Eight changed owners reconciled');
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Repaired graph'), 'Repaired snapshot activation');
+    let active = await f.cache.readSnapshotMeta();
+    ok(active.generation !== before.generation, 'All eight additions are durable before the first edit');
+    const expected = view(index, parent.path);
+    equal(expected.children.length, 9, 'Original owner and all eight new children');
+    // Coalesce three saves against the same durable stamp, then advance from the refreshed root.
+    for (const [saves, refreshes] of [[3, 1], [1, 2]]) {
+      writing = undefined;
+      for (let n = 0; n < saves; n++) {
+        const text = f.texts.get(owner.path) + '\nPlain prose ' + ++revision;
+        f.texts.set(owner.path, text);
+        owner.stat.mtime++;
+        owner.stat.size = text.length;
+        vault.trigger('modify', owner);
+        host.trigger('changed', owner);
+        host.trigger('resolve', owner);
+        host.trigger('resolved');
+        ok(await index.refreshVisibleMarkdownPath(owner.path), 'Published a visible prose save');
+        ok(await index.flushSourceRepository(), 'Prose source closure');
+        index.acknowledgeHostPresentation();
+        equal(view(index, parent.path), expected, 'Parent gates and ordered children stay stable');
+      }
+      // Advance the five-minute idle interval only. The production writer owns focus and closure.
+      ok(!writing && index.snapshotPersistTimer !== null, 'Edits share one pending save');
+      window.clearTimeout(index.snapshotPersistTimer);
+      index.snapshotPersistTimer = null;
+      index.startSnapshotPersist(index.snapshotPersistGeneration);
+      ok(writing && await deadline(writing, 'Page refresh'), 'Saved the latest physical stamp');
+      const next = await f.cache.readSnapshotMeta(), d = index.getSnapshotPersistenceDiagnostics();
+      equal([d.pageRefreshes, d.writerPatch.physicalOnly, d.admittedCancellations], [refreshes, 1, 0],
+        'One physical refresh per burst without interrupted replacements');
+      equal(next.generation, active.generation, 'No full snapshot replacement after prose edits');
+      ok(next.createdAt > active.createdAt && next.vaultSignature === M.computeVaultSignature(f.app),
+        'The refreshed root records the current inventory');
+      const points = await f.cache.getPages(next.generation, [owner.path]);
+      equal(points.get(owner.path).mtime, owner.stat.mtime, 'Preview reads the last saved stamp');
+      active = next;
+    }
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full graph build for additions or edits');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const warm = await restart();
+      ok(warm.restored && warm.fresh && index.isFullSnapshotHydrated(), 'Fresh chunked restart');
+      ok(await index.flushSourceRepository(), 'Fresh source closure');
+      index.finishStartupSnapshot();
+      equal(index.get(owner.path).mtime, owner.stat.mtime, 'Chunk hydration reads the last saved stamp');
+      equal(view(index, parent.path), expected, 'All nine children and parent gates survive restart');
+      const source = index.getSourceAcquisitionCounters(), d = index.getSnapshotPersistenceDiagnostics();
+      equal([source.checked, source.vaultReads, source.parses, source.repaired, index.getSemanticPreparationDiagnostics().fullBuilds],
+        [0, 0, 0, 0, 0], 'No source reacquisition or graph rebuild');
+      ok(!writing && !d.pending && !d.active, 'Neither restart schedules another save');
+    }
+    return true;
+  } finally { index?.destroy(); f.close(); }
+}
+
+test('prose after eight durable additions updates only the saved page and survives two warm restarts',
+  /** Use a fresh browser profile with actual IndexedDB point and chunk readers. */ async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      await browser.evaluate(initialize);
+      const settings = eagerRestartSettings('Typing.md');
+      assert(await browser.evaluate(`(${durableProse})(${JSON.stringify(settings)}, ${currentNeighborhoodView})`));
+    } finally { await browser.cleanup(); }
+  });
+
+test('body-free startup keeps pending pin styles on the same note only, without reading extra bodies',async()=>{
+ const browser=await chromiumHarness(bundle);try{
+  await browser.evaluate(contributorBrowserInitialize);await browser.evaluate(initialize);
+  assert(await browser.evaluate(`(async()=>{
+   const M=sourceModules,{f,settings}=await startupSeed('pin-style-handoff');
+   Object.assign(settings,{indexingMode:'on-demand',pinnedNodes:['A.md','B.md','C.md'],noteTypeField:'Type',primaryTagField:'Style',tagStyleList:['#concept']});
+   const i=new M.GraphIndex({app:f.app,settings,getIndexSourceRevision:()=>0},f.app);
+   try{
+    for(const path of settings.pinnedNodes){
+     const file=f.files.get(path);
+     f.metadata.get(path).hostTags=['#concept'];
+     i.state.pages.set(path,{...i.hostFileSearchPage(file),file,mtime:file.stat.mtime,noteType:'Previous',primaryStyleTag:'#concept',styleTags:['#concept/sub']});
+    }
+    f.metadata.get('B.md').frontmatter.Type='Changed';
+    const replacement=f.add('C.md','');f.metadata.get('C.md').hostTags=['#concept'];
+    const reads=f.reads.length;
+    ok(await i.initializeOnDemandBaseline(),'Published structural graph');
+    const a=i.state.pages.get('A.md'),b=i.state.pages.get('B.md'),c=i.state.pages.get('C.md');
+    equal(i.getPresentationStatus(a).styleTags,'pending','Retaining presentation cannot certify the field');
+    equal(a.primaryStyleTag,'#concept','Unrelated pins keep their styled border');equal(a.noteType,'Previous','Pending type retained');
+    equal(a.styleTags[0],'#concept/sub','Additional presentation tags retained');
+    equal(b.noteType,'Changed','Ready fields still replace their previous values');
+    ok(c.file===replacement&&!c.primaryStyleTag&&!c.noteType,'Same-path replacements cannot inherit styles');
+    equal(f.reads.length,reads,'Presentation continuity needs no body reads');return true;
+   }finally{i.destroy();f.close();}
+  })()`));
+ }finally{await browser.cleanup();}
+});
 
 test('parser5 label upgrade preserves URL-free sources and a settled canvas across a new embed',async()=>{
  const browser=await chromiumHarness(bundle);try{
@@ -373,6 +1187,653 @@ for(const scenario of ['quiet','early-resolve','resolve','late-resolve','attachm
    }finally{if(resolveObserver)f.app.metadataCache.offref(resolveObserver);releaseDecode?.();releaseAudit?.();releaseAuditEnd?.();releaseDemand?.();index?.destroy();await restoring;f.close();}
   })()`));
  }finally{await browser.cleanup();}
+});
+
+/** Keep the full page decoder and the genuine host comparison independently suspended outside IDB.
+ * A resolver wave makes the saved view read-only, even for an otherwise identical warm restart.
+ * Separate a host change before peer selection from a missed notification during the actual read. */
+async function warmPreviewAuthority(scenario) {
+  const M = sourceModules, reciprocal = scenario === 'wave-earlier-gap';
+  const multiPage = scenario === 'stationary' || reciprocal;
+  const early = scenario.startsWith('early-');
+  const wave = scenario.includes('wave-');
+  const matchingPreview = scenario === 'unchanged' || scenario === 'changed-role';
+  const {f, settings} = await startupSeed('early-center-' + scenario, 'active', {
+    ...(matchingPreview ? {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}
+      : {incomingBody: 'Parent:: [[A]]'}),
+    // Both endpoints define the same pair. The initial cover sees the outgoing definition
+    // but needs C's cached body to recover the reciprocal direction and both ontology terms.
+    ...(reciprocal ? {frontmatter: {Parent:'[[B]]', Child:'[[C]]'}} : {}),
+    backgroundNotes: multiPage ? M.SOURCE_MAX_BATCH_RECORDS : matchingPreview || wave ? 3 : 0,
+  });
+  const navigate = scenario === 'navigate';
+  let index, observer, releasePages, releaseAudit, releaseDemand, restore;
+  try {
+    let pagesEntered, auditEntered, published, resolverEntered;
+    const waiting = new Promise(done => resolverEntered = done);
+    const decoding = new Promise(done => pagesEntered = done), pagesGate = new Promise(done => releasePages = done);
+    const comparing = new Promise(done => auditEntered = done), auditGate = new Promise(done => releaseAudit = done);
+    const authoritative = new Promise(done => published = done);
+    const diagnostics = new M.StartupDiagnostics();
+    diagnostics.begin(false);
+    const mark = diagnostics.mark.bind(diagnostics);
+    diagnostics.mark = name => {mark(name); if (name === 'first-requested-scope-authoritative') published();};
+    index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0, startupDiagnostics: diagnostics}, f.app, true);
+    index.scheduleOrphanCleanup = () => {};
+    observer = f.app.metadataCache.on('resolve', file => {
+      index.refreshVisibleHostMetadataPreviews(file.path);
+      void index.refreshVisiblePresentation(file.path);
+    });
+    index.admitPreparation();
+    const source = index.sourceAcquisition;
+    const pages = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+    index.indexedDb.iterateSnapshotPages = async (...args) => {pagesEntered(); await pagesGate; return pages(...args);};
+    const readHeads = source.repository.headPage.bind(source.repository);
+    let audits = 0;
+    source.repository.headPage = async (after, limit, options) => {
+      if (options?.hostObservations && !options.sourceId) {
+        if (after === null) audits++;
+        if (!multiPage || after !== null) { auditEntered(); await auditGate; }
+      }
+      return readHeads(after, limit, options);
+    };
+    const wait = source.waitForNativeResolution.bind(source);
+    source.waitForNativeResolution = () => {resolverEntered(); return wait();};
+    await index.primePhysicalSearchCatalog();
+    const host = f.app.metadataCache;
+    if (early) {
+      // Resolve while the first targeted read is in flight, after the physical inventory
+      // but before publication can certify saved semantics. The incoming role needs a body.
+      const read = index.indexedDb.getPages.bind(index.indexedDb);
+      let first = true;
+      index.indexedDb.getPages = async (...args) => {
+        const pages = read(...args);
+        if (first) {
+          first = false;
+          if (scenario === 'early-role') f.metadata.get('C.md').frontmatter.Child = '[[A]]';
+          host.trigger('resolve', f.files.get('C.md'));
+        }
+        const result = await pages;
+        // A saved placeholder may bind by path, without being the original physical endpoint.
+        if (scenario === 'early-unverified' && result.has('C.md')) result.get('C.md').filePath = null;
+        return result;
+      };
+    }
+    restore = index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+    await deadline(decoding, 'Warm pages');
+    ok((await restore).restored, 'Bounded preview precedes background work');
+    if (early) {
+      ok(!index.onDemandCachedScopes.size && !index.snapshotFileRevisions.has(index.state.pages.get('C.md')),
+        'Resolver progress prevents the trusted saved scope and its revision certificate');
+      if (scenario === 'early-replaced') f.add('C.md', 'Parent:: [[A]]');
+      if (scenario === 'early-changed') f.files.get('C.md').stat.ctime++;
+      if (scenario === 'early-size') f.files.get('C.md').stat.size++;
+      if (scenario === 'early-center') f.files.get('A.md').stat.ctime++;
+    } else ok(!source.isInventoryEnabled(), 'Quiet startup has no competing inventory before navigation');
+    const start = performance.now();
+    let clean = !navigate;
+    host.isCacheClean = () => clean;
+    if (navigate) settings.lastActivePath = '';
+    if (multiPage) for (const file of f.files.values()) host.trigger('resolve', file);
+    else if (!early) host.trigger('resolve', f.files.get('C.md'));
+    equal(source.isInventoryEnabled(), !navigate, 'Only a live or restored center admits the earlier audit');
+    let beforeRetry, atFallback, captured, peerReads = 0, peerBuilds = 0;
+    const retiredRetry = scenario.includes('peer-');
+    const earlierGap = scenario.includes('wave-earlier-');
+    if (earlierGap) {
+      const preview = index.ensureOnDemandCenterPreview.bind(index);
+      index.ensureOnDemandCenterPreview = /** Advance the host after the first local scope, before contributor selection. */ async (...args) => {
+        await preview(...args);
+        if (args[1] || !index.onDemandHostScopes.has('A.md')) return;
+        if (scenario === 'wave-earlier-role') f.metadata.get('C.md').frontmatter.Child = '[[A]]';
+        index.hostPreview.refreshSource(scenario === 'wave-earlier-role' ? 'C.md' : 'Background-1.md');
+      };
+    }
+    if (retiredRetry || wave) {
+      const read = source.readBody.bind(source), build = index.hostPreview.build.bind(index.hostPreview);
+      source.readBody = async (file, ...args) => {
+        const pending = read(file, ...args);
+        if (file.path === 'C.md' && args[1] === true && !peerReads && scenario === 'wave-inflight') {
+          host.trigger('resolve', f.files.get('Background-0.md'));
+        }
+        const body = await pending;
+        if (file.path === 'C.md' && args[1] === true) {
+          beforeRetry ??= index.onDemandHostScopes.get('A.md');
+          peerReads++;
+          if (scenario === 'peer-miss') return null;
+          if (scenario === 'peer-wave-gap' || scenario === 'peer-wave-earlier-gap') index.hostPreview.refreshSource('Background-1.md');
+          if (scenario === 'peer-wave-maintenance') source.maintenanceRevision++;
+          if (scenario === 'peer-wave-metadata') f.metadata.set('C.md', {...f.metadata.get('C.md')});
+          if (peerReads === 1 && (earlierGap || ['wave-read', 'peer-wave-gap', 'peer-wave-maintenance', 'peer-wave-metadata'].includes(scenario))) {
+            host.trigger('resolve', f.files.get('Background-0.md'));
+            if (multiPage) for (let i = 1; i < M.SOURCE_MAX_BATCH_RECORDS; i++) host.trigger('resolve', f.files.get('Background-' + i + '.md'));
+            if (earlierGap) ok((index.unrelatedWarmResolves.get(beforeRetry) ?? index.localScopeCertificates.get(beforeRetry).hostRevision)
+              < index.hostPreview.observationRevision(), 'No observation can renew the older scope after a gap');
+          }
+          if (scenario === 'peer-superseded') index.publicationRevision++;
+          if (scenario === 'early-peer-ctime') file.stat.ctime++;
+          if (scenario === 'early-peer-replaced') f.add('C.md', 'Parent:: [[A]]');
+        }
+        return body;
+      };
+      index.hostPreview.build = async (...args) => {
+        if (beforeRetry && scenario === 'peer-unavailable') return null;
+        const scope = await build(...args);
+        if (beforeRetry && wave && args[0] === 'A.md') {
+          peerBuilds++;
+          if (scenario === 'wave-compile' && peerBuilds === 1 || scenario === 'peer-wave-exhausted') {
+            host.trigger('resolve', f.files.get('Background-0.md'));
+          }
+        }
+        return scope;
+      };
+    }
+    if (retiredRetry) {
+      index.initializeOnDemandBaseline = async () => {
+        atFallback = index.onDemandHostScopes.get('A.md');
+        captured = true;
+        return false;
+      };
+    }
+    releaseDemand = index.acquireSemanticDemand('A.md');
+    if (retiredRetry) {
+      await deadline(Promise.all([...index.onDemandTasks.values()]), 'Speculative peer retry retirement');
+      ok(beforeRetry && captured, 'An actual private incoming-body read reaches guarded fallback');
+      ok(beforeRetry === atFallback, 'A failed or superseded peer read leaves the current center intact');
+      ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'A retired peer read grants no write authority');
+      equal(source.getCounters().vaultReads, 0, 'No native reads for speculative peers');
+      const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+      if (scenario === 'peer-miss') equal(stats.contributorMisses, 1, 'Current cache misses differ from role changes');
+      const refusal = {'peer-wave-gap':'contributorHostGaps', 'peer-wave-earlier-gap':'contributorHostGaps',
+        'peer-wave-exhausted':'contributorRetryLimit', 'peer-wave-maintenance':'contributorMaintenanceChanges',
+        'peer-wave-metadata':'contributorOwnerChanges', 'early-peer-ctime':'contributorOwnerChanges',
+        'early-peer-replaced':'contributorOwnerChanges', 'peer-superseded':'contributorWindowChanges'}[scenario];
+      if (refusal) {
+        equal(stats[refusal], 1, 'Explain the interrupted peer read using a single path-free category');
+        equal(stats.contributorInterruptions, stats.contributorRetries + stats.contributorHostGaps
+          + stats.contributorMaintenanceChanges + stats.contributorOwnerChanges + stats.contributorRetryLimit
+          + stats.contributorWindowChanges, 'Count each interrupted peer check once');
+      }
+      ok(!index.contributorResolves.has(beforeRetry), 'A retired preview has no active resolver interval');
+      if (wave) {
+        equal(stats.contributorRetries, scenario === 'peer-wave-exhausted' ? 1 : 0, 'Only continuously unrelated resolves permit a retry');
+        equal(stats.contributorRecoveries, 0, 'Never count a retired attempt as a recovered scope');
+        equal([peerReads, peerBuilds], [1, scenario === 'peer-wave-exhausted' ? 2 : 0],
+          'Resolver churn cannot cause repeated reads or unbounded compilation');
+      }
+      return {retired: true};
+    }
+    if (matchingPreview || multiPage || early || wave) {
+      await deadline(Promise.all([...index.onDemandTasks.values()]), 'Local center preparation during native resolution');
+      if (wave) {
+        const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+        ok(!index.contributorResolves.has(beforeRetry), 'The independent resolver interval ends when the read finishes');
+        equal(stats.contributorFreshRetries, earlierGap ? 1 : 0, 'Track fresh checks independently of prior cover');
+        if (scenario === 'wave-earlier-role') {
+          ok(index.hasLocalBaseline() && stats.lastBlock === 'role', 'The refreshed role must match the saved graph exactly');
+          equal(stats.contributorRecoveries, 0, 'A fresh probe cannot hide a real relationship edit');
+          equal(index.getNeighborhood('A.md').parents.map(row => row.page.path).sort(), ['B.md', 'C.md'],
+            'A new property supersedes the saved body role even after an unrelated resolve');
+          return {changedRole: true};
+        }
+        ok(!index.hasLocalBaseline() && stats.matches === 1, 'A verified unrelated resolver wave cannot force a structural pass');
+        if (earlierGap) {
+          const renewed = index.onDemandHostScopes.get('A.md');
+          ok(renewed !== beforeRetry && index.localScopeCertificates.get(renewed).hostRevision === index.hostPreview.observationRevision(),
+            'Only an independently recompiled preview can close the gap');
+          const saved = index.state.pages.get('A.md').neighbours.get('C.md');
+          const first = beforeRetry.pages.get('A.md').neighbours.get('C.md');
+          ok(first.direction !== saved.direction && first.childTypeDefinition !== saved.childTypeDefinition,
+            'Both direction and ontology depend on the missing declaration');
+          equal(renewed.pages.get('A.md').neighbours.get('C.md').direction, saved.direction, 'Restore both directions');
+          equal(stats.baselines, 0, 'The saved role was confirmed without requesting a second structural pass');
+        }
+        equal([stats.contributorInterruptions, stats.contributorRetries, stats.contributorRecoveries], [1, 1, 1],
+          'An interrupted optional check may recover exactly once');
+        equal([peerReads, peerBuilds], [scenario === 'wave-inflight' ? 2 : 1, scenario === 'wave-compile' ? 2 : 1],
+          'A single bounded recheck reuses completed original reads');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'A recovered preview stays read only');
+      }
+      if (early) {
+        const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+        ok(!index.isSemanticWriteReady('A.md', 'C.md') && !index.onDemandCachedScopes.size,
+          'A physical comparison cannot authorize a saved scope or a write');
+        const block = {'early-replaced': 'endpoint-replaced', 'early-changed': 'endpoint-changed',
+          'early-size': 'endpoint-changed', 'early-unverified': 'endpoint-unverified', 'early-center': 'stale-center',
+          'early-role': 'role'}[scenario];
+        if (block) {
+          equal(stats.lastBlock, block, 'A changed physical binding or role invalidates scheduling hints');
+          ok(index.hasLocalBaseline() && !stats.matches, 'Unverified inputs require the structural pass');
+          if (scenario === 'early-role') {
+            equal(index.getNeighborhood('A.md').parents.map(row => row.page.path).sort(), ['B.md', 'C.md'],
+              'Current frontmatter supersedes the saved incoming body role');
+          } else equal(stats.contributorChecks, 0, 'Reject physical drift before a speculative peer read');
+          return {fallback: true};
+        }
+        equal([stats.contributorChecks, stats.contributorMatches, stats.baselines, stats.lastBlock], [1, 1, 0, 'none'],
+          'An early resolver observation cannot force a structural pass over unchanged physical inputs');
+        ok(!index.hasLocalBaseline(), 'Only bounded current-view work before navigation');
+        const gates = index.captureSemanticGateRead();
+        equal(['B.md', 'C.md'].map(path => gates.read(index.get(path), new Set(['A.md']))?.get('A.md')),
+          [['bottom'], ['top']], 'Both peer gates retain the correct direction while the decoder is held');
+      }
+      ok(index.onDemandHostScopes.has('A.md'), 'A finite local center was prepared');
+      const local = index.getNeighborhood('A.md');
+      equal(local.parents.map(row => row.page.path), ['B.md'], 'Current host parent before global authority');
+      equal(local.children.find(row => row.page.path === 'C.md')?.typeDefinition, reciprocal ? 'child, parent' : 'parent',
+        'An incoming body-only ontology cannot be replaced by an inferred link');
+      ok(local.children.some(row => row.page.path === 'https://example.com/startup-evidence'), 'Body-defined center URL remains visible');
+      if (multiPage) {
+        ok(!index.hasLocalBaseline(), 'A matching cached incoming declaration should not trigger a vault-wide structural pass');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'A positive local relationship is still read-only');
+        const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+        equal([stats.contributorChecks, stats.contributorMatches, stats.baselines], [1, 1, 0],
+          'An incoming body role is resolved once from the existing cache');
+      }
+      if (matchingPreview) {
+        ok(!index.hasLocalBaseline(), 'An unchanged center avoids rebuilding every host edge at P2');
+        ok(!await deadline(index.recheckVisibleCenter('A.md', [1, 2, 0, 0, 0], 'initial', () => true), 'Startup watchdog'),
+          'The finite center remains provisional');
+        ok(!index.hasLocalBaseline(), 'An unchanged stationary check cannot restart the broad baseline');
+        const scope = index.onDemandHostScopes.get('A.md'), proof = index.localScopeCertificates.get(scope);
+        for (let i = 0; i < 3; i++) host.trigger('resolve', f.files.get('Background-' + i + '.md'));
+        ok(proof.hostRevision < index.hostPreview.observationRevision(), 'Host observations advanced without renewing the read certificate');
+        ok(!await deadline(index.recheckVisibleCenter('A.md', [1, 2, 0, 0, 0], 'initial', () => true), 'Watchdog after unrelated resolutions'),
+          'Global source verification is still held');
+        ok(!index.hasLocalBaseline(), 'Unrelated resolver progress must not bootstrap the entire vault ahead of the warm graph');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'Skipping duplicate startup work never grants write authority');
+        equal(index.warmPreviewCoverage('A.md'), 'current', 'Every unrelated host epoch is accounted for');
+        index.hostPreview.refreshSource('Background-0.md');
+        host.trigger('resolve', f.files.get('Background-1.md'));
+        equal(index.warmPreviewCoverage('A.md'), 'refresh', 'A single unattributed host change breaks the scheduling shortcut');
+        const before = index.onDemandHostScopes.get('A.md');
+        if (scenario === 'changed-role') {
+          // A missed native observation may leave the exact same endpoints with a different role.
+          const fields = f.metadata.get('A.md').frontmatter;
+          delete fields.Parent;
+          fields.Child = '[[B]]';
+        }
+        await deadline(index.ensureOnDemandCenter('A.md'), 'Local check after an unobserved resolver wave');
+        if (scenario === 'changed-role') {
+          ok(index.hasLocalBaseline(), 'A changed role still requires the structural baseline');
+          const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+          equal(stats.lastBlock, 'role', 'Expose a bounded refusal reason');
+          ok(stats.roleMismatches && stats.ontologyMismatches, 'Identify changed flags and ontology without retaining the terms');
+          ok(index.getNeighborhood('A.md').children.some(row => row.page.path === 'B.md'), 'The changed role is visible');
+          return {changedRole: true};
+        }
+        ok(!index.hasLocalBaseline(), 'A fresh matching preview avoids rebuilding the vault after a host epoch gap');
+        ok(index.onDemandHostScopes.get('A.md') !== before, 'Rebuild the local view instead of extending a stale certificate');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'The refreshed preview remains read-only');
+      }
+    }
+    if (navigate) {
+      await deadline(waiting, 'Pending native resolver');
+      host.trigger('resolved');
+      equal(audits, 0, 'Intermediate native completion does not expose partial link maps');
+      ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'No authority while native resolution is unfinished');
+      releaseDemand();
+      settings.lastActivePath = 'B.md';
+      releaseDemand = index.acquireSemanticDemand('B.md');
+      const resolve = host.getFirstLinkpathDest;
+      host.getFirstLinkpathDest = (literal, ...args) => literal === 'A' ? f.files.get('B.md') : resolve(literal, ...args);
+      host.resolvedLinks['C.md'] = {'B.md': 1};
+      host.trigger('resolve', f.files.get('C.md'));
+      clean = true;
+      host.trigger('resolved');
+    }
+    await deadline(comparing, 'Restart comparison while the page decoder is suspended');
+    if (multiPage) ok(source.restartOwnersExamined > 0 && source.restartOwnersExamined < f.files.size, 'Real host comparison is partially complete');
+    const center = navigate ? 'B.md' : 'A.md';
+    ok(index.getNeighborhood(center), 'Local navigation remains available during the audit');
+    ok(!index.isSemanticWriteReady(center, 'C.md'), 'The saved center has no write authority before proof');
+    if (scenario === 'disposed') {
+      index.destroy();
+      releaseAudit(); releasePages();
+      await index.waitForSnapshotHydration();
+      ok(!source.hasSemanticDependencies() && !index.fullSnapshotHydrated, 'Retired proof cannot publish');
+      equal(index.getSemanticPreparationDiagnostics().published, 0, 'No retired scope');
+      return {retired: true};
+    }
+    if (scenario === 'released') {
+      settings.lastActivePath = '';
+      releaseDemand();
+      releaseAudit();
+      ok(await deadline(source.flush(), 'Background proof after demand release'), 'The shared audit may finish');
+      releasePages();
+      await deadline(index.waitForSnapshotHydration(), 'Undemanded cache promotion');
+      equal(index.getSemanticPreparationDiagnostics().published, 0, 'Released demand does not compile a center');
+      ok(!index.isSemanticWriteReady(center, 'C.md'), 'Source proof alone cannot grant relationship writes');
+      return {retired: true};
+    }
+    releaseAudit();
+    await deadline(authoritative, 'Demanded center independently of global decode');
+    const elapsedMs = Math.round(performance.now() - start);
+    ok(!index.fullSnapshotHydrated && source.hasSemanticDependencies(), 'Only source proof has closed');
+    ok(index.isSemanticWriteReady(center, 'C.md'), 'Exact current center authorizes the incoming pair');
+    ok(!index.isSemanticWriteReady(navigate ? 'A.md' : 'B.md', 'C.md'), 'Unrelated pairs are still unproven');
+    ok(index.getNeighborhood(center).children.some(row => row.page.path === 'C.md'), 'Current body-defined incoming relationship');
+    if (!navigate) ok(index.getNeighborhood(center).children.some(row => row.page.path === 'https://example.com/startup-evidence'), 'Body-only URL');
+    releasePages();
+    ok((await deadline(index.waitForSnapshotHydration(), 'Warm promotion')).restored, 'Full saved cache remains usable');
+    ok(index.isSemanticWriteReady(center, 'C.md'), 'Read-only promotion does not erase the proven center');
+    ok(index.getNeighborhood(center).children.some(row => row.page.path === 'C.md'), 'Current relationship survives promotion');
+    equal(audits, 1, 'One restart comparison');
+    equal(source.getCounters().vaultReads, 0, 'No native Markdown reads');
+    equal(source.getCounters().parses, 0, 'No parsing');
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full compiler pass');
+    equal(index.getSemanticPreparationDiagnostics().published, 1, 'Only the current center compiles once');
+    return {elapsedMs, files: f.files.size};
+  } finally {
+    if (observer) f.app.metadataCache.offref(observer);
+    releaseAudit?.(); releasePages?.(); releaseDemand?.(); index?.destroy(); await restore; f.close();
+  }
+}
+
+for (const scenario of ['unchanged', 'changed-role', 'stationary', 'early-resolve', 'early-replaced', 'early-changed',
+  'early-size', 'early-unverified', 'early-center', 'early-role', 'early-peer-ctime', 'early-peer-replaced',
+  'wave-read', 'wave-inflight', 'wave-compile', 'wave-earlier-gap', 'wave-earlier-role', 'peer-wave-earlier-gap',
+  'peer-wave-gap', 'peer-wave-exhausted', 'peer-wave-maintenance',
+  'peer-wave-metadata', 'peer-miss',
+  'peer-unavailable', 'peer-superseded', 'navigate', 'released', 'disposed']) {
+  test('a demanded Eager center regains source authority during the warm page decode after a resolver wave (' + scenario + ')', async t => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      await browser.evaluate(initialize);
+      const result = await browser.evaluate(`(${warmPreviewAuthority.toString()})('${scenario}')`);
+      if (scenario === 'disposed' || scenario === 'released' || scenario.includes('peer-')) assert.equal(result.retired, true);
+      else if (scenario.startsWith('early-') && scenario !== 'early-resolve') assert.equal(result.fallback, true);
+      else if (scenario === 'changed-role' || scenario === 'wave-earlier-role') assert.equal(result.changedRole, true);
+      else t.diagnostic(result.files + ' files, ' + result.elapsedMs + ' ms from native observation to proven current center with full pages held');
+    } finally { await browser.cleanup(); }
+  });
+}
+
+/** Hold the real broad page reader while a source-unverified saved graph competes with the
+ * foreground center. Only an independently reproduced first hop can displace the structural pass. */
+async function deferredPreviewCoverage(scenario) {
+  const M = sourceModules, incoming = scenario === 'incoming' || scenario === 'retired';
+  const {f, settings} = await startupSeed('deferred-preview-' + scenario, 'active', {
+    ...(scenario === 'cross' ? {otherBody: 'Parent:: [[C]]'} : {}),
+    ...(incoming ? {incomingBody: 'Parent:: [[A]]'}
+      : {incomingFrontmatter: {Parent: '[[A]]'}, hostLinks: {'A.md': {'B.md': 1}, 'C.md': {'A.md': 1}}}),
+    backgroundNotes: 3,
+  });
+  let index, releasePages, releaseDemand, restore;
+  try {
+    const changed = f.files.get(scenario === 'center' ? 'A.md' : scenario === 'peer' ? 'C.md' : 'Background-0.md');
+    changed.stat.mtime++;
+    if (scenario === 'host' || scenario === 'incoming') {
+      f.texts.set(changed.path, 'Parent:: [[B]]');
+      f.app.metadataCache.resolvedLinks[changed.path] = {'B.md': 1};
+    }
+    let entered;
+    const decoding = new Promise(done => entered = done), gate = new Promise(done => releasePages = done);
+    const diagnostics = new M.StartupDiagnostics();
+    diagnostics.begin(false);
+    index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0, startupDiagnostics: diagnostics}, f.app, true);
+    index.scheduleOrphanCleanup = () => {};
+    index.admitPreparation();
+    const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+    index.indexedDb.iterateSnapshotPages = async (...args) => {entered(); await gate; return read(...args);};
+    if (scenario === 'clipped' || scenario === 'rebound') {
+      const get = index.indexedDb.getPages.bind(index.indexedDb);
+      index.indexedDb.getPages = async (...args) => {
+        const pages = await get(...args);
+        if (scenario === 'clipped') pages.delete('C.md');
+        else if (pages.has('C.md')) f.add('C.md', '', {Parent: '[[A]]'});
+        return pages;
+      };
+    }
+    await index.primePhysicalSearchCatalog();
+    restore = index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+    await deadline(decoding, 'Stale cache page reader');
+    const candidate = await restore;
+    ok(candidate.restored && !candidate.fresh && index.snapshotForegroundWindow?.deferred, 'Real compatible stale candidate');
+    const center = index.state.pages.get('A.md');
+    ok(!index.cachedSnapshotPages.has(center) && !index.onDemandCachedScopes.size, 'No trusted cache shortcut');
+    if (scenario === 'role') {
+      const frontmatter = f.metadata.get('A.md').frontmatter;
+      delete frontmatter.Parent;
+      frontmatter.Child = '[[B]]';
+    }
+    if (scenario === 'reciprocal') {
+      // The center still agrees. A contradictory saved peer cannot certify its reverse gate.
+      const reverse = center.neighbours.get('B.md').target.neighbours.get('A.md');
+      reverse.direction = null;
+      reverse.childType = 2;
+      reverse.childTypeDefinition = 'unexpected';
+    }
+    if (scenario === 'retired') {
+      const source = index.sourceAcquisition, body = source.readBody.bind(source);
+      source.readBody = async (file, ...args) => {
+        const result = await body(file, ...args);
+        if (file.path === 'C.md' && args[1] === true) releaseDemand();
+        return result;
+      };
+    }
+    index.refreshVisibleHostMetadataPreviews('C.md');
+    const host = f.app.metadataCache, getMetadata = host.getFileCache.bind(host), touched = new Set();
+    host.getFileCache = file => { touched.add(file.path); return getMetadata(file); };
+    const directions = () => {
+      const peers = index.captureSemanticGateRead();
+      return ['B.md', 'C.md'].map(path => peers.read(index.get(path), new Set(['A.md']))?.get('A.md'));
+    };
+    const expected = [['bottom'], ['top']];
+    const frames = [];
+    const stop = index.subscribePresentation(() => {
+      if (index.getIndexRecoveryDiagnostics().warmPreview?.deferredMatches) frames.push(directions());
+    });
+    releaseDemand = index.acquireSemanticDemand('A.md');
+    await deadline(Promise.all([...index.onDemandTasks.values()]), 'Finite stale preview');
+    stop();
+    host.getFileCache = getMetadata;
+    const stats = index.getIndexRecoveryDiagnostics().warmPreview;
+    ok(!index.isSemanticWriteReady('A.md', 'C.md'), 'No writes before source closure');
+    if (scenario === 'retired') {
+      ok(!index.semanticDemandCounts.has('A.md'), 'Native demand retired during the private peer read');
+      ok(!stats.matches && !index.hasLocalBaseline() && !index.onDemandHostScopes.has('A.md'), 'Retired cover cannot publish');
+      return true;
+    }
+    const reason = {center: 'stale-center', clipped: 'stale-center', peer: 'stale-endpoint',
+      rebound: 'stale-endpoint', role: 'role', reciprocal: 'role', cross: 'incidence'}[scenario];
+    if (reason) {
+      ok(index.hasLocalBaseline(), 'A changed constituent still requires structural preparation');
+      equal(stats.lastBlock, reason, 'Expose the reason for the structural pass');
+      if (scenario === 'reciprocal') {
+        equal([stats.reciprocalMismatches, stats.directionMismatches, stats.inferenceMismatches, stats.ontologyMismatches],
+          [1, 1, 1, 1], 'A reverse edge can differ in multiple ways without naming either endpoint');
+      }
+      if (scenario === 'role') ok(index.getNeighborhood('A.md').children.some(row => row.page.path === 'B.md'), 'New role is visible');
+      return true;
+    }
+    ok(!index.hasLocalBaseline(), 'A matching local preview skips the structural pass for a compatible stale snapshot');
+    equal([...touched].sort(), ['A.md', 'B.md', 'C.md'], 'Only the center and its two physical neighbors are inspected');
+    equal([stats.deferredChecks, stats.deferredMatches, stats.contributorMatches, stats.baselines],
+      [1, 1, incoming ? 1 : 0, 0], 'Only bounded local checks are admitted');
+    const local = index.getNeighborhood('A.md');
+    equal(local.parents.map(row => row.page.path), ['B.md'], 'Center parent preserved');
+    ok(frames.length, 'A verified preview reaches subscribers');
+    for (const frame of frames) equal(frame, expected, 'Both gates point back toward the center on publication');
+    equal(directions(), expected, 'Reciprocal roles before page decoding');
+    equal(local.children.find(row => row.page.path === 'C.md')?.typeDefinition, 'parent', 'Incoming role preserved');
+    ok(local.children.some(row => row.page.path === 'https://example.com/startup-evidence'), 'Body-defined URL preserved');
+    for (let n = 0; n < 3; n++) index.refreshVisibleHostMetadataPreviews('Background-' + n + '.md');
+    await deadline(index.ensureOnDemandCenter('A.md'), 'Recheck after unrelated resolver observations');
+    equal(directions(), expected, 'Reciprocal roles after unrelated observations');
+    ok(!index.hasLocalBaseline() && !index.cachedSnapshotPages.has(center) && !index.onDemandCachedScopes.size,
+      'Scheduling preserves the independent local cover without upgrading the saved one');
+    equal(index.getSourceAcquisitionCounters().vaultReads, 0, 'No early Markdown reads');
+    ok(!index.isSemanticWriteReady('A.md', 'B.md'), 'Only a provisional local cover');
+    let writing;
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = (...args) => writing = persist(...args);
+    releasePages();
+    const ready = await deadline(index.waitForSnapshotHydration(), 'Stale candidate promotion');
+    ok(ready.restored && !ready.fresh && index.hasIncrementalRestorePatch(), 'Unrelated offline edit remains a repair obligation');
+    equal(directions(), expected, 'Reciprocal roles after page decoding');
+    ok((await deadline(index.reconcileRestoredSnapshot(), 'Local recovery')).reconciled, 'Offline edit repaired');
+    equal(directions(), expected, 'Reciprocal roles after repair');
+    equal(index.getNeighborhood('A.md').children.find(row => row.page.path === 'C.md')?.typeDefinition, 'parent', 'Repaired role preserved');
+    equal(diagnostics.snapshot().sessionWork.sourceInventoryPasses, 0, 'No inventory for an unrelated offline edit');
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full compiler');
+    ok(index.get(changed.path).neighbours.get('B.md')?.isParent, 'Body-defined offline edit was applied');
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Repaired graph activation'), 'Repaired graph is durable');
+    const active = await f.cache.readSnapshotMeta();
+    for (let n = 0; n < 2; n++) {
+      releaseDemand?.(); releaseDemand = undefined;
+      index.destroy();
+      index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0}, f.app);
+      index.scheduleOrphanCleanup = () => {};
+      await index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+      const warm = await deadline(index.waitForSnapshotHydration(), 'Unchanged restart');
+      ok(warm.restored && warm.fresh && await index.flushSourceRepository(), 'Current graph and sources on restart');
+      index.finishStartupSnapshot();
+      equal((await f.cache.readSnapshotMeta()).generation, active.generation, 'Reused repaired generation');
+      ok(index.get(changed.path).neighbours.get('B.md')?.isParent, 'Repaired relationship survives restart');
+      const source = index.getSourceAcquisitionCounters(), persistence = index.getSnapshotPersistenceDiagnostics();
+      equal([source.checked, source.vaultReads, source.parses, source.repaired, index.getSemanticPreparationDiagnostics().fullBuilds],
+        [0, 0, 0, 0, 0], 'No repeated preparation');
+      ok(!persistence.pending && !persistence.active, 'No further save required');
+    }
+    return true;
+  } finally { releasePages?.(); releaseDemand?.(); index?.destroy(); await restore; f.close(); }
+}
+
+for (const scenario of ['host', 'incoming', 'retired', 'center', 'clipped', 'peer', 'rebound', 'role', 'reciprocal', 'cross']) {
+  test('stale saved preview competes with a current Eager center (' + scenario + ')', async () => {
+    const browser = await chromiumHarness(bundle);
+    try {
+      await browser.evaluate(contributorBrowserInitialize);
+      await browser.evaluate(initialize);
+      assert(await browser.evaluate(`(${deferredPreviewCoverage.toString()})('${scenario}')`));
+    } finally { await browser.cleanup(); }
+  });
+}
+
+/** A Sidecar save also emits resolve. Its existing bounded owner must retain the edit until
+ * the saved pages are available, even when a live center has outgoing body-defined links. */
+async function heldWarmPageAutosaves() {
+  const M = sourceModules, {f, settings} = await startupSeed('warm-physical-autosaves', 'active', {
+    body: 'Parent:: [[B]]', frontmatter: {},
+  });
+  const host = f.app.metadataCache, file = f.files.get('A.md');
+  let index, releaseDemand, releasePages, modify, changed, resolved, revision = 0;
+  try {
+    const diagnostics = new M.StartupDiagnostics();
+    diagnostics.begin(false);
+    index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => revision, startupDiagnostics: diagnostics}, f.app, true);
+    index.scheduleOrphanCleanup = () => {};
+    modify = f.app.vault.on('modify', saved => index.observeSnapshotMarkdownEdit(saved));
+    changed = host.on('changed', saved => index.refreshVisibleHostMetadataPreviews(saved.path, revision++));
+    resolved = host.on('resolve', saved => index.refreshVisibleHostMetadataPreviews(saved.path));
+    index.admitPreparation();
+    let pagesEntered;
+    const decoding = new Promise(done => pagesEntered = done), pagesGate = new Promise(done => releasePages = done);
+    const read = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+    index.indexedDb.iterateSnapshotPages = async (...args) => {pagesEntered(); await pagesGate; return read(...args);};
+    await index.primePhysicalSearchCatalog();
+    const restore = index.restorePersistedSnapshot([file.path], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+    await deadline(decoding, 'Warm pages');
+    ok((await restore).restored, 'Saved preview is readable');
+    releaseDemand = index.acquireSemanticDemand(file.path);
+    for (let i = 1; i <= 3; i++) {
+      const body = f.texts.get(file.path) + '\nSidecar prose ' + i;
+      f.texts.set(file.path, body);
+      file.stat.size = body.length;
+      file.stat.mtime++;
+      f.app.vault.trigger('modify', file);
+      host.trigger('changed', file);
+      host.trigger('resolve', file);
+      host.trigger('resolved');
+      equal(index.getSnapshotHydrationDiagnostics().observedSaves, i, 'Physical save is attributed');
+      ok(!index.sourceAcquisition.isInventoryEnabled(), 'A save and its resolver notifications cannot admit an early inventory');
+    }
+    releasePages();
+    ok((await deadline(index.waitForSnapshotHydration(), 'Edited warm promotion')).restored, 'Saved graph is retained');
+    /** A foreground writer may still own the graph at promotion. Follow the coordinator's
+     * busy handoff inside the original deadline. Never retry a failed or partial repair. */
+    const repairAfterWriter = async () => {
+      const first = await index.reconcileRestoredSnapshot();
+      if (first.deferred !== 'busy') return first;
+      ok(index.hasIncrementalRestorePatch(), 'Busy handoff keeps the exact repair plan');
+      while (index.building && !index.diagnosticsClosed) await new Promise(done => setTimeout(done, 0));
+      return index.reconcileRestoredSnapshot();
+    };
+    const repair = await deadline(repairAfterWriter(), 'Saved owner repair');
+    ok(repair.reconciled, 'Finite repair closes: ' + JSON.stringify(repair));
+    ok(index.get(file.path).neighbours.get('B.md')?.isParent, 'Outgoing relationship survives the saves');
+    equal(diagnostics.snapshot().sessionWork.sourceInventoryPasses, 0, 'No global inventory');
+    equal(index.getSemanticPreparationDiagnostics().fullBuilds, 0, 'No full compiler');
+    return true;
+  } finally {
+    if (modify) f.app.vault.offref(modify);
+    if (changed) host.offref(changed);
+    if (resolved) host.offref(resolved);
+    releasePages?.(); releaseDemand?.(); index?.destroy(); f.close();
+  }
+}
+
+/** Hold the first full presentation. The saved preview remains readable, with its normal write fence. */
+async function warmPresentationOverlap(changed) {
+  const M = sourceModules, {f, settings} = await startupSeed('warm-facet-overlap');
+  let index, resume;
+  try {
+    if (changed) {
+      f.metadata.get('A.md').frontmatter.Parent = '[[C.md]]';
+      f.app.metadataCache.resolvedLinks['A.md'] = {'C.md': 1};
+    }
+    index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0}, f.app, true);
+    index.scheduleOrphanCleanup = () => {};
+    index.admitPreparation();
+    const source = index.sourceAcquisition;
+    let entered, warmAudits = 0;
+    const gate = new Promise(done => resume = done), held = new Promise(done => entered = done);
+    const prepare = index.preparePresentationPublication.bind(index);
+    index.preparePresentationPublication = /** Yield only outside transactions. */ async (...args) => {
+      if (index.snapshotHydrationDiagnostics.phase === 'preview-search' && args[5]) { entered(); await gate; }
+      return prepare(...args);
+    };
+    const warm = source.admitWarmMaintenance.bind(source);
+    source.admitWarmMaintenance = (...args) => { warmAudits++; return warm(...args); };
+    const preview = await index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary: true, deferEagerUrlRestore: true});
+    await deadline(held, 'Presentation preparation');
+    ok(preview.partial && source.isInventoryEnabled(), 'Restart validation overlaps the full presentation');
+    ok(await deadline(source.flush(), 'Restart closure') && source.hasSemanticDependencies(), 'Existing verifier can finish independently');
+    if (changed) ok(source.pendingGraphSources()?.has('A.md'), 'Real native metadata change awaits graph publication');
+    ok(!index.isFullSnapshotHydrated() && !index.isSemanticWriteReady('A.md', 'B.md'), 'Source proof alone cannot grant graph authority');
+    resume();
+    ok((await deadline(index.waitForSnapshotHydration(), 'Promotion')).fresh, 'Warm snapshot promotes');
+    equal(warmAudits, 0, 'No second header walk after full source closure');
+    if (changed) {
+      await deadline((async () => {
+        while (!index.hasCurrentFullSemanticGraph()) await new Promise(resolve => setTimeout(resolve, 20));
+      })(), 'Closed source journal drains after promotion without another event');
+      ok(!source.pendingGraphSources()?.size && index.get('A.md')?.neighbours.get('C.md')?.isParent
+        && !index.get('A.md')?.neighbours.get('B.md')?.isParent, 'Only the current parent remains');
+    }
+    return true;
+  } finally { resume?.(); index?.destroy(); f.close(); }
+}
+
+for (const changed of [false, true]) test('warm source verification overlaps display preparation without repeating closed proofs ' + changed, async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert(await browser.evaluate(`(${warmPresentationOverlap.toString()})(${changed})`));
+  } finally { await browser.cleanup(); }
+});
+
+test('warm page autosaves preserve the outgoing center without starting inventory under the decoder', async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert(await browser.evaluate(`(${heldWarmPageAutosaves.toString()})()`));
+  } finally { await browser.cleanup(); }
 });
 
 test('an unrelated urgent owner cannot hold current-view preparation behind its unfinished work',async()=>{
@@ -714,6 +2175,111 @@ test('eager trusted cache survives startup metadata waves as honest read-only pr
   }finally{await browser.cleanup()}
 });
 
+/** Hold the real source comparison after private graph promotion. The new local center is
+ * deliberately disjoint from the body-only URL so its preview cannot recreate that edge. */
+async function lateEagerBaseline(mode, settings) {
+  const M = sourceModules, name = 'late-eager-baseline-' + mode, f = await fixture(name);
+  const {vault, metadataCache:host} = f.app, url = 'https://example.com/startup-evidence';
+  vault.getName = /** Share only the fixture's active generation across both openings. */ () => name;
+  f.add('A.md', 'Parent:: [[B]]\n[Evidence URL](' + url + ')');
+  f.add('B.md');
+  const edited = f.add('C.md');
+  host.resolvedLinks['A.md'] = {'B.md':1};
+  let index, release, unsubscribe, inflight;
+  const held = Promise.withResolvers(), reached = Promise.withResolvers();
+  try {
+    let revision = 0;
+    /** The normal graph writer supplies real signatures and evidence for the restart. */
+    const open = () => {
+      index = new M.GraphIndex({app:f.app, settings, getIndexSourceRevision: /** Mirror each native change. */ () => revision}, f.app);
+      index.scheduleOrphanCleanup = /** Avoid idle cleanup in this isolated browser profile. */ () => {};
+    };
+    open();
+    let writing;
+    const persist = index.persistIndexedDbSnapshot.bind(index);
+    index.persistIndexedDbSnapshot = /** Observe normal activation. */ (...args) => writing = persist(...args);
+    ok(await index.rebuild() && await index.flushSourceRepository(), 'Authoritative seed graph');
+    index.finishStartupSnapshot();
+    ok(writing && await deadline(writing, 'Seed activation'), 'The complete graph is durable');
+    index.destroy();
+    open();
+    const source = index.sourceAcquisition, compare = source.restoreRestartHostObservations.bind(source);
+    source.restoreRestartHostObservations = /** Delay only the source check, outside IndexedDB. */ async (...args) => {
+      reached.resolve();
+      await held.promise;
+      return compare(...args);
+    };
+    const pages = index.indexedDb.iterateSnapshotPages.bind(index.indexedDb);
+    index.indexedDb.iterateSnapshotPages = /** Retire the startup semantic proof on a native metadata wave. */
+      (meta, visit, ...args) => pages(meta, /** Resolve once during the very first page. */ saved => {
+        if (!revision) {
+          index.refreshVisibleHostMetadataPreviews('C.md', 0);
+          revision++;
+          index.refreshVisibleHostMetadataPreviews('B.md', 0);
+        }
+        return visit(saved);
+      }, ...args);
+    if (mode === 'in-flight') unsubscribe = index.subscribe(/** Reenter at the real promotion notification. */ () => {
+      if (!inflight && index.hasSourceBackedStartup() && !index.isFullSnapshotHydrated()
+        && index.snapshotHydrationDiagnostics.phase === 'promote') {
+        inflight = index.initializeOnDemandBaseline();
+      }
+    });
+    await index.restorePersistedSnapshot(['A.md'], {deferEagerVocabulary:true, deferEagerUrlRestore:true});
+    ok((await deadline(index.waitForSnapshotHydration(), 'Complete read-only promotion')).restored, 'Full snapshot restored');
+    await deadline(reached.promise, 'Held restart verification');
+    ok(index.getIndexDiagnostics().some(row => row.reason === 'startup-host-wave-cached-presentation'), 'Resolver fallback observed');
+    const original = index.state, evidence = structuredClone([...original.evidence.declarations()]), signatures = [...index.semanticFingerprints];
+    equal(signatures.length, 3, 'Every Markdown owner has its original signature');
+    ok(index.isFullSnapshotHydrated() && !source.hasSemanticDependencies() && original.pages.get('A.md')?.neighbours.has(url),
+      'The complete graph is readable before independent source verification');
+    if (mode === 'foreground') {
+      release = index.acquireSemanticDemand('C.md');
+      await deadline(Promise.all([...index.onDemandTasks.values()]), 'Late center preview');
+      ok(index.getNeighborhood('C.md'), 'Navigation remains available during source verification');
+    } else if (mode === 'in-flight') {
+      ok(inflight, 'The promotion callback requested the local baseline');
+      ok(!await deadline(inflight, 'Preempted local baseline'), 'The older baseline retires');
+    } else await deadline(index.initializeOnDemandBaseline(), 'Late explicit baseline request');
+    ok(index.isFullSnapshotHydrated() && index.state === original, 'Late local demand cannot replace the complete hydrated graph');
+    ok(index.state.pages.get('A.md')?.neighbours.has(url), 'The unrelated saved URL remains connected');
+    equal([...index.state.evidence.declarations()], evidence, 'All hydrated evidence survives the local request');
+    equal([...index.semanticFingerprints], signatures, 'The pending repair retains all applied fingerprints');
+    ok(!index.isSemanticWriteReady('A.md', 'B.md'), 'Preserved read-only coverage grants no write authority');
+    held.resolve();
+    const repair = await deadline(index.reconcileRestoredSnapshot(), 'Restart owner finishes');
+    ok(repair.reconciled && index.hasCurrentFullSemanticGraph(), 'The hydrated graph becomes current');
+    const text = 'Parent:: [[B]]';
+    revision++;
+    f.texts.set(edited.path, text);
+    edited.stat.mtime++;
+    edited.stat.size = text.length;
+    host.resolvedLinks[edited.path] = {'B.md':1};
+    vault.trigger('modify', edited);
+    host.trigger('changed', edited);
+    host.trigger('resolve', edited);
+    host.trigger('resolved');
+    ok(await deadline(index.refreshVisibleMarkdownPath(edited.path), 'Visible edit'), 'The later ontology edit commits');
+    ok(await deadline(source.flush(), 'Source closure after edit'), 'The updated note is current');
+    index.acknowledgeHostPresentation();
+    equal(index.indexedMarkdownFileCount(), 3, 'All Markdown owners remain counted after the later edit');
+    const parent = index.state.pages.get('C.md')?.neighbours.get('B.md');
+    ok(index.hasCurrentFullSemanticGraph() && index.state.pages.get('A.md')?.neighbours.has(url)
+      && parent?.isParent && parent.parentType === 1, 'The edit gains a defined parent and preserves the full graph');
+    return true;
+  } finally { held.resolve(); unsubscribe?.(); release?.(); index?.destroy(); f.close(); }
+}
+
+for (const mode of ['direct', 'foreground', 'in-flight']) test('late local baseline preserves Eager hydration through a host wave (' + mode + ')',
+  /** Use separate browser profiles so each request starts from its own durable graph. */ async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert(await browser.evaluate(`(${lateEagerBaseline})(${JSON.stringify(mode)}, ${JSON.stringify(eagerRestartSettings('A.md'))})`));
+  } finally { await browser.cleanup(); }
+});
+
 /** Numeric cached counts require all saved adjacent targets; a first-hop neighbor remains partial. */
 test('finite trusted warm preview labels complete saved gates cached and leaves truncated neighbor gates partial', async () => {
   const browser=await chromiumHarness(bundle);
@@ -813,16 +2379,28 @@ test('center watchdog repaints a canonical stationary view without semantic/sour
  }finally{await browser.cleanup()}
 });
 
-test('center watchdog refreshes late host relationships while global source authority is held',async()=>{
+for (const baselineFirst of [false, true]) test('center watchdog refreshes late host relationships while global source authority is held'
+  + (baselineFirst ? ' (structural graph published first)' : ''), async()=>{
  const browser=await chromiumHarness(bundle);try{
   assert.equal(await browser.evaluate(contributorBrowserInitialize),true);assert.equal(await browser.evaluate(initialize),true);
   assert.equal(await browser.evaluate(`(async()=>{
-   const M=sourceModules,{f,settings}=await startupSeed('center-watchdog-pending');let index,release,unblock;
+   const M=sourceModules,{f,settings}=await startupSeed('center-watchdog-pending-${baselineFirst}');let index,release,unblock;
    try{
     settings.hierarchy={...settings.hierarchy,rightFriends:['Changed challenger policy']};
     const gate=new Promise(resolve=>unblock=resolve);index=new M.GraphIndex({app:f.app,settings,getIndexSourceRevision:()=>0},f.app);index.scheduleOrphanCleanup=()=>{};
     const reconcile=index.sourceAcquisition.reconcile.bind(index.sourceAcquisition);index.sourceAcquisition.reconcile=async(...args)=>{await gate;return reconcile(...args)};
-    release=index.acquireSemanticDemand('A.md');ok((await deadline(index.restorePersistedSnapshot(['A.md']),'preview')).restored,'Saved preview');
+    if (${baselineFirst}) {
+      // The local graph can finish before a changed ontology's source inventory opens.
+      // The saved one-hop preview only contains B. It must not evict physical target C.
+      const start=index.startPersistedSourceInventory.bind(index);
+      index.startPersistedSourceInventory=async()=>{
+        await deadline((async()=>{while(index.onDemandTasks.size)await Promise.all([...index.onDemandTasks.values()])})(),'foreground publication');
+        ok(index.hasLocalBaseline() && index.state.pages.get('C.md')?.file === f.files.get('C.md'),'Current physical target before restore');
+        return start();
+      };
+    }
+    release=index.acquireSemanticDemand('A.md');ok((await deadline(index.restorePersistedSnapshot(['A.md']),'preview')).restored,'Startup preview');
+    if (${baselineFirst}) ok(index.state.pages.get('C.md')?.file === f.files.get('C.md'),'Keep physical target through competing snapshot preview');
     // Restored native parents can precede the independent finite cached-body preview. Establish
     // that real owner before capturing counts, so this test changes only the Parent endpoint.
     await deadline(index.publishHostMetadataPreview('A.md'),'initial finite host/body cover');
@@ -983,6 +2561,103 @@ test('stationary startup watchdog retains finite center reads across a late real
    }finally{first?.();second?.();source?.();stop?.();release?.();index?.destroy();M.GraphBuilder.prototype.buildStructuralBaseline=build;f.close()}
   })()`),true);
  }finally{await browser.cleanup()}
+});
+
+/** A materialized incoming declaration can change an inferred role while global source proof
+ * is pending. A real foreground surface must recover that role before a blocked global owner. */
+for (const phase of ['source-recovery', 'background-build']) test('visible incoming ontology precedes ' + phase, async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    await browser.evaluate(contributorBrowserInitialize);
+    await browser.evaluate(initialize);
+    assert.equal(await browser.evaluate(`(async () => {
+      const M = sourceModules, recovery = ${phase === 'source-recovery'};
+      const {f, settings} = await startupSeed('visible-role-${phase}', 'active', {
+        incomingBody: 'Parent:: [[A]]', backgroundNotes: 10,
+      });
+      const proto = M.GraphBuilder.prototype, structural = proto.buildStructuralBaseline, build = proto.build;
+      let index, releaseCenter, releaseView, resume, resumeSource, restore, building, unsubscribe, observeEdit;
+      const held = new Promise(done => resume = done), sourceGate = new Promise(done => resumeSource = done);
+      try {
+        index = new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0}, f.app);
+        index.scheduleOrphanCleanup = () => {};
+        const source = index.sourceAcquisition, reconcile = source.reconcile.bind(source);
+        source.reconcile = async (...args) => { await sourceGate; return reconcile(...args); };
+        const waitFor = async predicate => { while (!predicate() && !index.diagnosticsClosed) await new Promise(done => setTimeout(done, 5)); };
+        if (recovery) {
+          const db = await f.cache.open();
+          await edit(db, ['snapshotChunks'], tx => tx.objectStore('snapshotChunks').clear());
+          restore = index.restorePersistedSnapshot(['B.md']);
+          await deadline(waitFor(() => index.hasSourceBackedStartup()), 'Physical fallback publication');
+          proto.buildStructuralBaseline = async function (...args) { await held; return structural.apply(this, args); };
+        } else {
+          await index.initializeOnDemandBaseline();
+          proto.build = async function (...args) { await held; return build.apply(this, args); };
+          building = index.rebuild();
+          await deadline(waitFor(() => index.building), 'Actual background graph owner');
+        }
+        f.reads.length = 0;
+        const requested = [], read = source.readRequestedBody.bind(source);
+        source.readRequestedBody = (file, current) => { requested.push(file.path); return read(file, current); };
+        releaseCenter = index.acquireSemanticDemand('A.md');
+        await deadline(waitFor(() => index.get('A.md') && index.get('C.md')), 'Visible native endpoints');
+        const show = () => index.acquirePresentationDemand([index.get('A.md'), index.get('C.md')], ['A.md']);
+        const partial = [];
+        unsubscribe = index.subscribePresentation(() => {
+          const scope = index.onDemandHostScopes.get('A.md');
+          if (scope?.pages.get('A.md')?.neighbours.get('C.md')?.isChild && !index.visibleRecoveryCertificates.has(scope)) {
+            partial.push('uncertified body');
+          }
+        });
+        releaseView = show();
+        const hasRole = () => index.getNeighborhood('A.md')?.children.some(row => row.page.path === 'C.md');
+        await deadline(waitFor(() => hasRole() && index.visibleRecoveryScope('A.md')), 'Incoming Parent field before global readiness');
+        await deadline(Promise.all([...index.onDemandPreviewTasks.values()]), 'Finite visible read');
+        ok(index.get('A.md').neighbours.get('C.md')?.isChild, 'Declared incoming role outranks inferred host link');
+        ok(index.viewScopeCoverage('A.md').prepared && !index.viewScopeCoverage('A.md').complete, 'Usable local presentation only');
+        ok(!index.isSemanticWriteReady('A.md', 'C.md') && !source.hasSemanticDependencies(), 'No write or global authority');
+        equal(f.reads, [], 'Cached bodies only');
+        equal([...new Set(requested)].sort(), ['A.md', 'C.md'], 'Only the requested surface owns body reads');
+        const count = requested.length;
+        releaseView();
+        releaseView = show();
+        await deadline(Promise.all([...index.onDemandPreviewTasks.values()]), 'Repeated presentation settles');
+        equal(requested.length, count, 'Unchanged surface does not trigger re-acquisition');
+        ok(hasRole(), 'Role survives unchanged presentation');
+        equal(partial, [], 'Selected incoming body never escapes as an ordinary host preview');
+        const gates = () => index.gateStats(index.get('C.md'));
+        gates();
+        await deadline(Promise.all([...index.onDemandGateTasks.values()]), 'Visible peer recount');
+        equal(gates().top.visibleCount, 1, 'Peer retains the declared parent after an asynchronous recount');
+        equal(f.reads, [], 'Gate projection needs no additional vault input');
+        const lost = [];
+        observeEdit = index.subscribePresentation(() => {
+          const evidence = index.semanticEvidenceWithoutUrls('C.md', 'A.md').evidence.length;
+          if (!hasRole() || !evidence) lost.push({role: hasRole(), evidence});
+        });
+        const owner = f.files.get(recovery ? 'C.md' : 'A.md');
+        f.texts.set(owner.path, f.texts.get(owner.path) + '\\nOnly prose.');
+        owner.stat.mtime++;
+        f.app.vault.trigger('modify', owner);
+        index.refreshVisibleHostMetadataPreviews(owner.path);
+        await deadline((async () => {
+          while (index.onDemandPreviewTasks.size) await Promise.all([...index.onDemandPreviewTasks.values()]);
+        })(), 'Selected replacement finishes while global work is held');
+        observeEdit();
+        equal(lost, [], 'Prose-only save retains the visible role and evidence on every presentation');
+        ok(index.visibleRecoveryScope('A.md') && hasRole(), 'Current bodies replace the pending predecessor');
+        const previous = index.get('A.md');
+        const contributor = f.files.get('C.md');
+        contributor.stat.mtime++;
+        ok(index.get('A.md') !== previous, 'A stale contributor certificate cannot reappear through local host read fallback');
+        return true;
+      } finally {
+        observeEdit?.(); unsubscribe?.(); releaseView?.(); releaseCenter?.(); index?.destroy(); resume(); resumeSource();
+        await Promise.allSettled([restore, building]);
+        proto.buildStructuralBaseline = structural; proto.build = build; f.close();
+      }
+    })()`), true);
+  } finally { await browser.cleanup(); }
 });
 
 /** A current center's finite host/body cover must not join unrelated whole-vault compilation. */

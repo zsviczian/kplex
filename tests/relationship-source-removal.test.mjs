@@ -1,6 +1,6 @@
 /**
  * Actual Connection-details/native-confirmation components in real Chromium. A narrow Modal/Setting
- * shell and mutation port isolate generation/UI lifetime and live directional Hidden source choice;
+ * shell and mutation port isolate generation/UI lifetime, live evidence and directional Hidden source choice;
  * real writer/IndexedDB and native H11 lanes
  * separately establish persistence, canonical publication and Sidecar behavior.
  */
@@ -45,6 +45,41 @@ const setup = `(()=>{
  };
  return true;
 })()`;
+
+/** Only changed evidence republishes an idle inspector. A transient mismatch never offers stale actions. */
+test('open Connection details reconciles changed evidence without rereading unchanged sources',async()=>{
+ const browser=await chromiumHarness(bundle);
+ try{
+  assert.equal(await browser.evaluate(setup),true);
+  assert.equal(await browser.evaluate(`(async()=>{
+    const f=makeDetails(),old=f.explanation,sections=f.sections;
+    let reads=0,presentation;
+    f.plugin.index.subscribePresentation=fn=>{presentation=fn;return()=>{presentation=null}};
+    f.sections=items=>{reads++;return sections(items)};
+    f.modal.open();await tick();
+    const oldAction=f.modal.modalEl.querySelector('[data-kplex-remove-field="Children"]');
+    oldAction.focus();f.explanation=JSON.parse(JSON.stringify(old));
+    f.explanation.decisions.forEach((decision,i)=>decision.evidence.id='recompiled-'+i);
+    f.emit();presentation({kind:'presentation'});await tick();
+    ok(reads===1&&oldAction===document.activeElement,'Unchanged publications retain the same control and avoid source reads');
+    f.explanation={...old,decisions:[{active:true,evidence:f.friend}]};
+    f.emit();f.emit();await tick();
+    ok(reads===2&&!oldAction.isConnected&&!f.modal.modalEl.querySelector('[data-kplex-remove-field="Children"]'),'Changed publication retires stale actions once');
+    oldAction.click();ok(!document.querySelector('.kplex-remove-relationship-source-modal'),'Detached action no longer owns approval');
+    f.explanation={...old,evidencePending:true};presentation({kind:'presentation'});await tick();
+    ok(reads===2&&f.modal.modalEl.textContent.includes(f.plugin.translator('relation.preparingRelationship'))&&!f.modal.modalEl.querySelector('button'),'Disagreement shows preparation without old declarations or mutation controls');
+    f.explanation=old;presentation({kind:'presentation'});await tick();
+    const restored=f.modal.modalEl.querySelector('[data-kplex-remove-field="Children"]');
+    ok(reads===3&&restored,'Selected preview reconciliation restores the inspector without a reopen');
+    restored.click();const confirmation=document.querySelector('.kplex-remove-relationship-source-modal');
+    f.explanation=null;f.emit();await tick();
+    ok(confirmation.isConnected,'An unrelated publication cannot interrupt a pending confirmation');
+    confirmation.querySelector('button').click();await tick();
+    ok(!restored.isConnected&&f.calls.length===0,'Cancel catches up with the vanished evidence without mutation');
+    f.modal.close();ok(!presentation&&!f.listeners.size,'Both publication owners release on close');return true;
+  })()`),true);
+ }finally{await browser.cleanup()}
+});
 
 /** Read-only structural membership never displays a Hidden or ontology-edit control in real rendered details. */
 test('tag and folder connection details omit impossible source mutation controls',async()=>{

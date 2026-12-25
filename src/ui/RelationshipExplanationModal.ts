@@ -5,12 +5,13 @@
  * fences own reads and child setup/confirmation UI through a narrow close capability;
  * saved writes remain plugin-owned. Incomplete previews acquire only the inspected pair before
  * exposing its canonical property sources, including declarations owned by the opposite endpoint.
+ * An idle inspector follows changes to this pair without reloading sources for unrelated events.
  */
 import {labelIconButton, KplexModal as Modal} from "../adapters/obsidian/KplexModal";
 
 import {activeOntologyFields} from "../core/plex/relationshipOntology";
 import { connectionActionAllowed } from "./structuralConnectionActions";
-import {Notice, type WorkspaceLeaf} from "obsidian";
+import {Notice, type TFile, type WorkspaceLeaf} from "obsidian";
 import type KplexPlugin from "../main";
 import type { RelationshipSourceSection } from "../main";
 import { RelationType, type RelationshipRole, type Role } from "../types";
@@ -138,6 +139,26 @@ function renderDecisionEvaluations(parent: HTMLElement, decisions: readonly Evid
   }
 }
 
+/** Compare displayed semantics and physical source locations. Recompilation can assign new
+ * evidence IDs without changing any source, so it must not discard focus or repeat source reads. */
+function sameExplanation(before: RelationshipExplanation, after: RelationshipExplanation): boolean {
+  return before.sourcePath === after.sourcePath && before.targetPath === after.targetPath
+    && before.hidden === after.hidden && before.summary === after.summary
+    && before.resolvedRoles.length === after.resolvedRoles.length
+    && before.resolvedRoles.every(/** A changed role alters the inspector's summary. */ (role, i) =>
+      role.role === after.resolvedRoles[i].role && role.relationType === after.resolvedRoles[i].relationType)
+    && before.decisions.length === after.decisions.length
+    && before.decisions.every(/** Keep multiplicity and suppression as well as both declaration perspectives. */ (decision, i) => {
+      const next = after.decisions[i], a = decision.evidence, b = next.evidence;
+      return decision.active === next.active && decision.suppressionReason === next.suppressionReason
+        && a.declaredByPath === b.declaredByPath && a.declaredTargetPath === b.declaredTargetPath
+        && a.declaredRole === b.declaredRole && a.role === b.role && a.direction === b.direction
+        && a.relationType === b.relationType && a.sourceKind === b.sourceKind
+        && a.definition === b.definition && a.fieldName === b.fieldName && a.rawValue === b.rawValue
+        && a.line === b.line && a.start === b.start && a.end === b.end;
+    });
+}
+
 /** One source-of-truth view for understanding a connection and navigating its provenance. */
 export class RelationshipExplanationModal extends Modal {
   private readonly ontologyEditor: SelectedOntologyEditor;
@@ -151,6 +172,10 @@ export class RelationshipExplanationModal extends Modal {
   private statusText = "";
   private pendingDeclaration: string | null = null;
   private releaseIndex: (() => void) | null = null;
+  private refreshQueued = false;
+  private evidencePending = false;
+  private sourceOwner: TFile | null | undefined;
+  private targetOwner: TFile | null | undefined;
   private releaseMigration: (() => void) | null = null;
   private initialFocusHandled = false;
 
@@ -466,7 +491,7 @@ export class RelationshipExplanationModal extends Modal {
       {note: actual.storagePath, field: actual.fieldKey, target: actual.targetPath}, /** Only this mounted generation can resume an explicit approval. */ confirmed => {
         this.confirmation = null;
         if (!this.isCurrent(generation)) return;
-        if (!confirmed) { this.setOperation("idle"); return; }
+        if (!confirmed) { this.setOperation("idle"); this.queuePublicationRefresh(); return; }
         void this.removeDeclaration(evidence, actual, generation);
       });
     this.confirmation = confirmation;
@@ -528,15 +553,36 @@ export class RelationshipExplanationModal extends Modal {
     this.refreshDetails(this.removalOutcome());
   }
 
-  /** Reacquire pair provenance and replace content in place, retiring earlier source reads and confirmation. */
-  private refreshDetails(statusText = this.statusText): void {
+  /** Coalesce synchronous index and preview notifications after the publication boundary.
+   * Confirmations and writers keep their generation and reacquire on completion or cancellation. */
+  private queuePublicationRefresh(): void {
+    if (this.closed || this.refreshQueued || this.operation !== "idle") return;
+    const generation = this.loadGeneration;
+    this.refreshQueued = true;
+    void Promise.resolve().then(/** Never refresh a closed dialog or resume a superseded generation. */ () => {
+      this.refreshQueued = false;
+      if (this.isCurrent(generation) && this.operation === "idle") this.refreshDetails(undefined, true);
+    });
+  }
+
+  /** Retire earlier reads only when this pair, its native identities or an explicit action changed. */
+  private refreshDetails(statusText = this.statusText, onlyIfChanged = false): void {
     if (this.closed) return;
+    const {sourcePath, targetPath} = this.explanation;
+    const current = this.plugin.index.explainRelationship(sourcePath, targetPath, {wasPending: this.evidencePending});
+    const next: RelationshipExplanation = current ?? {sourcePath, targetPath, decisions: [], resolvedRoles: [], hidden: false, summary: "no-active-evidence"};
+    const source = this.plugin.index.get(sourcePath)?.file, target = this.plugin.index.get(targetPath)?.file;
+    const pending = Boolean(current?.evidencePending);
+    if (onlyIfChanged && pending === this.evidencePending && source === this.sourceOwner && target === this.targetOwner
+      && sameExplanation(this.explanation, next)) return;
+    this.sourceOwner = source;
+    this.targetOwner = target;
+    this.evidencePending = pending;
     this.loadGeneration++;
     this.confirmation?.close();
     this.confirmation = null;
     this.statusText = statusText;
-    const current = this.plugin.index.explainRelationship(this.explanation.sourcePath, this.explanation.targetPath);
-    this.explanation = current ?? { ...this.explanation, decisions: [], resolvedRoles: [], hidden: false, summary: "no-active-evidence" };
+    this.explanation = next;
     this.contentEl.empty();
     this.removalButtons = [];
     this.mutationNavigationButtons = [];
@@ -549,7 +595,14 @@ export class RelationshipExplanationModal extends Modal {
     this.closed = false;
     this.initialFocusHandled = false;
     this.releaseMigration = this.displayContext?.hostLeaf?.view.containerEl.onWindowMigrated?.(/** A migrated inspector cannot retain nested ontology or cross-file mutation prompts. */ () => this.close()) ?? null;
-    this.releaseIndex = this.plugin.index.subscribe(/** Only a saved-pending operation needs publication-driven refresh. */ () => this.refreshPendingRemoval());
+    const releaseSemantic = this.plugin.index.subscribe(/** A saved write needs canonical authority before it may be reported complete. */ () => {
+      if (this.operation === "saved-pending") this.refreshPendingRemoval();
+      else this.queuePublicationRefresh();
+    });
+    const releasePreview = this.plugin.index.subscribePresentation?.(/** A preview can change selected read evidence without writing the graph. */ event => {
+      if (event.kind !== "paint") this.queuePublicationRefresh();
+    });
+    this.releaseIndex = /** Both subscriptions belong to this inspector's native lifetime. */ () => { releaseSemantic(); releasePreview?.(); };
     this.refreshDetails();
     void this.prepareEditablePair(this.loadGeneration);
   }
@@ -567,7 +620,7 @@ export class RelationshipExplanationModal extends Modal {
       || this.plugin.index.isSemanticWriteReady(sourcePath, targetPath)) return;
     try {
       const prepared = await this.plugin.index.prepareRelationshipPair(sourcePath, targetPath);
-      if (prepared && this.isCurrent(generation) && this.operation === "idle") this.refreshDetails();
+      if (prepared && this.isCurrent(generation) && this.operation === "idle") this.refreshDetails(undefined, true);
     } catch {
       if (this.isCurrent(generation) && this.operation === "idle") this.refreshDetails(this.plugin.translator("explain.sourceLoadFailed"));
     }
@@ -592,6 +645,12 @@ export class RelationshipExplanationModal extends Modal {
     pair.createEl("strong", { text: sourceTitle, attr: { title: this.explanation.sourcePath } });
     pair.createSpan({ text: " → " });
     pair.createEl("strong", { text: targetTitle, attr: { title: this.explanation.targetPath } });
+
+    if (this.evidencePending) {
+      this.contentEl.createDiv({cls: "kplex-explanation-empty", text: this.plugin.translator("relation.preparingRelationship"),
+        attr: {role: "status", "aria-live": "polite"}});
+      return;
+    }
 
     const actions = this.contentEl.createDiv({cls: "kplex-edge-connection-actions", attr: {"aria-label": this.plugin.translator("explain.connectionActions"), role: "group"}});
     this.addOntologyEditor(this.contentEl, actions);
@@ -667,6 +726,8 @@ export class RelationshipExplanationModal extends Modal {
     this.confirmation = null;
     this.releaseIndex?.();
     this.releaseIndex = null;
+    this.sourceOwner = this.targetOwner = undefined;
+    this.evidencePending = false;
     this.removalButtons = [];
     this.mutationNavigationButtons = [];
     this.onClosed();

@@ -1,6 +1,9 @@
 /**
  * Automatic rebuild ownership while source-backed startup is still adopting. Production interval,
  * rebuild and backlog methods are extracted intact; host effects/builders are counted capabilities.
+ * A controlled clock verifies retry coalescing, progress resets, bounded source waits across
+ * interrupted header handoffs and native event ownership.
+ * Source adoption must consume a covered move without dropping later topology or Markdown work.
  * This event-order regression is not a storage, native-interaction or CPU measurement.
  */
 import assert from 'node:assert/strict';
@@ -15,7 +18,7 @@ const module = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, tr
 const plugin = module.statements.find(/** Select the real plugin lifecycle owner. */ node => ts.isClassDeclaration(node) && node.name?.text === 'KplexPlugin');
 const names = new Set(['performRebuild', 'rebuildIndex', 'pruneMissingDirtyMarkdownPaths',
   'registerReactiveIndexListeners', 'pruneManagedMetadataWrites', 'scheduleRebuild', 'rememberManagedCreatedFile',
-  'settlePatchOnlyBacklogIfIdle', 'retireReactiveMarkdownFile', 'countDeletedMarkdownFile', 'computeIndexStatusFacts']);
+  'settlePatchOnlyBacklogIfIdle', 'scheduleVisibleMetadataRefresh', 'retireReactiveMarkdownFile', 'countDeletedMarkdownFile', 'computeIndexStatusFacts']);
 const methods = plugin.members.filter(/** Copy complete production implementations, not alternate fixture algorithms. */ member => names.has(member.name?.getText(module)));
 assert.equal(methods.length, names.size);
 const onload = plugin.members.find(/** Locate the original timer registration. */ member => member.name?.getText(module) === 'initializePlugin');
@@ -115,14 +118,17 @@ for(const newerReason of ['metadata:changed','vault:create'])test(`full publicat
 
 /** Source prerequisites can remain incomplete after an initial task retired. An explicitly active
  * initial task is tested separately; its real periodic handler must join it. */
-function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacked = true, complete = false, onDemand = false, published = false, activeInitialTask = false } = {}) {
-  let callback, period, pending, release, scheduled, now = 0;
+function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacked = true, complete = false,
+  onDemand = false, published = false, activeInitialTask = false, isIosApp = false } = {}) {
+  let callback, period, pending, release, nextHandle = 2, now = 0;
+  const scheduled = new Map();
   const timers = {
     /** Capture registration without changing its requested production interval. */ setInterval(work, delay) { callback = work; period = delay; return 1; },
-    /** The production no-op retirement clears the test-owned scheduled marker only. */ clearTimeout(handle) { if (handle === 2) scheduled = undefined; },
-    setTimeout(work, delay) { scheduled = {work, due: now + delay}; return 2; },
+    /** A visible timer and the quiet-window catch-up must be independently cancellable. */
+    clearTimeout(handle) { scheduled.delete(handle); },
+    setTimeout(work, delay) { const handle = nextHandle++; scheduled.set(handle, {work, due: now + delay}); return handle; },
   };
-  const Coordinator = load({ isIosApp: false }, HostFile, HostFolder, Notice, timers, () => now, {background:4}, 4000), p = new Coordinator();
+  const Coordinator = load({ isIosApp }, HostFile, HostFolder, Notice, timers, () => now, {background:4}, 4000), p = new Coordinator();
   const counts = { full: 0, local: 0 }, initial = new Promise(/** Hold source adoption independently of automatic graph rebuild. */ done => { release = done; });
   p.app = { vault: { /** Retain the genuine named dirty source. */ getFileByPath: path => path === 'A.md' ? { path, extension: 'md' } : null } };
   p.settings = { indexUpdateInterval: 120000 }; p.startupIndexPolicy = {device:'desktop',beforeView:false,mode:onDemand?'on-demand':'eager'}; p.layoutReady = true; p.indexPreparationAdmitted = true;
@@ -144,6 +150,8 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
     /** The coherent physical baseline remains navigable. */ hasPhysicalBaseline: () => true,
     /** This test observes ordinary full-builder admission, not progressive compilation. */ isFullSnapshotHydrated: () => true, hasReusableSourceInventory: () => false,
     hasActiveSourcePreparation: () => false, hasPendingSourceAuthority: () => false, getHostStructuralRevision: () => 0,
+    /** A cold start has neither a retained rename preview nor a queued topology retry. */
+    hasInterruptedRenamePreview: () => false, hasQueuedRestartRetry: () => false,
     /** Count admission only; a false result here is not evidence of a real incomplete build. */ rebuild: async () => { counts.full++; return published; },
     /** Preserve the on-demand branch's own local refresh. */ refreshOnDemandGraph: async () => { counts.local++; return false; },
     /** Decision formatting is outside this admission test. */ noteBuildDecision() {},
@@ -155,17 +163,208 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
   p.installInitialRebuildInterval();
   assert.equal(period, 120000, 'The production interval is unchanged');
   return { p, counts, initial: activeInitialTask ? initial : null,
+    /** A retired source observer must remove its own safety deadline. */
+    pendingTimers: () => scheduled.size,
     /** Fire the exact registered callback without advancing a watchdog or awaiting the held adopter. */
     async interval() { callback(); await pending; },
-    async advance(ms) {
+    async advance(ms, settle = true) {
       now += ms;
-      if (!scheduled || scheduled.due > now) return;
-      const {work} = scheduled; scheduled = undefined;
-      work(); await p.initialIndexTask; await p.rebuildTask;
+      for (const [handle, {work, due}] of [...scheduled].sort((a,b) => a[1].due - b[1].due)) {
+        if (due > now || !scheduled.delete(handle)) continue;
+        work();
+        if (settle) { await p.initialIndexTask; await p.rebuildTask; }
+        await new Promise(resolve => setImmediate(resolve));
+      }
     },
     /** Release the independent startup prerequisite after assertions. */
     close() { release(); },
   };
+}
+
+for (const state of ['ready', 'revoked', 'incomplete', 'failed', 'stalled', 'progress', 'then-stalled', 'replacement',
+  'unload', 'manual', 'native', 'damaged', 'cold', 'idle', 'hidden']) {
+  test('structural preview fallback with ' + state + ' source work',
+    /** A held source task owns no compiler. Its completion only permits another live admission check. */ async () => {
+      const f = fixture({ reasons: [state === 'cold' ? 'startup:no-snapshot' : 'startup:stale-snapshot'],
+        sourceBacked: false, isIosApp: state === 'hidden' });
+      const { p } = f, builds = [];
+      let hydrated = false, active = state !== 'idle', reusable = false, joins = 0, finish, fail;
+      let sweep = state === 'progress' ? null : { advancedAt: 0 };
+      const source = new Promise(/** Drive the real observer without a host clock or storage. */
+        (resolve, reject) => { finish = resolve; fail = reject; });
+      p.metadataStabilized = true;
+      p.rebuildTimer = null;
+      Object.assign(p.index, {
+        size: state === 'cold' ? 0 : 1,
+        /** Neither preview nor source preparation certifies the complete graph. */
+        hasPhysicalBaseline: () => hydrated, isFullSnapshotHydrated: () => hydrated,
+        /** A real checkpoint owns different resumption semantics. */
+        hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+        /** A damaged cache cannot claim a usable preview after a structural rejection. */
+        hasRejectedStructuralPreview: () => state !== 'damaged' && state !== 'cold',
+        /** Native resolution can remain suspended independently of source work. */
+        isWaitingForNativeResolution: () => state === 'native',
+        /** Measure current availability independently of the observer's earlier result. */
+        hasActiveSourcePreparation: () => active, hasReusableSourceInventory: () => reusable && !active,
+        /** Only validated owners of the same sweep renew an otherwise idle deadline. */
+        activeSourceSweep: () => sweep,
+        /** Count joins on the single held owner. */
+        flushSourceRepository: () => { joins++; return source; },
+        /** Only actual builder completion makes the fixture authoritative. */
+        rebuildProgressively: async () => { builds.push('progressive'); hydrated = true; return true; },
+        /** Separate a manual build from source reuse. */
+        rebuild: async options => {
+          builds.push(options.retainSourceInventory ? 'reuse' : options.diagnostics.trigger);
+          hydrated = true;
+          return true;
+        },
+      });
+      try {
+        // Enter at the builder decision after iOS's separate paint opportunity.
+        if (state === 'hidden') p.noteInterruptedHydration();
+        const startup = state === 'hidden' ? p.performRebuild(false, false, 'startup:initial-index', true) : p.ensureInitialIndex();
+        const bypass = ['native', 'damaged', 'cold', 'idle'].includes(state);
+        assert.equal(joins, bypass ? 0 : 1);
+        assert.deepEqual(builds, bypass ? ['progressive'] : []);
+        if (state === 'stalled') {
+          await f.advance(89_999);
+          assert.deepEqual(builds, [], 'Wait without admitting a competing writer');
+          await f.advance(1);
+        } else if (['progress', 'then-stalled', 'replacement'].includes(state)) {
+          await f.advance(63_000);
+          if (state === 'replacement' || !sweep) sweep = { advancedAt: 63_000 };
+          else sweep.advancedAt = 63_000;
+          await f.advance(27_000, false);
+          if (state === 'replacement') {
+            assert.deepEqual(builds, ['progressive'], 'A different sweep cannot renew the wait');
+          } else {
+            assert.deepEqual(builds, [], 'An advancing sweep retains the preview beyond 90 seconds');
+            await f.advance(62_999);
+            assert.deepEqual(builds, [], 'Allow exactly 90 seconds from the last successful owner');
+            if (state === 'then-stalled') await f.advance(1);
+            else {
+              active = false;
+              reusable = true;
+              finish(true);
+            }
+          }
+        } else if (state === 'unload') {
+          p.unloading = true;
+          p.initialIndexSourceRelease();
+        } else if (state === 'manual') {
+          await p.performRebuild(true, true, 'explicit', false);
+        } else if (!bypass) {
+          if (state === 'hidden') p.hasVisibleKplexSurface = /** The last demand-driven iOS canvas closed. */ () => false;
+          active = false;
+          reusable = state === 'ready' || state === 'hidden';
+          if (state === 'failed') fail(new Error('Source connection lost'));
+          else finish(state !== 'incomplete');
+        }
+        await startup;
+        assert.equal(f.pendingTimers(), 0, 'No observer deadline after settlement');
+        finish(true);
+        await f.advance(100_000);
+        assert.equal(p.initialIndexSourceRelease, null, 'Release the observer on every exit');
+        if (state === 'cold') assert.equal(p.initialIndexJoinDiagnostics(), undefined);
+        else {
+          const observation = p.initialIndexJoinDiagnostics();
+          const outcomes = {native:'native', damaged:'preview', idle:'inactive', ready:'ready', progress:'ready', failed:'failed',
+            revoked:'incomplete', incomplete:'incomplete', stalled:'deadline', 'then-stalled':'deadline', replacement:'deadline',
+            unload:'cancelled', manual:'cancelled', hidden:'cancelled'};
+          assert.equal(observation.outcome, outcomes[state]);
+          assert.equal(observation.handoffs, 0, 'No successor on a quiet or unrelated source change');
+          assert.equal(observation.waits, joins);
+          observation.handoffs++;
+          assert.equal(p.initialIndexJoinDiagnostics().handoffs, 0, 'Export receives a detached receipt');
+        }
+        const retired = state === 'unload' || state === 'hidden';
+        assert.equal(p.initialIndexComplete, !retired);
+        assert.deepEqual(builds, retired ? [] : [['ready', 'progress'].includes(state) ? 'reuse' : state === 'manual' ? 'manual' : 'progressive'],
+          'Late source completion cannot launch another builder');
+      } finally { finish(false); f.close(); }
+    });
+}
+
+for (const state of ['remapped', 'fresh', 'queued', 'active', 'repeated', 'deadline', 'unchanged', 'native', 'revoked', 'sweep']) {
+  test('rename during page hydration retains the source owner across ' + state + ' handoff',
+    /** A second structural notification can change the preview before the previous source owner
+     * settles. While the replacement proof is queued, a speculative writer would pause it. */
+    async () => {
+      const f = fixture({sourceBacked: false, reasons: state === 'fresh' ? ['metadata:changed'] : undefined}), {p} = f, builds = [];
+      let topology = 1, hydrated = false, reusable = false, preview = true;
+      let active = state !== 'queued', queued = !active, native = false;
+      const pass = Promise.withResolvers(), follow = Promise.withResolvers(), last = Promise.withResolvers();
+      const passes = state === 'repeated' ? [pass, follow, last] : [pass, follow];
+      let joins = 0;
+      p.metadataStabilized = true;
+      p.rebuildTimer = null;
+      Object.assign(p.index, {
+        isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+        hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+        /** The old preview's exact publication revision survives only until another local edit. */
+        hasRejectedStructuralPreview: () => !['remapped', 'fresh'].includes(state) && topology === 1,
+        hasInterruptedRenamePreview: () => preview,
+        getHostStructuralRevision: () => topology,
+        hasQueuedRestartRetry: () => queued,
+        isWaitingForNativeResolution: () => native,
+        hasActiveSourcePreparation: () => active, hasReusableSourceInventory: () => reusable,
+        /** A full sweep cannot transfer its extended deadline to a replacement. */
+        activeSourceSweep: () => state === 'sweep' ? {advancedAt: 0} : null,
+        /** Every additional flush must join real work. An unchanged failure cannot poll itself. */
+        flushSourceRepository: () => {
+          assert(joins < passes.length, 'Each topology change can hand off only once');
+          return passes[joins++].promise;
+        },
+        /** Distinguish an early speculative writer from the single settled rebuild. */
+        rebuildProgressively: async () => { builds.push('progressive'); hydrated = true; return true; },
+        rebuild: async options => { builds.push(options.retainSourceInventory ? 'reuse' : 'ordinary'); hydrated = true; return true; },
+      });
+      try {
+        const startup = p.ensureInitialIndex();
+        assert.deepEqual(builds, [], 'No structure pass while the restart owner can close');
+        assert.equal(joins, 1);
+        await f.advance(12_000);
+        topology++;
+        active = state === 'active';
+        queued = !active;
+        native = state === 'native';
+        preview = state !== 'revoked';
+        pass.resolve(false);
+        await new Promise(/** Drain both continuations before moving the controlled clock. */ done => setImmediate(done));
+        const bypass = native || !preview || state === 'sweep';
+        assert.equal(joins, bypass ? 1 : 2);
+        if (!bypass) {
+          assert.deepEqual(builds, [], 'The admitted restart retains its quiet window');
+          assert.equal(f.pendingTimers(), 1);
+          if (state === 'deadline') {
+            await f.advance(77_999);
+            assert.deepEqual(builds, []);
+            await f.advance(1);
+          } else {
+            if (state === 'repeated') {
+              topology++;
+              follow.resolve(false);
+              await new Promise(/** The next native move can hand off without another timer. */ done => setImmediate(done));
+              assert.equal(joins, 3);
+              assert.equal(f.pendingTimers(), 1);
+            }
+            reusable = state !== 'unchanged';
+            active = false;
+            queued = !reusable;
+            passes.at(-1).resolve(reusable);
+          }
+        }
+        await startup;
+        assert.deepEqual(builds, [reusable ? 'reuse' : 'progressive']);
+        assert.equal(joins, bypass ? 1 : passes.length, 'No polling on unchanged incomplete inputs');
+        assert.equal(f.pendingTimers(), 0);
+        assert.equal(p.initialIndexSourceRelease, null);
+        assert.deepEqual(p.initialIndexJoinDiagnostics(), {
+          outcome: native ? 'native' : !preview ? 'preview' : state === 'deadline' ? 'deadline' : reusable ? 'ready' : 'incomplete',
+          waits: 1, handoffs: joins - 1, elapsedMs: state === 'deadline' ? 90_000 : 12_000,
+        });
+      } finally { for (const owner of passes) owner.resolve(false); f.close(); }
+    });
 }
 
 for (const sourceRecovery of [true, false]) test(`interrupted preview retries once after current inputs settle (source audit: ${sourceRecovery})`, async () => {
@@ -213,6 +412,152 @@ for (const sourceRecovery of [true, false]) test(`interrupted preview retries on
     assert.equal(p.initialIndexComplete,true);
     await f.advance(4000);
     assert.equal(attempts,2,'Completion does not leave a retry behind');
+  } finally {f.close();}
+});
+
+for (const start of ['source-backed','interrupted','cold']) test('continued startup interruptions coalesce with bounded backoff until topology changes ('+start+')', async () => {
+  const sourceBacked = start==='source-backed';
+  const f = fixture({reasons: [start==='cold'?'startup:no-snapshot':'startup:partial-restore-incomplete'], sourceBacked});
+  const {p} = f;
+  try {
+    let hydrated = false, topology = 1;
+    const receipts = [];
+    p.metadataStabilized = true; p.rebuildTimer = null;
+    Object.assign(p.index, {
+      size: start==='cold'?0:1,
+      isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+      hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+      hasReusableSourceInventory: () => true, hasSourceBackedStartup: () => sourceBacked && !hydrated,
+      adoptStartupSources: async () => true, getHostStructuralRevision: () => topology,
+      rebuild: async options => {
+        receipts.push(options.diagnostics);
+        if (receipts.length < 7) {p.scheduleRebuild('metadata:changed');return false;}
+        hydrated = true; return true;
+      },
+    });
+    await p.ensureInitialIndex();
+    for (const [i,delay] of [1100,2200,4400,8800,8800].entries()) {
+      await f.advance(delay-1); await p.ensureInitialIndex(); await f.interval();
+      assert.equal(receipts.length,i+1,'Visibility and the interval cannot bypass the quiet period');
+      p.scheduleRebuild('metadata:changed');
+      await f.advance(delay-1);
+      assert.equal(receipts.length,i+1,'A second event moves the one existing deadline');
+      await f.advance(1);
+      assert.equal(receipts.length,i+2,'One new attempt after the quiet period');
+    }
+    topology++; p.scheduleRebuild('vault:create-markdown');
+    await f.advance(1100);
+    assert.equal(receipts.length,7,'An actual topology change resets the long delay');
+    assert.equal(receipts[2].retryQuietMs,2200);assert.equal(receipts[2].retryReason,'source-change');
+    assert.equal(receipts[6].retryReason,'topology-change');
+    assert.equal(receipts[6].retryQuietMs,1100,'The receipt records the reduced quiet period');
+    assert(p.initialIndexComplete);await f.advance(30000);assert.equal(receipts.length,7);
+  } finally {f.close();}
+});
+
+test('native observations are scoped to one startup writer and genuine note progress resets the quiet window', async () => {
+  const f = eventFixture({reasons: ['startup:partial-restore-incomplete'], sourceBacked: false});
+  const {p} = f;
+  try {
+    const attempts = [];
+    let hydrated = false;
+    p.metadataStabilized = true; p.rebuildTimer = null;
+    Object.assign(p.index, {
+      isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+      hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+      hasReusableSourceInventory: () => true,
+      rebuild: async ({startupChanges, diagnostics, onCommitted}) => {
+        attempts.push(diagnostics.retryQuietMs);
+        assert.equal(startupChanges.count,0,'No prior observation is inherited');
+        if (attempts.length===4) {hydrated=true;onCommitted('A.md');return true;}
+        f.changed(); f.staleChanged(); f.changed();
+        assert.equal(startupChanges.count,2,'Only the two live observations were accounted');
+        assert.deepEqual([...startupChanges.owners],[['A.md',2]],'Repeated events retain a single latest source token');
+        assert(p.dirtyMarkdownPaths.has('A.md'));
+        if(attempts.length===3)startupChanges.processed=50;
+        return false;
+      },
+    });
+    await p.ensureInitialIndex();
+    for (const delay of [1100,2200,1100]) {
+      assert.equal(p.initialIndexMarkdownChanges,null,'The writer releases its temporary journal');
+      await f.advance(delay);
+    }
+    assert.deepEqual(attempts,[undefined,1100,2200,1100]);
+    assert(p.initialIndexComplete&&!p.indexDirty);
+  } finally {f.close();}
+});
+
+test('a cold progressive cancellation survives a long burst of host changes without competing with source verification', async () => {
+  const f = fixture({reasons:['startup:no-snapshot'], sourceBacked:false, dirty:['A.md']}), {p} = f;
+  let active = false, verified = false, published = false, starts = 0;
+  p.metadataStabilized = true;
+  p.rebuildTimer = null;
+  Object.assign(p.index, {
+    size: 0, isFullSnapshotHydrated: () => published, hasPhysicalBaseline: () => published,
+    hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+    hasActiveSourcePreparation: () => active, hasPendingSourceAuthority: () => active,
+    hasReusableSourceInventory: () => verified,
+    async rebuildProgressively() {
+      starts++;
+      active = true;
+      p.scheduleRebuild('metadata:changed');
+      return false;
+    },
+    async rebuild(options) {
+      assert(verified && options.retainSourceInventory);
+      assert.equal(options.diagnostics.retryReason, 'source-ready');
+      f.counts.full++; options.onCommitted('A.md');
+      published = true;
+      return true;
+    },
+  });
+  try {
+    await p.ensureInitialIndex();
+    for (let i = 0; i < 81; i++) {
+      p.scheduleRebuild('metadata:changed');
+      p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+      await f.interval(); await f.advance(1200);
+    }
+    assert.equal(starts, 1, 'No competing progressive writer during the pending source pass');
+    assert.equal(f.counts.full, 0);
+    assert.equal(f.pendingTimers(), 0, 'No retry polling');
+    active = false; verified = true;
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    await f.advance(0);
+    assert(p.initialIndexComplete && published && !p.indexDirty);
+    await f.interval(); await f.advance(120000);
+    assert.equal(f.counts.full, 1);
+    assert.equal(f.pendingTimers(), 0);
+  } finally {f.close();}
+});
+
+test('new reusable source authority shortens an extended startup wait and admits only one atomic recovery', async () => {
+  const f = fixture({reasons: ['startup:no-snapshot'], sourceBacked: false});
+  const {p} = f;
+  try {
+    let hydrated = false, ready = false, progressive = 0;
+    p.metadataStabilized = true; p.rebuildTimer = null;
+    Object.assign(p.index, {
+      size: 0, isFullSnapshotHydrated: () => hydrated, hasPhysicalBaseline: () => hydrated,
+      hasRestoredCheckpoint: () => false, hasIncrementalRestorePatch: () => false,
+      hasReusableSourceInventory: () => ready,
+      rebuildProgressively: async () => {progressive++;p.scheduleRebuild('metadata:changed');return false;},
+      rebuild: async ({diagnostics}) => {
+        assert.equal(diagnostics.retryReason,'source-ready');
+        assert.equal(diagnostics.retryQuietMs,1100);
+        f.counts.full++;hydrated=true;return true;
+      },
+    });
+    await p.ensureInitialIndex();await f.advance(1100);await f.advance(2200);
+    assert.equal(progressive,3);
+    ready=true;
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+    await f.advance(1100);
+    assert.equal(f.counts.full,1);assert(p.initialIndexComplete);
+    await f.advance(8800);assert.equal(f.counts.full,1);
   } finally {f.close();}
 });
 
@@ -275,6 +620,53 @@ for (const newerInput of [false, true]) test(`an incomplete warm full build wait
     await p.performRebuild(true, true, 'direct', false);
     assert.equal(f.counts.full, 3, 'Explicit recovery remains available');
   } finally { f.close(); }
+});
+
+for (const changed of ['topology', 'policy']) test('warm recovery admits each new ' + changed + ' revision exactly once',
+  /** A native move or ontology save can invalidate a writer without a Markdown notification. */
+  async () => {
+    const f = fixture({complete: true, sourceBacked: false, reasons: ['vault:delete']});
+    const {p} = f, revision = p.indexDirtyRevision, inputs = {topology: 0, policy: 0};
+    try {
+      p.rebuildTimer = null;
+      p.index.getHostStructuralRevision = () => inputs.topology;
+      p.index.getSemanticPolicyRevision = () => inputs.policy;
+      p.index.rebuild = /** Cancel the first writer with a new input and the second on stable inputs. */ async () => {
+        f.counts.full++;
+        if (f.counts.full === 1) inputs[changed]++;
+        return f.counts.full === 3;
+      };
+      await p.performRebuild(false, false, 'view-visible', false);
+      assert.equal(f.pendingTimers(), 1, 'The change during compilation permits a quiet retry');
+      await f.advance(1099);
+      assert.equal(f.counts.full, 1);
+      await f.advance(1);
+      assert.equal(f.counts.full, 2);
+      assert.equal(f.pendingTimers(), 0, 'Identical inputs cannot schedule another attempt');
+      await f.interval();
+      assert.equal(f.counts.full, 2, 'The periodic check respects the same hold');
+      inputs[changed]++;
+      await f.interval();
+      assert.equal(f.counts.full, 3, 'A change after the failure admits the next attempt');
+      assert.equal(p.indexDirtyRevision, revision, 'No synthetic dirty revision was needed');
+      assert(!p.indexDirty);
+    } finally { f.close(); }
+  });
+
+test('a complete warm graph retains strict full-build guards even before initial readiness', async () => {
+  const f = fixture({sourceBacked: false, reasons: ['vault:delete']});
+  const {p} = f;
+  try {
+    p.index.hasReusableSourceInventory = () => true;
+    p.index.rebuild = async options => {
+      assert.equal(options.retainSourceInventory,true);
+      assert.equal(options.startupChanges,undefined,'An existing full graph keeps its original source checks');
+      f.counts.full++;return false;
+    };
+    await p.performRebuild(false,false,'startup:initial-index',true);
+    await p.performRebuild(false,false,'startup:initial-index',true);
+    assert.equal(f.counts.full,1,'Incomplete warm publication cannot repeat on unchanged inputs');
+  } finally {f.close();}
 });
 
 test('a published warm graph stays updating while required source validation is queued', () => {
@@ -344,14 +736,305 @@ function eventFixture(options = {}) {
     },
     /** Keep a genuine dirty Markdown owner for the dirty-path negative control. */
     changed() { metadataListeners.get('changed')(file); },
+    /** A late notification for a different file which no longer exists in the vault. */
+    staleChanged() { metadataListeners.get('changed')(new HostFile('Removed.md')); },
     /** A created source is owed until its native deletion retires that exact dirty path. */
     created() { vaultListeners.get('create')(file); },
     /** Delete through Vault's real callback after a preceding metadata notification. */
     deleted() { files.delete(file.path); vaultListeners.get('delete')(file); },
     /** Startup has no complete physical graph, so a new folder remains structural work. */
     folderCreated() { vaultListeners.get('create')(new HostFolder('New folder')); },
+    /** A root-only rename while the initial compiler owns the graph cannot use the live rename path. */
+    folderRenamed(from, to) { vaultListeners.get('rename')(new HostFolder(to), from); },
   };
 }
+
+/** Existing Markdown files arrive as native creates before the stale snapshot is classified.
+ * The repair receipt covers that startup inventory, never newer changes to the same path. */
+function repairFixture() {
+  const f = eventFixture({reasons: ['startup:stale-snapshot', 'vault:create', 'vault:create-markdown',
+    'interval', 'metadata:changed'], dirty: ['A.md']});
+  const {p} = f;
+  p.metadataStabilized = true;
+  p.rebuildTimer = null;
+  p.preRestoreInventoryCreatePaths = new Set(['A.md']);
+  p.preRestoreUncoveredChanges = true;
+  p.index.hasIncrementalRestorePatch = () => true;
+  p.index.getRestoreInventorySourceRevision = () => 0;
+  p.index.isBuilding = () => false;
+  p.index.patchMarkdownPaths = async (paths, options) => {
+    f.counts.local++;
+    assert.deepEqual(paths, ['A.md']);
+    options.onCommitted('A.md');
+    return {outcome: 'patched', count: 1};
+  };
+  return f;
+}
+
+for (const timing of ['after-release', 'during-release', 'revoked', 'second-move', 'resolver-change', 'unload']) {
+  test('stale full hydration keeps startup ownership after a retired repair: ' + timing, async () => {
+    const f = repairFixture(), {p} = f, index = p.index;
+    let plan = true, ready = false, published = false, repairCalls = 0, topology = 1, signal = 0, maintenance = 0;
+    const wake = () => {
+      const current = ++signal;
+      p.resumeInitialSourceIndex(index, 'verified-' + current, () => ready && signal === current);
+      p.resumeAutomaticRebuildAfterSourceRecovery(index);
+    };
+    Object.assign(index, {
+      hasIncrementalRestorePatch: () => plan, hasSourceBackedStartup: () => !published,
+      getHostStructuralRevision: () => topology, canApplyLocalPhysicalCreate: () => published,
+      getSourceMaintenanceRevision: () => maintenance,
+      hasActiveSourcePreparation: () => !ready, hasPendingSourceAuthority: () => !ready,
+      hasReusableSourceInventory: () => ready,
+      async reconcileRestoredSnapshot() {
+        repairCalls++;
+        p.scheduleRebuild('vault:rename-folder');
+        plan = false;
+        return {reconciled: false, patched: 0, retired: true};
+      },
+      async adoptStartupSources() {
+        if (timing === 'during-release' && !ready) {ready = true; wake(); return false;}
+        return ready;
+      },
+      async rebuild(options) {
+        f.counts.full++;
+        assert(ready, 'An automatic writer must not pause outstanding source verification');
+        assert(options.retainSourceInventory && options.startupChanges, 'Use the startup writer with current sources');
+        if (timing === 'second-move' && f.counts.full === 1) {
+          topology++; p.scheduleRebuild('vault:rename-folder'); return false;
+        }
+        if (timing === 'resolver-change' && f.counts.full === 1) {
+          ready = false; maintenance++; return false;
+        }
+        options.onCommitted('A.md');
+        published = true;
+        return true;
+      },
+    });
+    try {
+      await p.ensureInitialIndex();
+      if (timing !== 'during-release') {
+        assert(!p.initialIndexComplete && p.indexDirty);
+        for (let n = 0; n < 3; n++) {await f.interval(); await p.ensureInitialIndex();}
+        await f.advance(120000);
+        assert.equal(f.counts.full, 0, 'Periodic and visibility catch-up cannot borrow the compiler');
+        if (timing === 'unload') p.unloading = true;
+        ready = true; wake(); wake();
+        if (timing === 'revoked') {
+          ready = false; await p.initialSourceRecoveryTask; await f.advance(2200);
+          assert.equal(f.counts.full, 0, 'A stale signal cannot certify changed inputs');
+          ready = true; wake();
+        }
+      }
+      await p.initialSourceRecoveryTask;
+      if (timing === 'second-move') {
+        await f.advance(1099);
+        assert.equal(f.counts.full, 1, 'A new move needs its own quiet window');
+        await f.advance(1);
+      }
+      if (timing === 'resolver-change') {
+        assert(!p.initialIndexComplete && f.counts.full === 1);
+        const revision = p.indexDirtyRevision;
+        await f.advance(2000);
+        assert.equal(f.counts.full, 1, 'No builder while resolver authority is pending');
+        ready = true; wake();
+        await p.initialSourceRecoveryTask;
+        await f.advance(0);
+        assert.equal(p.indexDirtyRevision, revision, 'A resolver-only change creates no synthetic edit');
+      }
+      assert.equal(repairCalls, 1);
+      if (timing === 'unload') {
+        assert(!p.initialIndexComplete && !published);
+        assert.equal(f.counts.full, 0);
+      } else {
+        assert(p.initialIndexComplete && published && !p.indexDirty, 'Source completion alone finishes startup');
+        const receipt = p.initialIndexRepairDiagnostics();
+        assert.equal(receipt.builds, f.counts.full);
+        assert.equal(receipt.firstBuildMs - receipt.firstSignalMs, timing === 'revoked' ? 2200 : 0,
+          'Only a revoked signal waits for the next current proof. No periodic tick is needed');
+        assert.equal(receipt.resumes, timing === 'resolver-change' ? 2 : 1, 'Coalesce multiple ready signals and ignore revoked ones');
+        await f.interval(); await f.advance(120000);
+        assert.equal(f.counts.full, ['second-move', 'resolver-change'].includes(timing) ? 2 : 1);
+      }
+      assert.equal(f.pendingTimers(), 0);
+    } finally {f.close();}
+  });
+}
+
+for (const event of ['none', 'edit-before-proof', 'edit-after-proof', 'folder-before-repair', 'folder', 'unknown']) {
+  test('a successful repair retires a prior unsuccessful startup request and preserves ' + event, async () => {
+    const f = repairFixture(), {p} = f;
+    try {
+      p.index.rebuild = async () => {f.counts.full++; return false;};
+      await p.performRebuild(false, false, 'startup:initial-index', true);
+      assert(p.indexBacklogReasons.has('startup:initial-index'));
+      assert.equal(f.counts.full, 1);
+      if (event === 'folder-before-repair') f.folderCreated();
+      p.index.reconcileRestoredSnapshot = async () => {
+        if (event === 'edit-before-proof') f.changed();
+        const coveredSourceRevision = p.indexDirtyRevision;
+        if (event === 'edit-after-proof') f.changed();
+        if (event === 'folder') f.folderCreated();
+        if (event === 'unknown') p.scheduleRebuild('startup:unknown-prerequisite');
+        return {reconciled: true, patched: 2, coveredSourceRevision};
+      };
+      await p.ensureInitialIndex();
+      assert.equal(p.initialIndexComplete, true);
+      assert(!p.indexBacklogReasons.has('startup:initial-index'));
+      assert(!p.indexBacklogReasons.has('startup:stale-snapshot'));
+      assert.equal(p.indexBacklogReasons.has('vault:create'), event.startsWith('folder'));
+      assert.equal(p.indexDirty, event !== 'none');
+      assert.deepEqual([...p.dirtyMarkdownPaths], event.startsWith('edit-') ? ['A.md'] : []);
+      await p.performRebuild(false, false, 'view-visible', false);
+      const structural = event.startsWith('folder') || event === 'unknown';
+      assert.equal(f.counts.full, structural ? 2 : 1, 'Only independent structural work gets another full build');
+      assert.equal(f.counts.local, Number(event.startsWith('edit-')));
+      if (!structural) assert.equal(p.indexDirty, false);
+    } finally {f.close();}
+  });
+}
+
+for (const prerequisite of ['busy', 'released-before-return', 'source-pending', 'unavailable', 'unloaded']) {
+  test('an intact startup repair defers a competing writer for ' + prerequisite, async () => {
+    const f = repairFixture(), {p} = f;
+    let attempts = 0, busy = prerequisite === 'busy', joined;
+    const priorRevision = p.indexDirtyRevision;
+    p.index.isBuilding = () => busy;
+    p.index.reconcileRestoredSnapshot = async () => {
+      attempts++;
+      if (attempts === 1) {
+        // A synchronous progress callback can request automatic maintenance before the first
+        // awaited repair step. It must join the initial owner rather than creating a second writer.
+        joined = f.interval();
+        const deferred = busy || prerequisite === 'released-before-return' ? 'busy' : 'source-pending';
+        return {reconciled: false, patched: 0, deferred};
+      }
+      if (prerequisite === 'unavailable') return {reconciled: false, patched: 0, deferred: 'source-pending'};
+      return {reconciled: true, patched: 2, coveredSourceRevision: p.indexDirtyRevision};
+    };
+    try {
+      await p.ensureInitialIndex(); await joined;
+      assert.equal(attempts, 1);
+      assert.equal(f.counts.full, 0);
+      assert.equal(p.initialIndexComplete, false);
+      assert(p.indexDirty);
+      await f.interval();
+      assert.equal(attempts, 1, 'Interval cannot bypass a deferred owner');
+      assert.equal(f.counts.full, 0);
+      if (busy) {
+        await f.advance(5000);
+        assert.equal(attempts, 1, 'A busy graph writer is never polled');
+        busy = false;
+        p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+        p.resumeAutomaticRebuildAfterSourceRecovery(p.index);
+      }
+      if (prerequisite === 'unloaded') p.unloading = true;
+      await f.advance(1100);
+      await f.advance(6000);
+      assert.equal(attempts, prerequisite === 'unloaded' ? 1 : 2);
+      assert.equal(f.counts.full, Number(prerequisite === 'unavailable'), 'Only a repeated stable failure falls back');
+      assert.equal(p.indexDirtyRevision, priorRevision, 'No synthetic source event');
+      if (!['unloaded','unavailable'].includes(prerequisite)) {
+        assert(p.initialIndexComplete);
+        assert(!p.indexDirty);
+      }
+    } finally {f.close();}
+  });
+}
+
+/** Register the actual edit, visible and catch-up timers with an independently controlled patch receipt. */
+function visibleEventFixture() {
+  const f = eventFixture({complete: true, sourceBacked: false, reasons: []}), {p} = f;
+  p.visibleMetadataPaths = new Set(); p.visibleMetadataTimer = null; p.supportEvents = {record() {}};
+  p.indexDirty = false; p.rebuildTimer = null;
+  const counts = {visible: 0, acknowledgements: 0, bookmarks: 0};
+  Object.assign(p.index, {
+    hasPendingSemanticPreparation: () => false, hasPendingSearchVocabulary: () => false,
+    isCheckpointSaving: () => false, indexedMarkdownFileCount: () => 1,
+    refreshVisibleHostMetadataPreviews: () => true,
+    refreshVisibleMarkdownPath: async (path, commit) => { counts.visible++; commit(path); return true; },
+    acknowledgeHostPresentation: () => counts.acknowledgements++,
+  });
+  p.refreshBookmarkedEntryPoints = async () => counts.bookmarks++;
+  return {...f, observed: counts, phase: () => p.computeIndexStatusFacts(1, false).phase};
+}
+
+for (const size of [1024, 1024 * 1024]) test(`visible saves at two-second intervals settle with their publication (${size} bytes)`, async () => {
+  const f = visibleEventFixture(), {p} = f;
+  try {
+    p.app.vault.getFileByPath('A.md').stat.size = size;
+    const samples = [], transitions = [];
+    p.notifyIndexStatus = () => {
+      const phase = f.phase();
+      if (transitions.at(-1) !== phase) transitions.push(phase);
+    };
+    for (let save = 0; save < 4; save++) {
+      f.changed(); assert.equal(f.phase(), 'updating');
+      await f.advance(120); samples.push(f.phase());
+      await f.advance(1880); samples.push(f.phase());
+    }
+    assert.deepEqual(samples, Array(8).fill('ready'), 'An already published edit must not wait for the background quiet window');
+    await f.advance(3000);
+    assert.deepEqual(transitions, Array(4).fill(['updating', 'ready']).flat(), 'One status settlement per publication');
+    assert.deepEqual(f.observed, {visible: 4, acknowledgements: 4, bookmarks: 4});
+    assert.equal(p.rebuildTimer, null); assert.equal(p.indexBacklogReasons.size, 0);
+    assert.equal(f.counts.full + f.counts.local, 0);
+  } finally { f.close(); }
+});
+
+for (const blocker of ['later save', 'structural change', 'other path', 'cancelled', 'unpublished', 'paused',
+  'partial snapshot', 'on-demand', 'replaced index']) {
+  test(`a visible patch cannot retire independent work after ${blocker}`, async () => {
+    const f = visibleEventFixture(), {p} = f;
+    try {
+      if (blocker === 'other path') p.dirtyMarkdownPaths.add('Elsewhere.md');
+      if (blocker === 'structural change') p.scheduleRebuild('vault:create');
+      p.index.refreshVisibleMarkdownPath = async (path, commit) => {
+        if (blocker !== 'unpublished') commit(path);
+        if (blocker === 'later save') f.changed();
+        if (blocker === 'paused') p.isBackgroundIndexingPaused = () => true;
+        if (blocker === 'partial snapshot') p.index.isFullSnapshotHydrated = () => false;
+        if (blocker === 'on-demand') p.index.isOnDemandMode = () => true;
+        if (blocker === 'replaced index') p.index = {...p.index};
+        return blocker !== 'cancelled';
+      };
+      f.changed(); await f.advance(120);
+      assert.equal(f.phase(), 'updating'); assert.equal(f.observed.acknowledgements, 0);
+      assert.equal(p.indexDirty, true); assert.notEqual(p.rebuildTimer, null);
+      if (blocker === 'later save' || blocker === 'unpublished') assert(p.dirtyMarkdownPaths.has('A.md'));
+      if (blocker === 'other path') assert(p.dirtyMarkdownPaths.has('Elsewhere.md'));
+      if (blocker === 'structural change') assert(p.indexBacklogReasons.has('vault:create'));
+    } finally { f.close(); }
+  });
+}
+
+test('a settled visible edit never certifies queued source validation', async () => {
+  const f = visibleEventFixture(), {p} = f;
+  try {
+    p.index.hasPendingSourceAuthority = () => true;
+    f.changed(); await f.advance(120);
+    assert.equal(f.phase(), 'updating'); assert.equal(f.observed.acknowledgements, 1);
+    p.index.hasPendingSourceAuthority = () => false;
+    assert.equal(f.phase(), 'ready');
+  } finally { f.close(); }
+});
+
+test('a late deleted-file notification cannot drop the coordinator acknowledgement of a visible commit',async()=>{
+  const f=eventFixture({complete:true,sourceBacked:false,reasons:['metadata:changed'],dirty:['A.md']});
+  const {p}=f;let acknowledgements=0,bookmarks=0;
+  try{
+    p.visibleMetadataPaths=new Set();p.visibleMetadataTimer=null;p.supportEvents={record(){}};
+    p.index.refreshVisibleMarkdownPath=async(path,commit)=>{commit(path);return false;};
+    p.index.acknowledgeHostPresentation=()=>acknowledgements++;
+    p.refreshBookmarkedEntryPoints=async()=>bookmarks++;
+    p.scheduleVisibleMetadataRefresh('A.md');await f.advance(500);
+    assert.equal(p.dirtyMarkdownPaths.size,0);
+    f.staleChanged();assert.equal(p.indexDirty,true,'The final acknowledgement is still owed');
+    await p.performRebuild(false,false,'coalesced-backlog',false);
+    assert.equal(acknowledgements,1);assert.equal(bookmarks,1);assert.equal(p.indexDirty,false);
+    assert.equal(f.counts.full,0);assert.equal(f.counts.local,0);
+  }finally{f.close();}
+});
 
 for (const structuralChange of [false, true]) test(`two managed Markdown creates during a patch preserve the right catch-up scope (structural change: ${structuralChange})`, async () => {
   const f = eventFixture({complete: true, sourceBacked: false, reasons: ['metadata:changed'], dirty: ['A.md']});
@@ -454,6 +1137,76 @@ for (const reason of ['coalesced-backlog', 'interval', 'view-visible', 'view-ope
       assert.deepEqual([...f.p.indexBacklogReasons], ['startup:stale-snapshot', reason, 'metadata:changed']);
     } finally { f.close(); }
   });
+}
+
+for (const event of ['covered', 'pre-restore', 'edit-during', 'edit-after', 'rename', 'failed', 'partial',
+  'no-inventory', 'pending-structure', 'other-reason', 'delete', 'newer-delete']) {
+  test('source adoption retains only uncovered folder changes: ' + event,
+    /** Deliver native observations before and after the writer captures the exact folder tree. */ async () => {
+      const f = eventFixture(), { p } = f;
+      let topology = 0, published = false, release, enter;
+      const ready = new Promise(/** The compiler has acquired the first structural epoch. */ done => enter = done);
+      const hold = new Promise(/** A newer event must remain pending when this publication returns. */ done => release = done);
+      p.rebuildTimer = null;
+      Object.assign(p.index, {
+        /** Deliver the original move, without an already applied local delta. */
+        hasAppliedNativeFolderMove: () => false,
+        /** Only native topology notifications advance this revision. */
+        invalidateHostStructure: () => topology++,
+        getHostStructuralRevision: () => topology,
+        getRestoreInventorySourceRevision: () => 0,
+        hasPendingStructuralMaintenance: () => event === 'pending-structure',
+        /** A successful complete compiler retires source startup and certifies the current tree. */
+        hasSourceBackedStartup: () => !published,
+        isFullSnapshotHydrated: () => published,
+        canApplyLocalPhysicalCreate: () => published && event !== 'no-inventory',
+        adoptStartupSources: async () => true,
+        /** Return the older receipt even if another event arrived after its graph was prepared. */
+        async rebuild() {
+          f.counts.full++;
+          enter();
+          await hold;
+          published = event !== 'failed' && event !== 'partial';
+          return event !== 'failed';
+        },
+      });
+      const deletion = event === 'delete' || event === 'newer-delete';
+      const reason = deletion ? 'vault:delete' : event === 'pre-restore' ? 'vault:rename' : 'vault:rename-folder';
+      if (event === 'pre-restore' || deletion) {
+        p.preRestoreReasons.set(reason, 1);
+        p.classifyPreRestoreChanges(false);
+      } else f.folderRenamed('Before', 'After');
+      if (event === 'other-reason') p.scheduleRebuild('vault:rename-folder-failed');
+      const flight = p.adoptInitialSourceIndex();
+      try {
+        await ready;
+        assert(p.indexBacklogReasons.has(reason), 'The first structural change remains owed during compilation');
+        if (event === 'rename') f.folderRenamed('After', 'Later');
+        if (event === 'newer-delete') { p.index.invalidateHostStructure(); p.scheduleRebuild('vault:delete'); }
+        if (event === 'edit-during') f.changed();
+        release();
+        await flight;
+        const covered = ['covered', 'pre-restore', 'delete', 'edit-during', 'edit-after', 'other-reason'].includes(event);
+        assert.equal(p.indexBacklogReasons.has(reason), !covered, 'Only the certified topology can retire its events');
+        assert.equal(p.indexDirty, !covered || event === 'edit-during' || event === 'other-reason');
+        if (event === 'other-reason') assert(p.indexBacklogReasons.has('vault:rename-folder-failed'), 'Independent failures keep their own recovery');
+        if (event === 'edit-after') f.changed();
+        if (event === 'edit-during' || event === 'edit-after') {
+          assert.deepEqual([...p.dirtyMarkdownPaths], ['A.md']);
+          let patches = 0;
+          p.index.patchMarkdownPaths = /** The old rename cannot force this edit into a new compiler. */ async (paths, options) => {
+            assert.deepEqual(paths, ['A.md']);
+            patches++;
+            options.onCommitted('A.md');
+            return {outcome: 'patched', count: 1};
+          };
+          await f.advance(5000);
+          assert.equal(patches, 1);
+          assert(!p.indexDirty);
+        }
+        assert.equal(f.counts.full, 1);
+      } finally { release(); await flight; f.close(); }
+    });
 }
 
 test('view catch-up during source-backed restart does not leave a second full build', async () => {

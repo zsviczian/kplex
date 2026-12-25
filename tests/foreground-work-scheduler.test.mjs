@@ -1,4 +1,4 @@
-/** Exercise actual cooperative priority ownership, nested requests and unload wakeups. */
+/** Exercise cooperative priority ownership, passive wait accounting, nested requests and unload wakeups. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildSync} from 'esbuild';
@@ -98,6 +98,21 @@ test('paused native catch-up retains one dirty backlog and visible path set with
  assert.equal(patches,1);assert.equal(visible,1);assert.equal(wakes,1);assert.equal(p.indexDirtyRevision,10,'Focus cannot manufacture source changes');
 });
 
+test('a priority edit retires only the exact committed autosave before background catch-up',async()=>{
+ let fire,commit;
+ const Probe=hostActivityProbe({setTimeout:callback=>{fire=callback;return 1;},clearTimeout:()=>{}});
+ const p=new Probe();Object.assign(p,{initialIndexComplete:true,settings:{backgroundIndexingEffort:100},
+  visibleMetadataPaths:new Set(),visibleMetadataTimer:null,indexDirtyRevision:4,indexBacklogReasons:new Set(['metadata:changed']),dirtyMarkdownPaths:new Set(['A.md','B.md']),
+  hasVisibleKplexSurface:()=>true,isKplexIndexingForeground:()=>true,supportEvents:{record:()=>{}},
+  index:{refreshVisibleMarkdownPath:async(path,published)=>{commit=()=>published(path);}}});
+ p.scheduleVisibleMetadataRefresh('A.md');fire();await turn();
+ assert(p.dirtyMarkdownPaths.has('A.md'),'Scheduling alone cannot acknowledge an edit');
+ p.indexDirtyRevision++;commit();
+ assert(p.dirtyMarkdownPaths.has('A.md'),'Later same-file observation survives a delayed publication');
+ p.scheduleVisibleMetadataRefresh('A.md');fire();await turn();commit();
+ assert.deepEqual([...p.dirtyMarkdownPaths],['B.md'],'Background work keeps only uncommitted owners');
+});
+
 test('an admitted save keeps normal pacing and mutation preemption after switching to a paused background',async()=>{
  const f=pacedScheduler('responsive',false),s=f.scheduler;s.pacing.backgroundEffort=()=>0;
  await s.checkpoint(P.background,true);f.advance(6);
@@ -127,6 +142,186 @@ function pacedScheduler(throttle='responsive',foreground=true){
  return{scheduler,timers,delays,advance:ms=>{now+=ms;},setThrottle:value=>{throttle=value;},setForeground:value=>{foreground=value;},
   fire:()=>{const [id,callback]=timers.entries().next().value;timers.delete(id);callback();}};
 }
+
+test('one restore checkpoint separates shared pacing from priority holds across interruption', /** Drive existing idle and priority releases with the fixture clock. */ async()=>{
+ const f=pacedScheduler(),s=f.scheduler,timing={priorityMs:0,pacingMs:0};
+ try{
+  await s.checkpoint(P.background);
+  f.advance(6);
+  const first=s.checkpoint(P.background,false,timing);
+  f.advance(3);
+  const other=s.checkpoint(P.background);
+  f.advance(2);
+  const release=s.begin(P.currentNode);await turn();
+  f.advance(4);release();await Promise.all([first,other]);
+  assert.deepEqual(timing,{priorityMs:4,pacingMs:5});
+  assert.deepEqual(f.delays,[24],'Observation schedules no additional work');
+  f.setForeground(false);s.pacing.backgroundEffort=()=>0;
+  const paused=s.checkpoint(P.background,false,timing);
+  f.advance(7);f.setForeground(true);s.refreshPacing();await paused;
+  assert.deepEqual(timing,{priorityMs:4,pacingMs:12});
+ }finally{s.close();}
+});
+
+test('one navigation wait charges only its highest active blocker, then separates late rest callbacks', async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ const timing={priorityMs:0,pacingMs:0,currentNodeMs:0,visibleNeighborhoodMs:0,mutationMs:0,urlInventoryMs:0,pacingLateMs:0};
+ try{
+  const url=s.begin(P.urlInventory);
+  const waiting=s.checkpoint(P.background,false,timing);
+  f.advance(1);const visible=s.begin(P.visibleNeighborhood);
+  f.advance(2);const center=s.begin(P.currentNode);
+  f.advance(3);const edit=s.begin(P.mutation);
+  f.advance(4);edit();f.advance(1);center();f.advance(2);visible();f.advance(1);url();
+  await turn();
+  assert.equal(timing.priorityMs,14);
+  assert.deepEqual([timing.urlInventoryMs,timing.visibleNeighborhoodMs,timing.currentNodeMs,timing.mutationMs],[2,4,4,4]);
+  assert.deepEqual(f.delays,[24]);
+  f.advance(10);
+  const lateJoiner={...timing};
+  f.setThrottle('faster');
+  const shared=s.checkpoint(P.background,false,lateJoiner);
+  f.advance(20);f.fire();await Promise.all([waiting,shared]);
+  assert.deepEqual([timing.pacingMs,lateJoiner.pacingMs],[30,20]);
+  assert.deepEqual([timing.pacingLateMs,lateJoiner.pacingLateMs],[6,6],'Both observe the actual shared deadline');
+  assert.equal(s.diagnostics().waiting,0);
+ }finally{s.close();}
+});
+
+test('only private restore reads can share time with gate recounts and host previews', async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ const t={priorityMs:0,pacingMs:0,visibleNeighborhoodMs:0,visibleBaselineMs:0,visiblePatchMs:0,visibleOtherMs:0,sharedChecks:0};
+ const blocked=[],shared=[];
+ const gate=s.begin(P.visibleNeighborhood,'gate'),host=s.begin(P.visibleNeighborhood,'host');
+ const patch=s.begin(P.visibleNeighborhood,'patch'),baseline=s.begin(P.visibleNeighborhood,'baseline');
+ const ordinary=s.begin(P.visibleNeighborhood);
+ try{
+  const jobs=[s.checkpoint(P.background).then(()=>blocked.push('inventory')),s.checkpoint(P.background,true).then(()=>blocked.push('save')),
+   s.checkpoint(P.background,false,t,true).then(()=>shared.push('restore'))];
+  f.advance(1);baseline();f.advance(2);patch();f.advance(2);ordinary();
+  await turn();await turn();assert.deepEqual(shared,['restore']);assert.deepEqual(blocked,[]);
+  assert.deepEqual([t.visibleBaselineMs,t.visiblePatchMs,t.visibleOtherMs,t.visibleNeighborhoodMs,t.sharedChecks],[1,2,2,5,1]);
+  const center=s.begin(P.currentNode),edit=s.begin(P.mutation);
+  const read=s.checkpoint(P.background,false,t,true).then(()=>shared.push('evidence'));
+  edit();await turn();assert.deepEqual(shared,['restore']);
+  center();await read;assert.deepEqual(shared,['restore','evidence']);
+  gate();await turn();assert.deepEqual(blocked,[]);
+  host();await Promise.all(jobs);assert.equal(blocked.length,2);
+ }finally{baseline();patch();ordinary();gate();host();s.close();}
+});
+
+test('a concurrent preview cannot bypass the restore idle budget, inactive pause or subsequent navigation',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;let ran=false;
+ await s.checkpoint(P.background);
+ const hold=s.begin(P.visibleNeighborhood,'gate');
+ try{
+  const timing={priorityMs:0,pacingMs:0};
+  await s.checkpoint(P.visibleNeighborhood);
+  f.advance(7);
+  const pending=s.checkpoint(P.background,false,timing,true).then(()=>{ran=true;});
+  assert.deepEqual(f.delays,[24]);
+  const host=s.begin(P.visibleNeighborhood,'host');
+  assert.equal(f.timers.size,1,'Auxiliary admission preserves the full rest');
+  const center=s.begin(P.currentNode);
+  await turn();assert.equal(ran,false);
+  f.setForeground(false);s.pacing.backgroundEffort=()=>0;s.refreshPacing();
+  center();host();await turn();assert.equal(ran,false);
+  f.setForeground(true);s.refreshPacing();await pending;assert(ran);
+ }finally{hold();s.close();}
+});
+
+test('completed storage waits leave earlier CPU charged, priority live and real idle duration visible',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint(P.background);
+ f.advance(3);f.advance(18);assert.equal(s.completedStorageWait(3),18,'Reports the time actually refunded to this slice');
+ // A parallel request that started earlier cannot credit the same interval again.
+ assert.equal(s.completedStorageWait(2),0,'Overlapping waits get no second credit');
+ await s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[],'An IndexedDB turn already let the host handle input');
+ f.advance(3);
+ const waiting=s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[24],'The two CPU bursts still use up one work slice');
+ f.advance(8);assert.equal(s.completedStorageWait(21),0,'A pending shared idle window cannot be refunded');
+ const release=s.begin(P.currentNode);await turn();
+ assert.equal(s.completedIdleMs,8,'Navigation cancels the real wait early');
+ assert.equal(s.diagnostics().waiting,1,'A storage completion cannot outrun navigation');
+ release();await waiting;
+ f.advance(6);const next=s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[24,24]);
+ f.advance(31);f.fire();await next;assert.equal(s.completedIdleMs,39);
+ s.close();
+});
+
+test('storage cannot erase intervening CPU checkpoints or relax an inactive effort setting',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint(P.background);f.advance(5);await s.checkpoint(P.background);
+ f.advance(2);assert.equal(s.completedStorageWait(0),0,'A checkpoint marks intervening work');
+ const cpu=s.checkpoint(P.background);assert.deepEqual(f.delays,[24]);
+ f.fire();await cpu;f.setForeground(false);
+ f.advance(30);assert.equal(s.completedStorageWait(7),0,'Reduced inactive effort keeps wall-time pacing');
+ const inactive=s.checkpoint(P.background);assert.deepEqual(f.delays,[24,240]);
+ f.fire();await inactive;s.close();
+});
+
+test('native read waits cover part of the next rest once, without increasing the work allowance',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint();
+ f.advance(3);f.advance(8);assert.equal(s.completedStorageWait(3,true),8);
+ f.advance(2);assert.equal(s.completedStorageWait(11,true),2);
+ assert.equal(s.completedStorageWait(4,true),0,'Overlapping reads never earn another rest');
+ f.advance(3);
+ const elapsed={priorityMs:0,pacingMs:0,restCreditMs:0};
+ const first=s.checkpoint(P.background,false,elapsed),joined=s.checkpoint(P.background);
+ assert.deepEqual(f.delays,[14],'Six ms of work plus ten ms of native waiting leaves fourteen ms of rest');
+ assert.equal(elapsed.restCreditMs,10);
+ f.advance(14);f.fire();await Promise.all([first,joined]);
+ f.advance(6);const next=s.checkpoint();
+ assert.deepEqual(f.delays,[14,24],'A previous read cannot accelerate a later CPU-only slice');
+ f.advance(24);f.fire();await next;
+ const start=s.pacing.now();f.advance(100);s.completedStorageWait(start,true);f.advance(6);
+ const last=s.checkpoint();assert.equal(f.delays.at(-1),4,'Always leave at least the shortest scheduled host rest');
+ f.fire();await last;s.close();
+});
+
+test('admitted saves credit only their own completed storage waits once and preserve CPU and host rests',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint(P.background,true);
+ f.advance(3);f.advance(8);assert.equal(s.completedStorageWait(3,'snapshot'),8);
+ f.advance(5);s.completedStorageWait(11,true);f.advance(3);
+ const first=s.checkpoint(P.background,true);
+ assert.deepEqual(f.delays,[16],'The read in a different lane cannot cover the remaining save rest');
+ f.advance(16);f.fire();await first;
+ f.advance(6);const next=s.checkpoint(P.background,true);
+ assert.deepEqual(f.delays,[16,24],'Never carry a write credit to the next wave');
+ f.advance(24);f.fire();await next;
+ f.setForeground(false);s.pacing.backgroundEffort=()=>0;
+ const start=s.pacing.now();f.advance(50);assert.equal(s.completedStorageWait(start,'snapshot'),0);
+ const last=s.checkpoint(P.background,true);
+ assert.equal(f.delays.at(-1),24,'A save continues at normal pace even after losing foreground');
+ f.fire();await last;s.close();
+});
+
+test('partial rest never crosses a priority change, a paused owner or a reduced-effort host',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint();f.advance(10);s.completedStorageWait(0,true);
+ const release=s.begin(P.currentNode);release();f.advance(6);
+ const resumed=s.checkpoint();assert.deepEqual(f.delays,[24]);f.fire();await resumed;
+ f.setForeground(false);s.pacing.backgroundEffort=()=>10;
+ const now=s.pacing.now();f.advance(32);assert.equal(s.completedStorageWait(now,true),0);
+ const inactive=s.checkpoint();assert.equal(f.delays.at(-1),s.diagnostics().restMs);f.fire();await inactive;
+ s.close();
+});
+
+test('foreground native requests cannot pay for an inventory rest during or across their lease',async()=>{
+ const f=pacedScheduler(),s=f.scheduler;
+ await s.checkpoint();
+ const close=s.begin(P.visibleNeighborhood),nested=s.begin(P.currentNode);
+ f.advance(10);nested();f.advance(10);
+ assert.equal(s.completedStorageWait(10,true),0,'The visible owner remains active');
+ f.advance(2);close();f.advance(5);
+ assert.equal(s.completedStorageWait(20,true),0,'A pending read crossed foreground release');
+ const pending=s.checkpoint();assert.deepEqual(f.delays,[24]);f.fire();await pending;s.close();
+});
 
 test('background pacing creates shared host idle windows while foreground checkpoints stay immediate',async()=>{
  const f=pacedScheduler(),scheduler=f.scheduler;
@@ -204,6 +399,69 @@ test('native selection uses the selected Plex owning document, including sidepan
   active=view(type,true,'hidden');assert.equal(probe.isKplexIndexingForeground(),false);
  }
  assert.equal(calls,8,'One native selection read per hint, without enumerating leaves or reading geometry');
+});
+
+test('full background effort admits a required startup snapshot independently of native focus and regular saves',()=>{
+ const {Probe}=hostPacingProbe(),probe=new Probe();
+ let active=null;
+ Object.assign(probe,{
+  app:{workspace:{getActiveViewOfType:()=>active}},settings:{backgroundIndexingEffort:100},initialIndexComplete:true,
+ });
+ for (const view of [null, {getViewType:()=> 'plex',containerEl:{ownerDocument:{visibilityState:'visible',hasFocus:()=>false}}},
+  {getViewType:()=> 'sidepanel',containerEl:{ownerDocument:{visibilityState:'hidden',hasFocus:()=>true}}}]) {
+  active=view;
+  for (const effort of [100,99,10,0,100]) {
+   probe.settings.backgroundIndexingEffort=effort;
+   assert.equal(probe.cacheHint(true),effort===100,'Only full background effort admits startup without focus');
+   assert(!probe.cacheHint(false),'Regular saves still wait for focus');
+   assert(!probe.pacingHint(),'Saving does not claim that a native Plex has focus');
+  }
+ }
+ probe.unloading=true;
+ assert(!probe.cacheHint(true),'An unloading owner cannot admit a new startup save');
+});
+
+test('at reduced effort only an attached, focused Markdown Sidecar with a visible owner can admit a required startup snapshot alongside the Plex',()=>{
+ const {Probe}=hostPacingProbe(),probe=new Probe();
+ const doc={visibilityState:'visible',hasFocus:()=>true};
+ const leaf=type=>{
+  const entry={attached:true,visible:true};
+  entry.view={leaf:entry,getViewType:()=>type,containerEl:{ownerDocument:doc}};
+  return entry;
+ };
+ const host=leaf('plex'),sidecar=leaf('markdown'),ordinary=leaf('markdown');
+ let active=sidecar;
+ Object.assign(probe,{
+  app:{workspace:{getActiveViewOfType:()=>active.view}},settings:{backgroundIndexingEffort:10},initialIndexComplete:true,
+  sidecarLeaves:new Map([[host,sidecar]]),leafIsAttached:item=>item.attached,leafIsVisible:item=>item.visible,
+  isKplexLeafVisible:item=>['plex','sidepanel'].includes(item.view.getViewType())&&item.visible,
+ });
+ assert(!probe.pacingHint(),'Editor activity leaves background effort unchanged');
+ assert(!probe.cacheHint(false),'Ordinary edit persistence still requires active Plex focus');
+ assert(probe.cacheHint(true),'An active managed editor admits the initial durable save');
+ active=ordinary;assert(!probe.cacheHint(true),'Unrelated Markdown view');
+ active=sidecar;
+ for(const item of [host,sidecar])for(const field of ['visible','attached']){
+  item[field]=false;assert(!probe.cacheHint(true),field);item[field]=true;
+ }
+ host.view.containerEl.ownerDocument={...doc};assert(!probe.cacheHint(true),'Different owner window');
+ host.view.containerEl.ownerDocument=doc;
+ doc.hasFocus=()=>false;assert(!probe.cacheHint(true),'Other application');doc.hasFocus=()=>true;
+ doc.visibilityState='hidden';assert(!probe.cacheHint(true),'Hidden popout');doc.visibilityState='visible';
+ host.view.getViewType=()=> 'markdown';assert(!probe.cacheHint(true),'Retired owner');
+ host.view.getViewType=()=> 'sidepanel';assert(probe.cacheHint(true),'Visible panel owner');
+ sidecar.view.getViewType=()=> 'canvas';assert(!probe.cacheHint(true),'Different document type');
+ sidecar.view.getViewType=()=> 'markdown';probe.settings.backgroundIndexingEffort=0;
+ assert(!probe.cacheHint(true),'Explicit background pause');
+ active=host;assert(probe.cacheHint(false)&&probe.pacingHint(),'Direct Plex focus is unaffected');
+});
+
+test('an unchanged inactive pacing hint can wake a Sidecar snapshot without admitting other work',()=>{
+ const Probe=hostActivityProbe({}),probe=new Probe();let wakes=0;
+ Object.assign(probe,{lastIndexForeground:false,isKplexIndexingForeground:()=>false,index:{
+  refreshStartupCacheFocus:()=>wakes++,refreshHostActivity:()=>assert.fail('Pacing and metadata should not restart'),
+ }});
+ probe.refreshIndexActivity();assert.equal(wakes,1);
 });
 
 test('inactive startup retains normal pacing until its initial index is complete, then slows the same maintenance job',async()=>{

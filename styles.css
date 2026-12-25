@@ -86,7 +86,22 @@
   cursor: pointer;
 }
 
+.kplex-index-status-details {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.kplex-index-status-details progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin: 5px 0;
+  accent-color: var(--interactive-accent);
+}
+
 .kplex-index-activities {
+  margin-top: 4px;
   white-space: pre-line;
 }
 
@@ -124,9 +139,26 @@
 
 .kplex-index-status.is-updating,
 .kplex-topbar button.kplex-index-status.is-updating {
-  background: var(--color-red);
+  background: var(--color-yellow);
   box-shadow: var(--shadow-s);
-  animation: kplex-index-status-blink 1s ease-in-out infinite;
+  animation: kplex-index-status-pulse 1s ease-in-out 250ms infinite;
+}
+
+.kplex-index-status.is-waiting,
+.kplex-topbar button.kplex-index-status.is-waiting {
+  background: var(--color-yellow);
+  box-shadow: none;
+  animation: none;
+}
+
+/* A hollow center distinguishes a usable graph with background work at either location. */
+.kplex-index-status.is-updating.is-available:not(.is-paused)::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: var(--background-primary);
+  pointer-events: none;
 }
 
 .kplex-index-status.is-paused,
@@ -140,9 +172,9 @@
   left: 18px;
 }
 
-@keyframes kplex-index-status-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .25; }
+@keyframes kplex-index-status-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-yellow) 35%, transparent); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3742,10 +3774,10 @@ button.kplex-style-manager-row { height: fit-content; }
   background: #000;
 }
 
-/* A settled unavailable scope has no active work and must not suggest an endless spinner. */
+/* A reported failure stays distinct from a quiet wait or an active update. */
 .kplex-index-status.is-incomplete,
 .kplex-topbar button.kplex-index-status.is-incomplete {
-  background: var(--color-orange);
+  background: var(--color-red);
   box-shadow: none;
   animation: none;
 }

@@ -33,12 +33,15 @@ function cell(capture,row,name){return row[capture.columns.pass.indexOf(name)];}
 
 test('24/48-hour activity preserves startup and last-global explanation through local churn',()=>{
   const f=fixture();f.d.mark('onload');f.d.cause('uncovered-non-file');const global=f.begin('global','unscoped-resolved');
+  f.setNow(100);f.d.mark('first-visible-contributors-prepared');
   f.setNow(500);f.source.checked=88;f.end(global);f.d.mark('strict-ready');
   for(let hour=1;hour<=24;hour++){f.setNow(hour*HOUR);f.d.cause('known-file');const token=f.begin();f.source.checked+=2;f.source.vaultReads++;f.source.parses++;f.setNow(hour*HOUR+25);f.end(token);}
   const a=f.d.capture('on-demand','background','responsive','1.2.3');
   assert.equal(a.hours.length,25);assert.equal(a.totals[0],25);assert.equal(a.recent.length,16);assert.equal(a.omitted.rotated,9);
   assert.equal(cell(a,a.lastGlobal,'firstCause'),ACTIVITY_REASONS.indexOf('uncovered-non-file'));assert.equal(cell(a,a.lastGlobal,'checked'),88);
   assert.equal(a.milestones[ACTIVITY_MILESTONES.indexOf('strict-ready')],500);
+  assert.equal(a.milestones[ACTIVITY_MILESTONES.indexOf('first-visible-contributors-prepared')],100);
+  assert.equal(a.milestones[ACTIVITY_MILESTONES.indexOf('first-requested-scope-authoritative')],null);
   f.setNow(48*HOUR);const before=retained(f.d),b=f.d.capture();assert.deepEqual(retained(f.d),before,'Copy cannot rotate retained bins');
   assert.equal(b.hours.length,25);assert(b.hours.every(row=>row[0]>=24));assert.equal(b.totals[0],25);assert.equal(b.lastGlobal[2],0);
   assert.equal(b.clock,'monotonic-no-suspend-proof');assert.equal(b.longObservationGaps,0,'Idle copy is not synthetic observed activity');

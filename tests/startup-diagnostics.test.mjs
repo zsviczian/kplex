@@ -1,4 +1,5 @@
-/** Verify passive startup progress, private overlap summaries, and immutable readiness measurements. */
+/** Verify passive startup progress, live retry ownership, private overlap summaries and immutable
+ * readiness measurements without host or storage work. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { browserBundle } from "./support/browserTypeScript.mjs";
@@ -44,6 +45,29 @@ test("retry progress distinguishes passes without retaining detailed diagnostics
   assert.equal(fresh.progress("source").pass, 1, "New plugin lifetime starts a new pass count");
   d.dispose();d.phase("source", "source-reconciliation", 3);
   assert.equal(d.progress("source").pass, 2, "Unload stops pass updates");
+});
+
+test('a stopped comparison leaves historical progress but no live meter or stale retry after disposal',
+ /** Complete a timed pass before the next admission, including a long wait in between. */ () => {
+  const d = new StartupDiagnostics();
+  d.begin(true);
+  d.phase("source", "host-metadata-comparison", 4);
+  d.processed("source");
+  now += 10;
+  d.stopActivityPhase("source");
+  assert.equal(d.progress("source", true), null, "A waiting replacement must not inherit stale counts");
+  assert.equal(d.progress("source").processed, 1, "The interrupted progress is still observable in diagnostics");
+  now += 1000;
+  d.stopActivityPhase("source");
+  d.setSourceRetry({pass: 2, reason: "metadata"});
+  d.phase("source", "host-metadata-comparison", 5);
+  assert.deepEqual(d.sourceRetry(), {pass: 2, reason: "metadata"});
+  assert.equal(d.progress("source", true).processed, 0);
+  assert.equal(d.snapshot().phases[0].endedMs, 10, "A retry wait cannot inflate the comparison duration");
+  d.dispose();
+  d.setSourceRetry({pass: 3, reason: "retry"});
+  assert.equal(d.sourceRetry(), null);
+  assert.equal(d.progress("source", true), null);
 });
 
 /** Aggregate work remains observable after readiness without enabling detailed timings or owner tracking. */

@@ -1,5 +1,5 @@
 /** Shared field-targeted ontology editing lifetime for native and React-backed parent forms.
- * This owner opens the existing canonical editor; it never changes a connection or parent draft. */
+ * The active editor identifies its nested interactions without changing a connection or parent draft. */
 import type KplexPlugin from "../main";
 import {AddToOntologyModal} from "./AddToOntologyModal";
 
@@ -13,8 +13,8 @@ export class SelectedOntologyEditor {
   /** Parent submit guards use the same synchronous child ownership as close and focus restoration. */
   get active(): boolean {return this.dialog !== null;}
 
-  /** Nested modal interaction belongs to its parent session, including focus in its literal editors. */
-  owns(target: EventTarget): boolean {return !!this.dialog && "nodeType" in target && this.dialog.modalEl.contains(target as Node);}
+  /** Retiring the exact editor also releases its suggestion rows and usage dialogs. */
+  owns(target: EventTarget): boolean {return this.dialog?.ownsInteractionTarget(target) ?? false;}
 
   /** Open exactly the physical selected field, including the selected endpoint of an inverse pair. */
   open(field: string, invoker: HTMLElement, saved: () => void): void {

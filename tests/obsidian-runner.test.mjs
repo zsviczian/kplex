@@ -20,10 +20,123 @@ import { startupCacheIdentity } from "../scripts/testing/obsidian/startupCacheId
 import { startupRetainedMemory } from "../scripts/testing/obsidian/startupRetainedMemory.mjs";
 import {nativeDocumentSessions,withNativeDocumentSessions} from "../scripts/testing/obsidian/nativeDocumentSessions.mjs";
 import {emptyWikilinkCases} from "../scripts/testing/obsidian/emptyWikilinkCases.mjs";
+import {advanceStartupGate,holdProseStartup} from "../scripts/testing/obsidian/proseStartup.mjs";
 import ts from "typescript";
 import {createLightweightIndexingProbe} from "../scripts/testing/obsidian/indexingCpuProbe.mjs";
 import "./indexing-checkpoint.test.mjs";
 import "./indexing-consumer-probe.test.mjs";
+
+test('native startup counts can resolve, never retreat or swap gates',()=>{
+ const advance=runInNewContext('('+advanceStartupGate.toString()+')');
+ const peer={text:'…',empty:true,expected:1};
+ assert.equal(advance(peer,'≥2',false),false);
+ assert.equal(advance(peer,'≥1',false),true);
+ assert.equal(advance(peer,'…',true),false);
+ assert.equal(advance(peer,'0',true),false);
+ assert.equal(advance(peer,'1',false),true);
+ for(const label of ['0','2','≥1','…',''])assert.equal(advance(peer,label,true),false);
+ assert.equal(advance(peer,'1',true),false);
+ const zero={text:'0',empty:true,expected:0};
+ assert.equal(advance(zero,'',true),true);
+ assert.equal(advance(zero,'0',true),false);
+ const hidden={text:'0',empty:false,expected:0};
+ assert.equal(advance(hidden,'',true),false);
+ assert.equal(advance(hidden,'',false),true);
+ assert.equal(advance({text:'≥2',empty:false},'≥1',false),false);
+});
+
+/** Exercise the same serialization boundary as the native CLI without a desktop or live notes. */
+function proseStartupFixture(phase){
+ const changed=new Set(),modified=new Set(),reads=[],edited={path:'Center.md',stat:{size:0,mtime:10}};
+ const generation='active-1',c={startup:phase},hydration={run:1,phase:'preview',pages:0,outcome:'running'};
+ const key=phase==='pages'?'iterateSnapshotPages':'iterateSnapshotEvidence';
+ let revision=0,bytes='';
+ /** Require the original receiver, visitor and Promise result after any interception. */
+ const original=async function(meta,visit){assert.equal(this,cache);reads.push(meta);return visit(meta);};
+ const cache=Object.create({[key]:original});
+ const index={indexedDb:cache,activeSnapshotGeneration:generation,onDemandPreviewTasks:new Map(),state:{pages:new Map()},
+  getSnapshotHydrationDiagnostics:()=>({...hydration}),getSourceAcquisitionCounters:()=>({}),getSemanticPreparationDiagnostics:()=>({fullBuilds:0}),
+  isFullSnapshotHydrated:()=>hydration.outcome==='complete',hasCurrentFullSemanticGraph:()=>hydration.outcome==='complete',
+  hasPendingSnapshotHydration:()=>hydration.outcome==='running',sourceAcquisition:{hasSemanticDependencies:()=>true},
+  isOnDemandMode:()=>false,isBuilding:()=>false,hasActiveSourcePreparation:()=>false};
+ const p={index,initialIndexComplete:false,getIndexSourceRevision:()=>revision,getIndexStatus:()=>({upToDate:p.initialIndexComplete}),
+  startupDiagnostics:{snapshot:()=>({sessionWork:{}})}};
+ const f={p,restores:[],check:assert.ok,until:async(predicate,message)=>assert.ok(predicate(),message)};
+ /** Model native event references separately for the metadata cache and vault. */
+ const events=(listeners,expected)=>({
+  on(name,listener){assert.equal(name,expected);listeners.add(listener);return listener;},
+  offref(listener){assert.ok(listeners.delete(listener));},
+ });
+ const app={metadataCache:events(changed,'changed'),vault:{...events(modified,'modify'),getFileByPath:path=>path===edited.path?edited:null,read:async()=>bytes}};
+ const hold=runInNewContext('('+holdProseStartup.toString()+')',{performance});
+ return {p,c,cache,key,original,generation,hydration,edited,reads,changed,modified,
+  start:()=>hold(app,c,f,edited,generation),
+  /** Feed the actual listener closures independently of the helper's counters. */
+  save(file,marker){bytes=marker;revision++;file.stat.size=bytes.length;file.stat.mtime++;
+   for(const listener of modified)listener(file);
+   for(const listener of changed)listener(file,bytes);
+  },
+  /** Run fixture restoration in the same order as nativeBatch270. */
+  async cleanup(){for(const restore of f.restores.reverse())await restore();}
+ };
+}
+
+for(const phase of ['pages','evidence'])test('Sidecar startup holds only the selected active '+phase+' read through three genuine deliveries',async()=>{
+ const fixture=proseStartupFixture(phase),{p,c,cache,key,original,generation,hydration,edited,reads}=fixture;
+ const probe=fixture.start(),active={key:'active',generation},read=meta=>cache[key](meta,row=>row.generation);
+ assert.equal(await read(active),generation,'Do not delay preview or a different phase');
+ hydration.phase=phase;hydration.pages=phase==='pages'?0:20;
+ assert.equal(await read({...active,key:'checkpoint'}),generation);
+ assert.equal(await read({...active,generation:'other'}),'other');
+ const pending=read(active);assert.equal(reads.length,3);assert.ok(probe.held());assert.ok(!probe.ready());
+ const prior=probe.before();
+ fixture.save({path:edited.path,stat:{...edited.stat}},'unrelated');
+ await assert.rejects(probe.saved(prior,'unrelated'),/write and metadata/,'A same-path replacement is not an edit of this owner');
+ for(const marker of ['first','second','third']){
+  const before=probe.before();fixture.save(edited,marker);
+  await probe.saved(before,marker);
+  await assert.rejects(probe.saved(probe.before(),marker),/write and metadata/,'Never count one save twice');
+ }
+ const held=probe.capture('pending');assert.equal(held.receipts.length,3);assert.equal(held.changes,3);assert.equal(held.writes,3);
+ assert.equal(held.entered.hydration.phase,phase);assert.equal(reads.length,3);
+ p.initialIndexComplete=true;assert.ok(!probe.held(),'An early global readiness claim must invalidate the hold');p.initialIndexComplete=false;
+ hydration.run++;assert.ok(!probe.held(),'Supersession invalidates the probe');hydration.run--;
+ probe.release();c.release();assert.ok(!probe.held());assert.equal(await pending,generation);assert.equal(reads.length,4);
+ assert.equal(cache[key],original);assert.ok(!Object.hasOwn(cache,key),'Do not shadow the prototype after release');
+ p.initialIndexComplete=true;hydration.outcome='complete';
+ assert.ok(!probe.ready(),'The final edited source must be current');
+ p.index.state.pages.set(edited.path,{mtime:edited.stat.mtime});assert.ok(probe.ready());
+ await fixture.cleanup();assert.equal(fixture.modified.size+fixture.changed.size,0);
+});
+
+test('Sidecar startup refuses late attachment and releases owned native readers on failure',async()=>{
+ const fixture=proseStartupFixture('pages'),{cache,key,original,generation,hydration}=fixture;
+ hydration.pages=1;assert.throws(fixture.start,/interception window/);hydration.pages=0;
+ Object.defineProperty(cache,key,{value:original,writable:true,configurable:true});
+ const descriptor=Object.getOwnPropertyDescriptor(cache,key),probe=fixture.start();
+ hydration.phase='pages';
+ const pending=cache[key]({key:'active',generation},()=>{throw Error('real reader failed');});
+ assert.ok(probe.held());const rejected=assert.rejects(pending,/real reader failed/);
+ await fixture.cleanup();await rejected;
+ assert.deepEqual(Object.getOwnPropertyDescriptor(cache,key),descriptor);
+ assert.equal(fixture.modified.size+fixture.changed.size,0);
+});
+
+test('Sidecar startup requires matching metadata text and a real vault write for each new editor marker',async()=>{
+ const fixture=proseStartupFixture('evidence'),{cache,key,generation,hydration,edited}=fixture;
+ const probe=fixture.start();hydration.phase='evidence';hydration.pages=20;
+ const pending=cache[key]({key:'active',generation},()=>true);
+ try{
+  const before=probe.before();fixture.save(edited,'last save');
+  await assert.rejects(probe.saved(before,'new marker'),/write and metadata/);
+  for(const listener of fixture.changed)listener(edited,'new marker');
+  await assert.rejects(probe.saved(before,'new marker'),/did not reach/);
+  const next=probe.before();
+  for(const listener of fixture.changed)listener(edited,'last save');
+  await assert.rejects(probe.saved(next,'last save'),/write and metadata/);
+  assert.equal(probe.capture('stale').receipts.length,0);
+ }finally{await fixture.cleanup();await pending;}
+});
 
 const phoneDriverPath=new URL('../scripts/testing/obsidian/authoringWorkspacePhone.mjs',import.meta.url);
 const phoneDriver=ts.createSourceFile(phoneDriverPath.pathname,readFileSync(phoneDriverPath,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
@@ -641,7 +754,8 @@ test('authoring cache and application-restart receipts retain owned persisted de
  const relations=parse('src/core/graph/relations.ts'),exports={};
  new Function('exports',ts.transpileModule(declaration(relations,'LinkDirection')+'\n'+declaration(relations,'RelationType'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(exports);
  const snapshot=parse('src/index/IndexSnapshot.ts'),snapshotExports={};
- new Function('exports','LinkDirection',ts.transpileModule(declaration(snapshot,'persistedDeclarationFromEvidence'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(snapshotExports,exports.LinkDirection);
+ const serializer=declaration(snapshot,'copyProvenanceFields')+'\n'+declaration(snapshot,'persistedDeclarationFromEvidence');
+ new Function('exports','LinkDirection',ts.transpileModule(serializer,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(snapshotExports,exports.LinkDirection);
  const a='__owned/A.md',b='__owned/B.md',outside='Outside.md';
  const persist=(by,target,extra={})=>snapshotExports.persistedDeclarationFromEvidence({sourcePath:target,targetPath:by,
   declaredByPath:by,declaredTargetPath:target,declaredRole:'right',relationType:exports.RelationType.DEFINED,

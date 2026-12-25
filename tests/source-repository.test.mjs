@@ -158,10 +158,30 @@ test("elapsed flush and a durable stop include active producers; empty acquisiti
   } finally { state.repository.close(); }
 });
 
+test("read diagnostics distinguish attributed cancellation and supersession from storage faults", async () => {
+  const { repository, storage } = fixture();
+  let failures = 0;
+  storage.failed = () => { failures++; };
+  try {
+    for (const reason of ["cancelled", "superseded", "read-error", "cancelled"]) {
+      storage.open = async () => ({ transaction() { throw new source.SourceFactError(reason); } });
+      assert.equal((await repository.inspect("private.md", [])).reason, reason);
+    }
+    const report = repository.getDiagnostics();
+    assert.equal(failures, 1);
+    assert.equal(report.readFailures, 4);
+    assert.equal(report.readCancellations, 2);
+    assert.equal(report.readSupersessions, 1);
+    assert.equal(report.lastReadFailure, "cancelled");
+    assert(!JSON.stringify(report).includes("private.md"));
+  } finally { repository.close(); }
+});
+
 test("diagnostics allowlist strips paths, settings, property values, raw exceptions and arbitrary reasons", () => {
   const result = sanitizeSourceRepositoryDiagnostics({ storage: "available", activated: 3, unsaved: 2, path: "secret.md", body: "content",
     lastReason: "secret.md: private exception", lastReadFailure: "secret.md: private exception", familyFailures: { values: 4, "secret field": 500 }, sequenceMax: NaN,
-    factFormatVersion: "SECRET", settings: { ontology: "private" } });
+    readCancellations: -1, readSupersessions: Infinity, factFormatVersion: "SECRET", settings: { ontology: "private" } });
+  assert.equal(result.readCancellations, 0); assert.equal(result.readSupersessions, 0);
   assert.equal(result.activated, 3); assert.equal(result.unsaved, 2); assert.equal(result.familyFailures.values, 4);
   assert(!JSON.stringify(result).match(/secret|SECRET|private|ontology|content/));
   assert.deepEqual(Object.keys(result.familyFailures).sort(), [...SOURCE_FAMILIES].sort());

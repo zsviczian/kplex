@@ -6,9 +6,9 @@
  * its distinct result cannot authorize relationship readiness. Patch merging consumes the same
  * ordered, suppressed declarations as full compilation but resolves only after merging owners.
  * Property and body labels share URL name/search-alias policy without adding property evidence.
- * Repeated body URLs reuse node names and lazily reuse URL alias membership once a target has
- * several distinct labels. Membership
- * belongs only to this private compiler lifetime; ordered output arrays retain their semantics.
+ * Repeated occurrences reuse existing node names. Only new unnamed nodes derive display names
+ * from their semantic path or raw target. URL alias membership belongs only to this private
+ * compiler lifetime; ordered output arrays retain their semantics.
  * The compiler creates one explicitly private evidence store for owned-array appends. Finalization
  * and terminal rejection seal that permission before any compilation or retained generation escapes.
  */
@@ -36,6 +36,7 @@ import {
   type SourceFieldNameFact,
   type SourceReadBoundary,
   type SourceRevision,
+  type SourceTargetRef,
   type TagTreeOccurrence,
 } from "./source";
 import {
@@ -375,14 +376,15 @@ export class NormalizedGraphCompiler {
     );
   }
 
-  /** Reconcile private evidence order/suppression and resolve; cancellation never publishes a graph. */
+  /** Resolve the finalized private store without copying its entire key set. No further producer
+   * can mutate the buckets across cooperative yields; cancellation never publishes a graph. */
   async finish(): Promise<PortableGraphCompilation | null> {
     if (!(await this.finalizeDeclarations()) || !this.runtime.isCurrent()) return null;
 
     const resolved = await resolveEvidenceStoreCooperativeByKey(
       this.nodesByResolverKey,
       this.evidence,
-      { now: this.runtime.now, yield: this.runtime.yield, isCurrent: this.runtime.isCurrent },
+      { now: this.runtime.now, yield: this.runtime.yield, isCurrent: this.runtime.isCurrent, stableEvidence: true },
       this.runtime.resolverBatchSize,
       this.runtime.onProgress,
     );
@@ -478,9 +480,10 @@ export class NormalizedGraphCompiler {
     return true;
   }
 
+  /** Reuse either endpoint's materialized name while preserving the original pathless fallback. */
   private consumeFileTree(record: FileTreeOccurrence): boolean {
-    const source = this.ensureNode(record.source, this.fallbackName(record.source, record.target.rawTarget));
-    const target = this.ensureNode(record.target.entity, this.fallbackName(record.target.entity, record.target.rawTarget));
+    const source = this.ensureNode(record.source, record.target);
+    const target = this.ensureNode(record.target.entity, record.target);
     if (!source || !target) return false;
     this.addEvidence(record, source, target, "child", RelationType.DEFINED, LinkDirection.FROM, {
       sourceKind: "file-tree", definition: "file-tree",
@@ -488,6 +491,7 @@ export class NormalizedGraphCompiler {
     return true;
   }
 
+  /** Retain tag naming policy and lazily name new member endpoints. */
   private consumeTagTree(record: TagTreeOccurrence): boolean {
     if (record.membership === "tag-child") {
       const source = this.ensureNode(record.source, this.tagNameFromPath(record.source.semanticPath));
@@ -505,7 +509,7 @@ export class NormalizedGraphCompiler {
       ?? this.rawTagFromSourcePath(record.source.semanticPath);
     if (!rawTag) return false;
     const leaf = this.ensureTagPath(rawTag, record.source, record);
-    const member = this.ensureNode(record.target.entity, this.fallbackName(record.target.entity, record.target.rawTarget));
+    const member = this.ensureNode(record.target.entity, record.target);
     if (!leaf || !member) return false;
     this.addEvidence(record, leaf, member, "child", RelationType.DEFINED, LinkDirection.TO, {
       sourceKind: "tag-tree", definition: "tag-tree",
@@ -513,15 +517,16 @@ export class NormalizedGraphCompiler {
     return true;
   }
 
+  /** Reuse materialized names while refreshing both endpoint references for each host link. */
   private consumeHostLink(record: HostLinkOccurrence): boolean {
     // Aggregate host-link maps may briefly retain stale source/target paths. The legacy full build
     // ignored those entries unless the source (and, for resolved links, the target) already existed
     // in the structural graph. Preserve that behavior instead of materializing stale host-map keys.
     if (!this.nodes.has(record.source.id)) return true;
-    const source = this.ensureNode(record.source, this.fallbackName(record.source));
+    const source = this.ensureNode(record.source);
     if (!source) return false;
     if (record.kind === "obsidian-link" && !this.nodes.has(record.target.entity.id)) return true;
-    const target = this.ensureNode(record.target.entity, this.fallbackName(record.target.entity, record.target.rawTarget));
+    const target = this.ensureNode(record.target.entity, record.target);
     if (!target) return false;
     this.addInferred(record, source, target, record.kind);
     return true;
@@ -533,8 +538,8 @@ export class NormalizedGraphCompiler {
    * Image-only properties materialize presentation targets without contributing graph relations.
    */
   private consumeReference(record: SelectedReferenceCandidate): boolean {
-    const source = this.ensureNode(record.source, this.fallbackName(record.source));
-    const target = this.ensureNode(record.target.entity, this.fallbackName(record.target.entity, record.target.rawTarget));
+    const source = this.ensureNode(record.source);
+    const target = this.ensureNode(record.target.entity, record.target);
     if (!source || !target) return false;
     const value = record.value;
     for (const assignment of record.selection.assignments) {
@@ -576,8 +581,9 @@ export class NormalizedGraphCompiler {
     return true;
   }
 
+  /** Count discovered fields, reusing the declaring node's existing name where available. */
   private consumeFieldName(record: SourceFieldNameFact): boolean {
-    this.ensureNode(record.source, this.fallbackName(record.source));
+    this.ensureNode(record.source);
     if (!record.normalizedFieldName) return true;
     const current = this.discoveredFields.get(record.normalizedFieldName);
     this.discoveredFields.set(record.normalizedFieldName, {
@@ -589,7 +595,7 @@ export class NormalizedGraphCompiler {
 
   /** Append genuine metadata occurrences, including duplicates, and keep private URL membership current. */
   private consumeSemanticMetadata(record: SemanticMetadataOccurrence): boolean {
-    const node = this.ensureNode(record.source, this.fallbackName(record.source));
+    const node = this.ensureNode(record.source);
     if (!node) return false;
     if (record.metadataKind === "alias") {
       node.aliases.push(record.value);
@@ -627,8 +633,8 @@ export class NormalizedGraphCompiler {
    */
   private consumeDate(record: DatePropertyOccurrence): boolean {
     if (record.target.resolvedBy !== "daily-notes") return false;
-    const source = this.ensureNode(record.source, this.fallbackName(record.source));
-    const target = this.ensureNode(record.target.entity, this.fallbackName(record.target.entity, record.target.rawTarget));
+    const source = this.ensureNode(record.source);
+    const target = this.ensureNode(record.target.entity, record.target);
     const fieldName = record.provenance?.fieldName;
     const rawValue = record.provenance?.rawValue;
     if (!source || !target || !fieldName || typeof rawValue !== "string") return false;
@@ -748,10 +754,11 @@ export class NormalizedGraphCompiler {
 
   /**
    * Reuse an opaque identity or create its private node after handling synthetic/path collisions.
-   * An omitted name is derived only for a new node; an explicitly empty name stays empty. Existing
-   * nodes still refresh reference facts and materialized-entity requirements on every occurrence.
+   * A string supplies the exact name, including an explicit empty name. A producer target provides
+   * its lexical fallback only when a new node lacks a semantic path. Never retain the target record.
+   * Existing nodes still refresh reference facts and materialization requirements on every occurrence.
    */
-  private ensureNode(ref: SourceEntityRef, fallbackName?: string, url: string | null = null, requireEntityFact = true): CompiledGraphNode | null {
+  private ensureNode(ref: SourceEntityRef, nameOrTarget?: string | SourceTargetRef, url: string | null = null, requireEntityFact = true): CompiledGraphNode | null {
     let existing = this.nodes.get(ref.id);
     if (existing && this.syntheticNodes.has(ref.id) && existing.semanticPath !== ref.semanticPath) {
       // Producer IDs are opaque and may equal an earlier generated ancestor ID. Relocate only
@@ -805,7 +812,7 @@ export class NormalizedGraphCompiler {
       state: ref.state,
       ...(semanticPath === undefined ? {} : { semanticPath }),
       ...(ref.physicalPath === undefined ? {} : { physicalPath: ref.physicalPath }),
-      name: fallbackName ?? this.fallbackName(ref),
+      name: typeof nameOrTarget === "string" ? nameOrTarget : this.fallbackName(ref, nameOrTarget?.rawTarget),
       url: url ?? (ref.kind === "url" ? ref.semanticPath ?? null : null),
       semanticMtime: null,
       aliases: [],

@@ -97,7 +97,8 @@ for(const route of ['openActionSettings','openSettings'])test('explicit Settings
 /** Compile the actual initialization/fence/unload owners against finite native ports and a controllable data promise. */
 function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
  const source=ts.createSourceFile('main.ts',readFileSync(new URL('../src/main.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true),plugin=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='KplexPlugin');
- const methods=new Set(['onload','initializePlugin','whenInitialized','finishInitialization','installPreRestoreChangeFence','onunload','scheduleSettingsTabRegistration','registerSettingsTab','onExternalSettingsChange','register','activateView','installExternalSettings','refreshPeriodicPins','stopPeriodicPinTimer','readSavedPins']);
+ const methods=new Set(['onload','initializePlugin','whenInitialized','finishInitialization','installPreRestoreChangeFence','onunload','scheduleSettingsTabRegistration','registerSettingsTab','onExternalSettingsChange','register','activateView','installExternalSettings','refreshPeriodicPins','stopPeriodicPinTimer','readSavedPins',
+  'subscribeSidecar','subscribeKplexVisibility','notifySidecar']);
  const fields=plugin.members.filter(node=>ts.isPropertyDeclaration(node)&&node.initializer&&(node.initializer.kind===ts.SyntaxKind.NullKeyword||node.initializer.kind===ts.SyntaxKind.TrueKeyword||node.initializer.kind===ts.SyntaxKind.FalseKeyword||ts.isNumericLiteral(node.initializer)||ts.isNewExpression(node.initializer)&&['Map','Set','WeakMap','WeakSet','Promise','PublicationSitePreview'].includes(node.initializer.expression.getText(source))));
  const text='class InitializingPlugin extends NativePlugin {'+fields.map(node=>node.getText(source)).join('\n')+'\n'+plugin.members.filter(node=>ts.isMethodDeclaration(node)&&methods.has(node.name.getText(source))).map(node=>node.getText(source)).join('\n')+'\n}';
  let resolveData,rejectData;const data=new Promise((resolve,reject)=>{resolveData=resolve;rejectData=reject;}),calls=[],notices=[],errors=[],views=new Map(),jobs=new Map();let timer=0;
@@ -113,7 +114,7 @@ function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
  let resolveCss,rejectCss,enteredCss,cssAttached=false;
  const css=new Promise((resolve,reject)=>{resolveCss=resolve;rejectCss=reject;}),cssEntered=new Promise(resolve=>{enteredCss=resolve;});
  if(nativeCss)Object.defineProperty(NativePlugin.prototype,'loadCSS',{configurable:true,writable:true,value:function(...args){calls.push(['css',this,args]);enteredCss();return css.then(value=>{cssAttached=true;this.register(()=>{cssAttached=false;});return value;});}});
- class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}}
+ class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}observeSnapshotMarkdownEdit(file){calls.push(['snapshot-edit',file]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}}
  class Tab{disposeOntologySettings(){}disposeActionSettings(){}}
  const dependencies={NativePlugin,window:mainWindow,installNativeStartupGate:nativeStartupGateFor(mainWindow),NodeLinkClipboard:class{dispose(){}},LocalVideoThumbnails,PublicationSitePreview,createObsidianTranslator:()=>key=>key,TFile:File,TFolder:Folder,savedNodeHistory,
   migrateAndMergeSettings:raw=>structuredClone(raw),startupIndexPolicy:settings=>({device:'desktop',mode:settings.indexingMode,beforeView:false}),readObsidianPresentationEnvironment:()=>({device:'desktop',keyConvention:'windows'}),migrateActionPreferences:raw=>({preferences:raw.actionPreferences,migrated:false,issues:[],skippedDefaults:[]}),captureSettingsPolicy:()=>({}),classifySettingsChange:()=>({render:false,nodeVisuals:false,semanticInvalidation:false}),appearanceThemes:pinContracts,STYLE_SETTINGS_KEYS:pinContracts.STYLE_SETTINGS_KEYS,isPeriodicPin:pinContracts.isPeriodicPin,resolveSavedPins:pinContracts.resolveSavedPins,GraphIndex:Index,
@@ -224,6 +225,20 @@ for(const retire of [false,true])test('cold startup admits saved-settings initia
  }finally{f.owner.unload();f.jobs.clear();}
 });
 
+test('startup cache wake subscriptions follow plugin initialization and retire with their owner',async()=>{
+ const f=asyncInitializationFixture();let wakes=0;
+ try{
+  await f.owner.onload();f.runStartup();
+  assert.equal(f.owner.sidecarListeners.size,0);assert.equal(f.owner.kplexVisibilityListeners.size,0);
+  f.resolve();assert.equal(await f.owner.whenInitialized(),true);
+  f.owner.index.refreshStartupCacheFocus=()=>wakes++;
+  f.owner.notifySidecar();assert.equal(wakes,1);
+  for(const listener of f.owner.kplexVisibilityListeners)listener();
+  assert.equal(wakes,2);
+ }finally{f.owner.unload();f.jobs.clear();}
+ assert.equal(f.owner.sidecarListeners.size,0);assert.equal(f.owner.kplexVisibilityListeners.size,0);
+});
+
 test('async settings leave onload promptly while API, editor, actions and saved configuration await the native data owner',async()=>{
  const f=asyncInitializationFixture();try{
   await f.owner.onload();f.runStartup();assert.equal(f.views.size,3);assert.equal(f.owner.api,null);assert.equal(f.mainWindow.kplexApi,undefined);assert.equal(f.owner.index,undefined);assert(!f.calls.includes('actions'));assert(!f.calls.includes('suggest'));
@@ -290,6 +305,9 @@ test('pending native host events retain the existing exact pre-restore observati
   assert.equal(replay[0][1],created);assert.equal(replay[1][1],old);assert.equal(f.owner.initializationSourceChanges.size,0);
   assert(f.owner.preRestoreReasons.has('vault:delete'),'Creating the index must not discard the saved-center deletion observation');
   f.vault.emit('modify',created);assert(f.calls.some(call=>Array.isArray(call)&&call[0]==='observe'&&call[1]===created),'The same listener hands subsequent work to the real index capability');
+  const edits=f.calls.filter(call=>Array.isArray(call)&&call[0]==='snapshot-edit');
+  assert.equal(edits.length,1,'Only a live save reaches the hydration observer');
+  assert.equal(edits[0][1],created,'The observer receives the exact native file after rename');
  }finally{f.owner.unload();f.jobs.clear();}
 });
 

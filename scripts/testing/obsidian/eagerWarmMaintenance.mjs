@@ -36,12 +36,24 @@ async function scenario(app,c) {
     require('node:fs').writeFileSync(c.backupPath,JSON.stringify({layout,data:c.originalData,enabled:c.originalEnabled,sourcePath:source.path,originalText,originalStat}));
     const host=app.workspace.getLeavesOfType('k-plex-react-view')[0];p.notifyNavigation(source.path,host);await p.saveSettings(false,false);await p.settingsWriteQueue;
     await app.plugins.disablePlugin('k-plex');disabled=true;await app.plugins.enablePlugin('k-plex');disabled=false;p=app.plugins.plugins['k-plex'];focus();
-    const acquisition=p.index.sourceAcquisition,repository=acquisition.repository,inspect=repository.inspectWithLocalDependencies;
+    await p.whenInitialized();
+    const acquisition=p.index.sourceAcquisition,repository=acquisition.repository,inspect=repository.inspectWithLocalDependencies,headers=repository.headPage;
     c.progress={phase:'warm-graph-before-audit'};
     let entered=false;const held=new Promise(done=>unlock=done);c.release=()=>unlock();
     /** Delay only broad initial comparison; urgent source readers retain their normal methods. */
     const wrapper=async function(...args){entered=true;await held;return inspect.apply(this,args);};
-    repository.inspectWithLocalDependencies=wrapper;restoreReader=()=>{if(repository.inspectWithLocalDependencies===wrapper)repository.inspectWithLocalDependencies=inspect;};
+    /** A current cache takes the paged restart path before the older per-file comparison.
+     * Leave exact-owner lookups and retirement reads available to foreground maintenance. */
+    const page=async function(...args){
+     if(args[2]?.hostObservations&&!args[2]?.sourceId){entered=true;await held;}
+     return headers.apply(this,args);
+    };
+    repository.inspectWithLocalDependencies=wrapper;repository.headPage=page;
+    restoreReader=()=>{
+     if(repository.inspectWithLocalDependencies===wrapper)repository.inspectWithLocalDependencies=inspect;
+     if(repository.headPage===page)repository.headPage=headers;
+    };
+    if(!app.workspace.getLeavesOfType('k-plex-react-view').length)app.commands.executeCommandById('k-plex:kplex-start');
     await until(()=>entered&&ready(),'Warm graph did not load ahead of its held audit');
     check(acquisition.inventory&&!acquisition.hasSemanticDependencies(),'Initial audit unexpectedly closed before interaction');
     check(acquisition.canPrepareWarmMaintenance(),'Fresh source headers did not admit warm repair');
@@ -82,7 +94,7 @@ async function scenario(app,c) {
     if(p)await clean('restored-source-backlog',()=>until(()=>ready()&&!p.index.sourceAcquisition.inventory,'Restored note did not settle'));
     await clean('disable-before-config',async()=>{await app.plugins.disablePlugin('k-plex');disabled=true;});
     await clean('restore-data',()=>app.vault.adapter.write(c.configRelative+'/plugins/k-plex/data.json',c.originalData));
-    await clean('enable-after-config',async()=>{await app.plugins.enablePlugin('k-plex');disabled=false;});
+    await clean('enable-after-config',async()=>{await app.plugins.enablePlugin('k-plex');disabled=false;await app.plugins.plugins['k-plex'].whenInitialized();});
     await clean('restore-layout',async()=>{await app.workspace.changeLayout(layout);await app.plugins.plugins['k-plex'].settingsWriteQueue;});
     await clean('settled-data-bytes',()=>app.vault.adapter.write(c.configRelative+'/plugins/k-plex/data.json',c.originalData));
     await clean('enabled-bytes',()=>app.vault.adapter.write(c.configRelative+'/community-plugins.json',c.originalEnabled));

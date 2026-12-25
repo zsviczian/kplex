@@ -1,4 +1,5 @@
-/** Exercise production host acquisition with explicit public-host fixtures, not substitute collectors. */
+/** Exercise production host acquisition with explicit public-host fixtures, including native
+ * folder attribution and the distinction between absent and contradictory membership evidence. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -118,6 +119,43 @@ function hostFixture(backgroundCheckpoint, runBackgroundWork, onPresentationInpu
   const facts = async (path, family) => { const result = []; assert.equal(await repository.visit(path, family, records => { result.push(...records); return true; }), "ready"); return result; };
   return { files, metadata, text, legacy, resolutions, reads, parses, app, repository, acquisition, cache, parser, add, facts,
     close() { acquisition.close(); repository.close(); assert.equal(vault.count(), 0); assert.equal(app.metadataCache.count(), 0); assert.equal(timers.size, 0); } };
+}
+
+for (const reason of ['origin-missing', 'origin-empty', 'origin-moved', 'parent', 'destination', 'duplicate',
+  'child-type', 'child-name', 'child-parent', 'child-path']) {
+  test('startup folder rejection identifies ' + reason + ' without persisting the coordinate',
+    /** A root-only rename lacking any one of these proofs still requires the ordinary resolver audit. */ () => {
+      const f = hostFixture(), vault = f.app.vault, a = f.acquisition;
+      try {
+        const parent = vault.getRoot(), folder = new window.SourceTestFolder(), child = new window.SourceTestFolder();
+        Object.assign(folder, {parent, path: 'PrivateNew', name: 'PrivateNew', children: [child]});
+        Object.assign(child, {parent: folder, path: 'PrivateNew/Nested', name: 'Nested'});
+        const folders = new Map([[parent, {path: '', children: 1}], [folder, {path: 'PrivateOld', children: 1}],
+          [child, {path: 'PrivateOld/Nested', children: 0}]]);
+        const folderPaths = new Set(['', 'PrivateOld', 'PrivateOld/Nested']);
+        if (reason === 'origin-missing') folders.delete(folder);
+        if (reason === 'origin-empty') folders.get(folder).children = 0;
+        if (reason === 'origin-moved') folders.get(folder).movedTo = 'Elsewhere';
+        if (reason === 'parent') folders.delete(parent);
+        if (reason === 'destination') folderPaths.add(folder.path);
+        if (reason === 'duplicate') {
+          folders.get(folder).children = 2;
+          folder.children.push(child);
+        }
+        if (reason === 'child-parent') child.parent = parent;
+        if (reason === 'child-name') child.name = '';
+        if (reason === 'child-type') folder.children = [{}];
+        if (reason === 'child-path') child.path = 'PrivateOther/Nested';
+        a.start();
+        a.borrowHydratingFolders({filesByPath: f.files, folderPaths}, folders);
+        vault.trigger('rename', folder, 'PrivateOld');
+        f.app.metadataCache.trigger('resolved');
+        const d = a.getRecoveryDiagnostics();
+        assert.deepEqual([d.folderProofFailure, d.uncoveredResolverCause, d.resolutionUncertain, d.dependenciesReady],
+          ['startup-' + reason, 'incomplete-folder-proof', true, false]);
+        assert(!JSON.stringify(d).includes('Private'));
+      } finally { f.close(); }
+    });
 }
 
 test("independently scheduled source inventory owns P4 and yields to P3 without losing its unload fence", async () => {

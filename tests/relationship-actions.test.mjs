@@ -424,7 +424,7 @@ for (const outcome of ["fresh", "stale", "failed", "sources", "sources-pending"]
       pruneMissingDirtyMarkdownPaths: () => {}, startupGraphSeedPaths: () => [],
     };
     context.settings = {};
-    for (const name of ["hasIndexMaintenanceDemand", "ensureInitialIndex", "performRebuild", "isAutomaticBuildRetryBlocked", "isInterruptedGraphStartup", "isStartupGraphRetryDeferred", "noteInterruptedHydration", "scheduleStartupGraphRetry", "adoptInitialSourceIndex", "retireCoveredCreateReason", "retireCoveredMarkdownBacklog", "isBackgroundIndexingPaused"]) {
+    for (const name of ["hasIndexMaintenanceDemand", "ensureInitialIndex", "initialIndexBuild", "performRebuild", "isAutomaticBuildRetryBlocked", "isInterruptedGraphStartup", "isStartupGraphRetryDeferred", "noteInterruptedHydration", "scheduleStartupGraphRetry", "adoptInitialSourceIndex", "retireCoveredCreateReason", "retireCoveredMarkdownBacklog", "isBackgroundIndexingPaused"]) {
       context[name] = productionFunction("src/main.ts", name, { Platform: { isIosApp: false } });
     }
     const task = context.ensureInitialIndex();
@@ -462,7 +462,9 @@ test("settled semantic failure exposes incomplete status while real active work 
     },
   };
   const facts = productionFunction("src/main.ts", "computeIndexStatusFacts", {});
-  assert.deepEqual(await facts.call(context, 2), { upToDate: false, phase: "incomplete", indexedFiles: 2, totalFiles: 2 });
+  assert.deepEqual(await facts.call(context, 2), {
+    upToDate: false, phase: "incomplete", incompleteReason: "semantic-scope", indexedFiles: 2, totalFiles: 2,
+  });
   active = true;
   assert.deepEqual(await facts.call(context, 2), { upToDate: false, phase: "updating", indexedFiles: 2, totalFiles: 2 });
 });

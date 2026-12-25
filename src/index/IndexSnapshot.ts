@@ -2,8 +2,10 @@
  * Serializes K-Plex semantic snapshots and captures physical vault inventory for startup
  * reconciliation. Cached direction rows carry the canonical resolver policy marker; legacy rows
  * reuse their retained evidence through cooperative resolution. Optional row fields are sparse
- * because IndexedDB clones even undefined own properties. Readers accept both representations.
- * Callers own storage, hydration and publication lifetimes.
+ * because IndexedDB clones even undefined own properties. Readers accept both representations,
+ * reuse exact page paths and create independent sparse runtime objects even for shared stored rows.
+ * A startup observer may record folder identities during this same traversal. The observer
+ * changes neither persisted fields nor the signature. Callers own storage and publication.
  */
 import { TFile, TFolder, type App } from "obsidian";
 import { encodeIndexSettingsSignature } from "../core/graph/settingsPolicy";
@@ -109,11 +111,18 @@ export type VaultInventory = {
   folderPaths: Set<string>;
 };
 
-/** Cheap deterministic marker that includes attachments and empty folders. The tree walk is
- * O(vault entries), performs no file reads, and is shared with the restore inventory pass. */
-function scanVault(app: App, retainInventory: boolean): VaultInventory {
+type PreviousStamp = Readonly<{ file: TFile; mtime: number; size: number }>;
+type SnapshotStamp = Readonly<{ signature: string; previousSignature?: string; physicalCount: number | null }>;
+
+/** When saving a single physical edit, fork the running marker at that exact native file.
+ * The old marker must still cover every other file and folder. Share sorting, traversal and
+ * the entire unchanged prefix with the normal signature, without retaining another inventory. */
+function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp,
+  pages?: ReadonlyMap<string, GraphPage>, observeFolder?: (folder: TFolder) => void): VaultInventory & SnapshotStamp {
   let hash = 2166136261 >>> 0;
+  let prior: number | undefined;
   let count = 0;
+  let matches = true;
   const filesByPath = new Map<string, TFile>();
   const folderPaths = new Set<string>();
   const root = app.vault.getRoot();
@@ -123,7 +132,15 @@ function scanVault(app: App, retainInventory: boolean): VaultInventory {
     // Obsidian's real root reports "/" while some test/adapter roots report "". Folder graph
     // identity uses "folder:/" for both; retain that canonical inventory identity only here.
     if (retainInventory) folderPaths.add(folder === root ? "" : folder.path);
-    hash = hashText(hash, `D\0${folder.path}\0`);
+    observeFolder?.(folder);
+    if (pages && matches) {
+      const path = folder === root ? "folder:/" : `folder:${folder.path}`;
+      const page = pages.get(path);
+      matches = page?.path === path && page.isFolder && !page.transient;
+    }
+    const directory = `D\0${folder.path}\0`;
+    hash = hashText(hash, directory);
+    if (prior !== undefined) prior = hashText(prior, directory);
     count += 1;
     const children = [...folder.children].sort((a, b) => a.path.localeCompare(b.path));
     for (const child of children) {
@@ -133,20 +150,41 @@ function scanVault(app: App, retainInventory: boolean): VaultInventory {
       }
       if (!(child instanceof TFile)) continue;
       if (retainInventory) filesByPath.set(child.path, child);
-      hash = hashText(hash, `F\0${child.path}\0${child.stat.mtime}\0${child.stat.size}\0`);
+      if (pages && matches) {
+        const page = pages.get(child.path);
+        matches = page?.path === child.path && page.file === child && !page.transient;
+      }
+      const stamp = `F\0${child.path}\0${child.stat.mtime}\0${child.stat.size}\0`;
+      if (child === previous?.file) prior = hashText(hash, `F\0${child.path}\0${previous.mtime}\0${previous.size}\0`);
+      else if (prior !== undefined) prior = hashText(prior, stamp);
+      hash = hashText(hash, stamp);
       count += 1;
     }
   }
-  return { signature: `${count}:${hash.toString(16).padStart(8, "0")}`, filesByPath, folderPaths };
+  const marker = (value: number): string => `${count}:${value.toString(16).padStart(8, "0")}`;
+  return { signature: marker(hash), filesByPath, folderPaths, physicalCount: matches ? count : null,
+    ...(prior === undefined ? {} : { previousSignature: marker(prior) }) };
 }
 
 /** Capture the startup file inventory and signature in one vault-tree pass. */
-export function captureVaultInventory(app: App): VaultInventory {
-  return scanVault(app, true);
+export function captureVaultInventory(app: App, observeFolder?: (folder: TFolder) => void): VaultInventory {
+  return scanVault(app, true, undefined, undefined, observeFolder);
 }
 
 export function computeVaultSignature(app: App): string {
   return scanVault(app, false).signature;
+}
+
+/** A verified active root and one changed page need only their previous and current markers. */
+export function compareVaultStamp(app: App, previous: PreviousStamp): { signature: string; previousSignature?: string } {
+  return scanVault(app, false, previous);
+}
+
+/** Prove every native endpoint has its exact graph owner while computing the ordinary save
+ * stamp. A null count means an absent or replaced endpoint. The writer compares a successful
+ * count with its actual outgoing rows to rule out stale extras without a second inventory. */
+export function captureSnapshotStamp(app: App, pages: ReadonlyMap<string, GraphPage>, previous?: PreviousStamp): SnapshotStamp {
+  return scanVault(app, false, previous, pages);
 }
 
 /** Format 2 separates semantic validity from the disposable schema-3 presentation fields. */
@@ -167,13 +205,18 @@ export function persistedDeclarationFromEvidence(item: RelationEvidence): Persis
     ),
     sourceKind: item.sourceKind,
   };
+  copyProvenanceFields(row, item);
+  return row;
+}
+
+/** Leave absent optional fields unallocated in both directions. Zero offsets and empty values are meaningful. */
+function copyProvenanceFields(row: EvidenceProvenance, item: EvidenceProvenance): void {
   if (item.definition !== undefined) row.definition = item.definition;
   if (item.fieldName !== undefined) row.fieldName = item.fieldName;
   if (item.rawValue !== undefined) row.rawValue = item.rawValue;
   if (item.line !== undefined) row.line = item.line;
   if (item.start !== undefined) row.start = item.start;
   if (item.end !== undefined) row.end = item.end;
-  return row;
 }
 
 /** Keep all role flags and independently defined metadata. Both preview and chunk stores clone this row. */
@@ -189,6 +232,12 @@ function persistedRelationFromRelation(targetPath: string, relation: Relation): 
     isNextFriend: relation.isNextFriend,
     isPreviousFriend: relation.isPreviousFriend,
   };
+  copyRelationFields(row, relation);
+  return row;
+}
+
+/** Preserve every supplied type and definition independently of flags, without allocating twelve empty slots per edge. */
+function copyRelationFields(row: PersistedRelation | Relation, relation: PersistedRelation | Relation): void {
   if (relation.parentType !== undefined) row.parentType = relation.parentType;
   if (relation.parentTypeDefinition !== undefined) row.parentTypeDefinition = relation.parentTypeDefinition;
   if (relation.childType !== undefined) row.childType = relation.childType;
@@ -201,7 +250,6 @@ function persistedRelationFromRelation(targetPath: string, relation: Relation): 
   if (relation.nextFriendTypeDefinition !== undefined) row.nextFriendTypeDefinition = relation.nextFriendTypeDefinition;
   if (relation.previousFriendType !== undefined) row.previousFriendType = relation.previousFriendType;
   if (relation.previousFriendTypeDefinition !== undefined) row.previousFriendTypeDefinition = relation.previousFriendTypeDefinition;
-  return row;
 }
 
 /** Preserve neighbour order without retaining a second array of entries for high-degree pages. */
@@ -263,8 +311,11 @@ export function resolvePersistedPageFile(app: App, page: PersistedPage): TFile |
   return candidate instanceof TFile ? candidate : null;
 }
 
-export function addPersistedPageToState(state: GraphState, saved: PersistedPage, app: App): void {
-  const file = resolvePersistedPageFile(app, saved);
+/** Only a restore guarded by the same physical inventory may skip probing known absent targets. */
+export function addPersistedPageToState(
+  state: GraphState, saved: PersistedPage, app: App, inventory?: ReadonlyMap<string, TFile>,
+): GraphPage {
+  const file = inventory && saved.filePath === null && !inventory.has(saved.path) ? null : resolvePersistedPageFile(app, saved);
   const page: GraphPage = {
     path: saved.path,
     file,
@@ -286,9 +337,16 @@ export function addPersistedPageToState(state: GraphState, saved: PersistedPage,
   };
   state.pages.set(page.path, page);
   state.lowercasePathMap.set(page.path.toLowerCase(), page.path);
+  return page;
 }
 
-/** Restore current-policy neighbours; legacy/unsupported rows stay empty until retained evidence is resolved. */
+/** Keep one path string per exact endpoint instead of retaining a fresh structured clone on every edge.
+ * Detached evidence and noncanonical keys retain the original value without any case or alias resolution. */
+function restoredPath(path: string, page: GraphPage | undefined): string {
+  return page?.path === path ? page.path : path;
+}
+
+/** Restore independent current-policy neighbours; legacy/unsupported rows stay empty until retained evidence is resolved. */
 export function hydratePersistedPageRelations(state: GraphState, saved: PersistedPage): boolean {
   const source = state.pages.get(saved.path);
   source?.neighbours.clear();
@@ -297,29 +355,19 @@ export function hydratePersistedPageRelations(state: GraphState, saved: Persiste
   for (const persisted of saved.relations) {
     const target = state.pages.get(persisted.targetPath);
     if (!target) continue;
-    source.neighbours.set(persisted.targetPath, {
+    const relation: Relation = {
       target,
       direction: persisted.direction,
       isHidden: persisted.isHidden,
       isParent: persisted.isParent,
-      parentType: persisted.parentType,
-      parentTypeDefinition: persisted.parentTypeDefinition,
       isChild: persisted.isChild,
-      childType: persisted.childType,
-      childTypeDefinition: persisted.childTypeDefinition,
       isLeftFriend: persisted.isLeftFriend,
-      leftFriendType: persisted.leftFriendType,
-      leftFriendTypeDefinition: persisted.leftFriendTypeDefinition,
       isRightFriend: persisted.isRightFriend,
-      rightFriendType: persisted.rightFriendType,
-      rightFriendTypeDefinition: persisted.rightFriendTypeDefinition,
       isNextFriend: persisted.isNextFriend,
-      nextFriendType: persisted.nextFriendType,
-      nextFriendTypeDefinition: persisted.nextFriendTypeDefinition,
       isPreviousFriend: persisted.isPreviousFriend,
-      previousFriendType: persisted.previousFriendType,
-      previousFriendTypeDefinition: persisted.previousFriendTypeDefinition,
-    });
+    };
+    copyRelationFields(relation, persisted);
+    source.neighbours.set(restoredPath(persisted.targetPath, target), relation);
   }
   return true;
 }
@@ -330,18 +378,13 @@ export function hydratePersistedRelations(state: GraphState, pages: Iterable<Per
   return complete;
 }
 
+/** Keep declaration multiplicity and original evidence even when a cached endpoint is absent. */
 export function addPersistedEvidenceToState(state: GraphState, declaration: PersistedEvidenceDeclaration): void {
-  const provenance: EvidenceProvenance = {
-    sourceKind: declaration.sourceKind,
-    definition: declaration.definition,
-    fieldName: declaration.fieldName,
-    rawValue: declaration.rawValue,
-    line: declaration.line,
-    start: declaration.start,
-    end: declaration.end,
-  };
+  const provenance: EvidenceProvenance = {sourceKind: declaration.sourceKind};
+  copyProvenanceFields(provenance, declaration);
   state.evidence.addDeclaration(
-    declaration.sourcePath, declaration.targetPath, declaration.role,
+    restoredPath(declaration.sourcePath, state.pages.get(declaration.sourcePath)),
+    restoredPath(declaration.targetPath, state.pages.get(declaration.targetPath)), declaration.role,
     declaration.relationType, declaration.direction, provenance,
   );
 }

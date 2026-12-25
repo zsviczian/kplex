@@ -4,6 +4,7 @@
  * Arrow regressions retain neutral property inputs and reciprocal heading-link counts across
  * collection order. URL work-count probes forward real compiler operations and restore their temporary
  * instrumentation; membership regressions retain metadata duplicates, cancellation and terminal cleanup.
+ * Host-link work probes count actual name derivations, pair indexing and private resolution passes.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -714,6 +715,61 @@ test("canonical URL materialization preserves raw source facts without default-s
   const result = await compileRecords([{ kind: "entity", source, sourceRevision: revision, entity: source, name: "Owner", url: null },
     { ...record, target: { ...record.target, entity: pathless }, label: undefined, aliases: [] }]);
   assert.equal(result.compilation.nodes.get(pathless.id).url, raw);
+});
+
+/** Exercise many singleton pairs plus reciprocal contributions and an exact pathless fallback. */
+test("full compilation reuses names, indexes each local pair once and streams private resolution", async () => {
+  const sourceRevision = core.sourceRevision("host-work");
+  const docs = Array.from({ length: 600 }, /** Opaque identities and semantic paths stay distinct. */
+    (_, i) => ({ id: core.nodeId("owner-" + i), kind: "document", state: "materialized", semanticPath: "Notes/N" + i + ".md" }));
+  const records = docs.map(/** Explicitly empty names must survive later host evidence. */
+    source => ({ kind: "entity", source, entity: source, sourceRevision, name: "", url: null }));
+  /** Emit genuine directed observations. Incoming links must resolve on the same pair as outgoing ones. */
+  function link(source, entity) {
+    records.push({ kind: "obsidian-link", source, sourceRevision, occurrenceCount: 1,
+      target: { entity, rawTarget: entity.semanticPath, resolvedBy: "host" } });
+  }
+  for (const [i, doc] of docs.entries()) {
+    if (!i) continue;
+    link(doc, docs[0]);
+    if (i % 3 === 0) link(docs[0], doc);
+  }
+  const ghost = { id: core.nodeId("opaque-ghost"), kind: "unresolved", state: "unresolved" };
+  records.push({ kind: "unresolved-link", source: docs[0], sourceRevision, occurrenceCount: 1,
+    target: { entity: ghost, rawTarget: "Missing/Placeholder.md", resolvedBy: "unresolved" } });
+  let names = 0, pathWrites = 0, unions = 0, reopens = 0;
+  const restore = [];
+  /** Forward exact operations; temporary wrappers live only on this private compiler/store. */
+  function count(owner, name, increment) {
+    const original = owner[name];
+    owner[name] = /** Preserve instance calls and their results. */ function (...args) {
+      increment();
+      return original.apply(this, args);
+    };
+    restore.push(/** Remove the instance override, revealing the unchanged prototype. */ () => delete owner[name]);
+  }
+  let graph;
+  try {
+    ({ compilation: graph } = await compileRecords(records, {
+      /** Observe only this compilation and exclude later explanation and declaration reads. */
+      observeCompiler(compiler) {
+        count(compiler, "fallbackName", /** Name derivation for new endpoints. */ () => names++);
+        count(compiler.evidence, "indexPairKey", /** Each pair has two indexed endpoints. */ () => pathWrites++);
+        count(compiler.evidence, "allPairKeys", /** A standalone private store needs no key union. */ () => unions++);
+        count(compiler.evidence, "between", /** Resolution should use the opened bucket. */ () => reopens++);
+      },
+    }));
+  } finally { for (const release of restore) release(); }
+  assert.deepEqual({ names, pathWrites, unions, reopens }, { names: 1, pathWrites: 1200, unions: 0, reopens: 0 });
+  const hub = graph.node(docs[0].id);
+  assert.equal(hub.name, "");
+  assert.equal(hub.neighbours.size, 600);
+  assert.equal(graph.node(ghost.id).name, "Placeholder");
+  assert.equal(graph.node(ghost.id).semanticPath, undefined);
+  assert.equal(graph.evidenceBetween(docs[0].id, docs[3].id).length, 2);
+  assert.equal(hub.neighbours.get(docs[3].semanticPath).direction, core.LinkDirection.BOTH);
+  assert.equal(hub.neighbours.get(docs[1].semanticPath).direction, core.LinkDirection.TO);
+  assert.equal([...graph.declarations()].length, 799);
 });
 
 /** Repeated URLs need neither source-name derivation nor an alias index when no aliases were supplied. */

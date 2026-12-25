@@ -2398,8 +2398,23 @@ export const englishCatalog = {
   },
   "index.startupRechecking": {
     message: "Processing pending changes",
-    context: "A repeated source-reconciliation pass; its real note count starts again for that pass.",
+    context: "A later check for pending changes after an earlier pass finished.",
     params: [],
+  },
+  "index.retryVaultChanged": {
+    message: "Pass {pass} · The vault changed during the previous check",
+    context: "Current attempt to validate notes after a change invalidated an earlier check. No specific file or user action is known.",
+    params: ["pass"], referenceParams: [],
+  },
+  "index.retryMetadata": {
+    message: "Pass {pass} · Note metadata was unavailable",
+    context: "Current attempt to validate notes after the previous check lacked Obsidian metadata.",
+    params: ["pass"], referenceParams: [],
+  },
+  "index.retryIncomplete": {
+    message: "Pass {pass} · The previous check did not finish",
+    context: "Current attempt to validate notes when no more specific reason for the interruption is known.",
+    params: ["pass"], referenceParams: [],
   },
   "index.startupDependencyCompletion": {
     message: "Finalizing note dependencies",
@@ -2409,6 +2424,36 @@ export const englishCatalog = {
   "index.startupResolution": {
     message: "Finalizing link resolution",
     context: "Actual startup activity; no estimated percentage is implied.",
+    params: [],
+  },
+  "index.buildInterrupted": {message: "Index update interrupted. Run “Rebuild index” to retry.", context: "No automatic retry remains for the current inputs. Names the Rebuild index command.", params: []},
+  "index.changesQueued": {message: "Changes queued for indexing", context: "A real change is awaiting a quiet interval or foreground work.", params: []},
+  "index.waitingValidation": {message: "Waiting for note validation", context: "Source authority remains pending between validation passes.", params: []},
+  "index.applyingChanges": {message: "Applying note changes", context: "An incremental update or requested relationship refresh is running.", params: []},
+  "index.cacheSaveFailed": {message: "Couldn’t save the index for the next startup.", context: "The graph may be usable, but the latest durable snapshot failed.", params: []},
+  "index.waitingMetadata": {
+    message: "Waiting for Obsidian note metadata",
+    context: "A current note is missing native metadata. Waiting does not imply active indexing.",
+    params: [],
+  },
+  "index.preparingStructure": {
+    message: "Preparing files and folders",
+    context: "Active graph build stage before the note pass.",
+    params: [],
+  },
+  "index.preparingLinks": {
+    message: "Reading links from Obsidian",
+    context: "Reading the host link maps before building the graph.",
+    params: [],
+  },
+  "index.preparingBodies": {
+    message: "Preparing note contents",
+    context: "Preparing note text before the graph build can process it.",
+    params: [],
+  },
+  "index.graphAvailable": {
+    message: "Graph available",
+    context: "Status heading when the graph is usable while background work continues.",
     params: [],
   },
   "index.waitingNativeResolution": {
@@ -2542,7 +2587,7 @@ export const englishCatalog = {
     params: ["indexed", "total"], referenceParams: [],
   },
   "index.incompleteBubble": {
-    message: "Indexing in progress. Graph and search results are incomplete. Hover the index indicator to see current status.",
+    message: "Graph and search results may be incomplete during startup. Hover over the indicator or press and hold it for details.",
     context: "One-time startup info bubble shown beside the updating index indicator while K-Plex is still building or hydrating its authoritative graph.",
     params: [],
   },

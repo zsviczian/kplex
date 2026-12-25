@@ -29,11 +29,271 @@ For example, an installed manifest `0.4.1` and embedded build `0.4.2` remain dis
 zero pauses automatic inactive-tab work (including visible-view preparation), 10 is the conservative default, and 100 uses the selected
 foreground speed. It is not a CPU percentage. Initial preparation remains uninterrupted, and a
 snapshot save already admitted while focused keeps progressing after switching away.
+At 100% effort the required save of a coherent startup graph can also begin while
+unfocused. Lower effort keeps the K-Plex focus check, including the visible paired
+Sidecar exception at positive effort. Ordinary edit saves still require K-Plex focus.
 `index.cache.persistence.waitingForFocus` distinguishes a due save held before admission from an
 active writer or storage failure. The previous complete cache remains usable while it waits.
 The recorded pacing preference is still Responsive/Balanced/Faster; these passive snapshots do not
 record a focus timeline or measure CPU. The inactive native brand mark dims to 0.5 independently
 of whether there is currently work to do.
+
+Within `index.cache.persistence`, `cancellationsByPhase` groups storage-confirmed cancellations
+by interrupted phase and `cancellationsByKind` groups them by the change that interrupted
+the writer. Each summary adds up to `admittedCancellations`.
+A wait for focus contributes to neither. The two distributions do not identify which edit
+interrupted a particular phase. `foldedSaves` counts activated writers that incorporated
+physical-only edits, once per save regardless of the number of edits. Only positive counts
+appear in these optional fields. Earlier builds did not capture them.
+
+`index.cache.persistence.restoreDelta` counts added and removed files separately from
+folders. The optional pair `foldersAdded` and `foldersRemoved` counts folder paths present
+on just one side of the comparison. Nine new notes in two new nested folders count as nine
+added files and two added folders. An empty folder can change with zero file additions.
+Matching positive counts on both sides do not establish a rename. A missing pair means that
+the report supplies no folder counts for that comparison. These counts contain no names.
+
+`restoreRejection` retains the first rejected candidate's reason even if a later fallback
+succeeds. It can identify a structural mismatch with no chunk read error. A specific guard
+failure takes precedence over a generic incomplete or cancelled read. `buildTrigger` identifies
+the first full build that actually started in this plugin lifetime, including
+`startup:source-adoption`. The two fields are independent. Use `index.hydration.route` and
+`index.work` to check the recovery path and outcome.
+
+`index.hydration.navigation` explains time spent preparing a full saved graph before
+navigation. It excludes the small targeted preview and later evidence loading. The four
+optional rows measure the page stream, the second pass binding relationships, display
+facets and search entries. Retries accumulate in the same rows for the current restore.
+The elapsed times use the renderer clock. Waits are included in each row's `elapsedMs`
+and appear once the waiting caller resumes.
+`index.hydration.evidenceTiming` uses the same counters for evidence loading after
+navigation. It stays separate so a long evidence stream cannot inflate time to navigation.
+
+- `priorityMs` measures holds behind higher-priority work, including navigation or edits.
+  The highest blocking lane gets each interval in `mutationMs`, `currentNodeMs`,
+  `visibleNeighborhoodMs` or `urlInventoryMs`. The time it takes the caller to resume
+  after release is included only in the total. Do not add these portions to that total.
+  Within `visibleNeighborhoodMs` the counters `visibleBaselineMs`, `visiblePatchMs`,
+  `visibleOtherMs`, `visibleHostMs` and `visibleGateMs` attribute each interval once in
+  that order. The first three cover structural preparation, visible changes and remaining
+  foreground owners, including sorted folder covers. A private restore can continue
+  alongside provisional note and tag previews and gate
+  recounts when those are the only higher-priority requests. `sharedChecks` counts admitted
+  checkpoints during that overlap. Source verification and writes retain their usual priority.
+- `decodeMs` covers synchronous processing of completed chunks, including the consumer
+  that installs records into the private graph. No per-record timer runs.
+- `pacingMs` measures time in shared scheduler rests or an inactive-effort pause.
+  `pacingLateMs` measures the portion after the scheduled rest deadline. It includes
+  continuation delays and cannot distinguish app throttling from other work on the machine.
+  `restCreditMs` measures the scheduled reduction in rests opened by that phase after
+  uninterrupted native storage waits. Shorter timers can be interrupted, so this value
+  cannot predict elapsed time saved. The CPU allowance remains unchanged and each
+  scheduled rest still leaves at least four milliseconds for the host.
+- `yieldMs` measures explicit yields to the host event loop.
+- `reads` and `readMs` cover completed IndexedDB transaction batches for chunked page and
+  relationship streams. For facets they cover completed body-cache batches, including
+  lookups served by queued writes. A hot in-memory field cache hit bypasses those batches.
+  `readCreditMs` measures the part of native transaction waits credited as idle time by
+  the scheduler. Memory hits receive no credit. Legacy cursor reads are outside these counters.
+- In `facets`, `bodySkipped` counts Markdown inputs where the selected display fields
+  need no body or must await host metadata. `bodyHotHits` and `bodyQueuedHits` count
+  lookups satisfied by the field cache and write queue before a storage request.
+  `bodyTransactions` counts native read transactions, `bodyRequests` counts individual
+  key lookups and `bodyStoreHits` counts records that pass validation. A later queued
+  replacement can still take precedence over a validated record. A lower transaction
+  count with the same number of requests means more lookups shared each transaction.
+- `firstReadAfterMs` measures the time from entering a chunk stream until it issues its first
+  read. It includes connection setup and any priority or pacing waits. A stream interrupted
+  before the first read contributes to the row totals but does not set this field.
+
+`physicalChecks` and `physicalCheckMs` summarize repeated checks of the physical vault
+during these stages. Their duration can overlap a row's elapsed time. `publishMs` covers
+synchronous installation of the navigable graph and notification of subscribers. The
+`navigable-graph-published` activity milestone identifies a trusted warm publication.
+These measurements include concurrent renderer activity and cannot establish CPU, disk
+latency or screen paint. They retain no file names and cause no additional cache traffic.
+
+`index.recovery.warmPreview` describes attempts to avoid preparing the entire vault's
+structure ahead of the saved graph. Compare `checks`, `matches` and `baselines`.
+`refreshes` includes local checks after gaps in resolver notifications.
+`contributorChecks` and `contributorMatches` cover the subset that checked cached bodies
+for differing direct Markdown relationships. One attempt examines at most eight peers
+with a combined physical size of at most 1 MiB. It never reads their Markdown files.
+`lastBlock` records the last reason for structural fallback. For example, `role` means
+that a relationship still differed, while `budget` means the local limit was reached.
+Editing still requires current source authority.
+`deferredChecks` and `deferredMatches` count the subset using a compatible snapshot that
+still needs source verification. A locally matching first hop can avoid a competing structural
+pass. During this check Markdown neighbors must also match their reciprocal roles and
+cross-links so their gates can use the same local graph. A missing or changed center,
+clipped Markdown neighbor or unconfirmed endpoint can produce
+`stale-center` or `stale-endpoint`. `window` refers to unavailable startup tracking.
+For an initially fresh preview, `endpoint-unverified` indicates a missing physical
+observation, `endpoint-changed` a differing file stamp and `endpoint-replaced` a changed
+native binding. An unchanged peer can still qualify after a resolver notification.
+Its captured file identity and stamps remain valid only for this scheduling decision.
+
+For a `role` fallback, inspect `directionMismatches`, `ontologyMismatches`,
+`inferenceMismatches`, `roleMismatches` and `reciprocalMismatches`. Several differences
+can apply to one check. `contributorMisses` counts unavailable cached inputs.
+`contributorInterruptions` counts interrupted reads or local comparisons.
+`contributorRetries` and `contributorRecoveries` show how often a single retry after
+unrelated resolver activity was attempted and succeeded. `contributorFreshRetries`
+counts retries where the earlier preview had a gap but the new contributor check
+observed every subsequent notification. The comparison still needs fresh inputs
+and matching relationship roles. An unsuccessful retry decision records one
+reason, in order of precedence. `contributorRetryLimit` means the one retry was
+spent. `contributorWindowChanges` covers a changed view or source selection.
+`contributorOwnerChanges` covers a changed native owner or metadata object.
+`contributorMaintenanceChanges` means some maintenance was unaccounted for.
+`contributorHostGaps` means the new check lacked continuous evidence that every
+notification concerned unrelated files.
+
+On an unchanged Eager restart with a saved preview, source verification can start
+after private relations have loaded, while the full display and search are prepared.
+The verifier and navigation timings can overlap. If verification finishes first,
+promotion drains any pending graph repairs. Each relationship write still requires
+current evidence. A completed source check avoids a second warm header walk.
+
+When a tree change interrupts a compatible snapshot, `index.hydration.topologyRechecks`
+counts attempts to recheck the native tree. Before the first page, a membership
+change can request that check. After decoding starts, the reader needs either
+a live rename or a verified membership change with a foreground file commit.
+Every intervening publication must be accounted for at interruption and again
+after source closure. A structural refresh alone cannot authorize recovery.
+If the initial inventory matched the saved graph, a file still missing after
+source closure disqualifies a retry before another page read. The partial graph and cursor are
+discarded before the wait. Only the same active generation can reopen from the
+beginning after a fresh physical check and source reconciliation.
+`topologyWaitMs` includes the source check, background scheduling and rereading
+the active generation. `topologyRetries` counts actual reopenings of the page
+stream. The original interruption remains in `firstFailure`. Compare the final
+route, repair result, full builds and saves to see whether recovery succeeded.
+Only one retry is available. A changed policy, replaced owner, deletion from the
+saved graph or another move can require normal recovery. Temporary additions
+that disappear before recovery need no replacement generation on their own.
+If the foreground graph already published a changed link destination, the repair
+recompiles that owner even when aggregate link counts match. The existing
+`lastRepair.forced` includes those owners.
+
+For an interrupted partial page stream, `index.hydration.topologyAdmission`
+records the initial decision. `topologyPublications` counts public graph revisions
+since the preview. The corresponding `topologyFilePatches`,
+`topologyInitialBaselines` and `topologyRenames` count file commits, structural
+refreshes and endpoint remaps in that interval. Later publications can change
+`topologyBaselines` and block recapture even after a successful admission.
+
+| Code | Decision at interruption |
+| --- | --- |
+| `membership`, `rename` | Physical membership or a live rename qualified for the source check. |
+| `no-change`, `no-live-commit` | No membership loss or rename was observed, or the tree changed without a file commit or rename. |
+| `publication-gap`, `publication-limit` | The counts do not account for every revision or exceed the 256-publication limit. |
+| `reader-failed`, `policy`, `saved-endpoint` | A storage read failed, the policy changed, or a rename touched a saved endpoint. |
+| `window-missing`, `window-replaced`, `preview`, `folders` | Live observations, the visible preview or the original folder identities were unavailable. |
+| `candidate`, `superseded`, `build`, `retry-limit` | The generation is ineligible, the request changed, another build is running or the retry was already spent. |
+
+The optional `topologyRecovery` field identifies the last decision. A saved
+preview endpoint (`saved-endpoint`) and an ineligible snapshot (`ineligible`)
+skip the attempt. After `waiting`, a rejection identifies the failed check as
+`source`, `generation`, `unsettled`, `delta` or `proof`. A new stream progresses
+from `reopened` to `restored` or `rejected`. A restored stream still needs the
+ordinary repair and persistence receipts to establish durable reuse.
+
+For `unsettled`, `index.hydration.topologyBlock` identifies the first failed check.
+
+| Code | Why the saved stream could not reopen |
+| --- | --- |
+| `build`, `structure`, `dependencies` | A build or tree operation is active, or source dependencies are unavailable. |
+| `journal-missing`, `journal-limit` | The graph journal is absent or more than 256 owners still require repair. |
+| `window-missing`, `window-replaced` | The original live edit observations are unavailable or belong to another hydration run. |
+| `edit-limit`, `publication-limit` | A distinct edit could not be retained, or the combined publication count exceeded the batch limit. |
+| `saved-endpoint`, `publication-gap` | A rename affected the saved preview, or some intervening publication could not be accounted for. |
+
+`topologyJournal` counts distinct pending Markdown paths at the first recovery
+check, including resolver notifications and affected referrers. It can greatly
+exceed the number of edited files. If that count exceeds 256, a completed source
+sweep can nominate unchanged owners for a fresh comparison. The sweep must have
+authenticated their values, metadata, URLs and individual resolution targets.
+`topologyResolverCandidates` counts nominations that still pass the original
+file and event checks. The comparison retains at most 8,192 fixed-size receipts
+during this recovery. It keeps no note bodies or URLs.
+
+`topologyResolverMatches` counts entries retired only after the new graph was
+published with the same native file and semantic signature. An older saved
+signature or a newer event leaves that path pending. If more than 256 owners
+remain after reading the saved pages, `journal-limit` can also accompany a
+`rejected` retry. A later dependency lookup still checks the expanded repair
+size. A cancelled sweep grants no graph coverage.
+
+`topologyBaselines` counts actual structural publications when the check reached
+publication accounting. `warmPreview.baselines` counts requests. Only after the
+old stream has been discarded and sources have settled can several accounted
+structural publications qualify for one fresh decode. This never resumes a
+partially read page. The new decode rechecks the physical tree, owner identities,
+current policy and required repairs.
+
+`index.recovery.startupJoin` describes the most recent decision to wait for
+source verification before starting a replacement build. The outcome records
+an absent source task (`inactive`), ineligible preview (`preview`), unresolved
+native metadata (`native`), or the state of the wait. `waits` is zero or one.
+`handoffs` counts joins of successor checks after structural changes. They
+share the original timeout. `elapsedMs` includes the waits and is recorded at
+completion. Only current source authority selects the compiler.
+
+After successful hydration a cached graph can still need changes before its
+relationships are current. If a folder moves during source verification,
+`index.hydration.lastRepairBlock` can report `structure-changed` even though
+hydration succeeded. This distinguishes a changed native tree from a settings
+or semantic policy change. A busy writer or an unfinished source pass can
+defer an intact repair. A rejected plan cannot be replayed against a new tree.
+During that verification K-Plex can reuse the bounded native folder inventory
+from hydration. It releases the inventory when verification closes. A verified
+Markdown inventory can also confirm that a remembered note disappeared while
+its canvas was closed, even if an unrelated folder changed.
+
+`index.recovery.startupRepair` appears when a rejected repair hands a cached
+display to the startup source verifier. `adoptions` counts attempts to adopt
+current sources. `signals` counts readiness notifications accepted for review,
+and `resumes` counts those still current when startup resumed. A new edit can
+supersede a notification. `builds` counts requests for the startup compiler.
+Compare this with completed and interrupted builds in `index.work.graphBuilds`.
+`firstSignalMs` and `firstBuildMs` are elapsed times from the handoff. Each
+is absent until observed. Already verified sources can start compilation
+without another notification. A gap can include superseded signals, pending
+work or a quiet period. These session counters add no storage writes.
+
+While source verification is still running, a local request can prepare its
+preview without replacing a fully hydrated Eager graph. If the status becomes
+incomplete, `index.status.incompleteReason` reports the first blocking condition
+at export time. The codes distinguish an interrupted build (`build-interrupted`),
+source validation (`source-validation`), missing semantic coverage (`semantic-scope`),
+search vocabulary (`search-vocabulary`), gate counts (`local-counts`) and startup
+adoption (`startup`). A healthy center alone cannot certify the complete index.
+
+For a compatible snapshot with one modified Markdown note and unchanged structure, source
+verification can begin when the read-only graph is published, alongside evidence loading.
+`index.hydration.repairSourceWaitMs` measures time the repair still spent joining source work.
+`repairLookupMs` covers the reverse dependency lookup and `repairPatchMs` covers applying
+the graph repair, including any storage or scheduling waits in that work. These are elapsed
+times across attempts. `repairElapsedMs` also includes time between attempts.
+
+`index.cache.persistence.lastRepair.journal` counts pending source entries at admission.
+Older builds sampled the live journal after acknowledgement, so zero could hide actual
+repairs. `extraReferrers` counts additional owners selected through reverse lookup.
+`semanticReferrers` counts how many of those required semantic publication.
+`forced`, `missingSignature` and `signatureChanges` split `semantic` into owners requiring
+recompilation for resolution or endpoint changes, owners lacking a saved fingerprint and
+owners whose previous topology fingerprint differed. `provenanceOnly` counts evidence
+changes with unchanged topology. A real semantic or evidence change still requires a
+coherent replacement generation. These counters contain no paths or signatures.
+
+The current `index.cache.writer` reports `pagesMs` and `evidenceMs` for each finished
+phase of a full write. Within them, `storageWaitMs` counts waiting for successful transactions
+after dispatch, `storageCreditMs` is the portion excluded from work accounting, and
+`checkpointMs` measures waits at scheduler checkpoints. These values overlap the phase
+totals. An admitted writer can count its own native waits toward the next rest, preserving
+the CPU allowance, minimum rest and host task boundary. Reduced background effort receives
+no such credit. The timings are omitted from persisted session history.
 
 `index.work` shows the active and six most recent finished attempts of each kind in the current
 plugin lifetime. Graph builds record the trigger, coalesced backlog categories, queued Markdown
@@ -43,12 +303,108 @@ preparation was active, and whether the build requested an inventory pause. Sour
 record the trigger, the matching uncovered-resolver category when available, last phase, number
 of source owners visited, revision-change counts, and whether a build paused the pass. Both
 use elapsed milliseconds from the same renderer clock so overlapping intervals can be compared.
-An inventory's `sourceSweepMs` breaks out pacing, cached inspection, dependency maintenance,
-host-observation digestion and saves, and source acquisition during the per-note scan. These
-totals measure elapsed time within each step, including asynchronous waits.
-Elapsed phase time includes waits and yields. Every field is a fixed category, count, timing or
+
+`attempt` starts at one and advances on a replacement inventory until successful closure.
+`metadataCompared` counts completed comparisons against cached metadata before the source
+sweep. An interrupted comparison can show substantial progress even when `visited` is zero.
+`metadataReused` is the subset that matched an earlier interrupted attempt after checking
+the current host facts, file identity, revision and selected source again. These comparisons
+avoid a second metadata-family read. The subsequent resolver sweep still runs in full.
+`metadataRetained` counts exact retry records admitted during the pass. `metadataOverBudget`
+counts admissions prevented by the shared memory limit and `metadataOversize` counts records
+rejected by a per-note size or density guard. `metadataInvalidated` counts retained entries
+that did not pass the current selection and metadata comparison. The short-lived records
+preserve ordered facts in compact UTF-8 form and never add IndexedDB rows.
+`deferredCoordinates` counts owners whose intrinsic metadata could be checked before
+updating a changed file order. The subsequent full projection still verifies the actual
+positions. Repeated interruptions during startup can extend the quiet period for another
+inventory to two, three or four seconds. `retryQuietMs` records this requested interval.
+The deadline remains four seconds from the first notification of the waiting retry.
+`readTransactions` and `writeTransactions` count successful read-only and read/write source
+repository transactions during the inventory, including concurrent readers and temporary
+leases. A read/write transaction need not change source data. `familyVisits` and
+`familyComparisons` count component access and comparison operations.
+
+An inventory's `sourceSweepMs` gives elapsed times for pacing, inspection, dependencies,
+host observations and acquisition. Several measurements overlap. Within `hostObservations`,
+`fingerprint` includes `fingerprintCheckpoint` waits, of which `fingerprintIdle` measures
+scheduled rests. `observationWrites` times the batched saves. Across the entire inventory,
+`inventoryIdle` measures shared scheduler rests on completion, including early cancellation.
+`inventoryRestCredit` counts scheduled reductions across shared rests during that pass.
+These reductions can overlap graph hydration. Only native storage waits qualify.
+Validation work and reduced inactive effort keep their existing pacing.
+`storagePending` measures successful native request and commit waits.
+`validationPending` covers asynchronous digest operations and cooperative renderer yields
+during source validation. Each category counts overlapping intervals once. Its `Credited`
+and `Uncredited` fields show how much of that wait the scheduler deducted from the current
+work slice and how much it left charged. A shared rest, another scheduling boundary or reduced
+background effort can prevent a deduction. Synchronous preparation remains charged. Storage,
+validation and idle intervals can overlap each other. These are elapsed times, with possible
+concurrent renderer work. Adding them will overstate the duration.
+
+`index.recovery.source.folderProofFailure` identifies the last recorded reason that a folder
+event lacked reliable local coverage. Check the inventory's own `folderProofFailure` for
+attribution to a particular pass. During startup, `startup-missing` and `startup-retired`
+describe the lifetime of the captured inventory. `startup-capacity` indicates a size limit.
+`startup-path`, `startup-membership` and `startup-identity` distinguish coordinate, child-count
+and native object checks. `startup-busy` and `startup-sweep` indicate overlapping work.
+Newer builds split `startup-identity` into `startup-file-origin` and `startup-folder-origin`
+for original membership, `startup-root-lookup` and `startup-member-lookup` for old and new
+vault lookups, and `startup-final-check` for the final consistency check. A verified filename
+rename survives the separate descendant notification of a parent move only while the same
+file, parent, names and path lookups agree. Moves between captured parents also require
+matching membership counts at both ends. Newer reports split file-origin failures into
+`startup-markdown-*` and `startup-attachment-*` codes with suffixes `missing`, `replaced`
+or `mapping` for absent originals, changed native identities and broken rename chains.
+An unmatched native notification can still require global verification without a folder reason.
+
+The activity milestone `first-visible-contributors-prepared` records the first publication
+that includes selected visible neighbors with the requested center during recovery. It can
+precede `first-requested-scope-authoritative` because verified positive relationships can
+be displayed while other incoming links are still being checked. Only the complete source
+and relationship checks can authorize editing. Neither milestone measures a screen repaint.
+
+Every field is a fixed category, count, timing or
 Boolean. No note or folder keys, content, or exception messages are recorded. These receipts are
 held in memory and exported through the same privacy projection on both commands.
+
+When a broad inventory cannot finish validation, `firstProofMiss` gives the first known
+stage that lacked evidence. For example, `dependency-selection` concerns the per-note lookup
+and `final-dependencies` concerns the check of the entire result. A cancelled inventory can
+have an end cause without a missing proof. Optional positive counts distinguish observed
+storage unavailability (`storageUnavailable`), attempts to wait for a live connection
+(`storageWaits`), successful reconnects (`storageRecoveries`) and in-memory repairs
+without a durable receipt (`unsavedRepairs`). A reconnect still requires validation.
+`resolverReuses` counts initial resolver notifications satisfied by the current
+owner's validated observation during that sweep, avoiding a second acquisition.
+These counts concern operations and may overlap. They do not measure unique notes.
+
+`index.recovery.source.waitingForMetadata` appears while a live Markdown file lacks
+the Obsidian metadata needed for validation. A matching event can release the wait.
+The existing 30-second poll can also detect silent recovery by checking that one file.
+No new inventory or database write is needed to check the wait. Dependency authority
+still requires the ordinary completion checks.
+
+Four optional session counters distinguish pauses from repeated work. `metadataWaits`
+counts entries into that wait. `staleOwnersRetired` counts queued references whose
+path lookup still returned the old file after verified removal from the Markdown
+catalog. `inventoryRetriesDeferred` counts requests deferred during an active scan,
+metadata wait or retry delay. `sameRevisionRetries` counts broad retries after
+an incomplete or failed pass on unchanged source input. Automatic retries for
+unchanged failures back off up to five minutes. These counters omit zeros and
+store no paths, note content or additional IndexedDB records.
+
+The `snapshot-structure-mismatch` decision means a complete save could not match
+its graph to the native tree. The old generation remains active. A
+`vault:snapshot-structure` build trigger identifies a coordinated repair.
+An `indexing` phase transition requires an admitted compiler. Count attempts and
+their outcomes from build receipts, since consecutive stages can share a label.
+
+`index.recovery.source.folderProofFailure` identifies the last failed folder check at
+resolver close. It distinguishes incomplete membership, missing source authority, and
+missing or invalidated checks for creation or mutation. `restartFirstSequenceBlock` identifies
+the first obstacle to retaining source header work across an observed sequence change.
+These optional codes stay in the current session. They add no per-file records to history.
 
 When native topology changes require broad source validation, K-Plex waits for a one-second
 quiet interval within a four-second coalescing window. If Obsidian still reports that link
@@ -103,6 +459,12 @@ Each row contains manifest/build identities, UTC start/checkpoint timestamps, te
 aggregate counters, reason ordinals, phase durations, the last global explanation, up to four
 recent outcomes, incomplete/active work and the compact cache-save pending/active/writer receipt.
 This preserves a failed or stalled cache writer even if graph preparation already settled.
+When available, `previousSessions[].cache` also carries the recovery path in `restoreRoute`
+and the same optional `restoreRejection`, `buildTrigger`, cancellation counts and
+`foldedSaves` as the live persistence section. When folders changed, `cache.restoreDelta`
+retains only `foldersAdded` and `foldersRemoved`, including a zero on the unchanged side.
+These fixed categories and counts share the
+existing checkpoint without adding an event log, per-edit writes or a new storage key.
 Elapsed measurements use the existing monotonic
 recorder; wall time only describes historical observations and ordering. A missing normal-unload
 marker is **`interrupted-or-unknown`**, which does not assert that Obsidian crashed.
@@ -186,9 +548,11 @@ remains requested until that owner and its pending graph repairs close; existing
 completion callbacks consume the debt. A later startup repair must not inherit the edit-idle wait.
 An unchanged metadata patch with unchanged physical stamps and no new discovered fields does
 not schedule another snapshot or cancel a valid writer. Physical-only edits, including an
-equal-mtime size change, still require persistence. The retained deadline also spans an active writer. A newer patch still cancels obsolete output,
-but its replacement save does not wait another full edit-idle interval. Only the current writer
-can clear its completed deadline; a retired writer cannot clear a newer scheduled retry.
+equal-mtime size change, still require persistence. An admitted Eager writer can absorb repeated
+physical changes to one proven owner before activation. A host acknowledgment still pending at
+the end of staging can delay activation for up to 30 seconds. This wait holds no transaction.
+Each successful writer that absorbs edits increments `foldedSaves` once. A change that invalidates
+the writer retains the previous deadline for its replacement. Only the current writer can clear it.
 The full snapshot includes the entire graph, including URL and virtual nodes, rather than just
 Markdown files. Its per-path page records support requested-center startup; bulk page/evidence
 chunks support full restoration. Rewriting both representations is substantial maintenance in a
@@ -235,17 +599,34 @@ A synthetic replay of 2,500 owners, 20,000 URLs and 427 paired ontology fields m
 4,805 ms before reuse and 2,630 ms afterward, with one captured policy. This isolates CPU
 work with fixture data and pacing disabled; it does not measure production startup or I/O.
 
-Graph usability and the activity indicator are separate. A usable graph may still
-have metadata validation, URL restoration or cache persistence running. The
-indicator retains its updating appearance for that active work and turns green
-after settlement and cache-save completion. A delayed complete-cache save has a
-steady orange indicator and an explicit pending-save line. This distinguishes
-usable relationships from durable restart data without shortening the normal
-write-coalescing interval or blocking navigation.
-The scheduled-save line explains its five-minute upper bound. Scheduling, writer start and
-writer completion notify the existing status subscribers, so an idle canvas cannot retain a
-stale pending label. While URL/source/cache work remains, the tooltip shows those activities
-without an additional unqualified ready line. The green ready state follows complete settlement.
+Graph usability and the activity indicator are separate. Green means the index is
+current and idle. An inert debounce or a scheduled cache save alone leaves it green.
+The tooltip gives the pending save's five-minute upper bound. Amber marks queued work
+or a prerequisite wait. Active work such as metadata validation, URL restoration or
+cache writing pulses amber when motion is enabled and work is unpaused. A hollow
+center during activity means the graph is already usable. Red marks incomplete work
+or a reported failure. A failed optional save or URL pass can leave the graph readable.
+
+**Validating note metadata** checks Obsidian's cached information. **Verifying
+cached notes** checks stored source data. Each phase has its own progress count.
+If the vault changes during a check and K-Plex has to repeat it, the tooltip
+shows the new pass number and why the previous check stopped. It clears the old
+counts while waiting. A replacement check stays amber while it runs, and a
+successful check ends the sequence. A later independent check starts at pass one.
+
+During startup a small populated folder can move or disappear while a saved graph
+is loading. K-Plex checks the original file identities, folder membership and
+current paths again when Obsidian finishes resolving links. A complete match lets
+the normal restart checks account for affected notes and referring links. Missing,
+replaced or ambiguous members still require broader validation. Neither the
+folder event nor the preview can make the graph authoritative.
+
+An interrupted automatic build waits for changed input, such as a new ontology
+revision, a native move or newly reusable sources. Repeated visibility events alone
+cannot restart the same failed work. The build diagnostics distinguish a superseded
+body input (`body-input-changed`) from an unavailable selection (`body-unavailable`).
+These reasons carry no note data. The indicator reconciles terminal notifications
+even if a direct graph update fell between two throttled coordinator ticks.
 
 Parsed native metadata is not proof that Obsidian's aggregate link maps have
 finished loading. Where the guarded native `isCacheClean()` capability is
@@ -343,6 +724,226 @@ Use the reviewed build normally for several hours to a day, then use **Copy inde
 The `indexingActivity` capture lasts for one plugin lifetime. Reload, process termination and mobile process eviction reset that current recorder; compact checkpoints survive in `indexingHistory` as described above. The separate bounded startup-decision history, including center checks, also uses existing diagnostic storage. Only fixed categories, counts, durations and public build/mode metadata enter the activity recorder. It retains no note/drawing content, paths, names, URLs, property values, custom field names, queries, raw exceptions/stacks or source identities. Existing disclosed theme/plugin metadata remains subject to the existing support-report policy.
 
 The current-session recorder creates no timers, polling, watchers, I/O, network or CPU/heap sampling. Its history wrapper owns only the bounded checkpoint timer and diagnostic metadata operations described above. `processed()`/per-file/parser/link/evidence/IDB loops add no new instrumentation. Coarse pass/phase/invalidation boundaries sample already maintained numeric counters; detailed owner/overlap profiling stays opt-in and separate.
+
+## Interrupted header verification
+
+`index.recovery.source.restartHeaderResumes` counts attempts that deferred at
+least one complete, unchanged page of headers until the unseen ranges were
+checked. `restartHeadersReused` counts headers whose database reread was avoided.
+`restartHeadersDiscarded` counts abandoned entries. Every retained page requires
+an unchanged range and a fresh comparison of file identity, coordinates and
+native metadata. A change to an input can force a fresh range read. Full
+pages share the retry memory budget and use at most one quarter of it. No
+header progress is persisted across plugin lifetimes.
+
+When any entries are discarded, `index.recovery.source.restartHeaderDiscards`
+attributes each discarded owner slot to one reason. Sum the values to check
+`restartHeadersDiscarded`. A slot is one entry in a retained page. A file can
+contribute more than once if different attempts each abandon a page containing it.
+
+| Reason | What prevented reuse |
+| --- | --- |
+| `sequence` | The durable source sequence changed between attempts. Counts include ranges touched by known replacements and all retained ranges when any intervening write is unaccounted for. |
+| `projection` | The projection changed between attempts with the same sequence. |
+| `connection` | The observer no longer covered the same open database connection. |
+| `rootUnavailable` | The required dependency root could not be read. |
+| `ineligible`, `noRetry` | The next comparison could not reuse whole pages, or the interrupted work had no eligible retry. |
+| `resolver`, `environment` | Link resolution or the interpretation environment invalidated the comparison. |
+| `lifecycle` | The comparison was paused or disposed. |
+| `nativeMismatch` | A deferred page failed revalidation against the current files or metadata. |
+| `proofRejected` | Another verification condition failed, including supersession during an attempt. |
+
+Use the existing root change counts for changes **during** each attempt.
+A restart can have zero such changes even if edits in the gaps prevent all
+page reuse. Discarding a page alone does not imply a source audit or rebuild.
+
+`restartSequenceContinuations` counts changes between attempts where at least
+one range could remain deferred. The same open observer must prove every
+intervening sequence and revision through replacements of known owners. Ranges
+containing those owners are read again. An unknown write or membership change
+cannot use this exception.
+
+When dependency lookups fail, `restartRootFailures` groups them by stage
+(`opening` or `closing`) and reason (`Pending`, `Unsaved`, `Superseded`, `Invalid`
+or `Other`). `joined` counts pending local writes that were allowed to finish.
+This includes an already running deletion retry when a verified folder change
+leaves only a bounded set of pending deletions. The reader never starts a flush
+or waits for a retry timer. It must still obtain a fresh dependency root.
+`repaired` counts selected dependency journals reconciled for a known owner.
+`retries` counts single fresh opening lookups after supersession or
+after qualifying local work settled. `recovered` counts successful fresh lookups.
+Always check `restartOutcome` and the actual inventory passes to determine
+whether verification completed without a sweep.
+
+`index.recovery.source.restartOwnersRepeated` counts repeated examinations of native
+owners. Obsidian can change metadata in place without replacing a file. K-Plex therefore
+reads the current fingerprint and checks the selected header again after a move.
+`restartDigestReuses` counts asynchronous checksums avoided on an exact match across
+interrupted attempts and a fallback sweep. Each reuse requires a current fingerprint,
+the same file and the same selected sequence. A checksum cannot authorize a graph or
+cache write. Each short-lived receipt stores the full checksum, the exact UTF-8 input,
+the native revision and the selected sequence. Digest entries and metadata retries
+share an estimated 2 MiB budget on desktop and 256 KiB on mobile. At most three
+quarters can hold digest entries. Completion, cancellation or disposal releases them.
+
+Clean restarts have no extra quiet period. When an attributed file or folder
+operation interrupts the checks, the usual one-second quiet period applies. A second
+interruption allows two seconds for related changes, a third allows three seconds,
+and subsequent interruptions allow four. Each pending retry has a fixed deadline
+four seconds after the event that opened it. Further changes cannot extend that
+deadline. Foreground reads remain available. A pause resets the sequence, and loss
+of resolver attribution restores the ordinary global verification interval.
+
+`index.recovery.source.restartTiming` reports aggregate elapsed milliseconds for
+the current plugin lifetime. Each completed attempt contributes one measurement,
+including an attempt that lost its captured state. These fields add no IndexedDB rows.
+
+| Fields | Interpretation |
+|---|---|
+| `attempts`, `interruptedAttempts`, `interruptedMs` | Header attempts that ended, the subset interrupted by a changed scope or a superseded selection, and the time spent on that subset. |
+| `totalMs` | Elapsed time in header attempts. It includes `interruptedMs` and divides into the following three parts, subject to rounding. |
+| `headerReadMs` | Paged and individual header reads. |
+| `headerCreditMs`, `restCreditMs` | Native header wait eligible for pacing credit and shared scheduler credit actually applied at restart checkpoints. The latter can include other work. Neither is additional elapsed time. |
+| `dependencyMs` | Dependency root checks, coordinate repairs, pending referrer lookups, changed-owner reconciliation and retirements. |
+| `validationMs` | Remaining time in those attempts, including native comparisons, fingerprints, checksums and scheduler waits. |
+| `checkpointMs`, `idleMs` | Scheduler waits within validation and the subset spent pacing. Subtract `idleMs` from `checkpointMs` to estimate time yielding to higher priority work. |
+| `coalescedEvents` | Additional topology changes after the interrupted inventory has exited and before the pending retry starts. Events while an inventory is still running or unwinding are excluded. |
+| `quietMs` | Actual time callers spent waiting for a header retry to start. Joined callers share one wait. |
+| `maintenanceMs` | Local source maintenance immediately after the restart checks. |
+
+`quietMs` and `maintenanceMs` fall outside `totalMs`. Initial native resolver waits,
+other graph work and any fallback inventory have their own lifetimes. Renderer
+suspension or background throttling can lengthen elapsed times. Compare attempt
+and owner counts across runs before attributing a delay to extra work.
+
+### Changes between header attempts
+
+The optional `index.recovery.source.restartRangeChanges` counters explain why
+an interrupted header comparison could or could not continue across a durable
+sequence change. `continued` counts intervals where a bounded record of committed
+keys allowed the reader to keep untouched ranges. `insertions`, `retirements`
+and `coordinates` count individual operations in those intervals. Each affected
+range gets a fresh read. The reader stops at the next retained key boundary,
+even when new files shifted the page boundaries. Retained headers still require
+native comparison and a final dependency check.
+
+| Counter | Why reuse stopped |
+| --- | --- |
+| `sequenceGap`, `projectionGap` | A durable source or dependency revision was outside the observed interval. |
+| `ownerMissing`, `ownerChanged` | The owner disappeared or its original identity or revision could not be confirmed. |
+| `allTouched` | Every remaining range had a changed key. |
+| `windowRetired` | Continuous observation of the original connection was lost. |
+
+These are interval counts. Use `restartHeaderDiscards.sequence` for the
+number of discarded header slots and `restartHeadersReused` for avoided reads.
+No recovery keys or paths are exported or written to a new store.
+
+## Background URL inventory
+
+`index.recovery.url` distinguishes time awaiting cached URL restoration (`restoreMs`) from
+the subsequent check of current Markdown owners (`discoveryMs`). These are
+recorded when each phase ends. `restored`, `checked`, `reads`, `cacheAvailable`
+and `cacheWritesFailed` use the existing URL owner counters. A checked owner
+can reuse cached data and require no file read.
+
+Opening a URL while an Eager snapshot is hydrating can start cache replay early.
+That replay now shares the background priority of the graph reader until replay
+finishes. Foreground navigation still takes precedence. Compare the navigation
+and evidence `urlInventoryMs` waits, source readiness and URL completion together.
+Sharing the scheduler can advance primary graph readiness and delay URL completion.
+On-demand replay and ordinary post-hydration replay keep their original priority.
+
+`restoreTiming` measures the shared cache operation from its own start. It can
+begin before a background caller joins it. The counters are independent of
+graph readiness. They are collected at existing cursor, owner and publication
+boundaries without an additional database query, per-file log or timer.
+
+| Field | How to interpret it |
+| --- | --- |
+| `elapsedMs`, `pageReads`, `records` | Total shared restore duration on completion, completed cursor pages and records delivered for validation. A terminal page can be empty. |
+| `readMs` | Elapsed time in completed page reads, including cursor callbacks, cloning and size checks. |
+| `replayMs` | Time validating and applying completed pages, including waits inside owner processing. |
+| `priorityMs`, `pacingMs`, `pacingLateMs` | Time waiting for higher-priority work, scheduled rests including late wakes, and the late portion. These can overlap replay. |
+| `readCreditMs`, `restCreditMs` | Completed native cursor waits credited by the scheduler and shared credit applied at restore checkpoints. Neither value adds to elapsed time. |
+| `flushes`, `flushMs`, `maxFlushMs` | Count, total and longest synchronous URL publication during restoration, up to downstream notification. These intervals can overlap reads, replay or waits. |
+| `invalid`, `skipped` | Records rejected by cache validation and valid records skipped due to missing or changed files or new events. |
+| `emptyOwners`, `compiledOwners` | Accepted empty records and owners published through the URL graph patch path. A patch can retain a document page without emitting a relationship. |
+| `ownersBefore`, `ownersAfter` | Distinct owner map size at the beginning and end of cache restoration. |
+| `pathMismatches`, `alreadyPresent` | Current matching records resolving to a different native path, and records whose native owner already existed before processing. These counts can overlap. |
+| `liveSkips` | Records skipped to protect live URL processing or a newer owner. The old cursor must not delete or overwrite that owner's saved data. |
+| `graphChecks`, `missingSignatures`, `missingSignaturesWithLinks` | Records checked against a hydrated graph, those lacking a matching Markdown signature, and the subset of missing signatures with URL links. These checks do not remove owners. |
+| `writerPages` | Nonempty pages entering replay while a complete graph save is admitted. Overlap alone cannot establish storage contention. |
+
+Compare these map sizes with `url.liveOwners` at export and `url.checked` from
+the later Markdown enumeration. `url.restored` counts accepted records. The
+counts can differ across native events and do not by themselves establish
+duplicate database reads. Durations include host scheduling and are not CPU
+measurements. None of these diagnostics contain paths, URLs or labels.
+
+When replay encountered missing signatures, `index.recovery.url.ownerCoverage`
+can report a sample of up to 64 of those owners after discovery completes.
+The prefixes `listed` and `unlisted` refer to membership in the existing
+Markdown enumeration. The suffix describes the primary graph page at that path.
+
+| Suffix | Observation |
+| --- | --- |
+| `Bound` | The page had the same native file. |
+| `Unbound` | The page existed without a file. |
+| `Missing` | There was no page. |
+| `Other` | The page had a different file. |
+| `WithLinks` | The URL owner had connections. This overlaps the preceding counts. |
+
+`changed` counts samples that lost stable comparison evidence, including a
+replaced owner, a new graph signature or loss of the complete graph. `omitted`
+counts misses outside the sample. An unlisted file alone does not establish a
+stale cache entry. The comparison uses the current discovery pass and does
+not purge records.
+
+The five-second background publication timer stays in effect. During a fast
+restore, the reader also checks for at least 8,192 pending paths after a
+completed database page. It yields to foreground work and checks the batch
+again before publishing. A single owner or page can exceed this threshold.
+Foreground edits and the first useful requested URL retain immediate publication.
+
+## Folder recovery
+
+`folderProofFailure` can distinguish a missing, empty or moved origin, an unverified
+parent, an occupied destination, a duplicate coordinate or an inconsistent child.
+For inconsistent children the suffix distinguishes type, parent, name and path.
+If a parent moves first and a verified child still has its exact former path,
+K-Plex rechecks that subtree once when native resolution finishes. Compare
+`folderRechecks` with `folderRecheckSuccesses` to see how often the paths settled and
+the original membership and identities were verified. Zero counts are omitted.
+The field reports the latest failed check. An eventual sweep or retirement can replace
+an earlier reason. No path, folder name or file identifier is exported.
+
+A move back to the original folder path can qualify for local recovery if the
+same native folder, its earlier move and the returning subtree are verified.
+A replacement folder, another previously occupied destination or an unresolved
+earlier move still requires the ordinary membership checks.
+
+## Deletion and relationship inspection
+
+`index.recovery.deletion` holds fixed-size counters for this plugin lifetime. `fileEvents` and
+`folderEvents` count reactive Vault delete notifications. `earlyEvents` still had the same
+occupant and `replacedEvents` already had a different occupant. `previewFolders` counts
+folder cleanups scoped to displayed or explicitly prepared endpoints before full recovery.
+`retiredPairs` counts invalidated physical pair reads, even when the remaining note supplies
+an independent declaration. `evidenceMismatches` counts inspector disagreement episodes,
+including those unrelated to deletion.
+
+`maxPublicationMs` is the longest observed elapsed time from confirmed cleanup admission
+to synchronous graph notification, including any intervening folder batches. It excludes
+time before absence was confirmed, later asynchronous evidence acquisition and browser paint.
+These aggregates do not identify a file, prove a visible delay or cause any additional writes.
+
+For confirmed folder deletions, `history`, `pendingPreview` and `root` count affected
+canvases that selected an available history node, a surviving file awaiting its own
+preview, or the vault root. `superseded` counts attempts rejected because a native
+identity or navigation intent took precedence. `maxRedirectMs` measures the longest
+interval from confirmed folder removal to synchronous selection on a canvas. It excludes
+preview acquisition, React commit and paint. These outcomes count canvases, so their
+sum can differ from the number of folder events.
 
 ## Retention and interpretation
 

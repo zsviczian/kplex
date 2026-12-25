@@ -2,14 +2,20 @@
  * Public support-report privacy projection. Only enumerated categories and bounded counters cross
  * this application boundary, together with explicitly requested plugin/theme metadata; native
  * diagnostics remain unknown input and are never serialized intact.
- * Both host diagnostics commands share this projection. No host/API reads or effectful callbacks
+ * Both host diagnostics commands share this projection. Folder counts, persistence counters and rejection
+ * codes use the history allowlists. Navigation timings include only fixed phases and scalar
+ * counters. No host/API reads or effectful callbacks
  * are accepted, including own accessors and arbitrary toJSON implementations.
  */
 import { projectSupportCustomizations } from "./supportCustomizationProjection";
-import {projectIndexRecoveryDiagnostics, SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
-  UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
+import {FOLDER_PROOF_FAILURES, projectIndexRecoveryDiagnostics, projectRestoreFolderCounts, projectSnapshotSaveDiagnostics, snapshotRestoreRejection,
+  SNAPSHOT_CANCEL_KINDS, SNAPSHOT_CANCEL_PHASES, SNAPSHOT_HYDRATION_FAILURES, SNAPSHOT_RESTORE_ROUTES, SNAPSHOT_TOPOLOGY_ADMISSIONS,
+  SNAPSHOT_TOPOLOGY_BLOCKS,
+  SOURCE_INVENTORY_END_CAUSES, SOURCE_INVENTORY_LIMIT, SOURCE_INVENTORY_PROOF_MISSES, SOURCE_PASS_OUTCOMES, SOURCE_PASS_PHASES,
+  RESTORE_DELTA_CLASSES, SNAPSHOT_REPAIR_BLOCKS, SNAPSHOT_SAVE_REASONS, UNCOVERED_RESOLVER_CAUSES} from "./indexRecoveryDiagnostics";
 import {ACTIVITY_REASONS} from "./IndexingActivity";
-import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS} from "./GraphBuildDiagnostics";
+import { SNAPSHOT_NAVIGATION_PHASES } from "./SnapshotNavigationDiagnostics";
+import {GRAPH_BUILD_CANCELLATIONS, GRAPH_BUILD_FAILURES, GRAPH_BUILD_LIMIT, GRAPH_BUILD_PHASES, GRAPH_BUILD_TRIGGERS, GRAPH_BUILD_RETRY_REASONS} from "./GraphBuildDiagnostics";
 import { SETTING_DIAGNOSTIC_KEYS } from "../core/graph/settingsPolicy";
 import {CENTER_RECOVERY_OUTCOMES, sanitizeCenterRecoveryDiagnostic} from "../core/contracts/centerRecovery";
 import { supportCode, supportCount, supportDuration, supportField, SUPPORT_PHASES } from "./SessionEventRecorder";
@@ -19,11 +25,9 @@ const SOURCE_REASONS = ["ready", "missing", "stale", "pending-metadata", "tombst
   "read-error", "write-error", "cancelled", "superseded", "backpressure", "unsaved", "memory-budget", "catalog-uncertain", "activated", "activated-not-live",
   "dependency-pending", "dependency-invalid", "host-catalog-stale", "unsupported-scope"] as const;
 const DECISION_REASONS = ["source-backed-physical-baseline", "source-node-incidence-recovery", "source-node-impact-pending", "presentation-inputs-pending",
-  "presentation-settings-adapted", "url-cache-stalled", "folder-structure-changed", "possible-file-rename", "non-markdown-file-added", "missing-file-binding",
-  "unsupported-physical-change", "startup-host-wave-cached-presentation", "checkpoint-restored", "complete-markdown-delta", "complete-modified-markdown", "complete-restored",
-  "storage-unavailable", "invalid-snapshot-metadata", "no-complete-snapshot", "source-backed-policy-baseline", "compatible", "signature-format-changed",
-  "semantic-settings-changed", "signature-format-unknown", "retired-policy-reconcile", "retired-policy-no-affected-sources", "checkpoint-selected",
-  "complete-snapshot-fresh", "complete-snapshot-stale", "startup-source-authority-pending", "hydration-incomplete", "restore-exception", "hydration-stalled", "snapshot-foreground-proof-mismatch",
+  "presentation-settings-adapted", "url-cache-stalled", "startup-host-wave-cached-presentation", "checkpoint-restored", "complete-markdown-delta", "complete-modified-markdown", "complete-restored",
+  "source-backed-policy-baseline", "compatible", "signature-format-changed", "retired-policy-reconcile", "retired-policy-no-affected-sources", "checkpoint-selected",
+  "complete-snapshot-fresh", "complete-snapshot-stale", "snapshot-structure-mismatch",
   "source-changed-during-reconcile", "per-file-reconcile-complete", "physical-folder-inventory-revalidated",
   "snapshot-write-cancelled", "checkpoint-saved", "complete-saved"] as const;
 const BUILD_PARTS = ["cold-progressive", "full-rebuild", "per-file-patch", "startup", "vault", "metadata", "kplex", "stale-snapshot", "no-snapshot",
@@ -47,6 +51,34 @@ export function supportCounters(input: unknown, names: readonly string[]): Recor
   for (const name of names) result[name] = supportCount(supportField(input, name));
   return result;
 }
+/** Include measured full-candidate stages only. Unknown fields and host values never escape. */
+function supportPhaseTiming(row: unknown) {
+  const timing = supportCounters(row, ["reads"]);
+  for (const key of ["elapsedMs", "priorityMs", "pacingMs", "yieldMs", "readMs"]) timing[key] = supportDuration(supportField(row, key));
+  for (const key of ["firstReadAfterMs", "mutationMs", "currentNodeMs", "visibleNeighborhoodMs", "urlInventoryMs", "pacingLateMs", "readCreditMs", "restCreditMs",
+    "visibleBaselineMs", "visiblePatchMs", "visibleOtherMs", "visibleHostMs", "visibleGateMs", "decodeMs"]) {
+    const duration = supportField(row, key);
+    if (duration != null) timing[key] = supportDuration(duration);
+  }
+  for (const key of ["sharedChecks", "bodyHotHits", "bodyQueuedHits", "bodyTransactions", "bodyRequests", "bodyStoreHits", "bodySkipped"]) {
+    const count = supportField(row, key);
+    if (count != null) timing[key] = supportCount(count);
+  }
+  return timing;
+}
+
+/** Navigation is complete before evidence restoration starts. */
+function supportNavigationTiming(input: unknown) {
+  if (input == null) return {};
+  const stages: Record<string, Record<string, number | null>> = {};
+  for (const phase of SNAPSHOT_NAVIGATION_PHASES) {
+    const row = supportField(input, phase);
+    if (row == null) continue;
+    stages[phase] = supportPhaseTiming(row);
+  }
+  return {navigation: {...stages, physicalChecks: supportCount(supportField(input, "physicalChecks")),
+    physicalCheckMs: supportDuration(supportField(input, "physicalCheckMs")), publishMs: supportDuration(supportField(input, "publishMs"))}};
+}
 /** Recognize arrays without allowing a revoked host proxy to abort report preparation. */
 function supportIsArray(input: unknown): boolean { try { return Array.isArray(input); } catch { return false; } }
 /** Read an array length safely without enumerating a source collection. */
@@ -60,14 +92,13 @@ export function supportRows(input: unknown, limit: number): unknown[] {
   for (let index = Math.max(0, length - limit); index < length; index++) result.push(supportField(input, String(index)));
   return result;
 }
-/** Recognize only current built-in diagnostic reasons, including finite composed build/stream codes. */
+/** Recognize built-in decisions, with the same finite rejected-stream codes used by cache history. */
 function supportDecisionReason(input: unknown): string {
   if (typeof input !== "string" || input.length > 240) return "unrecognized";
   if (DECISION_REASONS.some(/** Compare an enum literal, never a regular expression accepting private text. */ code => code === input)) return input;
   if (CENTER_RECOVERY_OUTCOMES.some(outcome => `center-watchdog:${outcome}` === input)) return input;
-  const stream = /^(active|checkpoint)-(pages|relations|evidence)-(storage-unavailable|missing-chunk|invalid-chunk|invalid-record|read-error|cancelled)$/.test(input);
   const write = /^(checkpoint|complete)-(storage-unavailable|cancelled|quota-exceeded|write-error|write-failed)$/.test(input);
-  if (stream || write) return input;
+  if (snapshotRestoreRejection(input) || write) return input;
   const parts = input.split(/[|:]/);
   return parts.length <= 16 && parts.every(/** Each composed component belongs to the fixed production boundary vocabulary. */
     part => BUILD_PARTS.some(/** Refuse arbitrary ASCII tokens even if the legacy sanitizer accepted their syntax. */ code => code === part)) ? input : "unrecognized";
@@ -109,9 +140,7 @@ function supportStorageDiagnostics(input: unknown) {
 function supportHydrationFailure(input: unknown) {
   if (!input || typeof input !== "object" || supportIsArray(input)) return null;
   return {
-    reason: supportCode(supportField(input, "reason"), ["publication-superseded", "physical-membership-changed", "physical-identity-changed",
-      "physical-stat-changed", "physical-inventory-changed", "policy-changed", "restore-superseded", "storage-unavailable", "missing-chunk",
-      "invalid-chunk", "invalid-record", "read-error", "cancelled"]),
+    reason: supportCode(supportField(input, "reason"), SNAPSHOT_HYDRATION_FAILURES),
     phase: supportCode(supportField(input, "phase"), SUPPORT_PHASES),
     operation: supportCode(supportField(input, "operation"), ["guard", "open", "checkpoint", "transaction", "record", "task", "chunk"]),
     publicationCause: supportCode(supportField(input, "publicationCause"), ["none", "snapshot", "file-patch", "progressive-build", "full-build", "rename"]),
@@ -138,6 +167,8 @@ function supportGraphBuild(row: unknown) {
   return {startMs, elapsedMs: supportDuration(supportField(row, "elapsedMs")),
     mode: supportCode(supportField(row, "mode"), ["atomic", "progressive"]),
     trigger: supportCode(supportField(row, "trigger"), GRAPH_BUILD_TRIGGERS, "unknown"), backlog: [...backlog],
+    retryReason: supportField(row, "retryReason") == null ? null : supportCode(supportField(row, "retryReason"), GRAPH_BUILD_RETRY_REASONS),
+    retryQuietMs: supportDuration(supportField(row, "retryQuietMs")),
     ...supportCounters(row, ["pendingMarkdown", "processedNotes", "totalNotes"]),
     ...Object.fromEntries(["hadCompleteGraph", "escalatedFromPatch", "sourcePreparationActiveAtStart", "sourceAuthorityReadyAtStart", "inventoryPauseRequested",
       "sourceChanged", "topologyChanged"].map(key => [key, supportBoolean(supportField(row, key))])),
@@ -151,27 +182,49 @@ function supportGraphBuild(row: unknown) {
     cancelledBy: supportField(row, "cancelledBy") == null ? null : supportCode(supportField(row, "cancelledBy"), GRAPH_BUILD_CANCELLATIONS)};
 }
 
+/** Project one bounded source pass, retaining its own folder rejection when later events differ. */
 function supportSourceInventory(row: unknown) {
   const startMs = supportDuration(supportField(row, "startMs"));
   if (startMs === null) return null;
   const sweep = supportField(row, "sourceSweepMs");
+  const firstProofMiss = supportField(row, "firstProofMiss");
   return {startMs, elapsedMs: supportDuration(supportField(row, "elapsedMs")),
     trigger: supportCode(supportField(row, "trigger"), ACTIVITY_REASONS),
     resolverCause: supportField(row, "resolverCause") == null ? null : supportCode(supportField(row, "resolverCause"), UNCOVERED_RESOLVER_CAUSES),
+    ...(supportField(row, "folderProofFailure") == null ? {} : {
+      folderProofFailure: supportCode(supportField(row, "folderProofFailure"), FOLDER_PROOF_FAILURES)}),
     endCause: supportField(row, "endCause") == null ? null : supportCode(supportField(row, "endCause"), SOURCE_INVENTORY_END_CAUSES),
+    ...(firstProofMiss == null ? {} : {firstProofMiss: supportCode(firstProofMiss, SOURCE_INVENTORY_PROOF_MISSES)}),
+    ...Object.fromEntries(["storageUnavailable", "unsavedRepairs", "storageWaits", "storageRecoveries", "resolverReuses", "metadataReused",
+      "metadataRetained", "metadataOverBudget", "metadataOversize", "metadataInvalidated", "deferredCoordinates"].flatMap(key => {
+      const count = supportCount(supportField(row, key));
+      return count ? [[key, count]] : [];
+    })),
+    ...(supportField(row, "retryQuietMs") == null ? {} : {retryQuietMs: supportDuration(supportField(row, "retryQuietMs"))}),
     phase: supportCode(supportField(row, "phase"), SOURCE_PASS_PHASES), outcome: supportCode(supportField(row, "outcome"), SOURCE_PASS_OUTCOMES),
-    ...(sweep == null ? {} : {sourceSweepMs: Object.fromEntries(["pacing", "inspection", "dependencies", "hostObservations", "acquisition"].flatMap(key => {
+    ...Object.fromEntries(["attempt", "metadataCompared", "readTransactions", "writeTransactions", "familyVisits", "familyComparisons"].flatMap(key => {
+      const count = supportCount(supportField(row, key));
+      return count === null ? [] : [[key, count]];
+    })),
+    ...(sweep == null ? {} : {sourceSweepMs: Object.fromEntries(["pacing", "inspection", "dependencies", "hostObservations", "acquisition",
+      "fingerprint", "fingerprintCheckpoint", "fingerprintIdle", "observationWrites", "storagePending", "storageCredited",
+      "storageUncredited", "validationPending", "validationCredited", "validationUncredited", "inventoryIdle", "inventoryRestCredit"].flatMap(key => {
       const elapsed = supportDuration(supportField(sweep, key));
       return elapsed === null ? [] : [[key, elapsed]];
     }))}),
     ...supportCounters(row, ["visited", "total", "sourceChanges", "scopeChanges", "hostChanges"])};
 }
-/** Rebuild the existing native index schema from explicit safe fields; unavailable input is named. */
+/** Rebuild the native index schema from explicit safe fields. Folder comparisons and writer
+ * summaries stay optional to avoid inventing counts for earlier builds. */
 export function projectSupportIndex(input: unknown) {
   const source = supportIndexInput(input);
   if (source === null || typeof source !== "object" || supportIsArray(source)) return { availability: "unavailable" as const };
   const status = supportField(source, "status"), graph = supportField(source, "graph"), hydration = supportField(source, "hydration");
   const recovery = supportField(source, "recovery"), builds = supportField(source, "graphBuilds");
+  const persistence = supportField(source, "persistence");
+  const delta = supportField(persistence, "restoreDelta"), repair = supportField(persistence, "lastRepair");
+  const writerPatch = supportField(persistence, "writerPatch");
+  const patchCounts = ["targets", "changed", "unchanged", "semantic", "discovery", "physicalOnly", "resolution"];
   const inventories = supportField(supportField(recovery, "source"), "inventories");
   const saved = supportField(source, "saved"), sources = supportField(source, "sources"), plugin = supportField(source, "plugin"), device = supportField(source, "device");
   const decisions = supportRows(supportField(source, "decisions"), 20).map(/** Each retained decision is rebuilt without extra fields, raw errors or dynamic setting values. */ row => {
@@ -187,29 +240,81 @@ export function projectSupportIndex(input: unknown) {
     ...(builds == null && inventories == null ? {} : {work: {clock: "renderer-monotonic", duration: "await-inclusive-elapsed",
       graphBuilds: supportPassWindow(builds, GRAPH_BUILD_LIMIT, supportGraphBuild),
       sourceInventories: supportPassWindow(inventories, SOURCE_INVENTORY_LIMIT, supportSourceInventory)}}),
-    persistence: {pending: supportBoolean(supportField(supportField(source, "persistence"), "pending")),
-      active: supportBoolean(supportField(supportField(source, "persistence"), "active")),
-      waitingForFocus: supportBoolean(supportField(supportField(source, "persistence"), "waitingForFocus")),
-      dueInMs: supportDuration(supportField(supportField(source, "persistence"), "dueInMs"))},
+    persistence: {pending: supportBoolean(supportField(persistence, "pending")),
+      active: supportBoolean(supportField(persistence, "active")),
+      waitingForFocus: supportBoolean(supportField(persistence, "waitingForFocus")),
+      scheduledReason: supportCode(supportField(persistence, "scheduledReason"), SNAPSHOT_SAVE_REASONS),
+      writerReason: supportCode(supportField(persistence, "writerReason"), SNAPSHOT_SAVE_REASONS),
+      ...(delta == null ? {} : {restoreDelta: {
+        classification: supportCode(supportField(delta, "classification"), RESTORE_DELTA_CLASSES),
+        ...supportCounters(delta, ["added", "removed", "markdownAdded", "markdownRemoved"]), ...projectRestoreFolderCounts(delta)}}),
+      ...(repair == null ? {} : {lastRepair: {...supportCounters(repair, ["journal", "extraReferrers", ...patchCounts]),
+        ...Object.fromEntries(["semanticReferrers", "forced", "missingSignature", "signatureChanges", "provenanceOnly"].flatMap(key => {
+          const count = supportCount(supportField(repair, key));
+          return count === null ? [] : [[key, count]];
+        }))}}),
+      ...(writerPatch == null ? {} : {writerPatch: supportCounters(writerPatch, patchCounts)}),
+      ...supportCounters(persistence, ["focusWaits", "focusSupersessions", "admittedCancellations", "deferredRetries", "pageRefreshes"]),
+      ...projectSnapshotSaveDiagnostics(persistence),
+      lastCancellationPhase: supportCode(supportField(persistence, "lastCancellationPhase"), SNAPSHOT_CANCEL_PHASES),
+      lastCancellationKind: supportCode(supportField(persistence, "lastCancellationKind"), SNAPSHOT_CANCEL_KINDS),
+      focusWaitMs: supportDuration(supportField(persistence, "focusWaitMs")),
+      dueInMs: supportDuration(supportField(persistence, "dueInMs"))},
     decisionsOmitted: Math.max(0, supportRowCount(supportField(source, "decisions")) - 20), formatVersion: supportCount(supportField(source, "formatVersion")),
     generatedAt: supportIsoTime(supportField(source, "generatedAt")), plugin: { id: "k-plex", version: supportVersion(supportField(plugin, "version")) },
     platform: supportCode(supportField(source, "platform"), ["ios", "android", "desktop"]),
     device: { obsidianApiVersion: supportVersion(supportField(device, "obsidianApiVersion")), operatingSystem: supportOperatingSystem(supportField(device, "operatingSystem")),
       formFactor: supportCode(supportField(device, "formFactor"), ["phone", "tablet", "desktop"]) },
     status: { upToDate: supportBoolean(supportField(status, "upToDate")), phase: supportCode(supportField(status, "phase"), SUPPORT_PHASES),
+      ...(supportField(status, "phase") === "incomplete" && supportField(status, "incompleteReason") != null
+        ? {incompleteReason: supportCode(supportField(status, "incompleteReason"), ["build-interrupted", "source-validation",
+          "semantic-scope", "search-vocabulary", "local-counts", "startup"])} : {}),
       ...supportCounters(status, ["indexedFiles", "totalFiles"]) },
     graph: { ...supportCounters(graph, ["nodes", "publishedMarkdownFiles"]), authoritative: supportBoolean(supportField(graph, "authoritative")) },
-    hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts"]), phase: supportCode(supportField(hydration, "phase"), SUPPORT_PHASES),
+    hydration: { ...supportCounters(hydration, ["run", "pages", "relations", "evidence", "attempts", "observedSaves", "editedFiles",
+        "preparationPasses", "preparationSourceRetries", "repairAttempts", "repairDeferrals"]),
+      ...(supportField(hydration, "topologyRechecks") == null ? {} : {
+        ...supportCounters(hydration, ["topologyRechecks", "topologyRetries"]),
+        ...(supportField(hydration, "topologyRecovery") == null ? {} : {
+          topologyRecovery: supportCode(supportField(hydration, "topologyRecovery"), ["ineligible", "saved-endpoint",
+            "waiting", "source", "generation", "unsettled", "delta", "proof", "reopened", "rejected", "restored"]),
+        }),
+        topologyWaitMs: supportDuration(supportField(hydration, "topologyWaitMs")),
+        ...(supportField(hydration, "topologyAdmission") == null ? {} : {
+          topologyAdmission: supportCode(supportField(hydration, "topologyAdmission"), SNAPSHOT_TOPOLOGY_ADMISSIONS),
+          ...supportCounters(hydration, ["topologyPublications", "topologyFilePatches", "topologyInitialBaselines", "topologyRenames"]),
+        }),
+        ...(supportField(hydration, "topologyBlock") == null ? {} : {
+          topologyBlock: supportCode(supportField(hydration, "topologyBlock"), SNAPSHOT_TOPOLOGY_BLOCKS),
+        }),
+        ...(supportField(hydration, "topologyBaselines") == null ? {} : supportCounters(hydration, ["topologyBaselines"])),
+        ...(supportField(hydration, "topologyJournal") == null ? {} : supportCounters(hydration,
+          ["topologyJournal", "topologyResolverCandidates", "topologyResolverMatches"])),
+      }),
+      ...supportNavigationTiming(supportField(hydration, "navigation")),
+      ...(supportField(hydration, "evidenceTiming") == null ? {} : {evidenceTiming: supportPhaseTiming(supportField(hydration, "evidenceTiming"))}),
+      firstRepairBlock: supportField(hydration, "firstRepairBlock") == null ? null : supportCode(supportField(hydration, "firstRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
+      lastRepairBlock: supportField(hydration, "lastRepairBlock") == null ? null : supportCode(supportField(hydration, "lastRepairBlock"), SNAPSHOT_REPAIR_BLOCKS),
+      firstRepairAt: supportMilliseconds(supportField(hydration, "firstRepairAt")),
+      repairElapsedMs: supportMilliseconds(supportField(hydration, "repairElapsedMs")),
+      ...(supportField(hydration, "repairSourceWaitMs") == null ? {} : {
+        repairSourceWaitMs: supportMilliseconds(supportField(hydration, "repairSourceWaitMs")),
+        repairLookupMs: supportMilliseconds(supportField(hydration, "repairLookupMs")),
+        repairPatchMs: supportMilliseconds(supportField(hydration, "repairPatchMs")),
+      }),
+      phase: supportCode(supportField(hydration, "phase"), SUPPORT_PHASES),
       lastActivePhase: supportCode(supportField(hydration, "lastActivePhase"), SUPPORT_PHASES), startedAt: supportMilliseconds(supportField(hydration, "startedAt")),
       phaseStartedAt: supportMilliseconds(supportField(hydration, "phaseStartedAt")), lastProgressAt: supportMilliseconds(supportField(hydration, "lastProgressAt")),
       outcome: supportCode(supportField(hydration, "outcome"), ["idle", "running", "complete", "failed", "timed-out", "cancelled"]),
-      route: supportCode(supportField(hydration, "route"), ["none", "saved-preview", "full-snapshot", "checkpoint", "source-recovery", "source-vocabulary", "on-demand-preview"]),
-      firstFailure: supportHydrationFailure(supportField(hydration, "firstFailure")) },
+      route: supportCode(supportField(hydration, "route"), ["none", ...SNAPSHOT_RESTORE_ROUTES]),
+      firstFailure: supportHydrationFailure(supportField(hydration, "firstFailure")),
+      retryFailure: supportHydrationFailure(supportField(hydration, "retryFailure")) },
     saved: { storage: supportCode(supportField(saved, "storage"), ["unchecked", "available", "unavailable"]), invalidActive: supportBoolean(supportField(saved, "invalidActive")),
       connection: supportStorageDiagnostics(supportField(saved, "connection")),
       active: supportSavedGeneration(supportField(saved, "active"), false), checkpoint: supportSavedGeneration(supportField(saved, "checkpoint"), true) },
     sources: { ...supportCounters(sources, ["formatVersion", "databaseVersion", "factFormatVersion", "factCompilerVersion", "bodyParserVersion", "resolutionVersion", "activated",
-      "unsaved", "empty", "chunksWritten", "bytesWritten", "familiesReused", "readFailures", "sequenceMin", "sequenceMax", "peakDecodeBytes"]),
+      "unsaved", "empty", "chunksWritten", "bytesWritten", "familiesReused", "readFailures", "readCancellations", "readSupersessions",
+      "sequenceMin", "sequenceMax", "peakDecodeBytes"]),
       storage: supportCode(supportField(sources, "storage"), ["unchecked", "available", "unavailable"]), lastReason: supportCode(supportField(sources, "lastReason"), SOURCE_REASONS),
       lastReadFailure: supportField(sources,"lastReadFailure") == null ? null : supportCode(supportField(sources,"lastReadFailure"), SOURCE_REASONS),
       familyFailures: supportCounters(supportField(sources, "familyFailures"), ["values", "body-urls", "metadata", "resolution"]) }, decisions,

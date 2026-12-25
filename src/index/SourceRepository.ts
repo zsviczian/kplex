@@ -6,7 +6,11 @@
  * cancellation/domain rollback rejects without poisoning healthy storage; genuine faults retain
  * the shared cache owner’s existing failure/backoff policy. This repository
  * never reads a Vault, selects a relationship policy, or serializes a graph. An optional aggregate
- * completed-work observer reports bounded validated/staged progress without changing source
+ * inventory observer counts completed storage transactions and component work, and identifies
+ * successful asynchronous storage, native digest and renderer turns for background pacing.
+ * A restart header reader can instead observe the first native result of each request group.
+ * Synchronous encoding and result conversion remain charged to the work slice. Separate completed-work
+ * observation reports bounded validated/staged progress without changing source
  * authority, scheduling or transaction boundaries; cancellation/close and observer errors are isolated.
  * The additive SI4b1 catalog uses this same transaction owner. v7 retains its original summary/root proof in a durable
  * repair journal before mutation, with a separate non-queryable impact certificate and root leases.
@@ -16,10 +20,27 @@
  * Retired impact leases retain bounded retry ownership until an exact deletion commits; a cleanup-
  * only storage port can release them after a failed/closed normal connection, without new authority.
  * Clean dependency checks select the owner/journal and durable head in one readonly transaction;
- * overlays and exceptional heads retain ordinary inspection, and repair writes require a reread.
+ * a read-only probe can defer overlays and exceptional heads to ordinary serial inspection.
+ * Coordinate repair rereads the exact head, owner and state together inside its write transaction.
+ * During one restart header pass a bounded window identifies committed local coordinate changes
+ * and native replacements with unchanged, authenticated dependency memberships. Only contiguous
+ * intervals qualify for point reads. Single-use revision slots account for the comparison's
+ * own coordinate repairs without consuming that window. A single observed replacement can
+ * prompt a new lookup. Only a complete interval can renew proof, and gaps require a fresh pass.
+ * A blocked restart can settle one local writer or one interrupted count journal from this
+ * session. Neither path supplies a root; a new lookup and full host checks remain mandatory.
  * Restart comparison may atomically copy one bounded current metadata chunk and its complete
  * posting page with that exact head, authenticate privately, then close the revision/sequence fence.
+ * A preliminary metadata comparison may inspect a valid dependency owner at its saved ordinal.
+ * Changed positions stay pending until the full projection applies its ordinary coordinate CAS.
+ * Selected family comparisons treat native link count maps as maps within a bounded digest
+ * batch. Authenticated disk records and their replay order are never rearranged.
+ * A cached inventory owner can decode body inputs and check canonical output under one
+ * protected selection. Compact owners may fetch all components with the lease transaction
+ * and reuse their authenticated digest when storage and canonical comparison bytes coincide.
+ * No family, lease or application producer survives that comparison.
  * Dense/legacy metadata retains normal persistent leases and original-connection retirement.
+ * Optional restart observations check small groups of heads inside one atomic write transaction.
  * Ordinary replacements may preserve selected dependency counts only after bounded old-row/ledger
  * authentication, recomputed projection equality and a final activation fence. Their inactive
  * rows use the existing durable private reclaim owner; source facts and primary journals still advance.
@@ -88,6 +109,29 @@ const HOST_OBSERVATION_PREFIX = "source-host-observation:";
 /** Local cached-host equality, tied to an exact source activation; never source-family authority. */
 export type SourceHostObservation = Readonly<{sourceId: string; sourceRevision: string; sequence: number; digest: string}>;
 type SourceHostObservationReceipt = SourceHostObservation & Readonly<{order: number; markdownOrder: number}>;
+/** A committed local owner replacement, transient and scoped to one restart comparison. */
+export type SourceRestartActivation = SourceHostObservationReceipt & Readonly<{projectionRevision: number; nativeRevision: number}>;
+/** The native writer names the active comparison and the revision it actually acquired. */
+type RestartWriter = Readonly<{window: symbol; nativeRevision: number; newSource?: boolean}>;
+/** These commits identify ranges to reread. They cannot renew a selected source or a live root. */
+type RestartRangeWrite = Readonly<{sourceId: string; sequence: number; nativeRevision?: number;
+  kind: "insert" | "retire" | "edit" | "repair" | "identity"}>;
+type RestartRangeInterval = {keys: Set<string>; live: Map<string, number>; rangeOnly: boolean;
+  insertions: number; retirements: number; coordinates: number};
+/** Single-use slot for one restart repair. Only its committed coordinate CAS on the observed
+ * connection can fill it, even when cancellation is observed immediately after commit. */
+export type SourceCoordinateCommit = {readonly window: symbol; revision?: number};
+/** Only complete intervals of one kind can be retried. The reader must independently establish
+ * the current owner headers, host inputs and closed root before accepting a new selection. */
+export type SourceCoordinateWindow = Readonly<{
+  active(): boolean;
+  affected(after: number, through: number): ReadonlySet<string> | null;
+  replacement(sequence?: number): SourceRestartActivation | undefined;
+  replacements(sequence: number, revision: number, through: Readonly<{sequence: number; revision: number}>): readonly SourceRestartActivation[] | null;
+  rangeChanges(sequence: number, revision: number, through: Readonly<{sequence: number; revision: number}>):
+    RestartRangeInterval | "sequenceGap" | "projectionGap" | "ownerChanged" | "windowRetired";
+  close(): void;
+}>;
 const SOURCE_SEQUENCE_KEY = "source-sequence";
 const MAX_UNSAVED_BYTES = 16 * 1024 * 1024;
 const MAX_WRITERS = 2;
@@ -114,22 +158,32 @@ export type SourceLocalDependencyCheckpoint =
 /** Real runtime capabilities, also usable with deterministic clocks and focused repair fault injection. */
 export type SourceRepositoryRuntime = Readonly<{
   now(): number;
-  yield(): Promise<void>;
+  yield(onWait?: (startedAt: number) => void): Promise<void>;
   schedule(callback: () => void, delay: number): number;
   cancel(timer: number): void;
-  digest(text: string): Promise<string>;
+  digest(text: string, onWait?: (startedAt: number) => void): Promise<string>;
   uniqueId(): string;
   localDependencyCheckpoint?(phase: SourceLocalDependencyCheckpoint): void;
 }>;
+/** Start timing only after synchronous dispatch. The ordinary runtime incurs no clock read
+ * or extra continuation outside an observed inventory. A failed operation earns no credit. */
+function observeNativeWait<T>(pending: Promise<T>, onWait?: (startedAt: number) => void): Promise<T> {
+  if (!onWait) return pending;
+  const startedAt = performance.now();
+  return pending.then(/** End before result conversion or application work. */ result => {
+    onWait(startedAt);
+    return result;
+  });
+}
 /** Select host event-task CPU dispatch separately from timed retry/cleanup services at the composition boundary. */
 export function sourceRepositoryRuntime(): SourceRepositoryRuntime {
   return {
     now: () => Date.now(),
-    yield: () => yieldToHostTask(),
+    yield: onWait => observeNativeWait(yieldToHostTask(), onWait),
     schedule: (callback, delay) => window.setTimeout(callback, delay),
     cancel: (timer) => window.clearTimeout(timer),
-    digest: async (text) => {
-      const hash = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    digest: async (text, onWait) => {
+      const hash = await observeNativeWait(window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)), onWait);
       return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
     },
     uniqueId: () => window.crypto.randomUUID(),
@@ -149,6 +203,8 @@ export type SourceReplacement = Readonly<{
   physical: SourcePhysical;
   observation: SourceObservation;
   hostObservationDigest?: string;
+  /** Private, in-process attribution only. Never serialized or accepted as source authority. */
+  restartWriter?: RestartWriter;
   /** Grammar of the supplied/retained parser body; compatibility never restamps old URL inputs. */
   bodyParserVersion?: number;
   /** Optional alias maintenance alone may retain a proven identical authenticated primary selection. */
@@ -175,7 +231,11 @@ export type SourceInspection = Readonly<{
 export type SourceLocalDependencyInspection = Readonly<{
   inspection: SourceInspection;
   dependencyReason: SourceReason;
+  deferredCoordinates?: true;
 }>;
+
+/** A clean-only probe never takes a legacy lease. Null defers normal work, failure retires the pass. */
+type RestartDependencyProbe = SourceLocalDependencyInspection | null | Readonly<{failure: SourceReason}>;
 
 /** Private readonly owner/journal/head selection; it grants no immutable-family protection. */
 type LocalDependencySelection = Readonly<{
@@ -228,7 +288,7 @@ type SourceView = {
   connection?: IDBDatabase;
   release?: Promise<void>;
   releaseSelection?: { expected: SourceHeadExpectation; reason: SourceReason };
-  prepared?: Readonly<{ family: SourceFamily; chunk: PrefetchedSourceChunk }>;
+  prepared?: Partial<Record<SourceFamily, PrefetchedSourceChunk>>;
   copiedMetadata?: boolean;
 };
 type MemorySource = {
@@ -289,6 +349,9 @@ export type SourceRepositoryDiagnostics = {
   bytesWritten: number;
   familiesReused: number;
   readFailures: number;
+  /** Subsets of the existing readFailures total. Do not combine with early exits before a read. */
+  readCancellations: number;
+  readSupersessions: number;
   sequenceMin: number;
   sequenceMax: number;
   peakDecodeBytes: number;
@@ -305,11 +368,13 @@ export function sanitizeSourceRepositoryDiagnostics(value: unknown): SourceRepos
     factCompilerVersion: SOURCE_FACT_COMPILER_VERSION, bodyParserVersion: SOURCE_BODY_PARSER_VERSION,
     resolutionVersion: SOURCE_RESOLUTION_VERSION, storage: "unchecked", activated: 0, unsaved: 0,
     empty: 0, chunksWritten: 0, bytesWritten: 0, familiesReused: 0, readFailures: 0,
+    readCancellations: 0, readSupersessions: 0,
     sequenceMin: 0, sequenceMax: 0, peakDecodeBytes: 0, lastReason: "missing", lastReadFailure: null,
     familyFailures: { values: 0, "body-urls": 0, metadata: 0, resolution: 0 },
   };
   if (input.storage === "available" || input.storage === "unavailable") result.storage = input.storage;
-  for (const key of ["activated", "unsaved", "empty", "chunksWritten", "bytesWritten", "familiesReused", "readFailures", "sequenceMin", "sequenceMax", "peakDecodeBytes"] as const) {
+  for (const key of ["activated", "unsaved", "empty", "chunksWritten", "bytesWritten", "familiesReused", "readFailures",
+    "readCancellations", "readSupersessions", "sequenceMin", "sequenceMax", "peakDecodeBytes"] as const) {
     if (sourceCount(input[key])) result[key] = input[key];
   }
   const reason = SOURCE_REASONS.find((reason) => reason === input.lastReason);
@@ -330,10 +395,21 @@ function sameDependencyBuild(left: SourceDependencyBuild, right: SourceDependenc
 function encodedBytes(text: string): number { return new TextEncoder().encode(text).byteLength; }
 /** Stable local map keys never contain producer-controlled delimiters. */
 function memoryKey(family: SourceFamily, index: number): string { return JSON.stringify([family, index]); }
+/** One scope covers aggregate repository work during the caller's active inventory, including
+ * overlapping readers. Timing hints carry only a monotonic timestamp from this renderer. */
+type InventoryWork = {readTransactions: number; writeTransactions: number; familyVisits: number; familyComparisons: number};
+type InventoryObserver = {counts: InventoryWork; storageTurn?: (startedAt: number) => void; validationTurn?: (startedAt: number) => void};
+/** Keep request timing restricted to transactions admitted while a real observer is attached. */
+const storageTurns = new WeakMap<IDBTransaction, (startedAt: number) => void>();
 /** Read one request without changing the transaction's error/cancellation ownership. */
 function requestValue<T>(request: IDBRequest<T>): Promise<T> {
+  const turn = request.transaction ? storageTurns.get(request.transaction) : undefined;
+  const startedAt = turn ? performance.now() : 0;
   return new Promise<T>((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      turn?.(startedAt);
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error ?? new SourceFactError("read-error"));
   });
 }
@@ -396,6 +472,10 @@ type LocalInventorySelection = Readonly<{sourceId: string; selected: LocalDepend
  */
 export class NeutralSourceRepository {
   private closed = false;
+  private inventoryObserver?: InventoryObserver;
+  private coordinateWindow?: {writes: Map<number, string>; replacements: Map<number, SourceRestartActivation>;
+    ranges: Map<number, RestartRangeWrite>; latest: number;
+    window?: symbol; bytes: number; connection?: IDBDatabase};
   private readonly localInventoryProjections = new WeakMap<SourceLocalInventoryProjection, { total: number; next: number; sequence: number; activations: number; current: () => boolean; selection?: LocalInventorySelection }>();
   private owner = "";
   private ticket = 0;
@@ -436,6 +516,35 @@ export class NeutralSourceRepository {
   private reportCompletedWork(current: () => boolean): void {
     if (!this.completedWork || this.closed || !current()) return;
     try { this.completedWork(); } catch { /* An observational consumer never owns source success. */ }
+  }
+  /** Observe an inventory lifetime without persisting identifiers or retaining individual timings.
+   * Releasing or replacing this scope retires even outstanding request callbacks. */
+  observeInventoryWork(counts: InventoryWork, onStorageTurn?: (startedAt: number) => void,
+    onValidationTurn?: (startedAt: number) => void): () => void {
+    const observer: InventoryObserver = {counts};
+    /** Only the observer that admitted an operation may credit its completed native wait. */
+    const watch = (onWait: (startedAt: number) => void) => (startedAt: number): void => {
+      if (this.inventoryObserver !== observer || this.closed) return;
+      try { onWait(startedAt); } catch { /* Pacing cannot alter storage results. */ }
+    };
+    if (onStorageTurn) observer.storageTurn = watch(onStorageTurn);
+    if (onValidationTurn) observer.validationTurn = watch(onValidationTurn);
+    if (!this.closed) this.inventoryObserver = observer;
+    return /** An earlier observer cannot detach a newer one. */ () => {
+      if (this.inventoryObserver === observer) this.inventoryObserver = undefined;
+    };
+  }
+  /** Count successful transactions once, including cleanup-only lease release. */
+  private observeCommit(observer: InventoryObserver | undefined, mode: IDBTransactionMode, startedAt: number | undefined): void {
+    if (!observer || observer !== this.inventoryObserver || this.closed) return;
+    this.countInventoryWork(mode === "readonly" ? "readTransactions" : "writeTransactions");
+    if (startedAt !== undefined) observer.storageTurn?.(startedAt);
+  }
+  /** Diagnostic consumers cannot delay transaction completion, even if a receipt is frozen. */
+  private countInventoryWork(key: keyof InventoryWork): void {
+    const observer = this.inventoryObserver;
+    if (!observer) return;
+    try { observer.counts[key]++; } catch { /* An observation never owns the storage outcome. */ }
   }
   /** Copy allowlisted aggregate state, never heads, exceptions, paths or reference values. */
   getDiagnostics(): SourceRepositoryDiagnostics {
@@ -899,7 +1008,7 @@ export class NeutralSourceRepository {
     this.dependencyAvailable(current);
   }
   /** Hash a narrow host observation descriptor without exposing its settings/property text in a head. */
-  async observationDigest(value: string): Promise<string> { return this.runtime.digest(value); }
+  async observationDigest(value: string): Promise<string> { return this.runtime.digest(value, this.inventoryObserver?.validationTurn); }
   /** Allocate an opaque source incarnation; the Obsidian adapter alone binds it to a physical file. */
   createIdentity(): string { return this.runtime.uniqueId(); }
   /** Invalidate active/pending work synchronously, including an activation transaction awaiting commit. */
@@ -926,6 +1035,8 @@ export class NeutralSourceRepository {
   /** Unload never claims to await a last flush. Abort all outstanding work and stop bounded retries. */
   close(): void {
     this.closed = true;
+    this.inventoryObserver = undefined;
+    this.coordinateWindow = undefined;
     if (this.retryTimer !== null) this.runtime.cancel(this.retryTimer);
     this.retryTimer = null;
     for (const id of this.lanes.keys()) this.cancelSource(id);
@@ -952,7 +1063,11 @@ export class NeutralSourceRepository {
   private fail(reason: SourceReason, family?: SourceFamily): SourceReason {
     this.diagnostics.lastReason = reason;
     this.diagnostics.lastReadFailure = reason;
-    this.diagnostics.readFailures += 1;
+    if (this.diagnostics.readFailures < Number.MAX_SAFE_INTEGER) {
+      this.diagnostics.readFailures++;
+      if (reason === "cancelled") this.diagnostics.readCancellations++;
+      else if (reason === "superseded") this.diagnostics.readSupersessions++;
+    }
     if (family) this.diagnostics.familyFailures[family] += 1;
     return reason;
   }
@@ -962,6 +1077,12 @@ export class NeutralSourceRepository {
     this.owner ||= this.runtime.uniqueId();
     const db = await this.storage.open();
     if (this.closed) return null;
+    // A reconnect during the reader's lifetime invalidates all local restart receipts.
+    const capture = this.coordinateWindow;
+    if (capture) {
+      if (!db || capture.connection && capture.connection !== db) this.coordinateWindow = undefined;
+      else capture.connection = db;
+    }
     this.diagnostics.storage = db ? "available" : "unavailable";
     if (!db) this.diagnostics.lastReason = this.storage.unavailableReason?.() ?? "storage-unavailable";
     return db;
@@ -981,8 +1102,11 @@ export class NeutralSourceRepository {
       transaction = db.transaction(stores, mode);
       const active = transaction;
       this.transactions.set(active, sourceId);
+      const observer = this.inventoryObserver;
+      if (observer?.storageTurn) storageTurns.set(active, observer.storageTurn);
+      let awaitingCommit: number | undefined;
       const done = new Promise<void>((resolve, reject) => {
-        active.oncomplete = () => resolve();
+        active.oncomplete = () => {this.observeCommit(observer, mode, awaitingCommit);resolve();};
         active.onabort = () => reject(this.closed || this.cancelledTransactions.has(active)
           ? new SourceFactError("cancelled") : active.error ?? new SourceFactError(mode === "readonly" ? "read-error" : "write-error"));
         /** Request errors bubble before onabort; preserve attributed cancellation whichever promise wins. */
@@ -998,7 +1122,12 @@ export class NeutralSourceRepository {
       });
       // Attach both handlers immediately; request failure and transaction abort can otherwise race
       // into an unhandled rejection before the caller reaches the second await.
-      const [result] = await Promise.all([Promise.resolve().then(() => work(active)), done]);
+      const working = Promise.resolve().then(() => work(active));
+      // Exclude synchronous decoding and validation from the final native commit wait.
+      const [result] = await Promise.all([observer?.storageTurn ? working.then(/** Start after application work. */ value => {
+        awaitingCommit = performance.now();
+        return value;
+      }) : working, done]);
       return result;
     } catch (error) {
       // Request rejection can beat onabort's cancellation result. Normalize only an attributed
@@ -1017,8 +1146,25 @@ export class NeutralSourceRepository {
       throw failure;
     } finally {
       if (timer !== null) this.runtime.cancel(timer);
-      if (transaction) this.transactions.delete(transaction);
+      if (transaction) {
+        this.transactions.delete(transaction);
+        storageTurns.delete(transaction);
+      }
     }
+  }
+  /** Limit a combined inventory read to one small owner's total facts and first posting pages.
+   * Larger owners retain serial component admission. The live decode budget still applies to
+   * every chunk, even when the manifest understates its actual size. */
+  private compactInventoryOwner(head: SourceManifest): boolean {
+    let bytes = 0, rows = 0;
+    for (const family of SOURCE_FAMILIES) {
+      const manifest = head.families[family];
+      if (!manifest || manifest.chunks > 1) return false;
+      bytes += manifest.bytes;
+      rows += manifest.records + manifest.postings;
+    }
+    return bytes <= SOURCE_CHUNK_TARGET_BYTES / 4 && rows <= SOURCE_MAX_BATCH_RECORDS
+      && this.decodeBytes + bytes * 5 <= SOURCE_DECODE_BUDGET_BYTES;
   }
   /**
    * Record and select a head plus persistent reader leases atomically against concurrent cleanup.
@@ -1027,10 +1173,11 @@ export class NeutralSourceRepository {
    * Parser2 primary candidates additionally authenticate their leased URL family, even
    * for otherwise head-only inspections; compatibility never rewrites the selected head.
    * An ordinary metadata visitor may prepare one target-sized current-grammar chunk in this same
-   * transaction. Its decode reservation belongs to the registered view before commit completion.
+   * transaction. A compact inventory read can also prepare the other nonempty families there.
+   * Each decode reservation belongs to the registered view before commit completion.
    */
   private async pin(sourceId: string, includeTombstone = false, deletion?: PendingSourceDeletion, leaseFamilies = true, current: () => boolean = () => true,
-    prepareMetadata = false,acceptHead?:(head:SourceManifest)=>boolean): Promise<{ view: SourceView | null; expected: SourceHeadExpectation; reason: SourceReason }> {
+    prepareMetadata: boolean | "inventory" = false,acceptHead?:(head:SourceManifest)=>boolean): Promise<{ view: SourceView | null; expected: SourceHeadExpectation; reason: SourceReason }> {
     /** Match this request by identity after every asynchronous boundary; retention is not authority. */
     const deleting = (): boolean => deletion !== undefined && this.pendingDeletes.get(sourceId) === deletion
       && deletion.current() && !this.closed;
@@ -1057,7 +1204,7 @@ export class NeutralSourceRepository {
     const db = await this.open();
     if (!db) return { view: null, expected: { kind: "unavailable" }, reason: this.storage.unavailableReason?.() ?? "storage-unavailable" };
     let leased: SourceView | undefined;
-    let preparing = false;
+    let preparing: SourceFamily | undefined;
     try {
       // A head-only observation owns a copied manifest, not any immutable chunks. It needs no
       // cleanup lease or write transaction. Parser2 compatibility repins below to authenticate
@@ -1081,14 +1228,21 @@ export class NeutralSourceRepository {
         leased = { head, sequence: head.sequence, saved: true, expected, leases, connection: db };
         // Register before commit completion: unload may run before the pin promise resumes.
         if (leaseFamilies) this.readers.add(leased);
-        const metadata = head.families.metadata;
-        if (prepareMetadata && leaseFamilies && !legacyPrimaryGrammarCandidate(head) && metadata?.chunks === 1
-          && metadata.bytes <= SOURCE_CHUNK_TARGET_BYTES && metadata.records <= SOURCE_MAX_BATCH_RECORDS) {
-          preparing = true;
-          const chunk = await this.readSingleFamilyChunk(transaction, leased, "metadata", metadata,
-            /** Closing the repository retires this preparation even if its caller remains current. */
-            () => !this.closed && current(), true);
-          leased.prepared = { family: "metadata", chunk };
+        if (prepareMetadata && leaseFamilies && !legacyPrimaryGrammarCandidate(head)) {
+          const families = prepareMetadata === "inventory" && this.compactInventoryOwner(head) ? SOURCE_FAMILIES : ["metadata"] as const;
+          for (const family of families) {
+            const manifest = head.families[family];
+            if (manifest?.chunks !== 1 || manifest.bytes > SOURCE_CHUNK_TARGET_BYTES || manifest.records > SOURCE_MAX_BATCH_RECORDS) continue;
+            preparing = family;
+            const chunk = await this.readSingleFamilyChunk(transaction, leased, family, manifest,
+              /** Closing the repository retires this preparation even if its caller remains current. */
+              () => !this.closed && current(), true);
+            if (leased.release || this.closed) { chunk.release?.(); throw new SourceFactError("cancelled", family); }
+            (leased.prepared ??= {})[family] = chunk;
+            if (!current()) throw new SourceFactError("cancelled", family);
+            // Stop speculative reads on any malformed preview. Ordinary validation owns its error.
+            if (!chunk.decoded) break;
+          }
         }
         return { view: leased, expected, reason };
       });
@@ -1109,7 +1263,7 @@ export class NeutralSourceRepository {
       return selected;
     } catch (error) {
       if (leased) await this.releaseLeases(leased);
-      return { view: null, expected: { kind: "unavailable" }, reason: this.fail(errorReason(error, preparing ? "invalid-chunk" : "read-error"), preparing ? "metadata" : undefined) };
+      return { view: null, expected: { kind: "unavailable" }, reason: this.fail(errorReason(error, preparing ? "invalid-chunk" : "read-error"), preparing) };
     }
   }
   /**
@@ -1118,7 +1272,7 @@ export class NeutralSourceRepository {
    * failed retirement cannot return a ready receipt or authorize cleanup of a protected revision.
    */
   private releaseLeases(view: SourceView): Promise<void> {
-    view.prepared?.chunk.release?.();
+    if (view.prepared) for (const chunk of Object.values(view.prepared)) chunk.release?.();
     view.prepared = undefined;
     if (view.release) return view.release;
     this.readers.delete(view);
@@ -1127,15 +1281,22 @@ export class NeutralSourceRepository {
     const selection = view.releaseSelection;
     try {
       const transaction = view.connection.transaction(selection ? [META_STORE, SOURCE_HEAD_STORE] : [META_STORE], "readwrite");
+      const observer = this.inventoryObserver;
+      let awaitingCommit: number | undefined;
+      if (observer?.storageTurn && selection) storageTurns.set(transaction, observer.storageTurn);
       if (selection) {
         void unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(view.head.sourceId)).then(
           /** Match the committed head without hashing, yielding or invoking a consumer in the transaction. */
-          (raw) => { selection.reason = expectedHeadMatches(selection.expected, raw) ? "ready" : "superseded"; },
+          (raw) => {
+            selection.reason = expectedHeadMatches(selection.expected, raw) ? "ready" : "superseded";
+            if (observer?.storageTurn) awaitingCommit = performance.now();
+          },
           /** An unavailable final read never certifies the captured source. */
           () => { selection.reason = "read-error"; },
         );
       }
       for (const key of leases) transaction.objectStore(META_STORE).delete(key);
+      if (observer?.storageTurn && !selection) awaitingCommit = performance.now();
       view.release = new Promise<void>((resolve) => {
         const timer = this.runtime.schedule(() => {
           if (selection) selection.reason = "read-error";
@@ -1144,6 +1305,8 @@ export class NeutralSourceRepository {
         }, TRANSACTION_TIMEOUT_MS);
         /** Release failures leave conservative leases, never permission to delete a live revision. */
         const finish = (event: Event): void => {
+          storageTurns.delete(transaction);
+          if (event.type === "complete") this.observeCommit(observer, "readwrite", awaitingCommit);
           if (selection && event.type !== "complete") selection.reason = "read-error";
           this.runtime.cancel(timer); resolve();
         };
@@ -1433,6 +1596,7 @@ export class NeutralSourceRepository {
   /** Validate one immutable family, taking ownership of at most one protected prepared chunk. */
   private async visitFamily(view: SourceView, family: SourceFamily, consume: (records: readonly StoredSourceFact[]) => Promise<boolean> | boolean,
     current: () => boolean, captureChunk?: (chunk: SourceChunk, batches: SourcePosting[][]) => void): Promise<SourceReason> {
+    this.countInventoryWork("familyVisits");
     const manifest = view.head.families[family];
     if (!manifest) return this.fail("missing-chunk", family);
     const validator: SourceFrameValidator = new SourceFrameValidator(family);
@@ -1445,9 +1609,9 @@ export class NeutralSourceRepository {
           let raw: unknown;
           let prefetchedDecoded: readonly StoredSourceFact[] | undefined;
           let firstPostings: unknown[] | undefined;
-          if (view.prepared?.family === family && index === 0) {
-            const prepared = view.prepared.chunk;
-            view.prepared = undefined;
+          if (index === 0 && view.prepared?.[family]) {
+            const prepared = view.prepared[family];
+            delete view.prepared[family];
             raw = prepared.raw; release = prepared.release;
             prefetchedDecoded = prepared.decoded; firstPostings = prepared.firstPostings;
           } else if (view.copiedMetadata) return "cancelled";
@@ -1468,7 +1632,8 @@ export class NeutralSourceRepository {
           // Two string representations can coexist during JSON.parse; the encoded byte count alone
           // is not a safe bound for ASCII-heavy or oversized values.
           release ??= this.reserveDecode(raw.data.length * 4 + raw.bytes);
-          if ((!prefetchedDecoded && encodedBytes(raw.data) !== raw.bytes) || await this.runtime.digest(raw.data) !== raw.digest || !current()) {
+          if ((!prefetchedDecoded && encodedBytes(raw.data) !== raw.bytes)
+            || await this.runtime.digest(raw.data, this.inventoryObserver?.validationTurn) !== raw.digest || !current()) {
             return !current() ? "cancelled" : this.fail("invalid-chunk", family);
           }
           const decoded: unknown = prefetchedDecoded ?? JSON.parse(raw.data);
@@ -1476,7 +1641,7 @@ export class NeutralSourceRepository {
           const facts: StoredSourceFact[] = [];
           for (const record of decoded) { validator.accept(record); facts.push(record); }
           prefetchedDecoded = undefined;
-          digest = await this.runtime.digest(digest + raw.digest);
+          digest = await this.runtime.digest(digest + raw.digest, this.inventoryObserver?.validationTurn);
           if (!current()) return "cancelled";
           const capturedPostings: SourcePosting[][] = [];
           for (const batch of postingBatches(view.head.sourceId, manifest.revision, family, facts, postings)) {
@@ -1505,7 +1670,7 @@ export class NeutralSourceRepository {
             }
             if (captureChunk) capturedPostings.push(batch);
             postings += batch.length;
-            postingDigest = await this.runtime.digest(postingDigest + JSON.stringify(batch));
+            postingDigest = await this.runtime.digest(postingDigest + JSON.stringify(batch), this.inventoryObserver?.validationTurn);
             if (!current()) return "cancelled";
             this.reportCompletedWork(current);
           }
@@ -1514,7 +1679,7 @@ export class NeutralSourceRepository {
           captureChunk?.(raw, capturedPostings);
           this.reportCompletedWork(current);
         } finally { release?.(); }
-        await this.runtime.yield();
+        await this.runtime.yield(this.inventoryObserver?.validationTurn);
         if (!current()) return "cancelled";
       }
       validator.finish();
@@ -1540,27 +1705,120 @@ export class NeutralSourceRepository {
       return { head: view.head, sequence: view.sequence, saved: view.saved, expected: view.expected, reason, families: results };
     } finally { await this.unpin(view); }
   }
+  /** Stream a selected component through the same bounded canonical comparison as its fresh
+   * producer. A caller can also decode the private parser input during this single visit. */
+  private async storedFamilyDigest(reader: Pick<SelectedSourceReader, "visit">, family: SourceFamily, current: () => boolean,
+    project?: (fact: StoredSourceFact) => StoredSourceFact | null, decoder?: SourceBodyDecoder): Promise<string> {
+    this.countInventoryWork("familyComparisons");
+    return this.familyContentDigest(family, /** Keep facts private until the complete family validates. */ async emit => {
+      const reason = await reader.visit(family, /** Consume the reader's existing bounded batch. */ async records => {
+        for (const record of records) {
+          decoder?.accept(record);
+          if (!await emit(project ? project(record) : record)) return false;
+        }
+        return current();
+      });
+      if (reason !== "ready") throw new SourceFactError(reason, family);
+      return true;
+    }, current);
+  }
+
+  /** One compact, complete JSON chunk can be the exact canonical comparison batch. Multiple
+   * host entries may need order normalization, and a full batch has additional framing.
+   * This is only a candidate until visitFamily authenticates the bytes and every posting. */
+  private compactComparisonDigest(chunk?: PrefetchedSourceChunk): string | undefined {
+    if (!chunk?.decoded || !validSourceChunk(chunk.raw) || !chunk.raw.final || chunk.raw.index !== 0
+      || chunk.raw.bytes > SOURCE_CHUNK_TARGET_BYTES / 4 || chunk.raw.records >= SOURCE_MAX_BATCH_RECORDS) return;
+    let hostEntry = false;
+    for (const row of chunk.decoded) {
+      if (row.kind !== "host-link") continue;
+      if (hostEntry) return;
+      hostEntry = true;
+    }
+    return JSON.stringify(chunk.decoded) === chunk.raw.data ? chunk.raw.digest : undefined;
+  }
+
+  /** Try the common unchanged case during a global resolver audit. No application consumer
+   * observes a component between visits. Immutable revision leases therefore permit one pin,
+   * a serial private read and an exact selection check at release. The consumer must confirm
+   * the selection again after crossing the asynchronous handoff to host acquisition. */
+  async verifiedInventoryBody(expected: SourceInspection, compareIntrinsic: boolean,
+    producers: (body: ParsedBodyMetadata) => Readonly<Record<SourceFamily, SourceFamilyProducer>>,
+    current: () => boolean): Promise<{body: ParsedBodyMetadata; confirm: () => Promise<boolean>} | null> {
+    const head = expected.head;
+    if (!expected.saved || expected.sequence === null || !head || head.state !== "complete"
+      || head.bodyParserVersion !== SOURCE_BODY_PARSER_VERSION || head.compilerVersion !== SOURCE_FACT_COMPILER_VERSION) return null;
+    const {sourceId, sourceRevision} = head;
+    /** A local overlay always masks durable data, including one created during a storage await. */
+    const valid = (): boolean => !this.closed && current() && !this.memory.has(sourceId)
+      && !this.unsaved.has(sourceId) && !this.pendingDeletes.has(sourceId);
+    const {view} = await this.pin(sourceId, false, undefined, true, valid, "inventory");
+    if (!view) return null;
+    let body: ParsedBodyMetadata;
+    try {
+      if (!valid() || !view.saved || view.sequence !== expected.sequence || view.head.sourceRevision !== sourceRevision) return null;
+      view.releaseSelection = {expected: {kind: "head", revision: sourceRevision, sequence: expected.sequence}, reason: "read-error"};
+      const reader: Pick<SelectedSourceReader, "visit"> = {
+        /** No nested reads or retained callbacks. The original lease protects all four components. */
+        visit: (family, consume) => this.visitFamily(view, family, consume, valid),
+      };
+      const decoder = new SourceBodyDecoder();
+      const stored: Partial<Record<SourceFamily, string>> = {};
+      // On larger owners only metadata can be prepared. Consume that reservation first.
+      // The URL producer would only echo the authenticated decoder output. It has no host inputs.
+      for (const family of ["metadata", "values", "body-urls", "resolution"] as const) {
+        if (!valid()) return null;
+        const compare = family === "resolution" || compareIntrinsic && family !== "body-urls";
+        const digest = compare ? this.compactComparisonDigest(view.prepared?.[family]) : undefined;
+        if (compare && digest === undefined) {
+          stored[family] = await this.storedFamilyDigest(reader, family, valid, undefined, family === "values" ? decoder : undefined);
+        } else {
+          const reason = await reader.visit(family, /** Decode only the parser's lexical rows. */ rows => {
+            if (family === "values" || family === "body-urls") for (const row of rows) decoder.accept(row);
+            return valid();
+          });
+          if (reason !== "ready") return null;
+          if (digest !== undefined) {
+            this.countInventoryWork("familyComparisons");
+            stored[family] = digest;
+          }
+        }
+      }
+      if (!valid()) return null;
+      body = decoder.finish();
+      const fresh = producers(body);
+      for (const family of SOURCE_FAMILIES) {
+        if (stored[family] !== undefined && stored[family] !== await this.familyContentDigest(family, fresh[family], valid)) return null;
+      }
+    } catch { return null; }
+    finally { await this.unpin(view); }
+    if (!valid() || view.releaseSelection?.reason !== "ready") return null;
+    /** A competing activation must select and decode its own body, even at the same physical stat. */
+    const confirm = async (): Promise<boolean> => {
+      if (!valid()) return false;
+      const latest = await this.inspect(sourceId, [], valid);
+      return valid() && latest.saved && latest.reason === "ready" && latest.sequence === expected.sequence
+        && latest.head?.sourceRevision === sourceRevision;
+    };
+    return {body, confirm};
+  }
+
   /**
    * Compare current host output with an exact selected family without writing a new source revision.
    * Stored chunks/postings and fresh frames are validated; deterministic byte/record-bounded digest
-   * batches ignore storage chunk boundaries and cooperative null steps. An optional projection applies
-   * only to authenticated stored records; the caller supplies explicitly projected fresh records.
+   * batches ignore storage chunk boundaries and cooperative null steps. Only the order of targets
+   * in the same native count map inside a batch is immaterial. An optional projection applies
+   * only to authenticated stored records and can omit rows by returning null. The caller supplies
+   * explicitly projected fresh records.
    * The selected head is fenced before and after production, so equality never authenticates a
    * superseded or cancelled source.
    */
   async matchesFamily(sourceId: string, family: SourceFamily, expected: SourceInspection,
-    producer: SourceFamilyProducer, current: () => boolean, project?: (fact: StoredSourceFact) => StoredSourceFact): Promise<SelectedSourceResult<boolean>> {
+    producer: SourceFamilyProducer, current: () => boolean, project?: (fact: StoredSourceFact) => StoredSourceFact | null): Promise<SelectedSourceResult<boolean>> {
     return this.readSelected(sourceId, stamp => expected.saved && stamp.saved
       && stamp.sequence === expected.sequence && stamp.head.sourceRevision === expected.head?.sourceRevision
       ? "ready" : "superseded", async reader => {
-      const stored = await this.familyContentDigest(family, async emit => {
-        const reason = await reader.visit(family, async records => {
-          for (const record of records) if (!(await emit(project ? project(record) : record))) return false;
-          return current();
-        });
-        if (reason !== "ready") throw new SourceFactError(reason, family);
-        return true;
-      }, current);
+      const stored = await this.storedFamilyDigest(reader, family, current, project);
       const fresh = await this.familyContentDigest(family, producer, current);
       return stored === fresh;
     }, current);
@@ -1571,11 +1829,21 @@ export class NeutralSourceRepository {
     const validator: SourceFrameValidator = new SourceFrameValidator(family);
     let encoded: string[] = [], bytes = 2, digest = "", lastYield = this.runtime.now();
     let releases: (() => void)[] = [];
+    let hostState: "resolved" | "unresolved" | undefined, hostStart = 0;
+    /** Match the map semantics of the host observation and graph fingerprint on both old and
+     * new inputs. Sort only private encoded rows, keeping exact counts, multiplicity, state,
+     * and all reference, literal and Date positions. Reordering across a budget boundary can
+     * still cause a conservative refresh. Never buffer a whole owner to avoid that refresh. */
+    const finishHostMap = (): void => {
+      if (hostState && encoded.length > hostStart + 1) encoded.push(...encoded.splice(hostStart).sort());
+      hostState = undefined;
+    };
     /** Hash one private batch; asynchronous hashing never expands the retained byte allowance. */
     const flush = async (): Promise<boolean> => {
       if (!current() || this.closed) return false;
+      finishHostMap();
       const completedRecords = encoded.length;
-      digest = await this.runtime.digest(digest + `[${encoded.join(",")}]`);
+      digest = await this.runtime.digest(digest + `[${encoded.join(",")}]`, this.inventoryObserver?.validationTurn);
       if (completedRecords) this.reportCompletedWork(current);
       for (const release of releases) release();
       releases = []; encoded = []; bytes = 2;
@@ -1590,13 +1858,19 @@ export class NeutralSourceRepository {
           if (size + 2 > SOURCE_MAX_RECORD_BYTES) throw new SourceFactError("decode-budget", family);
           if (encoded.length && (bytes + size > SOURCE_CHUNK_TARGET_BYTES || encoded.length >= SOURCE_MAX_BATCH_RECORDS)
             && !(await flush())) return false;
+          const state = fact.kind === "host-link" ? fact.state : undefined;
+          if (state !== hostState) {
+            finishHostMap();
+            hostState = state;
+            hostStart = encoded.length;
+          }
           releases.push(this.reserveDecode(text.length * 4 + size));
           encoded.push(text); bytes += size;
           if ((bytes >= SOURCE_CHUNK_TARGET_BYTES || encoded.length >= SOURCE_MAX_BATCH_RECORDS) && !(await flush())) return false;
         }
         if (this.runtime.now() - lastYield >= 8) {
           if (fact !== null) this.reportCompletedWork(current);
-          await this.runtime.yield(); lastYield = this.runtime.now();
+          await this.runtime.yield(this.inventoryObserver?.validationTurn); lastYield = this.runtime.now();
         }
         return current() && !this.closed;
       });
@@ -1669,7 +1943,7 @@ export class NeutralSourceRepository {
           this.readers.add(view);
           const chunk = await this.readSingleFamilyChunk(transaction, view, "metadata", metadata,
             /** Native close and caller cancellation retire a copied selection before delivery. */ () => !this.closed && current(), true, true);
-          view.prepared = { family: "metadata", chunk };
+          view.prepared = { metadata: chunk };
           return chunk.complete ? "ready" as const : null;
         });
       if (this.closed || !current()) return "cancelled";
@@ -2054,7 +2328,8 @@ export class NeutralSourceRepository {
    * reads, one final mutation per key, an exact old-prefix range deletion and cursor advancement share the original
    * readwrite transaction; a crash or independent writer therefore cannot lose/replay contributions.
    */
-  private async repairLocalDependencies(db: IDBDatabase, sourceId: string, current: () => boolean): Promise<SourceReason> {
+  private async repairLocalDependencies(db: IDBDatabase, sourceId: string, current: () => boolean,
+    restart?: SourceLocalDependencyRepair): Promise<SourceReason> {
     try {
       while (current() && !this.closed) {
         const progress = await this.transaction(db, [SOURCE_LOCAL_DEPENDENCY_STORE, SOURCE_LOCAL_KEY_STORE, SOURCE_LOCAL_REPAIR_STORE, META_STORE],
@@ -2071,6 +2346,11 @@ export class NeutralSourceRepository {
             }
             if (!validSourceLocalDependencyRepair(rawRepair) || rawRepair.sourceId !== sourceId) throw new SourceFactError("dependency-invalid");
             if (this.isLocalDependencyPrivateRepair(rawRepair)) throw new SourceFactError("dependency-pending");
+            // A narrowly selected restart may finish the same journal across batches but
+            // must never adopt the next writer's ledger, even on a different connection.
+            if (restart && (rawState.pending !== 1 || rawRepair.toRevision !== restart.toRevision
+              || rawRepair.fromRevision !== restart.fromRevision || rawRepair.fromRecords !== restart.fromRecords
+              || rawRepair.toRecords !== restart.toRecords)) throw new SourceFactError("superseded");
             // Private staging/reclaim encodings were handled above. A selected repair always moves
             // between different revisions; preloading equal revisions could otherwise hide the
             // missing-row failure previously exposed by deleting each old row before reading new.
@@ -2144,8 +2424,11 @@ export class NeutralSourceRepository {
               repairs.delete(sourceId);
               meta.put({ ...rawState, revision: rawState.revision + 1, pending: rawState.pending - 1 } satisfies SourceLocalDependencyState);
             } else repairs.put(repair);
-            return { complete, decremented, incremented };
+            return { complete, decremented, incremented, retired: complete ? rawState.revision + 1 : undefined };
           });
+        if (progress.retired && this.coordinateWindow?.window) {
+          this.observeRangeWrite(db, progress.retired, {sourceId, sequence: 0, kind: "repair"});
+        }
         if (progress.decremented) {
           this.runtime.localDependencyCheckpoint?.("after-local-old-count-batch");
           if (!current() || this.closed) return "cancelled";
@@ -2160,6 +2443,62 @@ export class NeutralSourceRepository {
       }
       return "cancelled";
     } catch (error) { return errorReason(error, "dependency-invalid"); }
+  }
+
+  /** A verified folder wave may queue several tombstones behind the first writer.
+   * Join only the already running deletion retry. Never start a flush or wait on a
+   * future timer. The caller must still select a fresh closed dependency root. */
+  async joinRestartRetirements(current: () => boolean): Promise<"joined" | false> {
+    const retry = this.retryTask;
+    if (!retry || this.closed || !current() || this.lanes.size || this.memory.size
+      || !this.pendingDeletes.size && !this.deleteTask || this.pendingDeletes.size > SOURCE_MAX_BATCH_RECORDS
+      || this.unsaved.size !== this.pendingDeletes.size) return false;
+    for (const id of this.unsaved) if (!this.pendingDeletes.has(id)) return false;
+    try {
+      await retry;
+      this.localDependencyAvailable(current);
+      return "joined";
+    } catch { return false; }
+  }
+
+  /**
+   * Retry admission for a dependency-pending opening lookup. Join one already running
+   * native replacement once, never a queue of future writes. Otherwise finish only a
+   * single selected same-session journal on an already complete projection. All unknown,
+   * private, multiple or masked owners stay with ordinary inventory recovery. Success
+   * permits another lookup, never direct use of the observed counts.
+   */
+  async settleRestartDependency(epoch: string, known: (sourceId: string) => boolean,
+    current: () => boolean): Promise<"joined" | "repaired" | false> {
+    try {
+      if (!current() || this.closed || !epoch || this.deleteTask || this.unsaved.size || this.pendingDeletes.size) return false;
+      if (this.lanes.size) {
+        const [entry] = this.lanes;
+        if (this.lanes.size !== 1 || !entry || entry[1].pending || !known(entry[0])) return false;
+        const result = await entry[1].active;
+        this.localDependencyAvailable(current);
+        return result.outcome === "activated" && result.live && known(entry[0]) && "joined";
+      }
+      const db = await this.open();
+      if (!db || this.closed || !current()) return false;
+      const keys = await this.transaction(db, [SOURCE_LOCAL_REPAIR_STORE], "readonly", "",
+        /** Two keys disqualify the shortcut without scanning all outstanding repairs. */
+        transaction => requestValue(transaction.objectStore(SOURCE_LOCAL_REPAIR_STORE).getAllKeys(undefined, 2)));
+      const sourceId = keys[0];
+      if (keys.length !== 1 || typeof sourceId !== "string" || !known(sourceId)) return false;
+      const {state, owner, head, repair} = await this.localDependencySelection(db, sourceId, current, true);
+      this.localDependencyAvailable(current);
+      if (!state.complete || state.pending !== 1 || !sourceLocalStateCoversProjection(state, true)
+        || !repair || this.isLocalDependencyPrivateRepair(repair) || this.localStaging.has(sourceId)
+        || !head || head.observation.epoch !== epoch || head.physical.path !== sourceId || legacyPrimaryGrammarCandidate(head)
+        || !owner || owner.state !== "complete" || owner.version !== SOURCE_LOCAL_DEPENDENCY_VERSION
+        || owner.sourceRevision !== head.sourceRevision || owner.sequence !== head.sequence
+        || repair.toRevision !== owner.sourceRevision || repair.toRecords !== owner.records) return false;
+      /** The writer, file or storage overlay may have changed between two bounded batches. */
+      const valid = (): boolean => current() && known(sourceId) && !this.memory.has(sourceId)
+        && !this.lanes.size && !this.deleteTask && !this.unsaved.size && !this.pendingDeletes.size;
+      return await this.repairLocalDependencies(db, sourceId, valid, repair) === "ready" && valid() && "repaired";
+    } catch { return false; }
   }
 
   /** A private inactive revision is reclaim work only under an exact already-closed selected count owner. */
@@ -2490,7 +2829,8 @@ export class NeutralSourceRepository {
           if (localReuse && localReuse.owner.records === local.records && localReuse.owner.digest === local.digest) {
             await this.authenticateLocalCountReuse(db, localReuse, current);
           }
-          const result = await this.activate(db, head, input.expected, current, dependencyTicket, local, input.aliasUpgradeFrom, input.hostObservationDigest);
+          const result = await this.activate(db, head, input.expected, current, dependencyTicket, local, input.aliasUpgradeFrom,
+            input.hostObservationDigest, input.restartWriter);
           if (result.outcome === "activated") {
             localSelected = true;
             // An activation that is no longer live must not erase a newer deletion/unsaved mask.
@@ -2531,15 +2871,16 @@ export class NeutralSourceRepository {
    */
   private async activate(db: IDBDatabase, head: SourceManifest, expected: SourceHeadExpectation,
     current: () => boolean, dependencyTicket?: string, local?: PreparedLocalDependencies, aliasUpgrade?: SelectedSourceStamp,
-    hostObservationDigest?: string): Promise<SourceWriteResult> {
+    hostObservationDigest?: string, restartWriter?: RestartWriter): Promise<SourceWriteResult> {
     if (!current() || this.closed) return this.result("cancelled", "cancelled");
     try {
-      let countsReused = false;
+      let countsReused = false, projectionRevision = 0, inserted = false;
       const stores = [SOURCE_HEAD_STORE, SOURCE_CHUNK_STORE, SOURCE_POSTING_STORE, META_STORE, SOURCE_IMPACT_STORE,
         SOURCE_LOCAL_DEPENDENCY_STORE, SOURCE_LOCAL_OWNER_STORE, SOURCE_LOCAL_REPAIR_STORE];
       const activated = await this.transaction(db, stores, "readwrite", head.sourceId, async (transaction) => {
         const heads = transaction.objectStore(SOURCE_HEAD_STORE); const meta = transaction.objectStore(META_STORE);
         const raw = await unknownValue(heads.get(head.sourceId));
+        inserted = raw === undefined;
         if (!current() || this.closed) throw new SourceFactError("cancelled");
         if (!expectedHeadMatches(expected, raw)) throw new SourceFactError("superseded");
         if (aliasUpgrade && JSON.stringify(raw) !== JSON.stringify({ ...aliasUpgrade.head, sequence: aliasUpgrade.sequence })) throw new SourceFactError("superseded");
@@ -2623,7 +2964,8 @@ export class NeutralSourceRepository {
           repairs.put({ version: 1, sourceId: head.sourceId, fromRevision, fromRecords, fromIndex: 0,
             toRevision, toRecords, toIndex: 0 } satisfies SourceLocalDependencyRepair);
         }
-        meta.put({ ...localState, revision: localState.revision + 1,
+        projectionRevision = localState.revision + 1;
+        meta.put({ ...localState, revision: projectionRevision,
           pending: localState.pending + (needsRepair ? 1 : 0) } satisfies SourceLocalDependencyState);
 
         await this.finishDependencyMutation(transaction, head.sourceId, { kind: "head", head: activated }, dependencyTicket);
@@ -2638,6 +2980,32 @@ export class NeutralSourceRepository {
       });
       // Selection consumers must reread after an intervening durable commit, including tombstones.
       this.sourceActivationRevision++;
+      // Only a completed transaction with fully authenticated, unchanged memberships can
+      // account for both increments. A different writer, incarnation or grammar leaves a gap.
+      const capture = this.coordinateWindow, reuse = local?.reuse;
+      const sameOwner = capture && restartWriter && !restartWriter.newSource && capture.window === restartWriter.window && reuse && !aliasUpgrade
+        && hostObservationDigest && /^[a-f0-9]{64}$/.test(hostObservationDigest) && current()
+        && reuse.head.physical.identity === activated.physical.identity && reuse.head.physical.path === activated.physical.path
+        && reuse.head.bodyParserVersion === activated.bodyParserVersion && reuse.head.observation.environment === activated.observation.environment;
+      if (sameOwner && countsReused) {
+        capture.bytes += 384 + 2 * (activated.sourceId.length + activated.sourceRevision.length);
+        if (capture.connection !== db || capture.writes.size + capture.replacements.size + capture.ranges.size >= SOURCE_MAX_BATCH_RECORDS
+          || capture.bytes > SOURCE_DECODE_BUDGET_BYTES || capture.replacements.has(activated.sequence)) this.coordinateWindow = undefined;
+        else {
+          capture.replacements.set(activated.sequence, {sourceId: activated.sourceId, sourceRevision: activated.sourceRevision,
+            sequence: activated.sequence, projectionRevision, nativeRevision: restartWriter.nativeRevision, digest: hostObservationDigest,
+            order: reuse.owner.order, markdownOrder: reuse.owner.markdownOrder});
+          capture.latest = Math.max(capture.latest, activated.sequence);
+        }
+      } else if (capture?.window && (activated.state === "tombstone" || restartWriter?.window === capture.window)) {
+        // A tombstone stays in the catalog. An insertion can split a range, so the reader
+        // will bound the reread by the next unaffected anchor. Unknown replacements leave
+        // the ordinary full selection intact even when both numeric counters line up.
+        const kind = activated.state === "tombstone" ? "retire" : inserted && restartWriter?.newSource ? "insert"
+          : sameOwner ? "edit" : "identity";
+        this.observeRangeWrite(db, projectionRevision, {sourceId: activated.sourceId, sequence: activated.sequence,
+          nativeRevision: restartWriter?.nativeRevision, kind});
+      }
       this.runtime.localDependencyCheckpoint?.("after-local-activation");
       // Ordinary reuse owns reclaim before returning, just as ordinary replacement owns selected
       // repair. Staging has finished and the old marker is now durably inactive. Interruption keeps
@@ -2784,8 +3152,12 @@ export class NeutralSourceRepository {
    * retirement. Current graph/warm-authority readers retain strict compiler/parser validation.
    * Independent certificate reads share the same readonly snapshot in sixteen-owner waves:
    * storage round trips are bounded without retaining a page of unvalidated receipt payloads.
-   * An exact sourceId query reuses that validation for one owner, without a range successor. */
-  async headPage(after: string | null = null, limit = SOURCE_MAX_BATCH_RECORDS, options?: Readonly<{retirementOnly?: boolean; hostObservations?: boolean; sourceId?: string}>): Promise<Readonly<{ available: boolean; heads: SourceHead[]; invalid: number; next: string | null; hostObservations?: readonly SourceHostObservationReceipt[] }>> {
+   * An exact sourceId query reuses that validation for one owner, without a range successor.
+   * An optional pacing observer receives the end of dispatch on the first successful result
+   * of each group. Decoding, receipt validation and sibling requests cannot earn extra credit. */
+  async headPage(after: string | null = null, limit = SOURCE_MAX_BATCH_RECORDS, options?: Readonly<{
+    retirementOnly?: boolean; hostObservations?: boolean; sourceId?: string; through?: string; onStorageTurn?: (startedAt: number) => void;
+  }>): Promise<Readonly<{ available: boolean; heads: SourceHead[]; invalid: number; next: string | null; hostObservations?: readonly SourceHostObservationReceipt[] }>> {
     if (options?.sourceId !== undefined && (typeof options.sourceId !== "string" || !options.sourceId || after !== null || limit !== 1))
       return {available: false, heads: [], invalid: 0, next: null};
     const db = await this.open();
@@ -2793,9 +3165,23 @@ export class NeutralSourceRepository {
     try {
       return await this.transaction(db, options?.hostObservations ? [SOURCE_HEAD_STORE, SOURCE_LOCAL_OWNER_STORE, META_STORE] : [SOURCE_HEAD_STORE], "readonly", "", async (transaction) => {
         const range = options?.sourceId !== undefined ? IDBKeyRange.only(options.sourceId)
+          : options?.through !== undefined ? after === null ? IDBKeyRange.upperBound(options.through) : IDBKeyRange.bound(after, options.through, true)
           : after === null ? undefined : IDBKeyRange.lowerBound(after, true);
         const store = transaction.objectStore(SOURCE_HEAD_STORE), count = Math.max(1, Math.min(limit, SOURCE_MAX_BATCH_RECORDS));
-        const [entries, keys] = await Promise.all([requestValue<unknown[]>(store.getAll(range, count)), requestValue(store.getAllKeys(range, count))]);
+        const notify = this.inventoryObserver ? undefined : options?.onStorageTurn;
+        let dispatched = 0;
+        /** Each group completes before the next dispatch. Register before requestValue accesses
+         * the result so structured cloning remains charged to the current work slice. */
+        const firstResult = notify ? () => {
+          if (!this.closed) {
+            try { notify(dispatched); } catch { /* Pacing cannot abort a source transaction. */ }
+          }
+        } : undefined;
+        const first = store.getAll(range, count);
+        if (firstResult) first.addEventListener("success", firstResult, {once: true});
+        const pending = Promise.all([requestValue<unknown[]>(first), requestValue(store.getAllKeys(range, count))]);
+        if (firstResult) dispatched = performance.now();
+        const [entries, keys] = await pending;
         const heads: SourceHead[] = []; let invalid = 0;
         for (let index = 0; index < entries.length; index += 1) {
           const head = options?.retirementOnly ? decodeSourceRetirementHead(entries[index]) : decodeSourceHead(entries[index]);
@@ -2804,9 +3190,11 @@ export class NeutralSourceRepository {
         const last = keys[keys.length - 1];
         const hostObservations: SourceHostObservationReceipt[] = [];
         if (options?.hostObservations) for (let offset = 0; offset < heads.length; offset += 16) {
-          const receipts = await Promise.all(heads.slice(offset, offset + 16).map(/** Decode promptly; only compact validated receipts survive the request wave. */ async head => {
+          const receipts = Promise.all(heads.slice(offset, offset + 16).map(/** Decode promptly; only compact validated receipts survive the request wave. */ async (head, index) => {
             const key = HOST_OBSERVATION_PREFIX + head.sourceId;
-            const [raw, owner] = await Promise.all([unknownValue(transaction.objectStore(META_STORE).get(key)),
+            const metadata = transaction.objectStore(META_STORE).get(key);
+            if (firstResult && index === 0) metadata.addEventListener("success", firstResult, {once: true});
+            const [raw, owner] = await Promise.all([unknownValue(metadata),
               unknownValue(transaction.objectStore(SOURCE_LOCAL_OWNER_STORE).get(head.sourceId))]);
             if (validSourceLocalDependencyOwner(owner) && owner.version === SOURCE_LOCAL_DEPENDENCY_VERSION
               && owner.sourceId === head.sourceId && owner.sourceRevision === head.sourceRevision && owner.sequence === head.sequence
@@ -2817,26 +3205,38 @@ export class NeutralSourceRepository {
                 order: owner.order, markdownOrder: owner.markdownOrder};
             return null;
           }));
-          for (const receipt of receipts) if (receipt) hostObservations.push(receipt);
+          if (firstResult) dispatched = performance.now();
+          for (const receipt of await receipts) if (receipt) hostObservations.push(receipt);
         }
         return { available: true, heads, invalid, next: options?.sourceId !== undefined ? null : typeof last === "string" ? last : null,
           ...(options?.hostObservations ? {hostObservations} : {}) };
       });
     } catch { return { available: false, heads: [], invalid: 0, next: null }; }
   }
-  /** Seed old unchanged activations after their ordinary authenticated inventory. Bounded batches
-   * alter only optional metadata; a changed head is skipped, never restamped or rewritten. */
+  /** Seed old unchanged activations after their ordinary authenticated inventory. Issue the same
+   * bounded groups of independent requests as headPage. A changed head is skipped, and cancellation
+   * after any read aborts earlier optional writes in this transaction as well. */
   async saveHostObservations(rows: readonly SourceHostObservation[], current: () => boolean): Promise<boolean> {
     if (rows.length > SOURCE_MAX_BATCH_RECORDS || rows.some(row => !/^[a-f0-9]{64}$/.test(row.digest))
       || rows.reduce((bytes, row) => bytes + 2 * (row.sourceId.length + row.sourceRevision.length) + 192, 0) > SOURCE_DECODE_BUDGET_BYTES) return false;
     const db = await this.open(); if (!db || !current() || this.closed) return false;
     try { return await this.transaction(db, [SOURCE_HEAD_STORE, META_STORE], "readwrite", "", async transaction => {
-      for (const row of rows) {
+      const heads = transaction.objectStore(SOURCE_HEAD_STORE), metadata = transaction.objectStore(META_STORE);
+      for (let offset = 0; offset < rows.length; offset += 16) {
         if (!current() || this.closed) throw new SourceFactError("cancelled");
-        const head = decodeSourceHead(await unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(row.sourceId)));
-        if (head?.state !== "complete" || head.sourceRevision !== row.sourceRevision || head.sequence !== row.sequence) continue;
-        transaction.objectStore(META_STORE).put({key: HOST_OBSERVATION_PREFIX + row.sourceId, version: 1,
-          sourceRevision: row.sourceRevision, sequence: row.sequence, digest: row.digest});
+        const page = rows.slice(offset, offset + 16);
+        const selected = await Promise.all(page.map(/** Keep only the bounded read group alive. */
+          row => unknownValue(heads.get(row.sourceId))));
+        if (!current() || this.closed) throw new SourceFactError("cancelled");
+        const writes: Promise<IDBValidKey>[] = [];
+        for (const [index, row] of page.entries()) {
+          const head = decodeSourceHead(selected[index]);
+          if (head?.state !== "complete" || head.sourceId !== row.sourceId || head.sourceRevision !== row.sourceRevision || head.sequence !== row.sequence) continue;
+          writes.push(requestValue(metadata.put({key: HOST_OBSERVATION_PREFIX + row.sourceId, version: 1,
+            sourceRevision: row.sourceRevision, sequence: row.sequence, digest: row.digest})));
+        }
+        await Promise.all(writes);
+        if (!current() || this.closed) throw new SourceFactError("cancelled");
       }
       return current() && !this.closed;
     }); } catch { return false; }
@@ -2946,10 +3346,21 @@ export class NeutralSourceRepository {
    * caller must retain native/host fences and correlate its later protected metadata pin exactly.
    * Legacy authentication precedes normal dependency repair/backfill on the conservative fallback.
    * A captured broad pass may consume this same clean selection in its adjacent ensure call;
-   * ordinary restart callers retain no selection and gain no additional authority.
+   * ordinary restart callers retain no selection and gain no additional authority. An overlapping
+   * restart probe or a resolver-only inventory owner can request just the clean path. Null requires a fresh ordinary selection before
+   * any family replay, dependency upgrade or repair. A failed probe keeps its original failure.
+   * The broad metadata preflight can also authenticate a shifted owner's intrinsic facts.
+   * It cannot grant current coordinates or count a completed projection slot. Unknown
+   * membership, stale versions, overlays and pending repairs retain their ordinary path.
    */
   async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
-    current: () => boolean = () => true, projection?: SourceLocalInventoryProjection): Promise<SourceLocalDependencyInspection> {
+    current?: () => boolean, projection?: SourceLocalInventoryProjection): Promise<SourceLocalDependencyInspection>;
+  async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
+    current: () => boolean, projection: SourceLocalInventoryProjection | undefined, cleanOnly: boolean,
+    preflight?: "metadata"): Promise<RestartDependencyProbe>;
+  async inspectWithLocalDependencies(sourceId: string, order: number, markdownOrder: number,
+    current: () => boolean = () => true, projection?: SourceLocalInventoryProjection, cleanOnly = false,
+    preflight?: "metadata"): Promise<RestartDependencyProbe> {
     const pass = projection ? this.localInventoryProjections.get(projection) : undefined;
     if (pass) pass.selection = undefined;
     let probeFailure: SourceReason | undefined;
@@ -2962,9 +3373,13 @@ export class NeutralSourceRepository {
           // A broad pass may observe a sound owner whose ordinals need changing. Reuse its copied
           // head, then let ensure perform the original durable coordinate CAS. Only the captured
           // projection's final proof may publish readiness after a shifted native enumeration.
+          const shifted = selected.owner && (selected.owner.order !== order || selected.owner.markdownOrder !== markdownOrder);
+          const defer = shifted && !projection && preflight === "metadata";
+          const observed = pass || defer ? selected.owner : null;
           const inspection = this.cleanLocalDependencyInspection(sourceId, selected, activationRevision,
-            pass ? selected.owner?.order ?? order : order, pass ? selected.owner?.markdownOrder ?? markdownOrder : markdownOrder, current);
+            observed?.order ?? order, observed?.markdownOrder ?? markdownOrder, current);
           if (inspection) {
+            if (defer) return {inspection, dependencyReason: "dependency-pending", deferredCoordinates: true};
             if (pass?.current() && pass.next === markdownOrder) pass.selection = {sourceId, selected, activationRevision};
             return { inspection, dependencyReason: "ready" };
           }
@@ -2974,6 +3389,7 @@ export class NeutralSourceRepository {
         probeFailure = !current() || this.closed ? "cancelled" : errorReason(error, "dependency-invalid");
       }
     }
+    if (cleanOnly) return probeFailure ? {failure: probeFailure} : null;
     const inspection = await this.inspect(sourceId, [], current);
     const dependencyReason = inspection.saved && inspection.head?.state === "complete"
       ? probeFailure ?? await this.ensureLocalDependencies(sourceId, order, markdownOrder, current)
@@ -2981,13 +3397,109 @@ export class NeutralSourceRepository {
     return { inspection, dependencyReason };
   }
 
+  /** Account only committed revisions on this connection, under the same byte and count
+   * allowance as the stronger owner receipts. No header or digest survives in this map. */
+  private observeRangeWrite(db: IDBDatabase, revision: number, write: RestartRangeWrite): void {
+    const capture = this.coordinateWindow;
+    // An opening lookup can join a pending writer before it opens storage. Its
+    // first selected root will already include that write. No ranges exist yet.
+    if (!capture?.window || !capture.connection) return;
+    capture.bytes += 192 + 2 * write.sourceId.length;
+    if (capture.connection !== db || capture.writes.size + capture.replacements.size + capture.ranges.size >= SOURCE_MAX_BATCH_RECORDS
+      || capture.bytes > SOURCE_DECODE_BUDGET_BYTES || capture.ranges.has(revision)) this.coordinateWindow = undefined;
+    else capture.ranges.set(revision, write);
+  }
+
+  /** Track completed coordinate writes and attributed source replacements only during the
+   * active comparison. Unknown, mixed, foreign or over-budget intervals never qualify for
+   * point repair. No durable read, new store or long-lived writer log is required. */
+  observeCoordinateChanges(window?: symbol): SourceCoordinateWindow {
+    const capture = {writes: new Map<number, string>(), replacements: new Map<number, SourceRestartActivation>(),
+      ranges: new Map<number, RestartRangeWrite>(), latest: 0, bytes: 0, window};
+    this.coordinateWindow = capture;
+    return {
+      /** Reopening storage or overflowing this window retires even an otherwise quiet interval. */
+      active: () => !this.closed && this.coordinateWindow === capture,
+      /** An exact or latest local save can supersede an in-flight read. This hint alone
+       * never certifies the root. The caller still verifies every intervening revision. */
+      replacement: (sequence = capture.latest) => !this.closed && window && this.coordinateWindow === capture
+        ? capture.replacements.get(sequence) : undefined,
+      affected: (after, through) => {
+        if (this.closed || this.coordinateWindow !== capture || !sourceCount(after) || !sourceCount(through)
+          || through <= after || through - after > capture.writes.size) return null;
+        const affected = new Set<string>();
+        for (let revision = after + 1; revision <= through; revision++) {
+          const owner = capture.writes.get(revision);
+          if (!owner) return null;
+          affected.add(owner);
+        }
+        return affected;
+      },
+      /** Every source activation advances both the primary sequence and projection revision
+       * by exactly one. A coincident count alone cannot cover a gap in either sequence. */
+      replacements: (sequence, revision, through) => {
+        const distance = through.sequence - sequence;
+        if (this.closed || !window || this.coordinateWindow !== capture || distance <= 0
+          || distance > capture.replacements.size || through.revision - revision !== distance) return null;
+        const rows: SourceRestartActivation[] = [];
+        for (let offset = 1; offset <= distance; offset++) {
+          const row = capture.replacements.get(sequence + offset);
+          if (!row || row.projectionRevision !== revision + offset) return null;
+          rows.push(row);
+        }
+        return rows;
+      },
+      /** Between parked attempts only, prove both contiguous streams independently.
+       * This describes which keys changed, never which owners the new reader can trust. */
+      rangeChanges: (sequence, revision, through) => {
+        if (this.closed || !window || this.coordinateWindow !== capture) return "windowRetired";
+        if (through.sequence <= sequence || through.sequence - sequence > SOURCE_MAX_BATCH_RECORDS) return "sequenceGap";
+        if (through.revision <= revision || through.revision - revision > SOURCE_MAX_BATCH_RECORDS) return "projectionGap";
+        const result: RestartRangeInterval = {keys: new Set(), live: new Map(), rangeOnly: false,
+          insertions: 0, retirements: 0, coordinates: 0};
+        for (let cursor = revision + 1; cursor <= through.revision; cursor++) {
+          const owner = capture.writes.get(cursor);
+          if (owner) { result.keys.add(owner); result.rangeOnly = true; result.coordinates++; continue; }
+          const write = capture.ranges.get(cursor);
+          if (write) {
+            result.rangeOnly = true;
+            if (write.kind === "identity") return "ownerChanged";
+            if (write.kind !== "repair") {
+              sequence++;
+              if (write.sequence !== sequence) return "sequenceGap";
+            }
+            if (write.kind === "insert") result.insertions++;
+            if (write.kind === "retire") { result.retirements++; result.live.delete(write.sourceId); }
+            else if (write.nativeRevision !== undefined) result.live.set(write.sourceId, write.nativeRevision);
+            result.keys.add(write.sourceId);
+            continue;
+          }
+          const replacement = capture.replacements.get(sequence + 1);
+          if (!replacement || replacement.projectionRevision !== cursor) {
+            return sequence < through.sequence && !replacement ? "sequenceGap" : "projectionGap";
+          }
+          sequence++;
+          result.keys.add(replacement.sourceId);
+          result.live.set(replacement.sourceId, replacement.nativeRevision);
+        }
+        return sequence === through.sequence ? result : "sequenceGap";
+      },
+      close: () => {
+        if (this.coordinateWindow === capture) this.coordinateWindow = undefined;
+        capture.writes.clear(); capture.replacements.clear(); capture.ranges.clear();
+      },
+    };
+  }
+
   /**
    * Backfill or verify a durable dependency owner without changing its source head. Clean checks
    * share a readonly owner/head selection; exceptional heads/overlays use ordinary inspection.
-   * Repair and legacy upgrade retain rereads and all revision/sequence/cancellation fences.
+   * Coordinate CAS overlaps independent rereads within its transaction. Repair and legacy upgrade
+   * retain all revision, sequence and cancellation fences. Restart repairs can collect their
+   * own committed revisions one wave at a time without filling the foreground change window.
    */
   async ensureLocalDependencies(sourceId: string, order: number, markdownOrder: number, current: () => boolean = () => true,
-    projection?: SourceLocalInventoryProjection): Promise<SourceReason> {
+    projection?: SourceLocalInventoryProjection, restartCommit?: SourceCoordinateCommit): Promise<SourceReason> {
     if (!sourceCount(order) || !sourceCount(markdownOrder) || this.closed || !current()) return "cancelled";
     const pass = projection ? this.localInventoryProjections.get(projection) : undefined;
     const observed = pass?.selection;
@@ -3043,16 +3555,34 @@ export class NeutralSourceRepository {
           this.recordLocalDependencyProjection(projection, markdownOrder);
           return "ready";
         }
-        await this.transaction(db, [SOURCE_LOCAL_OWNER_STORE, META_STORE, SOURCE_HEAD_STORE], "readwrite", sourceId, async (transaction) => {
-          const rawHead = decodeSourceHead(await unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(sourceId)));
-          const rawOwner = await unknownValue(transaction.objectStore(SOURCE_LOCAL_OWNER_STORE).get(sourceId));
-          const rawState = await unknownValue(transaction.objectStore(META_STORE).get(SOURCE_LOCAL_DEPENDENCY_STATE_KEY));
+        const coordinateRevision = await this.transaction(db, [SOURCE_LOCAL_OWNER_STORE, META_STORE, SOURCE_HEAD_STORE], "readwrite", sourceId, async (transaction) => {
+          // Queue all three exact reads before awaiting a result. Each owner retains its own
+          // atomic transaction, so cancellation and competing activations still fence this write.
+          const [raw, rawOwner, rawState] = await Promise.all([
+            unknownValue(transaction.objectStore(SOURCE_HEAD_STORE).get(sourceId)),
+            unknownValue(transaction.objectStore(SOURCE_LOCAL_OWNER_STORE).get(sourceId)),
+            unknownValue(transaction.objectStore(META_STORE).get(SOURCE_LOCAL_DEPENDENCY_STATE_KEY)),
+          ]);
+          if (!current() || this.closed) throw new SourceFactError("cancelled");
+          const rawHead = decodeSourceHead(raw);
           if (!rawHead || rawHead.sourceRevision !== head.sourceRevision || rawHead.sequence !== inspection.sequence
             || !validSourceLocalDependencyOwner(rawOwner) || rawOwner.sourceRevision !== head.sourceRevision
             || rawOwner.sequence !== inspection.sequence || !validSourceLocalDependencyState(rawState)) throw new SourceFactError("superseded");
           transaction.objectStore(SOURCE_LOCAL_OWNER_STORE).put({ ...rawOwner, order, markdownOrder });
           transaction.objectStore(META_STORE).put({ ...rawState, revision: rawState.revision + 1 });
+          return rawState.revision + 1;
         });
+        // Only a successful transaction completion establishes the revision. An awaited
+        // cancellation may still leave a committed write visible to the restart reader.
+        const capture = this.coordinateWindow;
+        if (capture && restartCommit && capture.window === restartCommit.window && capture.connection === db) {
+          restartCommit.revision = coordinateRevision;
+        } else if (capture) {
+          capture.bytes += 128 + 2 * sourceId.length;
+          if (capture.connection !== db || capture.writes.size + capture.replacements.size + capture.ranges.size >= SOURCE_MAX_BATCH_RECORDS || capture.bytes > SOURCE_DECODE_BUDGET_BYTES
+            || capture.writes.has(coordinateRevision)) this.coordinateWindow = undefined;
+          else capture.writes.set(coordinateRevision, sourceId);
+        }
         if (!current()) return "cancelled";
         this.recordLocalDependencyProjection(projection, markdownOrder);
         return "ready";

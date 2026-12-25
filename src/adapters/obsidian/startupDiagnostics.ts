@@ -6,11 +6,14 @@
  * Fixed-size aggregate work counters continue through readiness until unload, independently of opt-in.
  * A separate fixed-memory activity owner observes coarse boundaries through the entire lifetime;
  * report capture is passive and neither per-file method adds activity instrumentation.
+ * The indicator can distinguish a live retry from historical counts after an interruption.
  */
 import { IndexingActivity, ACTIVITY_CURRENT_COLUMNS, ACTIVITY_SESSION_COLUMNS, type ActivityKind, type ActivityOutcome, type ActivityReason,
   type ActivityScope, type ActivitySourceWork, type IndexingActivityCapture } from "../../application/IndexingActivity";
 export type StartupLane = "source" | "hydration";
 export type StartupProgress = { phase: string; pass: number; processed: number; total: number | null };
+/** One consecutive retry of the full note check, independent of how far earlier phases got. */
+export type SourceRetry = Readonly<{pass: number; reason: "scope-changed" | "metadata" | "retry"}>;
 /** Constant-size lifetime counters; starts include cancelled work, saves require pointer activation. */
 type StartupSessionWork = { sourceInventoryPasses: number; fullBuildStarts: number; nodeCatalogStarts: number;
   completeSnapshotSaves: number; checkpointSaves: number };
@@ -30,6 +33,7 @@ export class StartupDiagnostics {
   private phases: Phase[] = [];
   private active = new Map<StartupLane, Phase>();
   private passes = new Map<string, number>();
+  private currentSourceRetry: SourceRetry | null = null;
   private owners = new Map<Phase, Set<string>>();
   private milestones: Record<string, number> = {};
   private overlaps: { first: string; second: string; owners: number }[] = [];
@@ -66,7 +70,7 @@ export class StartupDiagnostics {
     if (this.frozen) return;
     const now = this.enabled ? window.performance.now() - this.startedAt : 0;
     const previous = this.active.get(lane);
-    if (previous) previous.endedMs = now;
+    if (previous?.endedMs === null) previous.endedMs = now;
     const key = `${lane}:${phase}`;
     const pass = (this.passes.get(key) ?? 0) + 1;
     // Production uses a finite phase vocabulary; bound unexpected diagnostic labels as well.
@@ -93,10 +97,20 @@ export class StartupDiagnostics {
     const row = this.active.get(lane);
     if (this.enabled && !this.frozen && row) row.counters[name] = (row.counters[name] ?? 0) + amount;
   }
-  /** Return O(1) actual progress for presentation and native counter attribution. */
-  progress(lane: StartupLane): StartupProgress | null {
+  /** The source owner supplies the current attempt at admission and clears it on every exit.
+   * Never infer a restart from a lifetime phase count or a deferred request. */
+  setSourceRetry(retry: SourceRetry | null): void {
+    this.currentSourceRetry = !this.disposed && retry && retry.pass > 1
+      ? Object.freeze({pass: retry.pass, reason: retry.reason}) : null;
+  }
+  /** Read the current retry without walking history or copying any per-note data. */
+  sourceRetry(): SourceRetry | null { return this.currentSourceRetry; }
+  /** Reports retain the last measured progress. Live UI reads exclude a retired pass even if
+   * another task has started waiting for admission before it has counts of its own. */
+  progress(lane: StartupLane, liveOnly = false): StartupProgress | null {
     const row = this.active.get(lane);
-    return row ? { phase: row.phase, pass: row.pass, processed: row.processed, total: row.total } : null;
+    if (!row || liveOnly && (this.frozen || row.endedMs !== null)) return null;
+    return { phase: row.phase, pass: row.pass, processed: row.processed, total: row.total };
   }
   /** Count an actual existing work boundary, including work after readiness; never retain owners. */
   recordWork(kind: keyof StartupSessionWork): void {
@@ -122,6 +136,8 @@ export class StartupDiagnostics {
   /** Close a real lane boundary even when bounded pass detail was omitted; closed lanes read no clock. */
   stopActivityPhase(lane: StartupLane): void {
     try { this.activity?.stopPhase(lane); } catch { /* Observation cannot change an actual pass result. */ }
+    const row = this.active.get(lane);
+    if (!this.frozen && row?.endedMs === null) row.endedMs = this.enabled ? window.performance.now() - this.startedAt : 0;
   }
   /** Build an owned safe summary only on explicit report capture; unknown facts remain unavailable. */
   captureActivity(mode?: unknown, urls?: unknown, pacing?: unknown, build?: unknown, ...current: unknown[]): IndexingActivityCapture | null {
@@ -153,6 +169,7 @@ export class StartupDiagnostics {
   /** Release private owner identities on unload without claiming strict readiness. */
   dispose(): void {
     this.activityBoundary = null;
+    this.currentSourceRetry = null;
     this.activity?.dispose(); this.activity = null;
     this.owners.clear();
     this.frozen = true;

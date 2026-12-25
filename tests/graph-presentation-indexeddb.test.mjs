@@ -1,11 +1,15 @@
-/** Actual IndexedDB body availability/reopen drives the production cache-only presentation provider. */
+/**
+ * Actual IndexedDB body availability and reopen drive the production cache-only presentation
+ * provider. Observe private read boundaries and values, then release browser and cache owners.
+ */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromiumHarness } from "./support/browserTypeScript.mjs";
 import { contributorBrowserBundle, contributorBrowserInitialize } from "./support/contributorBrowserFixture.mjs";
 import { centerGateSettings } from "./support/requestedCenterGateFixture.mjs";
 
-const bundle = await contributorBrowserBundle(["src/index/GraphPresentation.ts", "src/index/GraphIndex.ts"]);
+const bundle = await contributorBrowserBundle(["src/index/GraphPresentation.ts", "src/index/GraphIndex.ts",
+  "src/application/SnapshotNavigationDiagnostics.ts"]);
 
 /** Actual GraphIndex with a finite host inventory; no semantic demand or background scan is started. */
 const initialize = `(() => {
@@ -36,6 +40,122 @@ async function scenario(code) {
     assert.equal(await browser.evaluate(code),true);
   } finally { await browser.cleanup(); }
 }
+
+test("private facet restore packs small notes and counts only required, validated body inputs",
+  /** Run in a disposable browser with the real storage adapter. */ async()=>scenario(`(/** Compare every source and readiness status. */ async()=>{
+  const M=sourceModules,f=await fixture('presentation-private-body-sources');
+  try{
+    const settings={noteTypeField:'Type',primaryTagField:'Style',tagStyleList:['#card','#drawing'],showFullTagName:true,baseNodeStyle:{maxLabelLength:30}};
+    const pages=[],records=[],hot=new Map(),statuses=new WeakMap(),batches=[];
+    const body=M.parseBodyMetadata('Type:: Drawing\\nStyle:: #drawing');
+    for(let i=0;i<512;i++){
+      const file=f.add('Note'+i+'.md','Type:: Drawing\\nStyle:: #drawing');
+      f.metadata.get(file.path).hostTags=['#card','#drawing'];
+      pages.push({path:file.path,file,isTag:false,tags:[],noteType:'Old',primaryStyleTag:'#card',styleTags:['#drawing'],maxLabelLength:30});
+      if(i===0)f.metadata.get(file.path).frontmatter={Type:'Card',Style:'#card'};
+      else if(i===1)f.metadata.delete(file.path);
+      else if(i===2)hot.set(file.path,{mtime:file.stat.mtime,body});
+      else if(i>=4)records.push({path:file.path,mtime:file.stat.mtime+(i===4?1:0),body});
+    }
+    ok(await f.cache.putBodies(records),'Real body records');
+    const read=f.cache.getBodies.bind(f.cache);
+    f.cache.getBodies=/** Count batches without replacing their native read. */ (requests,...args)=>{
+      batches.push(requests.length);return read(requests,...args);
+    };
+    f.cache.queueBodyWrite(pages[3].path,pages[3].file.stat.mtime,body);
+    let turns=0;
+    await read([{path:pages[3].path,mtime:pages[3].file.stat.mtime}],undefined,/** Observe native completions. */ ()=>{turns++;});
+    equal(turns,0,'A queued hit cannot reset the CPU allowance');
+    const diagnostics=new M.SnapshotNavigationDiagnostics(/** Use the real renderer clock. */ ()=>performance.now());
+    const prepared=await M.prepareGraphPresentation(pages,settings,M.ALL_PRESENTATION_FACETS,f.app,hot,f.cache,
+      /** Only physical and metadata guards can retire this fixture. */ ()=>true,undefined,undefined,true,diagnostics.begin('facets'));
+    diagnostics.end();
+    ok(prepared?.isCurrent(),'Current warm private restore');
+    equal(prepared.pending,2,'Only missing host metadata and stale store records remain pending');
+    equal(batches,[253,256],'Metadata-only and hot inputs avoid storage, small notes share a bounded read');
+    const t=diagnostics.snapshot().facets;
+    equal([t.bodySkipped,t.bodyHotHits,t.bodyQueuedHits,t.reads,t.bodyTransactions,t.bodyRequests,t.bodyStoreHits],
+      [2,1,1,2,2,508,507],'Cache attribution separates actual reads and successful matches');
+    M.applyPreparedPresentation(prepared,statuses);
+    equal(pages[0].noteType,'Card','Frontmatter wins');
+    for(const [i,p] of pages.entries()){
+      const pending=i===1||i===4;
+      equal(p.noteType,pending?'Old':i?'Drawing':'Card','Current type or retained pending type');
+      equal(p.primaryStyleTag,pending||!i?'#card':'#drawing','Selected style preserved');
+      equal(p.styleTags,pending||!i?['#drawing']:['#card'],'Secondary style preserved');
+      equal(statuses.get(p).styleTags,pending?'pending':'ready','Current readiness');
+    }
+    equal([f.reads.length,f.parses.length],[0,0],'No vault acquisition or parsing');
+    f.metadata.set(pages[1].path,{frontmatter:{}});
+    ok(!prepared.isCurrent(),'Skipped pending input is still fenced');
+    return true;
+  }finally{f.close();}
+})()`));
+
+test("large or unknown notes and visible demand retain conservative facet batches",
+  /** Use disposable storage with real misses. */ async()=>scenario(`(/** Check batch limits and stale-input rejection. */ async()=>{
+  const M=sourceModules,f=await fixture('presentation-private-body-limits');
+  try{
+    const settings={noteTypeField:'Type',primaryTagField:'Style',tagStyleList:[],baseNodeStyle:{maxLabelLength:30}};
+    const pages=[],batches=[];
+    for(let i=0;i<192;i++){
+      const file=f.add('Note'+i+'.md');
+      pages.push({path:file.path,file,isTag:false,tags:[],noteType:null,primaryStyleTag:null,styleTags:[],maxLabelLength:30});
+    }
+    const read=f.cache.getBodies.bind(f.cache);
+    f.cache.getBodies=/** Observe request counts without changing storage behavior. */ (requests,...args)=>{
+      batches.push(requests.length);return read(requests,...args);
+    };
+    /** Keep the caller alive while the physical fixture changes. */
+    const current=()=>true;
+    for(const [size,privateRestore] of [[950000,true],[undefined,true],[100,false]]){
+      for(const page of pages)page.file.stat.size=size;
+      const prepared=await M.prepareGraphPresentation(pages,settings,M.ALL_PRESENTATION_FACETS,f.app,new Map(),f.cache,
+        current,undefined,undefined,privateRestore);
+      equal(prepared?.pending,192,'A cache miss never certifies empty inputs');
+      equal(batches.splice(0),[64,64,64],'Dense, unknown and interactive reads stay bounded');
+    }
+    for(const page of pages)page.file.stat.size=100;
+    f.cache.getBodies=/** Change a selected input before the reader resumes. */ async (...args)=>{
+      const bodies=await read(...args);f.metadata.get(pages[0].path).frontmatter.Type='Changed';return bodies;
+    };
+    const stale=await M.prepareGraphPresentation(pages,settings,M.ALL_PRESENTATION_FACETS,f.app,new Map(),f.cache,current,undefined,undefined,true);
+    equal(stale,null,'Reject in-place mutation during packed durable read');
+    return true;
+  }finally{f.close();}
+})()`));
+
+test("private facet reads stay packed across interleaved ordinary attachments", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(async()=>{
+      const M=sourceModules,f=await fixture('presentation-mixed-attachments');
+      try{
+        const settings={noteTypeField:'Type',primaryTagField:'Style',tagStyleList:[],showFullTagName:true,baseNodeStyle:{maxLabelLength:30}};
+        const pages=[],batches=[];
+        for(let i=0;i<128;i++){
+          const file=f.add('Note'+i+'.md','Type:: Card');
+          const page={path:file.path,file,isTag:false,tags:[],noteType:null,primaryStyleTag:null,styleTags:[],maxLabelLength:30};
+          const binary={path:'Image'+i+'.png',extension:'png'};
+          pages.push(page,{...page,path:binary.path,file:binary});
+        }
+        const storage={getBodies:async requests=>{batches.push(requests.length);return new Map(
+          requests.map(({path})=>[path,{inlineFields:{type:['Card']}}]));}};
+        const prepared=await M.prepareGraphPresentation(pages,settings,M.ALL_PRESENTATION_FACETS,f.app,new Map(),storage,
+          ()=>true,undefined,undefined,true);
+        ok(prepared?.isCurrent(),'Mixed cache input remains current');
+        equal(batches,[64,64],'Unstyled attachments take no Markdown batch slots');
+        equal(prepared.unchanged.length,128,'No extra prepared records for plain attachments');
+        const statuses=new WeakMap();M.applyPreparedPresentation(prepared,statuses);
+        ok(pages.every((p,i)=>p.noteType===(i%2?null:'Card')&&statuses.get(p)?.noteType==='ready'),'Ready per-page values preserved');
+        f.metadata.get('Note1.md').frontmatter.Type='Changed';
+        ok(!prepared.isCurrent(),'In-place metadata changes still retire a prepared presentation');
+        return true;
+      }finally{f.close();}
+    })()`),true);
+  }finally{await browser.cleanup();}
+});
 
 test("visible presentation preserves unknown facets and recovers from durable body availability and reopen", async () => {
   const browser = await chromiumHarness(bundle);

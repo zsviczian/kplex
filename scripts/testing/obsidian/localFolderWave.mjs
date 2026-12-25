@@ -2,7 +2,7 @@
  * Measures natural Eager folder/file resolver waves in the explicit disposable kplex-test-small.
  * Checks actual bounded folder qualification and close outcomes through existing numeric owners,
  * retaining resource observations separately from owned Markdown/drawing/create-fill-rename cases.
- * Requires the same 107-file baseline and already-staged exact artifacts. Database bytes/history
+ * Requires the 107-file baseline or the explicitly selected 117-file fixture and exact artifacts. Database bytes/history
  * are not restored or claimed identical. No forced reconcile/flush/resolved, build or clock change.
  * Saves private exact configuration backups and restores owned fixtures/settings/layout on exit.
  * Run serially with the three explicit KPLEX_TEST_* vault variables; optional quiet seconds 0/610:
@@ -22,6 +22,8 @@ const root=fileURLToPath(new URL('../../../',import.meta.url));
 const artifactRoot=process.env.KPLEX_NATIVE_ARTIFACT_DIR??join(root,'dist');
 const sourceRoot=process.env.KPLEX_NATIVE_SOURCE_ROOT??root;
 const quietSeconds=Number(process.env.KPLEX_NATIVE_QUIET_SECONDS??0);
+const profile=process.env.KPLEX_NATIVE_FOLDER_PROFILE??'small-107';
+assert(['small-107','small-117'].includes(profile),'Unknown native folder fixture');
 assert(quietSeconds===0||quietSeconds===610,'KPLEX_NATIVE_QUIET_SECONDS must be 0 or 610');
 const vaultName=process.env.KPLEX_TEST_VAULT_NAME;
 assert.equal(vaultName,'kplex-test-small','This bounded pilot refuses every other vault');
@@ -55,7 +57,7 @@ const report={schemaVersion:1,status:'failed',startedAt:new Date().toISOString()
   ['src/application/IndexingActivity.ts','src/adapters/obsidian/startupDiagnostics.ts'].map(name=>[name,existsSync(join(sourceRoot,name))?hash(readFileSync(join(sourceRoot,name))):null]))),
  artifacts:Object.fromEntries(['main.js','styles.css','manifest.json'].map(name=>{const installed=readFileSync(join(target.pluginDir,name));assert(installed.equals(readFileSync(join(artifactRoot,name))),'Stage the exact verified build before this pilot: '+name);return[name,hash(installed)]})),
  driverSha256:hash(readFileSync(fileURLToPath(import.meta.url))),
- match:{baselineFiles:107,fixtureFolder:'Kplex-174-Matched-Change',currentInputs:'Same current fixture paths, note bodies and explicit Eager/follow/sync/embed settings across builds.',
+ match:{profile,baselineFiles:profile==='small-117'?117:107,fixtureFolder:'Kplex-174-Matched-Change',currentInputs:'Same current fixture paths, note bodies and explicit Eager/follow/sync/embed settings across builds within a profile.',
   cacheInputs:'Not byte-identical databases: source/CAS identity, prior history and orphans may differ. Repeated priming is required; no cold-cache or byte-identical-cache claim.'},
  quiet:{seconds:quietSeconds,scope:quietSeconds?'One separate post-change 610-second natural idle interval, then genuine drain. Existing source polling and orphan cleanup remain scheduled and counted.':'Not requested.',
   foregroundSamplingMs:quietSeconds?10000:350,limits:'Foreground is sampled, not proven continuously. Resource observer and native CLI polling add observation work; no new production poll/scheduler is introduced.'},
@@ -73,17 +75,19 @@ const report={schemaVersion:1,status:'failed',startedAt:new Date().toISOString()
 save('report.json',report);
 
 /** Retain rollback independently of the plugin being disabled/re-enabled for actual Eager strategy. */
-function install(resourceFactory){
+function install(resourceFactory,profile){
  const p=app.plugins.plugins['k-plex'],remote=require('@electron/remote'),win=remote.getCurrentWindow();
  if(!p||window.__kplex174SmallChange||app.setting.isOpen||app.dragManager.draggable)throw Error('Idle enabled plugin and clean native controller prerequisites required');
  if(!win.getTitle().includes('kplex-test-small')||win.webContents.isDevToolsOpened())throw Error('Explicit Small renderer without DevTools required');
  const conflicting=['__kplex172P3','__kplexInteractionUpdates','__kplexInteractionTouch','__kplexInteractionGateProbe'];
  if(conflicting.some(key=>window[key]))throw Error('Another native controller is active');
  if(app.vault.getFolderByPath('Kplex-174-Matched-Change'))throw Error('Matched fixture folder collision; nothing installed or owned');
- if(app.vault.getFiles().length!==107)throw Error('Matched driver requires the same 107-file baseline');
+ if(profile==='small-117'){
+  if(app.vault.getFiles().length!==117||app.vault.getMarkdownFiles().length!==98)throw Error('Expected the 117-file, 98-note Small fixture');
+ }else if(app.vault.getFiles().length!==107)throw Error('Matched driver requires the same 107-file baseline');
  const c=window.__kplex174SmallChange={originalSettings:structuredClone(p.settings),layout:app.workspace.getLayout(),
   inventory:app.vault.getFiles().map(file=>file.path).sort(),bounds:win.getBounds(),minimum:win.getMinimumSize(),
-  folder:'Kplex-174-Matched-Change',restores:[],events:[],arms:[],started:performance.now(),done:false,phase:'setup',resourceFactory};
+  folder:'Kplex-174-Matched-Change',profile,restores:[],events:[],arms:[],started:performance.now(),done:false,phase:'setup',resourceFactory};
  c.wait=ms=>new Promise(done=>window.setTimeout(done,ms));
  c.until=async(predicate,label,timeout=90000)=>{const end=Date.now()+timeout;while(!predicate()){if(c.cancelled||Date.now()>end)throw Error(label);await c.wait(50)}};
  c.emit=(name,data={})=>{if(c.events.length<512)c.events.push({ms:performance.now()-c.started,phase:c.phase,name,...data});else c.eventOverflow=true};
@@ -133,17 +137,38 @@ function launch(quietSeconds){
     urlOwners:i.urlOwnerTasks.size,urlWrites:i.urlCacheWrites.size},scheduler,
    observer:resources?{pending:resources.pending,transactions:resources.activeTransactions}:null};
  };
- c.idle=()=>{
+ c.idle=(scheduledEdit=false)=>{
   const s=c.state(),source=s.source,repo=s.repository,graph=s.graph;
   return source.enabled&&source.restartInventoryChecked&&source.authority&&source.ready&&!source.uncertain&&!source.environment&&!source.inventory&&!source.timer&&!source.resolverWaveTimer
    &&!source.knownImpacts&&!source.pendingKnown&&!source.pendingFanout&&!source.fanoutTasks&&!source.pendingResolution&&!source.completion&&!source.retry
    &&Object.values(repo).every(value=>value===0||value===false)&&Object.values(s.cache).every(value=>value===0||value===false)
-   &&graph.initialComplete&&!graph.initializing&&!graph.coordinator&&!graph.dirty&&!graph.timer&&!graph.building&&!graph.checkpointSaving&&!graph.hydrating&&!graph.snapshotTimer
+   &&graph.initialComplete&&!graph.initializing&&!graph.coordinator&&!graph.dirty&&!graph.timer&&!graph.building&&!graph.checkpointSaving&&!graph.hydrating&&(!graph.snapshotTimer||scheduledEdit)
    &&!graph.structural&&!graph.semantic&&!graph.onDemand&&!graph.gates&&!graph.onDemandBaseline&&!graph.buildWaiters&&!graph.urlRunning&&!graph.urlPublications&&!graph.urlOwners&&!graph.urlWrites
    &&s.scheduler.active.every(value=>value===0)&&s.scheduler.waiting===0&&(!c.probe||(()=>{const observed=c.probe.snapshot();return observed.pending===0&&observed.activeTransactions===0})());
  };
  /** A short stable drain guard catches the current native wave; it is not a quiet-window study. */
  c.drain=async(label)=>{let stable=null;await c.until(()=>{if(!c.idle()){stable=null;return false}stable??=performance.now();return performance.now()-stable>=400},label)};
+ /** Release a passive measurement wait promptly if the controller is retired. */
+ const observeDelay=ms=>new Promise((resolve,reject)=>{
+  if(c.cancelled){reject(Error('Native probe cancelled'));return}
+  const timer=window.setTimeout(()=>{c.cancelQuiet=null;resolve()},ms);
+  c.cancelQuiet=()=>{window.clearTimeout(timer);c.cancelQuiet=null;reject(Error('Quiet interval cancelled'))};
+ });
+ /** The 117-file profile also proves durable activation after each edit. Require active
+  * work to drain within its usual deadline, then observe the actual five-minute save
+  * timer separately. Never advance the clock, flush the writer or skip the final drain. */
+ const scheduledEdit=async(label,beforeSaves)=>{
+  await c.until(()=>c.idle(true)&&(i.snapshotPersistTimer!==null||
+   p.getStartupDiagnostics().sessionWork.completeSnapshotSaves>beforeSaves),label+' active work did not settle');
+  const pending=i.getSnapshotPersistenceDiagnostics();
+  if(i.snapshotPersistTimer===null)return 0;
+  if(!pending.pending||pending.active||pending.waitingForFocus||pending.dueInMs===null||pending.dueInMs>300000)
+   throw Error(label+' invalid scheduled edit');
+  c.phase=label+'/scheduled-save';
+  await observeDelay(pending.dueInMs);
+  c.phase=label;
+  return pending.dueInMs;
+ };
  /** Preserve exact receiver, arguments and return; bounded scalar trace only, no payloads. */
  const wrap=(owner,key,describe)=>{
   const original=owner[key];if(typeof original!=='function')throw Error('Missing source observer boundary '+key);
@@ -182,12 +207,21 @@ function launch(quietSeconds){
    if(!cache.connection?.name)throw Error('Existing native source database connection required');c.probe.attach(i);
    const eventStart=c.events.length;
    c.activeInterval={label,beforeState,before,workBefore,cpuBefore,eventStart};
-   await action();if(c.cancelled)throw Error('Native probe cancelled');await c.drain(label+' genuine drain missing');
+   await action();if(c.cancelled)throw Error('Native probe cancelled');
+   const edit=c.profile==='small-117'&&label!=='post-changes-quiet-610s';
+   const scheduledMs=edit?await scheduledEdit(label,workBefore.completeSnapshotSaves):0;
+   await c.drain(label+' genuine drain missing');
+   if(edit){
+    const saved=i.getSnapshotPersistenceDiagnostics();
+    if(saved.active||saved.pending||saved.writer.outcome!=='complete'
+     ||p.getStartupDiagnostics().sessionWork.completeSnapshotSaves!==workBefore.completeSnapshotSaves+1)
+     throw Error(label+' expected one complete save before the next change');
+   }
    c.probe.sample(require('process').memoryUsage());
    const after=a.getCounters(),workAfter=p.getStartupDiagnostics().sessionWork,cpuAfter=c.cpu(),foregroundAfter=c.foreground();
    if(!validForeground(foregroundAfter)||c.foregroundViolation)throw Error('Foreground changed during measured interval');
    if(c.host.view.contentEl.querySelector('.kplex-role-center')?.dataset.kplexPath!==c.folder+'/Anchor.md')throw Error('Measured center changed');
-   const result={label,beforeState,elapsedMs:performance.now()-at,sourceDelta:Object.fromEntries(Object.keys(before).map(key=>[key,after[key]-before[key]])),
+   const result={label,beforeState,scheduledMs,elapsedMs:performance.now()-at,sourceDelta:Object.fromEntries(Object.keys(before).map(key=>[key,after[key]-before[key]])),
     sessionWorkDelta:Object.fromEntries(Object.keys(workBefore).map(key=>[key,workAfter[key]-workBefore[key]])),
     cpuBefore,cpuAfter,cpuDeltaMicroseconds:{user:cpuAfter.cpuUsageMicroseconds.user-cpuBefore.cpuUsageMicroseconds.user,system:cpuAfter.cpuUsageMicroseconds.system-cpuBefore.cpuUsageMicroseconds.system},
     cumulativeElectronCpuDeltaSeconds:typeof cpuBefore.electronCpuUsage?.cumulativeCPUUsage==='number'&&typeof cpuAfter.electronCpuUsage?.cumulativeCPUUsage==='number'?cpuAfter.electronCpuUsage.cumulativeCPUUsage-cpuBefore.electronCpuUsage.cumulativeCPUUsage:null,
@@ -201,10 +235,7 @@ function launch(quietSeconds){
   const third={arm:'folder-then-settled-note'};c.arms.push(third);
   third.folder=await interval('folder-then-settled-note/folder',()=>app.vault.createFolder(c.folder+'/2026-10-18'));
   third.note=await interval('folder-then-settled-note/note',()=>note(c.folder+'/2026-10-18/Probe.md'));
-  if(quietSeconds)c.quietResult=await interval('post-changes-quiet-610s',()=>new Promise((resolve,reject)=>{
-   const timer=window.setTimeout(()=>{c.cancelQuiet=null;resolve()},610000);
-   c.cancelQuiet=()=>{window.clearTimeout(timer);c.cancelQuiet=null;reject(Error('Quiet interval cancelled'))};
-  }));
+  if(quietSeconds)c.quietResult=await interval('post-changes-quiet-610s',()=>observeDelay(610000));
   c.acceptance=[];
   /** Assert canonical physical endpoints and one real authored link without acquiring sources. */
   const assertOwned=(file,folder,hasAnchor)=>{
@@ -255,7 +286,7 @@ function launch(quietSeconds){
 
 let installed=false,modeChanged=false;
 try{
- const baseline=evaluate(`(${install.toString()})(${createStartupResourceProbe.toString()})`);installed=true;
+ const baseline=evaluate(`(${install.toString()})(${createStartupResourceProbe.toString()},${JSON.stringify(profile)})`);installed=true;
  save('private/runtime.json',baseline);
  report.preflight={inventoryCount:baseline.inventoryCount,originalActualMode:baseline.originalActualMode,ownedFolder:baseline.folder,host:baseline.host,foreground:baseline.foreground};
  assert.equal(baseline.originalActualMode,baseline.settings.indexingModeDesktop??baseline.settings.indexingMode??'on-demand','Resolve a pre-existing pending strategy change before this pilot');
@@ -266,9 +297,10 @@ try{
  const enabledDeadline=Date.now()+30000;
  while(!evaluate(`JSON.stringify({loaded:!!app.plugins.plugins['k-plex']?.index})`).loaded){if(Date.now()>enabledDeadline)throw Error('Plugin enable deadline');await sleep(150)}
  report.launch=evaluate(`(${launch.toString()})(${quietSeconds})`);
- const end=Date.now()+480000+quietSeconds*1000;let pollPhase='setup';
+ // Seven distinct edits can each include one full production edit-idle interval.
+ const end=Date.now()+480000+quietSeconds*1000+(profile==='small-117'?7*300000:0);let pollPhase='setup';
  while(true){
-  await sleep(pollPhase==='post-changes-quiet-610s'?10000:350);
+  await sleep(pollPhase==='post-changes-quiet-610s'||pollPhase?.endsWith('/scheduled-save')?10000:350);
   const state=evaluate(`(()=>{const c=window.__kplex174SmallChange;if(c.probe){c.probe.sample(require('process').memoryUsage());const f=c.foreground();if(f.hidden||!f.documentFocused||!f.windowFocused||f.backgroundThrottling!==c.originalThrottle)c.foregroundViolation=true}return JSON.stringify({done:c.done,error:c.error,phase:c.phase,state:c.state?.(),foreground:c.foreground()})})()`);
   writeFileSync(join(output,'progress.json'),JSON.stringify(state,null,2));
   pollPhase=state.phase;
