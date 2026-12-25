@@ -53,7 +53,8 @@ test('keyboard Enter accepts the highlighted ontology value before advancing to 
 
 test('Add relationship keeps advanced drafts when collapsed and restores the saved disclosure on reopening',async()=>{
  assert.equal(await authoringScenario(`${controls}
- p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'}],selected:'',root:''});
+ p.isExcalidrawAvailable=()=>true;
+ p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'},{path:'Folder/Drawing.md',kind:'excalidraw'}],selected:'',root:''});
  const toggle=modal=>modal.contentEl.querySelector('button[aria-controls][aria-expanded]');
  const details=modal=>document.getElementById(toggle(modal).getAttribute('aria-controls'));
  let modal=openComposer();await waitFor(()=>toggle(modal)&&noteTypeInput(modal));
@@ -64,15 +65,24 @@ test('Add relationship keeps advanced drafts when collapsed and restores the sav
  template().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
  await waitFor(()=>template().value==='Folder/Plan.md');
  toggle(modal).click();await waitFor(()=>details(modal).hidden);
- check(!template()&&!modal.contentEl.querySelector('.kplex-creation-completion')&&Boolean(button(modal,'addRelated.createMarkdownLink')),'Compact mode lost the create action or exposed advanced controls');
+ check(template()?.value==='Folder/Plan.md'&&!modal.contentEl.querySelector('.kplex-creation-completion')&&Boolean(button(modal,'addRelated.createMarkdownLink')),'Compact mode must keep the entire Markdown tab and hide Action');
  check(name(modal).value==='Draft'&&modal.contentEl.querySelector('.kplex-creation-types'),'Compact mode lost the name or creation tabs');
+ const tab=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]');
+ tab('excalidraw').click();await waitFor(()=>template()?.value===t('drawing.blank'));
+ template().focus();reactInput(template(),'Drawing.md');
+ await waitFor(()=>document.querySelector('.kplex-search-result.is-selected')?.textContent.includes('Drawing.md'));
+ template().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+ await waitFor(()=>template()?.value==='Folder/Drawing.md');
+ tab('placeholder').click();await waitFor(()=>!template()&&Boolean(button(modal,'addRelated.createPlaceholder')));
+ tab('markdown').click();await waitFor(()=>template()?.value==='Folder/Plan.md');
  toggle(modal).click();await waitFor(()=>!details(modal).hidden&&template()?.value==='Folder/Plan.md');
  check(noteTypeInput(modal).value==='person'&&folderField.value==='Folder'&&field(modal).value==='Child','Expanding lost draft values');
  toggle(modal).click();await waitFor(()=>details(modal).hidden);modal.close();await p.settingsWriteQueue;
  check(p.writes.at(-1)?.addRelationshipDetailsExpanded===false,'Disclosure was not durably saved on cancel');
  modal=openComposer();await waitFor(()=>toggle(modal));
  check(details(modal).hidden&&toggle(modal).getAttribute('aria-expanded')==='false','Next modal ignored the saved disclosure');
- check(name(modal).value===''&&links.length===0,'Disclosure wrote a note or retained the previous title');modal.close();
+ check(name(modal).value===''&&noteTypeInput(modal).value===''&&modal.contentEl.querySelector('.kplex-folder-path-input input').value==='/'&&links.length===0,
+   'The next dialog must use its own defaults and disclosure must not create notes');modal.close();
  `,{styles:true,width:420}),true);
 });
 

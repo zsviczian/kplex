@@ -855,11 +855,11 @@ function RelatedNoteComposer({
         setCreationType(type);if (type !== "placeholder") setDefaultCreateType(type);
         creationTabControl.onChange(type);
       },
-      template: showDetails ? {choices: templateChoices, value: templatePath, resultsOwnerId: session.suggestionOwnerId, onPlainEnter: advanceRelatedField,
+      template: {choices: templateChoices, value: templatePath, resultsOwnerId: session.suggestionOwnerId, onPlainEnter: advanceRelatedField,
         onChange: /** Only the current physical kind's committed path changes; other tab drafts remain intact. */ path => {
           if (busyRef.current || savedPending || partialFile) return;
           setTemplatePaths(paths => ({...paths, [defaultCreateType]: path}));
-        }} : undefined,
+        }},
       actions: actionArea, status,
     }) : null,
     showDetails ? completionSelect : null,

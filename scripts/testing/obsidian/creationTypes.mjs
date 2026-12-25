@@ -20,7 +20,7 @@ async function creationTypes(app,c){
   const originalDrawing=p.drawingTemplateOptions,originalAvailability=p.isExcalidrawAvailable;
   p.drawingTemplateOptions=()=>({files:[drawing],selected:drawing.path,root:f.folder});p.isExcalidrawAvailable=()=>true;
   f.restores.push(()=>{p.drawingTemplateOptions=originalDrawing;p.isExcalidrawAvailable=originalAvailability});
-  p.settings.markdownTemplateFolder=f.folder;p.settings.folderCreationTab='note';p.settings.newNodeAfterSaving='return';p.settings.alsoWriteInverseOntology=false;await p.saveSettings(false,false);
+  p.settings.markdownTemplateFolder=f.folder;p.settings.folderCreationTab='note';p.settings.newNodeAfterSaving='return';p.settings.alsoWriteInverseOntology=false;p.settings.addRelationshipDetailsExpanded=true;await p.saveSettings(false,false);
   /** Native buttons and type tabs have distinct roles even when their translated names overlap. */
   const tab=(content,kind)=>content.querySelector('.kplex-creation-types [role=tab][id$="-tab-'+kind+'"]');
   const picker=content=>content.querySelector('.kplex-creation-types .kplex-template-picker input');
@@ -77,6 +77,14 @@ async function creationTypes(app,c){
   await f.until(()=>modal.contentEl.querySelector('.kplex-creation-types'),'Related creation types');
   const relatedName=modal.contentEl.querySelector('.kplex-add-related-note-search input');await c.type(f,relatedName,'Related draft');await select(modal.contentEl,'markdown');await choose(modal.contentEl,markdown,drawing);
   await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl)&&relatedName.value==='Related draft','Placeholder exposes file templates or loses common draft');await select(modal.contentEl,'markdown');f.check(picker(modal.contentEl).value===markdown.path,'Related template draft not restored');await audit(modal,'related');
+  const detailsToggle=modal.contentEl.querySelector('.kplex-create-name-pair button[aria-controls][aria-expanded]');
+  const details=modal.contentEl.ownerDocument.getElementById(detailsToggle.getAttribute('aria-controls'));
+  await f.click(detailsToggle);await f.until(()=>details.hidden,'Collapse Add relationship details');
+  f.check(picker(modal.contentEl)?.value===markdown.path&&!modal.contentEl.querySelector('.kplex-creation-completion'),'Collapse lost Markdown template or left Action visible');
+  await select(modal.contentEl,'excalidraw');await choose(modal.contentEl,drawing,markdown);
+  await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl),'Collapsed Placeholder offered a template');
+  await select(modal.contentEl,'markdown');f.check(picker(modal.contentEl)?.value===markdown.path,'Collapsed tab switch lost Markdown template');
+  await f.click(detailsToggle);await f.until(()=>!details.hidden,'Expand Add relationship details');
   await select(modal.contentEl,'placeholder');await f.click(c.close(modal.modalEl));
   /** Reopening and unsupported-surface fallbacks exercise persisted selection without creating anything. */
   const openRelated=async()=>{await f.focus(leaf.view.contentEl.ownerDocument);const value=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf});dialogs.push(value);await f.until(()=>value.contentEl.querySelector('.kplex-creation-types'),'Reopened related types');return value;};
@@ -118,7 +126,7 @@ async function creationTypes(app,c){
   await f.key(settingsInput.ownerDocument,'Enter',[],settingsInput);await f.until(()=>p.settings.markdownTemplateFolder===f.folder&&settingsInput.value===f.folder,'Folder autocomplete accepted exact path');
   await f.key(settingsInput.ownerDocument,'A',[process.platform==='darwin'?'meta':'control'],settingsInput);await f.key(settingsInput.ownerDocument,'Backspace',[],settingsInput);await f.until(()=>p.settings.markdownTemplateFolder===''&&settingsInput.value==='','Optional blank stays disabled');
   const rootInput=sourceField();c.progress={phase:'Typing explicit source root',owner:f.owner(rootInput.ownerDocument).id,connected:rootInput.isConnected};await c.type(f,rootInput,'/');await f.until(()=>p.settings.markdownTemplateFolder==='/','Explicit root remains distinct');await p.settingsWriteQueue;
-  results.push({folderAutocomplete:true,blankDisabled:true,explicitRoot:true,typeDrafts:true,lastTabAfterCancel:true,unsupportedFallbackPreservesTab:true,actualMarkdownTemplate:true,companion:'Injected availability for UI only'});return{results};
+  results.push({folderAutocomplete:true,blankDisabled:true,explicitRoot:true,typeDrafts:true,compactRelatedTemplates:true,lastTabAfterCancel:true,unsupportedFallbackPreservesTab:true,actualMarkdownTemplate:true,companion:'Injected availability for UI only'});return{results};
  }finally{for(const modal of dialogs.reverse())modal?.close();await f.cleanup();}
 }
 
