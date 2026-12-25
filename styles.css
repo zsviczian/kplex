@@ -2372,14 +2372,37 @@ button.kplex-sidecar-unfold-plex,
   border-radius: 0;
   overflow: hidden;
 }
-.is-mobile .modal.kplex-mobile-fullscreen-modal > .modal-content {
+.is-mobile .modal.kplex-mobile-floating-modal {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  left: var(--kplex-dialog-left, calc(var(--kplex-visible-left, 0px) + var(--kplex-visible-width, 100vw) / 2));
+  top: var(--kplex-dialog-top, calc(var(--kplex-visible-top, 0px) + var(--kplex-visible-height, 100vh) / 2));
+  right: auto;
+  bottom: auto;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: min(680px, calc(var(--kplex-visible-width, 100vw) - 32px));
+  height: auto;
+  min-height: 0;
+  max-height: calc(var(--kplex-visible-height, 100vh) - 32px);
+  margin: 0;
+  overflow: hidden;
+}
+.is-mobile .modal.kplex-mobile-floating-modal:not(.is-positioned) {
+  transform: translate(-50%, -50%);
+}
+.is-mobile .modal.kplex-mobile-floating-modal > .modal-title {
+  flex: none;
+}
+.is-mobile .modal:is(.kplex-mobile-fullscreen-modal, .kplex-mobile-floating-modal) > .modal-content {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
 }
 
-/* Shared draggable shell geometry. Native modals opt in on desktop; floating filter panels
-   use the same owner-document mechanics across desktop, tablet and phone surfaces. */
+/* Native floating modals and filter panels use the same owner-document drag mechanics. */
 .kplex-draggable-dialog.is-positioned {
   position: fixed;
   left: var(--kplex-dialog-left);

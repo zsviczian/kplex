@@ -113,6 +113,11 @@ export function enableDraggableDialog({
     setPosition(rect.left, rect.top);
   };
 
+  // React floating layers already observe their panel. Watch native dialogs here so expanding
+  // details or resizing for the software keyboard keeps a moved form within the visible area.
+  const resizeObserver = !onPositionChange && ownerWindow.ResizeObserver ? new ownerWindow.ResizeObserver(clampCurrentPosition) : null;
+  resizeObserver?.observe(modalEl);
+
   /** Remove owner-document move/end listeners for the active gesture. */
   const removeActivePointerListeners = (): void => {
     ownerDocument.removeEventListener("pointermove", onPointerMove, true);
@@ -198,6 +203,7 @@ export function enableDraggableDialog({
     ownerWindow.removeEventListener("blur", onWindowBlur);
     ownerWindow.removeEventListener("resize", clampCurrentPosition);
     ownerWindow.removeEventListener("pagehide", cleanup);
+    resizeObserver?.disconnect();
     visualViewport?.removeEventListener("resize", clampCurrentPosition);
     visualViewport?.removeEventListener("scroll", clampCurrentPosition);
     modalEl.classList.remove("kplex-draggable-dialog", "is-positioned", "is-dragging");

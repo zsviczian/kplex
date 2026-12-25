@@ -96,6 +96,42 @@ async function creationTypes(app,c){
   await select(modal.contentEl,'placeholder');await f.click(c.close(modal.modalEl));
   /** Reopening and unsupported-surface fallbacks exercise persisted selection without creating anything. */
   const openRelated=async()=>{await f.focus(leaf.view.contentEl.ownerDocument);const value=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf});dialogs.push(value);await f.until(()=>value.contentEl.querySelector('.kplex-creation-types'),'Reopened related types');return value;};
+  /** Use Obsidian's mobile styles in the real popout and shrink the visible area like a keyboard. */
+  const auditFloatingRelationship=async()=>{
+   const doc=leaf.view.contentEl.ownerDocument,view=doc.defaultView,native=f.owner(doc),bounds=native.getBounds(),minimum=native.getMinimumSize();
+   const mobileClasses=['is-mobile','is-phone'],originalClasses=mobileClasses.map(name=>doc.body.classList.contains(name));
+   const detailsExpanded=p.settings.addRelationshipDetailsExpanded,viewportDescriptor=Object.getOwnPropertyDescriptor(view,'visualViewport');
+   let floating;
+   try{
+    native.setMinimumSize(200,200);native.setContentSize(420,820);doc.body.classList.add(...mobileClasses);await f.wait(200);
+    const viewport=Object.assign(new view.EventTarget(),{offsetLeft:0,offsetTop:10,width:view.innerWidth,height:view.innerHeight-10});
+    Object.defineProperty(view,'visualViewport',{configurable:true,value:viewport});p.settings.addRelationshipDetailsExpanded=false;
+    floating=await openRelated();const panel=floating.modalEl,title=floating.titleEl,input=panel.querySelector('.kplex-add-related-note-search input');
+    await c.type(f,input,'Draft while moving');
+    const initial=panel.getBoundingClientRect(),start=f.point(title),end={x:start.x,y:Math.min(start.y+150,view.innerHeight-12)};
+    f.check(panel.classList.contains('kplex-mobile-floating-modal')&&initial.height<viewport.height&&initial.top>=viewport.offsetTop,'Mobile composer fills or escapes the viewport');
+    const web=native.webContents;
+    try{
+     web.sendInputEvent({type:'mouseMove',...start});web.sendInputEvent({type:'mouseDown',...start,button:'left',clickCount:1});
+     web.sendInputEvent({type:'mouseMove',...end,modifiers:['leftbuttondown']});
+     await f.until(()=>panel.classList.contains('is-dragging')&&panel.getBoundingClientRect().top>initial.top+30,'Native title drag did not move the composer');
+    }finally{web.sendInputEvent({type:'mouseUp',...end,button:'left',clickCount:1});}
+    f.check(input.value==='Draft while moving','Moving the native composer lost the name draft');
+    await f.click(panel.querySelector('button[aria-controls][aria-expanded]'));
+    viewport.height=260;viewport.offsetTop=20;viewport.dispatchEvent(new view.Event('resize'));
+    const content=floating.contentEl,visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=20&&rect.bottom<=281};
+    await f.until(()=>visible()&&content.scrollHeight>content.clientHeight,'Keyboard viewport cannot contain a scrollable moved composer');
+    const close=c.close(panel),rect=close.getBoundingClientRect();
+    f.check(close.contains(doc.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)),'Keyboard viewport hides the native close button');
+    if(c.captureRoot)require('node:fs').writeFileSync(c.captureRoot+'/related-floating-keyboard.png',(await web.capturePage()).toPNG());
+    results.push({relationshipMobileDrag:true,keyboardViewport:viewport.height,nativeCloseReachable:true});
+   }finally{
+    floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;
+    if(viewportDescriptor)Object.defineProperty(view,'visualViewport',viewportDescriptor);else delete view.visualViewport;
+    mobileClasses.forEach((name,index)=>doc.body.classList.toggle(name,originalClasses[index]));native.setMinimumSize(...minimum);native.setBounds(bounds);
+   }
+  };
+  await auditFloatingRelationship();
   modal=await openRelated();f.check(tab(modal.contentEl,'placeholder')?.getAttribute('aria-selected')==='true','Related Placeholder not remembered after X');modal.close();
   p.openCreateInFolderModal(p.index.get('folder:'+f.folder),leaf);modal=[...p.actionDialogs.keys()].find(value=>value.allowSubfolders);dialogs.push(modal);
   await f.until(()=>modal?.contentEl.querySelector('.kplex-creation-types'),'Physical fallback form');f.check(!tab(modal.contentEl,'placeholder'),'Physical fallback offered unsupported Placeholder');modal.close();
@@ -142,5 +178,5 @@ async function creationTypes(app,c){
 export async function runCreationTypes(){
  const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
  const definitions='c.close='+nativeModalClose.toString()+';c.fixture='+nativeBatch270.toString()+';c.sessions='+nativeDocumentSessions.toString()+';c.type='+nativeText.toString()+';c.fixturePrefix="__kplex_creation_types_";c.destination='+JSON.stringify(process.env.KPLEX_CREATION_WINDOW==='window'?'window':'tab')+';c.captureRoot='+JSON.stringify(process.env.KPLEX_HOST_REPORT_DIR)+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
- return runControlledProbe('creation-types',creationTypes,definitions,['src/main.ts','src/settings.ts','src/ui/FolderPathInput.tsx','src/ui/NewRelatedNoteModal.ts','src/ui/CreateFolderNoteModal.ts','src/ui/MaterializeGhostModal.ts','src/ui/components/FuzzySuggester.tsx','src/ui/features/CreationTypeTabs.tsx','src/ui/features/DrawingTemplateSelect.tsx','styles.css'],{maximumMs:420000});
+ return runControlledProbe('creation-types',creationTypes,definitions,['src/main.ts','src/settings.ts','src/ui/FolderPathInput.tsx','src/ui/NewRelatedNoteModal.ts','src/ui/CreateFolderNoteModal.ts','src/ui/MaterializeGhostModal.ts','src/ui/mobileModalViewport.ts','src/ui/components/DraggableDialog.ts','src/ui/components/FuzzySuggester.tsx','src/ui/features/CreationTypeTabs.tsx','src/ui/features/DrawingTemplateSelect.tsx','styles.css'],{maximumMs:420000});
 }

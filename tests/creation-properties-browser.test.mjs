@@ -108,6 +108,33 @@ test('Add relationship keeps advanced drafts when collapsed and restores the sav
  `,{styles:true,width:420}),true);
 });
 
+test('Add relationship can be dragged by touch and remains reachable when the keyboard opens',async()=>{
+ assert.equal(await authoringScenario(`${controls}
+ document.body.classList.add('is-mobile');
+ const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:10,width:390,height:770});
+ Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
+ p.settings.addRelationshipDetailsExpanded=false;
+ const modal=openComposer();await waitFor(()=>name(modal));
+ const panel=modal.modalEl,title=modal.titleEl,toggle=panel.querySelector('button[aria-controls][aria-expanded]');
+ const pointer=(target,type,x,y)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:5,button:0,clientX:x,clientY:y}));
+ const bounds=()=>panel.getBoundingClientRect();
+ const fits=()=>bounds().top>=viewport.offsetTop&&bounds().bottom<=viewport.offsetTop+viewport.height+1;
+ const start=bounds(),titleRect=title.getBoundingClientRect();
+ check(panel.classList.contains('kplex-mobile-floating-modal')&&title.classList.contains('kplex-draggable-dialog-handle')&&start.height<viewport.height&&fits(),'Mobile card did not open within the viewport');
+ await enterName(modal,'Draft while moving');
+ pointer(title,'pointerdown',titleRect.left+12,titleRect.top+6);
+ pointer(document.body,'pointermove',titleRect.left+12,titleRect.top+506);
+ pointer(document.body,'pointerup',titleRect.left+12,titleRect.top+506);
+ check(panel.classList.contains('is-positioned')&&bounds().top>start.top+40&&fits(),'Touch drag did not move the card or keep it in bounds');
+ check(name(modal).value==='Draft while moving'&&links.length===0,'Moving the card lost or submitted the draft');
+ toggle.click();await waitFor(()=>!document.getElementById(toggle.getAttribute('aria-controls')).hidden&&fits());
+ viewport.offsetTop=25;viewport.height=260;viewport.dispatchEvent(new Event('resize'));
+ await waitFor(()=>fits()&&modal.contentEl.scrollHeight>modal.contentEl.clientHeight);
+ check(getComputedStyle(modal.contentEl).overflowY==='auto'&&title.getBoundingClientRect().top>=viewport.offsetTop,'Keyboard left the title or scrollable form out of reach');
+ modal.close();check(!panel.classList.contains('is-positioned')&&!title.classList.contains('kplex-draggable-dialog-handle'),'Closing left drag state attached');
+ `,{styles:true,width:390,height:800}),true);
+});
+
 test('native creation audit locates all real inline shared fields and rejects a missing section',async()=>{
  assert.equal(await authoringScenario(`${controls}
  const sections=(${nativeSectionLocators[0]}),modal=openComposer();await waitFor(()=>noteTypeInput(modal));

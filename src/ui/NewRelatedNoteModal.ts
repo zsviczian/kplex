@@ -18,7 +18,6 @@ import {ontologyConfiguration} from '../core/contracts/ontologyConfiguration';
 import {normalizeFieldName} from '../core/contracts/fieldName';
 import {ontologyFieldViews,ontologyFieldDetail,ontologyFuzzyMatches,ontologySelectionFields} from './features/ontologyPresentation';
 import { FolderPathInput } from "./FolderPathInput";
-import { readObsidianPresentationEnvironment } from "../adapters/obsidian/presentationEnvironment";
 import { enableDraggableDialog } from "./components/DraggableDialog";
 import { ObsidianIcon } from "./ObsidianIcon";
 import { PartialRelatedFileError } from "../adapters/obsidian/relatedFileOutcome";
@@ -889,7 +888,7 @@ function RelatedNoteComposer({
 export class NewRelatedNoteModal extends Modal {
   private readonly ontologyEditor: SelectedOntologyEditor;
   private root: Root | null = null;
-  private releaseDesktopDrag: (() => void) | null = null;
+  private releaseDrag: (() => void) | null = null;
   private nativeHandlers: Array<ReturnType<Scope["register"]>> = [];
   private opened = false;
   private completing = false;
@@ -924,7 +923,7 @@ export class NewRelatedNoteModal extends Modal {
     private fixedTarget?: GraphPage,
     private invocation: RelatedNoteInvocation = {},
   ) {
-    super(plugin.app);
+    super(plugin.app, "floating");
     this.importSource = invocation.importSource; this.importedFile = invocation.importedFile;
     this.ontologyEditor = new SelectedOntologyEditor(plugin, /** Child callbacks require this exact connected parent invocation. */ () => this.canComplete() && this.opened);
     this.origin = captureRelatedEndpoint(origin);
@@ -1091,8 +1090,7 @@ export class NewRelatedNoteModal extends Modal {
     };
     this.renderTitle();
     this.modalEl.addClass("kplex-add-related-modal");
-    const environment = readObsidianPresentationEnvironment(this.modalEl.ownerDocument.defaultView ?? undefined);
-    if (environment.device === "desktop") this.releaseDesktopDrag = enableDraggableDialog({ modalEl: this.modalEl, handleEl: this.titleEl });
+    this.releaseDrag = enableDraggableDialog({ modalEl: this.modalEl, handleEl: this.titleEl });
     this.modalEl.setAttr("data-kplex-tooltip-scope", "");
     this.contentEl.empty(); this.root = createRoot(this.contentEl); this.renderComposer();
   }
@@ -1124,7 +1122,7 @@ export class NewRelatedNoteModal extends Modal {
     if (!this.completing) this.invalidated = true;
     this.submitCallback = null;
     for (const handler of this.nativeHandlers) this.scope.unregister(handler); this.nativeHandlers = [];
-    this.releaseDesktopDrag?.(); this.releaseDesktopDrag = null;
+    this.releaseDrag?.(); this.releaseDrag = null;
     this.root?.unmount(); this.root = null; this.contentEl.empty();
     if (!this.closedNotified) { this.closedNotified = true; this.invocation.onClosed?.(); }
   }
