@@ -59,8 +59,8 @@ export type FuzzySuggesterProps<T> = {
   resultsOwnerId?: string;
   /** Composer submit keys accept the selected suggestion before invoking their parent form. */
   preferSuggestionOnModifiedEnter?: boolean;
-  /** Complete an active suggestion in place while preserving the editing and popup session. */
-  onSuggestionTab?: (value: T) => void;
+  /** Tab can choose the highlighted result or complete part of its value while keeping the popup open. */
+  suggestionTab?: "choose" | ((value: T) => void);
   /** Confirm the field, after accepting any selected suggestion, before the owning form moves focus. */
   onPlainEnter?: (input: HTMLInputElement) => void;
   resultPrefix?: (value: T) => ReactNode;
@@ -159,7 +159,7 @@ export function FuzzySuggester<T>({
   matchingQuery,
   resultsOwnerId,
   preferSuggestionOnModifiedEnter = false,
-  onSuggestionTab,
+  suggestionTab,
   onPlainEnter,
   resultPrefix,
   onEnterWithoutResult,
@@ -402,10 +402,13 @@ export function FuzzySuggester<T>({
     if (event.nativeEvent.isComposing || event.key === "Dead" || event.getModifierState("AltGraph")) return;
     if (event.key === "Tab") {
       const selected = visibleResults[clampedSelectedIndex];
-      if (onSuggestionTab && selected !== undefined && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (suggestionTab && selected !== undefined && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat) onSuggestionTab(selected);
+        if (!event.repeat) {
+          if (suggestionTab === "choose") choose(selected, true);
+          else suggestionTab(selected);
+        }
         return;
       }
       // Leave normal browser focus order intact. Tab dismisses suggestions without choosing one;

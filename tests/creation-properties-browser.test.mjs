@@ -34,6 +34,25 @@ test('folder Tab completes a path segment while keeping focus and suggesting des
  `,{styles:true,width:420}),true);
 });
 
+test('Name Tab completes the highlighted note and leaves the relationship ready to link',async()=>{
+ assert.equal(await authoringScenario(`
+ const other=addFile('Target notes.md');
+ const modal=openComposer();await waitFor(()=>name(modal));
+ const input=name(modal),popup=()=>document.querySelector('.kplex-fuzzy-floating-results');
+ const key=value=>{const event=new KeyboardEvent('keydown',{key:value,bubbles:true,cancelable:true});input.dispatchEvent(event);return event.defaultPrevented;};
+ input.focus();reactInput(input,'Targ');
+ await waitFor(()=>popup()?.querySelectorAll('button').length===2);
+ key('ArrowDown');await waitFor(()=>popup()?.querySelector('.is-selected')?.textContent.includes(other.path));
+ check(key('Tab'),'Tab did not accept the highlighted note');
+ await waitFor(()=>input.value===other.basename&&!popup());
+ const link=modal.contentEl.querySelector('.kplex-add-related-link-button');
+ check(document.activeElement===input&&link&&links.length===0&&writes.length===0,'Completing the note must keep focus without writing or submitting');
+ check(!key('Tab'),'Tab must resume normal focus navigation after completing the note');
+ link.click();await waitFor(()=>links.length===1);
+ check(links[0][2]?.file===other,'Link did not retain the exact highlighted note');
+ `,{styles:true,width:420}),true);
+});
+
 test('keyboard Enter accepts the highlighted ontology value before advancing to the next field',async()=>{
  assert.equal(await authoringScenario(`${controls}
  p.settings.hierarchy={...p.settings.hierarchy,children:['similar','related']};
@@ -57,7 +76,9 @@ test('Add relationship keeps advanced drafts when collapsed and restores the sav
  p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'},{path:'Folder/Drawing.md',kind:'excalidraw'}],selected:'',root:''});
  const toggle=modal=>modal.contentEl.querySelector('button[aria-controls][aria-expanded]');
  const details=modal=>document.getElementById(toggle(modal).getAttribute('aria-controls'));
+ const icon=modal=>toggle(modal).querySelector('svg')?.getAttribute('data-icon');
  let modal=openComposer();await waitFor(()=>toggle(modal)&&noteTypeInput(modal));
+ check(icon(modal)==='chevrons-up','Expanded details should show the collapse chevrons');
  await enterName(modal,'Draft');await setType(modal,'person');
  const folderField=modal.contentEl.querySelector('.kplex-folder-path-input input');reactInput(folderField,'Folder');
  const template=()=>modal.contentEl.querySelector('.kplex-template-picker input');template().focus();reactInput(template(),'Plan');
@@ -65,6 +86,7 @@ test('Add relationship keeps advanced drafts when collapsed and restores the sav
  template().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
  await waitFor(()=>template().value==='Folder/Plan.md');
  toggle(modal).click();await waitFor(()=>details(modal).hidden);
+ check(icon(modal)==='chevrons-down','Collapsed details should show the expand chevrons');
  check(template()?.value==='Folder/Plan.md'&&!modal.contentEl.querySelector('.kplex-creation-completion')&&Boolean(button(modal,'addRelated.createMarkdownLink')),'Compact mode must keep the entire Markdown tab and hide Action');
  check(name(modal).value==='Draft'&&modal.contentEl.querySelector('.kplex-creation-types'),'Compact mode lost the name or creation tabs');
  const tab=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]');
@@ -80,7 +102,7 @@ test('Add relationship keeps advanced drafts when collapsed and restores the sav
  toggle(modal).click();await waitFor(()=>details(modal).hidden);modal.close();await p.settingsWriteQueue;
  check(p.writes.at(-1)?.addRelationshipDetailsExpanded===false,'Disclosure was not durably saved on cancel');
  modal=openComposer();await waitFor(()=>toggle(modal));
- check(details(modal).hidden&&toggle(modal).getAttribute('aria-expanded')==='false','Next modal ignored the saved disclosure');
+ check(details(modal).hidden&&toggle(modal).getAttribute('aria-expanded')==='false'&&icon(modal)==='chevrons-down','Next modal ignored the saved disclosure');
  check(name(modal).value===''&&noteTypeInput(modal).value===''&&modal.contentEl.querySelector('.kplex-folder-path-input input').value==='/'&&links.length===0,
    'The next dialog must use its own defaults and disclosure must not create notes');modal.close();
  `,{styles:true,width:420}),true);

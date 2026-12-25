@@ -554,6 +554,7 @@ function RelatedNoteComposer({
     onChange: onNoteChange,
     getResults: getNoteResults,
     onChoose: chooseExisting,
+    suggestionTab: "choose",
     getKey: (page: GraphPage) => page.path,
     getLabel: (page: GraphPage) => plugin.index.titleFor(page),
     getDetail: (page: GraphPage) => page.path,
@@ -590,7 +591,7 @@ function RelatedNoteComposer({
     label: plugin.translator(detailsExpanded ? "addRelated.hideDetails" : "addRelated.showDetails"),
     "aria-expanded": detailsExpanded,
     "aria-controls": detailsId,
-    children: createElement(ObsidianIcon, {name: detailsExpanded ? "chevrons-down" : "chevrons-up", size: 16}),
+    children: createElement(ObsidianIcon, {name: detailsExpanded ? "chevrons-up" : "chevrons-down", size: 16}),
     onClick: /** An explicit disclosure changes presentation and its preference, without reinitializing any form draft. */ () => {
       const expanded = !detailsExpanded;
       setDetailsExpanded(expanded);

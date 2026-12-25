@@ -75,11 +75,19 @@ async function creationTypes(app,c){
   await f.until(()=>!modal.opened,'Creation form completed');f.check((await app.vault.read(created)).includes('TypeTabs: retained'),'Selected Markdown template was not applied');
   await f.focus(leaf.view.contentEl.ownerDocument);modal=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf,invocation:{continuation:'return'}});dialogs.push(modal);
   await f.until(()=>modal.contentEl.querySelector('.kplex-creation-types'),'Related creation types');
-  const relatedName=modal.contentEl.querySelector('.kplex-add-related-note-search input');await c.type(f,relatedName,'Related draft');await select(modal.contentEl,'markdown');await choose(modal.contentEl,markdown,drawing);
+  const relatedName=modal.contentEl.querySelector('.kplex-add-related-note-search input'),relatedDoc=relatedName.ownerDocument;
+  await c.type(f,relatedName,markdown.basename.slice(0,-2));
+  await f.until(()=>relatedDoc.querySelector('.kplex-fuzzy-floating-results .is-selected')?.textContent.includes(markdown.path),'Highlighted native Name suggestion');
+  await f.key(relatedDoc,'Tab',[],relatedName);
+  await f.until(()=>relatedName.value===p.index.titleFor(p.index.get(markdown.path))&&modal.contentEl.querySelector('.kplex-add-related-link-button'),'Tab completes the highlighted note');
+  f.check(relatedDoc.activeElement===relatedName&&!relatedDoc.querySelector('.kplex-fuzzy-floating-results'),'Name completion must keep native input focus and dismiss the popup');
+  await c.type(f,relatedName,'Related draft');await select(modal.contentEl,'markdown');await choose(modal.contentEl,markdown,drawing);
   await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl)&&relatedName.value==='Related draft','Placeholder exposes file templates or loses common draft');await select(modal.contentEl,'markdown');f.check(picker(modal.contentEl).value===markdown.path,'Related template draft not restored');await audit(modal,'related');
   const detailsToggle=modal.contentEl.querySelector('.kplex-create-name-pair button[aria-controls][aria-expanded]');
   const details=modal.contentEl.ownerDocument.getElementById(detailsToggle.getAttribute('aria-controls'));
+  f.check(detailsToggle.querySelector('svg.lucide-chevrons-up'),'Expanded details show collapse chevrons');
   await f.click(detailsToggle);await f.until(()=>details.hidden,'Collapse Add relationship details');
+  f.check(detailsToggle.querySelector('svg.lucide-chevrons-down'),'Collapsed details show expand chevrons');
   f.check(picker(modal.contentEl)?.value===markdown.path&&!modal.contentEl.querySelector('.kplex-creation-completion'),'Collapse lost Markdown template or left Action visible');
   await select(modal.contentEl,'excalidraw');await choose(modal.contentEl,drawing,markdown);
   await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl),'Collapsed Placeholder offered a template');
@@ -126,7 +134,7 @@ async function creationTypes(app,c){
   await f.key(settingsInput.ownerDocument,'Enter',[],settingsInput);await f.until(()=>p.settings.markdownTemplateFolder===f.folder&&settingsInput.value===f.folder,'Folder autocomplete accepted exact path');
   await f.key(settingsInput.ownerDocument,'A',[process.platform==='darwin'?'meta':'control'],settingsInput);await f.key(settingsInput.ownerDocument,'Backspace',[],settingsInput);await f.until(()=>p.settings.markdownTemplateFolder===''&&settingsInput.value==='','Optional blank stays disabled');
   const rootInput=sourceField();c.progress={phase:'Typing explicit source root',owner:f.owner(rootInput.ownerDocument).id,connected:rootInput.isConnected};await c.type(f,rootInput,'/');await f.until(()=>p.settings.markdownTemplateFolder==='/','Explicit root remains distinct');await p.settingsWriteQueue;
-  results.push({folderAutocomplete:true,blankDisabled:true,explicitRoot:true,typeDrafts:true,compactRelatedTemplates:true,lastTabAfterCancel:true,unsupportedFallbackPreservesTab:true,actualMarkdownTemplate:true,companion:'Injected availability for UI only'});return{results};
+  results.push({folderAutocomplete:true,blankDisabled:true,explicitRoot:true,typeDrafts:true,compactRelatedTemplates:true,relationshipNameTab:true,relationshipDetailsChevrons:true,lastTabAfterCancel:true,unsupportedFallbackPreservesTab:true,actualMarkdownTemplate:true,companion:'Injected availability for UI only'});return{results};
  }finally{for(const modal of dialogs.reverse())modal?.close();await f.cleanup();}
 }
 
@@ -134,5 +142,5 @@ async function creationTypes(app,c){
 export async function runCreationTypes(){
  const target=validateTarget({vaultName:process.env.KPLEX_TEST_VAULT_NAME,vaultPath:process.env.KPLEX_TEST_VAULT_PATH,configDir:process.env.KPLEX_TEST_CONFIG_DIR});
  const definitions='c.close='+nativeModalClose.toString()+';c.fixture='+nativeBatch270.toString()+';c.sessions='+nativeDocumentSessions.toString()+';c.type='+nativeText.toString()+';c.fixturePrefix="__kplex_creation_types_";c.destination='+JSON.stringify(process.env.KPLEX_CREATION_WINDOW==='window'?'window':'tab')+';c.captureRoot='+JSON.stringify(process.env.KPLEX_HOST_REPORT_DIR)+';c.originalData='+JSON.stringify(readFileSync(join(target.pluginDir,'data.json'),'utf8'))+';c.originalEnabled='+JSON.stringify(readFileSync(join(target.config,'community-plugins.json'),'utf8'))+';';
- return runControlledProbe('creation-types',creationTypes,definitions,['src/main.ts','src/settings.ts','src/ui/FolderPathInput.tsx','src/ui/NewRelatedNoteModal.ts','src/ui/CreateFolderNoteModal.ts','src/ui/MaterializeGhostModal.ts','src/ui/features/CreationTypeTabs.tsx','src/ui/features/DrawingTemplateSelect.tsx','styles.css'],{maximumMs:420000});
+ return runControlledProbe('creation-types',creationTypes,definitions,['src/main.ts','src/settings.ts','src/ui/FolderPathInput.tsx','src/ui/NewRelatedNoteModal.ts','src/ui/CreateFolderNoteModal.ts','src/ui/MaterializeGhostModal.ts','src/ui/components/FuzzySuggester.tsx','src/ui/features/CreationTypeTabs.tsx','src/ui/features/DrawingTemplateSelect.tsx','styles.css'],{maximumMs:420000});
 }
