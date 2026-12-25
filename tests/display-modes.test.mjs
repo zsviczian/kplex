@@ -88,6 +88,8 @@ test('active mobile tabs reserve native navigation space and immersive modes hid
       for(const [zen,full]of [[true,false],[true,true],[false,true],[false,false]]){
         modes.setZen(zen);if(modes.getSnapshot().fullscreen!==full)modes.toggleFullscreen();
         check((getComputedStyle(navbar).display==='none')===(zen||full),'Each immersive combination must hide navigation');
+        check(!document.querySelector('[data-covers-native-chrome]'),'Legacy mobile does not need a native cover');
+        if(full)check(content.getBoundingClientRect().top===0,'A viewport without a system inset must keep the fullscreen content flush');
         if(!zen&&!full)check(main.getBoundingClientRect().height===height,'Normal mode must restore exact reserved space');
       }
       modes.setZen(true);modes.setHostActive(false);
@@ -110,12 +112,153 @@ test('active mobile tabs reserve native navigation space and immersive modes hid
   } finally {await host.cleanup();}
 });
 
+test('native mobile fullscreen marks its viewport on insertion and releases only its own cover',async()=>{
+  const host=await browser();
+  try {
+    await host.evaluate(`(()=>{
+      const {KplexDisplayModes,Platform}=sourceModules;
+      Platform.isMobile=true;
+      Platform.isDesktop=false;
+      const {body}=document;
+      body.classList.add('is-mobile','has-native-chrome');
+      body.style.setProperty('--safe-area-inset-top','28px');
+      const foreign=body.createDiv({attr:{'data-covers-native-chrome':'true'}});
+      const main=body.createDiv({cls:'workspace-leaf-content'});
+      const sidebar=body.createDiv({cls:'workspace-drawer'}).createDiv();
+      const mainContent=main.createDiv({cls:'kplex-view-host'});
+      const sidebarContent=sidebar.createDiv();
+      const mainModes=new KplexDisplayModes(mainContent,true);
+      const sidebarModes=new KplexDisplayModes(sidebarContent,true);
+      const selector=':scope > [data-covers-native-chrome]';
+      const createDiv=body.createDiv;
+      let insertions=0;
+
+      /** Check the host sees the marker as soon as the real controller creates its body child. */
+      body.createDiv=function(options){
+        const element=createDiv.call(this,options);
+        if(options.cls==='kplex-fullscreen-overlay'){
+          if(element.getAttribute('data-covers-native-chrome')!=='true')throw Error('Missing native cover at insertion');
+          insertions++;
+        }
+        return element;
+      };
+
+      mainModes.toggleFullscreen();
+      const mainCover=mainContent.parentElement;
+      const bounds=mainCover.getBoundingClientRect();
+      if(mainCover.parentElement!==body||bounds.left!==0||bounds.top!==0||bounds.width!==innerWidth||bounds.height!==innerHeight){
+        throw Error('Native cover must span the owning viewport');
+      }
+      const contentBounds=mainContent.getBoundingClientRect();
+      if(contentBounds.top!==28||contentBounds.bottom!==bounds.bottom){
+        throw Error('Fullscreen content must fit between the system status bar and the bottom of the viewport');
+      }
+
+      sidebarModes.setHostActive(true,false);
+      sidebarModes.toggleFullscreen();
+      const sidebarCover=sidebarContent.parentElement;
+      if(mainCover.isConnected||mainContent.parentElement!==main||sidebarCover.parentElement!==body||body.querySelectorAll(selector).length!==2){
+        throw Error('Sidebar fullscreen did not replace the previous K-Plex cover');
+      }
+      sidebarModes.setZen(true);
+      sidebarModes.exitFullscreen();
+      if(sidebarCover.isConnected||sidebarContent.parentElement!==sidebar||!sidebarModes.getSnapshot().zen||body.querySelector(selector)!==foreign){
+        throw Error('Returning to Zen must release the fullscreen cover and preserve the foreign cover');
+      }
+
+      sidebarModes.toggleFullscreen();
+      window.dispatchEvent(new Event('pagehide'));
+      sidebarModes.toggleFullscreen();
+      sidebarModes.dispose();
+      mainModes.dispose();
+      if(insertions!==4||body.querySelectorAll(selector).length!==1||body.querySelector(selector)!==foreign){
+        throw Error('Fullscreen cleanup leaked a native cover');
+      }
+    })()`);
+  } finally {await host.cleanup();}
+});
+
+test('fullscreen in a native sidebar WebView suppresses only that drawer’s controls',async()=>{
+  const host=await browser();
+  try {
+    await host.evaluate(`(()=>{
+      const {KplexDisplayModes,Platform}=sourceModules;
+      Platform.isMobile=true;
+      Platform.isDesktop=false;
+      document.body.classList.add('is-mobile','has-native-chrome');
+      document.documentElement.style.setProperty('--safe-area-inset-top','24px');
+
+      class NativeChrome {
+        posts=0;
+        sync='up to date';
+        getAndroidSidebarBar(side){
+          return {side,width:390,title:side==='left'?'Vault':null,views:'Scratchpad',more:'More',end:this.sync};
+        }
+        getOwnBarSidebarRect(){return new DOMRect(0,0,390,800);}
+        requestPost(){this.posts++;}
+      }
+
+      const nativeChrome=new NativeChrome();
+      const createDrawer=(classes,inset)=>{
+        const frame=document.createElement('iframe');
+        document.body.append(frame);
+        const doc=frame.contentDocument;
+        Object.setPrototypeOf(doc.body,HTMLElement.prototype);
+        doc.head.append(testStyles.cloneNode(true));
+        doc.body.classList.add('is-mobile','is-sidebar-web-view','has-native-chrome');
+        doc.documentElement.style.setProperty('--safe-area-inset-top',inset);
+        const containerEl=doc.body.createDiv({cls:'workspace-drawer '+classes});
+        return {frame,doc,containerEl,content:containerEl.createDiv({cls:'kplex-view-host'})};
+      };
+      const left=createDrawer('mod-primary mod-right','0px');
+      const right=createDrawer('mod-secondary mod-left','36px');
+      const app={nativeChrome};
+      const leftModes=new KplexDisplayModes(left.content,true,app);
+      const rightModes=new KplexDisplayModes(right.content,true,app);
+      const check=(ok,message)=>{if(!ok)throw Error(message);};
+
+      rightModes.setZen(true);
+      check(nativeChrome.posts===0,'Zen-only must leave sidebar buttons available');
+      rightModes.toggleFullscreen();
+      const cover=right.content.parentElement;
+      check(cover.parentElement===right.doc.body&&!cover.hasAttribute('data-covers-native-chrome'),
+        'The graph must stay in the sidebar document without a main-window cover');
+      check(cover.getBoundingClientRect().top===0&&right.content.getBoundingClientRect().top===36&&
+        right.content.getBoundingClientRect().bottom===right.frame.contentWindow.innerHeight,
+        'The sidebar content must use its own top inset and fit in its WebView');
+      right.doc.documentElement.style.setProperty('--safe-area-inset-top','18px');
+      check(right.content.getBoundingClientRect().top===18,'Fullscreen must respond to a changed system inset');
+      const hidden=nativeChrome.getAndroidSidebarBar('right');
+      check(hidden.side==='right'&&hidden.width===390&&[hidden.title,hidden.views,hidden.more,hidden.end].every(value=>value===null),
+        'Android must keep the sidebar geometry and remove every native button');
+      check(nativeChrome.getOwnBarSidebarRect('right')===null&&nativeChrome.getOwnBarSidebarRect('left').width===390,
+        'iOS must suppress only the fullscreen sidebar bar');
+      check(nativeChrome.getAndroidSidebarBar('left').title==='Vault','The opposite drawer must keep its controls');
+
+      leftModes.toggleFullscreen();
+      check(left.content.getBoundingClientRect().top===0,'A zero system inset must leave no extra gap');
+      nativeChrome.sync='syncing';
+      right.frame.contentWindow.dispatchEvent(new Event('pagehide'));
+      check(right.content.parentElement===right.containerEl&&rightModes.getSnapshot().zen&&nativeChrome.getAndroidSidebarBar('right').end==='syncing',
+        'Pagehide must restore the live button state while keeping Zen independent');
+      check(nativeChrome.getAndroidSidebarBar('left').title===null&&nativeChrome.getOwnBarSidebarRect('left')===null,
+        'Releasing one drawer must retain the other drawer’s fullscreen lease');
+      leftModes.dispose();
+      rightModes.dispose();
+      check(nativeChrome.posts===4&&!Object.hasOwn(nativeChrome,'getAndroidSidebarBar')&&!Object.hasOwn(nativeChrome,'getOwnBarSidebarRect'),
+        'Both acquisitions and releases must refresh chrome and restore the original host methods');
+      check(nativeChrome.getAndroidSidebarBar('left').title==='Vault','The left drawer must recover its vault switcher');
+    })()`);
+  } finally {await host.cleanup();}
+});
+
 test('all four display combinations retain one React root, native insertion, live controls and independent view state',async()=>{
   const host=await browser();
   try {
     const result=await host.evaluate(`(async()=>{
       const{createElement:h,useState,useEffect,useSyncExternalStore,createRoot,flushSync,KplexDisplayModes,DisplayControls,ActionManager,surfaceAction,createTranslator}=sourceModules;
       document.body.style.margin='0';
+      document.body.style.setProperty('--safe-area-inset-top','50px');
       const nativeStyles=document.head.appendChild(document.createElement('style'));
       nativeStyles.textContent='.workspace-leaf-content .view-content{padding:12px 12px 32px;padding-bottom:max(0px,32px);overflow:auto}.status-bar{display:flex}';
       const leaf=document.body.createDiv({cls:'workspace-leaf mod-active'});
@@ -134,7 +277,7 @@ test('all four display combinations retain one React root, native insertion, liv
         &&getComputedStyle(localStatus).display==='flex'&&getComputedStyle(otherView).padding==='12px 12px 32px';
       await click('fullscreen');const overlay=document.querySelector('.kplex-fullscreen-overlay'),bounds=overlay.getBoundingClientRect();const covers=bounds.width===innerWidth&&bounds.height===innerHeight&&content.parentElement===overlay&&Number(getComputedStyle(overlay).zIndex)<30&&getComputedStyle(status).display==='none';
       await click('zen');const both=modes.getSnapshot().fullscreen&&modes.getSnapshot().zen&&getComputedStyle(graph.querySelector('.kplex-top-stack')).display==='none'&&getComputedStyle(graph.querySelector('.kplex-history-bar')).display==='none'&&graph.querySelector('[data-kplex-display-control=zen]').getAttribute('aria-pressed')==='true';
-      const fullscreenChrome=getComputedStyle(content).padding==='0px'&&getComputedStyle(status).display==='none';
+      const fullscreenChrome=getComputedStyle(content).padding==='0px'&&content.getBoundingClientRect().top===0&&getComputedStyle(status).display==='none';
       const icons=graph.querySelector('[data-kplex-display-control=fullscreen] [data-icon]').getAttribute('data-icon')==='minimize'&&graph.querySelector('[data-kplex-display-control=zen] [data-icon]').getAttribute('data-icon')==='shrink';
       await click('fullscreen');const zenOnly=!modes.getSnapshot().fullscreen&&modes.getSnapshot().zen&&content.parentElement===parent&&parent.children[0]===before&&parent.children[1]===content&&parent.children[2]===after;
       const zenChrome=getComputedStyle(content).padding==='0px'&&getComputedStyle(status).display==='none'&&getComputedStyle(otherView).padding==='12px 12px 32px';

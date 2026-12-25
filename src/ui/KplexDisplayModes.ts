@@ -5,11 +5,14 @@
  * plugin unload and migration restore owned DOM and retire callbacks. No workspace layout writes,
  * persisted settings, browser fullscreen API or semantic/index operations cross this host boundary.
  * Windows toolbar geometry owns a per-entry lease. The active view also leases the owning window's
- * status bar and applicable mobile navigation; inactive views restore native chrome independently of React.
+ * status bar and applicable legacy mobile navbar. Where Obsidian exposes native mobile chrome,
+ * the fullscreen overlay signals viewport coverage. A separate native sidebar WebView leases
+ * its drawer controls for the same fullscreen session.
  */
-import type { Component } from "obsidian";
+import type { App, Component } from "obsidian";
 import { leaseFullscreenChrome } from "../adapters/obsidian/fullscreenChrome";
 import { leaseMobileNavigationChrome, leaseMobileFullscreenDrawer } from "../adapters/obsidian/mobileNavigationChrome";
+import { leaseNativeSidebarFullscreen } from "../adapters/obsidian/nativeSidebarFullscreen";
 export type KplexDisplayModeState = Readonly<{ fullscreen: boolean; zen: boolean; revision: number }>;
 const fullscreenOwners = new WeakMap<Document, KplexDisplayModes>();
 const statusBarOwners = new WeakMap<Document, Set<KplexDisplayModes>>();
@@ -32,6 +35,7 @@ export class KplexDisplayModes {
   private releaseWindow: (() => void) | null = null;
   private releaseChrome: (() => void) | null = null;
   private releaseDrawer: (() => void) | null = null;
+  private releaseNativeSidebar: (() => void) | null = null;
   private disposed = false;
   private lifecycleCleanup = new Set<() => void>();
   private hostActive = false;
@@ -40,7 +44,7 @@ export class KplexDisplayModes {
   private mobileNavigation: ReturnType<typeof leaseMobileNavigationChrome>;
 
   /** Native overlay availability is supplied by the host, never the browser fullscreen API. */
-  constructor(private readonly content: HTMLElement, readonly fullscreenAvailable: boolean) {
+  constructor(private readonly content: HTMLElement, readonly fullscreenAvailable: boolean, private readonly app?: App) {
     this.mobileNavigation = leaseMobileNavigationChrome(content);
   }
 
@@ -120,7 +124,7 @@ export class KplexDisplayModes {
     if (this.disposed || this.state.zen === enabled) return;
     this.prepare(); this.publish(this.state.fullscreen, enabled);
   }
-  /** Move the same React host into its viewport overlay and acquire entry-scoped Windows chrome facts. */
+  /** Move the same React host into its viewport overlay and acquire fullscreen chrome for that document. */
   toggleFullscreen(): void {
     if (this.state.fullscreen) { this.exitFullscreen(); return; }
     if (this.disposed || !this.fullscreenAvailable || !this.content.isConnected || !this.content.parentElement) return;
@@ -130,9 +134,16 @@ export class KplexDisplayModes {
     this.parent = this.content.parentElement;
     this.anchor = this.parent.createDiv({ cls: "kplex-fullscreen-anchor", attr: { "aria-hidden": "true" } });
     this.parent.insertBefore(this.anchor, this.content);
-    this.overlay = document.body.createDiv({ cls: "kplex-fullscreen-overlay" });
+    // Obsidian's native mobile chrome scanner checks the main body's direct children when inserted.
+    const body = document.body;
+    const coversNativeChrome = body.classList.contains("has-native-chrome") && !body.classList.contains("is-sidebar-web-view");
+    this.overlay = document.body.createDiv({
+      cls: "kplex-fullscreen-overlay",
+      attr: coversNativeChrome ? { "data-covers-native-chrome": "true" } : undefined,
+    });
     const focused = document.activeElement;
     this.releaseDrawer = leaseMobileFullscreenDrawer(this.content);
+    if (this.app) this.releaseNativeSidebar = leaseNativeSidebarFullscreen(this.app, this.content);
     this.overlay.appendChild(this.content);
     fullscreenOwners.set(document, this);
     this.releaseChrome = leaseFullscreenChrome(this.overlay, /** Toolbar wrapping uses the same camera-preservation boundary as native movement. */ () => this.prepare());
@@ -157,6 +168,7 @@ export class KplexDisplayModes {
     else if (this.parent) this.parent.appendChild(this.content);
     this.anchor?.remove(); this.anchor = null; this.parent = null;
     this.overlay.remove(); this.overlay = null;
+    this.releaseNativeSidebar?.(); this.releaseNativeSidebar = null;
     if (fullscreenOwners.get(document) === this) fullscreenOwners.delete(document);
     this.publish(false);
     if (restoreFocus) this.restoreFocus(focused);
