@@ -1273,9 +1273,9 @@ ${production}
   check(intents.length===1 && intents[0][1]==='parent' && intents[0][3]==='parent', "All reclassified a known ontology field");
   flushSync(() => root.render(createElement(RelatedNoteComposer, { key: "effective-default", plugin, origin, session, initialRole: "child" })));
   check(host.querySelector('.kplex-add-related-completion select').value==='sidecar', "configured create action must retain Sidecar");
-  const footer=host.querySelector('.kplex-add-related-footer');
-  check(footer.querySelectorAll('select').length===1&&!footer.querySelector('input[type=checkbox]')&&footer===host.querySelector('.kplex-add-related-form').lastElementChild, "After saving must be one control at the bottom");
-  check([...footer.querySelector('select').options].map(option=>option.value).join(',')==='return,another,follow,sidecar,editor,editor-maximized,tab,window',"Unified choices were omitted or reordered");
+  const actionSettings=host.querySelector('.kplex-add-related-completion');
+  check(host.querySelectorAll('.kplex-add-related-completion').length===1&&actionSettings.querySelectorAll('select').length===1&&actionSettings.previousElementSibling.classList.contains('kplex-create-folder-row'), "Action must be one control below Folder");
+  check([...actionSettings.querySelector('select').options].map(option=>option.value).join(',')==='return,another,follow,sidecar,editor,editor-maximized,tab,window',"Unified choices were omitted or reordered");
   changeSelect('.kplex-add-related-completion select','editor-maximized');
   check(plugin.settings.newNodeAfterSaving==='editor-maximized',"Explicit completion preference was not remembered");
   // Switching operation must restore its own choice within this dialog and after a fresh mount.
