@@ -123,8 +123,10 @@ async function creationTypes(app,c){
     await f.until(()=>!panel.classList.contains('kplex-draggable-dialog')&&view.getComputedStyle(panel).position==='relative','Narrow phone composer must use Obsidian placement');
     await f.click(panel.querySelector('button[aria-controls][aria-expanded]'));
     const content=floating.contentEl;
+    tab(content,'markdown').scrollIntoView({block:'nearest'});
     await select(content,'markdown');
     const template=picker(content);
+    template.scrollIntoView({block:'nearest'});
     await f.click(template);await c.type(f,template,markdown.basename);
     const templateList=()=>doc.getElementById(template.getAttribute('aria-controls'));
     const option=()=>[...templateList()?.querySelectorAll('[role=option]')??[]].find(row=>row.textContent.includes(markdown.path));
@@ -144,7 +146,7 @@ async function creationTypes(app,c){
     web.sendInputEvent({type:'mouseWheel',...f.point(content),deltaY:261});
     await f.until(()=>content.scrollTop>before,'Native modal cannot scroll after keyboard dismissal');extra.remove();
     results.push({relationshipTabletDrag:true,nativePhoneModal:true,keyboardViewport:260,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
-    content.scrollTop=0;await select(content,'placeholder');
+    tab(content,'placeholder').scrollIntoView({block:'nearest'});await select(content,'placeholder');
    }finally{
     floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;
     if(viewportDescriptor)Object.defineProperty(view,'visualViewport',viewportDescriptor);else delete view.visualViewport;
