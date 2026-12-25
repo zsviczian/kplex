@@ -3986,9 +3986,8 @@ body.is-mobile > .kplex-fullscreen-overlay {
   right: calc(1px + var(--kplex-window-controls-inset, 0px));
 }
 .kplex-fullscreen-overlay > .kplex-view-host { padding: 0; }
-/* The active view leases the native status bar and its desktop gutter. History belongs to K-Plex. */
+/* Preserve the native pane gutter when focus changes during a pointer gesture. */
 body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
-body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-view-host { padding-bottom: 0; }
 .workspace-leaf-content > .kplex-view-host.kplex-zen-host { padding: 0; }
 .kplex-app.is-zen > .kplex-main-column { grid-template-rows: minmax(0, 1fr); }
 .kplex-app.is-zen > .kplex-main-column > .kplex-top-stack,

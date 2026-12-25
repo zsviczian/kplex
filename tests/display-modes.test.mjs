@@ -252,6 +252,36 @@ test('fullscreen in a native sidebar WebView suppresses only that drawer’s con
   } finally {await host.cleanup();}
 });
 
+test('focus keeps a history button under the pointer through the first click',async()=>{
+  const host=await browser();
+  try {
+    const point=await host.evaluate(`(()=>{
+      const {KplexDisplayModes}=sourceModules;
+      const style=document.head.appendChild(document.createElement('style'));
+      style.textContent='.workspace-leaf-content > .view-content{box-sizing:border-box;padding-bottom:32px}.status-bar{display:flex}';
+      const app=document.body.createDiv({cls:'app-container'}), status=app.createDiv({cls:'status-bar'});
+      const pane=app.createDiv({cls:'workspace-leaf-content'});pane.style.cssText='width:640px;height:420px';
+      const graph=pane.createDiv({cls:'view-content kplex-view-host'});
+      graph.innerHTML='<div class="kplex-app"><div class="kplex-main-column"><div class="kplex-top-stack"></div><section></section><footer class="kplex-history-bar"><div class="kplex-history-list"><button>Previous note</button></div></footer></div></div>';
+      const modes=new KplexDisplayModes(graph,true), button=graph.querySelector('button');
+      let clicks=0;
+      graph.addEventListener('pointerdown',()=>modes.setHostActive(true),{capture:true});
+      button.addEventListener('click',event=>{if(event.isTrusted)clicks++});
+      window.historyFocusSample=()=>({top:button.getBoundingClientRect().top,status:getComputedStyle(status).display,clicks});
+      const rect=button.getBoundingClientRect();return {x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)};
+    })()`);
+    const before=await host.evaluate('historyFocusSample()');
+    await host.command('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',buttons:1,clickCount:1});
+    const pressing=await host.evaluate('historyFocusSample()');
+    await host.command('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',buttons:0,clickCount:1});
+    const after=await host.evaluate('historyFocusSample()');
+    assert.equal(before.status,'flex');
+    assert.equal(pressing.status,'none');
+    assert.equal(pressing.top,before.top,'The native gutter must stay fixed during pointer-down');
+    assert.equal(after.clicks,1,'The first click must reach the history button');
+  } finally {await host.cleanup();}
+});
+
 test('all four display combinations retain one React root, native insertion, live controls and independent view state',async()=>{
   const host=await browser();
   try {
@@ -273,7 +303,7 @@ test('all four display combinations retain one React root, native insertion, liv
       function App(){const state=useSyncExternalStore(modes.subscribe,modes.getSnapshot),[selection,setSelection]=useState('selected');useEffect(()=>{mounts++;return()=>unmounts++},[]);return h('div',{className:'kplex-app'+(state.zen?' is-zen':''),tabIndex:0},h('div',{className:'kplex-main-column'},h('div',{className:'kplex-top-stack'},'Toolbar and pins'),h('main',{},h('button',{id:'selection',onClick:()=>setSelection('retained')},selection),h(DisplayControls,{plugin:{actionManager:manager},translate,displayState:state,fullscreenAvailable:true,actionSurfaceId:'display'})),h('footer',{className:'kplex-history-bar'},'History')))}
       const root=createRoot(content);flushSync(()=>root.render(h(App)));const graph=content.firstChild;graph.querySelector('#selection').click();await new Promise(r=>setTimeout(r,0));graph.querySelector('#selection').focus();const selected=graph.querySelector('#selection');
       const click=async mode=>{content.querySelector('[data-kplex-display-control="'+mode+'"]').click();await new Promise(r=>setTimeout(r,0))};
-      const nativeChrome=getComputedStyle(content).padding==='12px 12px 0px'&&getComputedStyle(status).display==='none'
+      const nativeChrome=getComputedStyle(content).padding==='12px 12px 32px'&&getComputedStyle(status).display==='none'
         &&getComputedStyle(localStatus).display==='flex'&&getComputedStyle(otherView).padding==='12px 12px 32px';
       await click('fullscreen');const overlay=document.querySelector('.kplex-fullscreen-overlay'),bounds=overlay.getBoundingClientRect();const covers=bounds.width===innerWidth&&bounds.height===innerHeight&&content.parentElement===overlay&&Number(getComputedStyle(overlay).zIndex)<30&&getComputedStyle(status).display==='none';
       await click('zen');const both=modes.getSnapshot().fullscreen&&modes.getSnapshot().zen&&getComputedStyle(graph.querySelector('.kplex-top-stack')).display==='none'&&getComputedStyle(graph.querySelector('.kplex-history-bar')).display==='none'&&graph.querySelector('[data-kplex-display-control=zen]').getAttribute('aria-pressed')==='true';
@@ -284,7 +314,7 @@ test('all four display combinations retain one React root, native insertion, liv
       modes.setHostActive(false);const inactiveChrome=getComputedStyle(status).display==='flex'&&getComputedStyle(content).padding==='0px';
       modes.setHostActive(true);
       await click('zen');const normal=getComputedStyle(graph.querySelector('.kplex-top-stack')).display!=='none'&&getComputedStyle(graph.querySelector('.kplex-history-bar')).display!=='none'
-        &&getComputedStyle(content).padding==='12px 12px 0px'&&getComputedStyle(status).display==='none';
+        &&getComputedStyle(content).padding==='12px 12px 32px'&&getComputedStyle(status).display==='none';
       modes.setHostActive(false);const afterSwitch=getComputedStyle(content).padding==='12px 12px 32px'&&getComputedStyle(status).display==='flex';
       modes.setHostActive(true);
       const retained=content.firstChild===graph&&graph.querySelector('#selection')===selected&&selected.textContent==='retained'&&mounts===1&&unmounts===0&&other.getSnapshot().zen===false&&prepared===4;
