@@ -1,6 +1,7 @@
 /** Render explicit node images and admit automatic previews at the same viewport boundary.
  * Local media leases are released on visibility loss. YouTube reads live consent and retains
- * its existing mount and transport lifetime. */
+ * its existing mount and transport lifetime. The local slot reports whether it has a frame so
+ * the attachment icon keeps its ordinary footprint while loading or when a frame is unavailable. */
 import {useLayoutEffect, useMemo, useRef, useState} from "react";
 import type {LocalVideoThumbnailFile, LocalVideoThumbnailLoader} from "../../application/localVideoThumbnail";
 import type {ThumbnailLoader} from "../../application/youtubeThumbnails";
@@ -132,5 +133,5 @@ export function NodeVisualImage<File extends LocalVideoThumbnailFile>({src, path
       else setFailed(identity);
     } : undefined} />;
   // Keep the local visibility target mounted without presenting an empty bitmap to image export.
-  return localFile ? <span ref={localSlot} className="kplex-local-video-slot" aria-hidden="true">{source && image}</span> : image;
+  return localFile ? <span ref={localSlot} className={source ? "kplex-local-video-slot has-frame" : "kplex-local-video-slot"} aria-hidden="true">{source && image}</span> : image;
 }

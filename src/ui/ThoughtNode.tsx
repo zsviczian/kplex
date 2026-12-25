@@ -8,6 +8,7 @@
  * The final image boundary rechecks consent before producing a src, including retained cached props.
  * Automatic URL previews delegate to the injected viewport/consent-aware image lease; this node
  * never acquires network or source data and retains the ordinary label and icon on failure.
+ * The inline image or video fits the existing node box, with one shared frame size on hover.
  * A separately referenced accessible name avoids Obsidian's competing node tooltip; visible labels
  * retain the compact browser title, while gate hints and explicit page previews keep their owners.
  * Optional native body dragging or a dedicated export handle delegate the same host payload.
@@ -33,7 +34,7 @@ import {PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText} from "./features/Pl
 import { ObsidianIcon } from "./ObsidianIcon";
 import type { Translator } from "../lang";
 import { physicalPositionLabel } from "./features/positionPresentation";
-import { canDisplayNodeImage } from "../core/plex/nodeImagePolicy";
+import { canDisplayNodeImage, NODE_THUMBNAIL_SIZE } from "../core/plex/nodeImagePolicy";
 import {NodeVisualImage} from "./features/NodeVisualImage";
 import type {LocalVideoThumbnailLoader} from "../application/localVideoThumbnail";
 import type {ThumbnailLoader} from "../application/youtubeThumbnails";
@@ -127,7 +128,7 @@ export function ThoughtNode({
   visual?: NodeVisual;
   /** Native composition supplies consent-aware video transport; ordinary images require none. */
   thumbnailLoader?: ThumbnailLoader;
-  /** The local preview occupies the existing attachment icon slot after explicit imagery wins. */
+  /** The local preview uses the same thumbnail slot after explicit imagery wins. */
   localVideoThumbnails?: LocalVideoThumbnailLoader<NonNullable<PositionedNode["page"]["file"]>, Document>;
   content?: ReactNode;
   cornerAction?: {
@@ -154,6 +155,7 @@ export function ThoughtNode({
   const file = node.page.file;
   const localVideo = !content && !visual && file && settings.generateLocalVideoThumbnails
     && localVideoThumbnails?.eligible(file) ? file : undefined;
+  const hasVisual = Boolean(visual || localVideo);
   const style = node.style;
   const isSection = node.page.transient?.kind === "section";
   const group = node.page.transient?.kind === "group" ? node.page.transient : null;
@@ -185,6 +187,7 @@ export function ThoughtNode({
   };
   const paint = nodePaint(style, nodePaintFallbacks(node));
   const gateSize = gateDiameter(style);
+  const visualLimit = Math.max(1, Math.min(node.width / 2, node.height - 4 - 2 * (style.strokeWidth ?? 1)));
   const nodeCss = {
     background: isSection || content ? undefined : paint.background,
     color: isSection || content ? undefined : paint.foreground,
@@ -198,6 +201,9 @@ export function ThoughtNode({
     "--kplex-gate-stroke": paint.gateStroke,
     "--kplex-gate-fill": paint.gateFill,
     "--kplex-section-level": String(node.page.transient?.kind === "section" ? (node.page.transient.level ?? 1) : 0),
+    "--kplex-node-visual-limit": hasVisual ? `${visualLimit}px` : undefined,
+    "--kplex-node-thumbnail-size": hasVisual ? `${settings.nodeThumbnailSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailSize.default}px` : undefined,
+    "--kplex-node-thumbnail-hover-size": hasVisual ? `${settings.nodeThumbnailHoverSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize.default}px` : undefined,
   } as CSSProperties;
 
   const classes = [
@@ -214,7 +220,7 @@ export function ThoughtNode({
     node.page.isFolder || node.page.isTag ? "is-structural-thought" : "",
     isSection ? "is-kplex-section" : "",
     group ? "is-relation-group" : "",
-    visual ? "has-node-visual" : "",
+    hasVisual ? "has-node-visual" : "",
     content ? "has-embedded-content" : "",
     visual?.mode === "replace" ? "is-node-image-only" : "",
   ].filter(Boolean).join(" ");

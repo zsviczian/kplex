@@ -3813,6 +3813,8 @@ export const englishCatalog = {
     context: "Graph Lens and visible-Plex filter user interface copy.",
     params: [],
   },
+  "filter.savedLensesReflow": { message: "Reflow saved lenses", context: "Accessible name for the saved Graph Lenses layout toggle.", params: [] },
+  "filter.savedLensesReflowHelp": { message: "Repack nodes when a saved lens filters the graph", context: "Help for the persistent layout choice in Graph Lenses.", params: [] },
   "filter.scope": {
     message: "Scope",
     context: "Graph Lens and visible-Plex filter user interface copy.",
@@ -4407,6 +4409,8 @@ export const englishCatalog = {
   "graph.baseFontSize": { message: "Base font size", context: "Plex typography slider accessible name.", params: [] },
   "graph.baseFontSizeShort": { message: "Font size", context: "Compact Plex typography caption.", params: [] },
   "graph.maximumNodeWidthShort": { message: "Node width", context: "Compact regular-node maximum width caption.", params: [] },
+  "graph.nodeThumbnailSize": { message: "Node thumbnail", context: "Slider caption and accessible name for the image or video size inside a node.", params: [] },
+  "graph.nodeThumbnailHoverSize": { message: "Hover preview", context: "Slider caption and accessible name for the enlarged image or video frame on hover.", params: [] },
   "typography.sharedDefaults": { message: "Shared typography defaults", context: "Native typography settings scope.", params: [] },
   "typography.desktop": { message: "Desktop", context: "Typography device scope.", params: [] },
   "typography.tablet": { message: "Tablet", context: "Typography device scope.", params: [] },

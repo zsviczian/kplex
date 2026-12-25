@@ -52,7 +52,7 @@ async function scenario(code, origin = 'http://127.0.0.1:9') {
       window.pause=ms=>new Promise(resolve=>window.setTimeout(resolve,ms));
       return true;
     })()`);
-    return await browser.evaluate(code);
+    return typeof code === 'function' ? await code(browser) : await browser.evaluate(code);
   } finally {
     try { await browser.evaluate('o.close()'); } finally { await browser.cleanup(); }
   }
@@ -133,6 +133,66 @@ test('local video thumbnails align with the title and leave a half-rem gap at bo
       return true;
     }finally{U.flushSync(()=>root.unmount());host.remove();styles.remove();}
   })()`),true);
+});
+
+test('images and video frames share independently sized inline and hover presentations', async () => {
+  const css = readFileSync('styles.css', 'utf8');
+  await scenario(async browser => {
+    await browser.evaluate(`(async()=>{
+      const U=nodeUI, host=document.body.appendChild(document.createElement('div'));
+      host.style.cssText='position:relative;width:460px;height:370px';
+      const style=document.head.appendChild(document.createElement('style'));style.textContent=${JSON.stringify(css)};
+      const src=o.f.app.vault.getResourcePath(o.local), video=page('Preview.mp4'), url=page('Video link.md');
+      const bytes=await (await fetch(src)).arrayBuffer();
+      const localLoader={eligible:()=>true,permitted:()=>true,acquire:()=>({promise:Promise.resolve(src),release(){}})};
+      const remoteLoader={permitted:()=>true,acquire:()=>({promise:Promise.resolve({bytes,mime:'image/png'}),release(){}})};
+      const root=U.createRoot(host);
+      const items=[
+        {page:{path:o.local.path,file:o.local},visual:{src,path:o.local.path,alt:'',mode:'thumbnail'}},
+        {page:video,localVideoThumbnails:localLoader},
+        {page:url,thumbnailLoader:remoteLoader,visual:{src:'',path:'https://example.invalid/video',alt:'',mode:'thumbnail',youtubeId:'preview'}},
+        {page:page('Image-only.md'),visual:{src,path:o.local.path,alt:'Picture',mode:'replace'}},
+      ];
+      const gateStats=Object.fromEntries(['top','bottom','left','right'].map(side=>[side,{visibleCount:0,totalCount:0}]));
+      window.mediaFrames={
+        render(nodeThumbnailSize,nodeThumbnailHoverSize){
+          const settings={...o.settings,generateLocalVideoThumbnails:true,allowRemoteNodeImages:true,nodeThumbnailSize,nodeThumbnailHoverSize};
+          U.flushSync(()=>root.render(items.map(({page,...media},index)=>U.createElement(U.ThoughtNode,{
+            key:page.path,node:{page,style:{},label:page.path,role:'child',x:210,y:48+index*85,width:260,height:42,gateStats},
+            ...media,settings,selected:false,highlighted:false,dimmed:false,highlightedGates:new Set(),translate:key=>key,
+          }))));
+        },
+        read(){
+          const rect=element=>{const box=element.getBoundingClientRect();return {x:box.x,y:box.y,width:box.width,height:box.height}};
+          return [...host.querySelectorAll('.kplex-thought')].map(node=>({node:rect(node),slot:rect(node.querySelector('.kplex-node-visual')),frame:rect(node.querySelector('img'))}));
+        },
+        close(){U.flushSync(()=>root.unmount());host.remove();style.remove()},
+      };
+      mediaFrames.render(18,144);
+      for(let attempt=0;attempt<80&&!items.every((_,index)=>host.querySelectorAll('.kplex-thought')[index].querySelector('img')?.naturalWidth);attempt++)await pause(20);
+      ok(items.every((_,index)=>host.querySelectorAll('.kplex-thought')[index].querySelector('img')?.naturalWidth),'All four media presentations loaded');
+    })()`);
+    try {
+      const before = await browser.evaluate('mediaFrames.read()');
+      assert.deepEqual(before.map(({frame})=>frame.width),[18,18,18,26]);
+      await browser.evaluate('mediaFrames.render(28,144)');
+      const resized = await browser.evaluate('mediaFrames.read()');
+      assert.deepEqual(resized.map(({frame})=>frame.width),[28,28,28,36]);
+      assert.deepEqual(resized.map(({node})=>node),before.map(({node})=>node));
+      for (const [index,{slot}] of resized.entries()) {
+        await browser.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:slot.x+slot.width/2,y:slot.y+slot.height/2});
+        let {frame,node}=(await browser.evaluate('mediaFrames.read()'))[index];
+        assert.equal(frame.width,144);
+        assert(frame.y<node.y && frame.y+frame.height>node.y+node.height,'Hover frame passes both vertical node edges');
+        await browser.evaluate('mediaFrames.render(28,192)');
+        ({frame}=(await browser.evaluate('mediaFrames.read()'))[index]);
+        assert.equal(frame.width,192);
+        await browser.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2});
+        assert.deepEqual((await browser.evaluate('mediaFrames.read()')).map(({frame})=>frame.width),[28,28,28,36]);
+        await browser.evaluate('mediaFrames.render(28,144)');
+      }
+    } finally {await browser.evaluate('mediaFrames.close()');}
+  });
 });
 
 test('opt-out, off/on cycles and unload reject held body results and retire remote caches', /** A genuine IDB response is held across permission publication, including synchronous frontmatter in its batch. */ async () => {

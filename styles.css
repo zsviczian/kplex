@@ -2911,25 +2911,31 @@ body.kplex-filter-panel-open .tooltip { z-index: 100300; }
   .kplex-lens-style-grid { grid-template-columns: 1fr; }
 }
 
-/* Edge imagery is resolved only for the currently visible Plex. The preview never changes the
-   layout box: visual recognition improves without making dense graphs grow around images. */
+/* Thumbnails fit the measured node; the same decoded image or video frame can grow on hover. */
 .kplex-thought.has-node-visual .kplex-thought-label {
   overflow: visible;
   gap: 5px;
 }
+.kplex-thought-caption { --kplex-node-visual-height-limit: min(var(--kplex-node-visual-limit), 1.6em); }
 .kplex-node-visual {
+  --kplex-inline-media-size: var(--kplex-node-thumbnail-size);
+  --kplex-inline-media-width: var(--kplex-inline-media-size);
+  --kplex-inline-media-height: var(--kplex-inline-media-size);
   position: relative;
   z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
   border-radius: 4px;
   overflow: visible;
 }
-.kplex-role-center .kplex-node-visual { width: 24px; height: 24px; }
+.kplex-node-visual:not(.kplex-local-video-visual),
+.kplex-local-video-slot.has-frame {
+  width: min(var(--kplex-inline-media-width), var(--kplex-node-visual-limit));
+  height: min(var(--kplex-inline-media-height), var(--kplex-node-visual-height-limit, var(--kplex-node-visual-limit)));
+}
+.kplex-role-center .kplex-node-visual { --kplex-inline-media-size: calc(var(--kplex-node-thumbnail-size) * 4 / 3); }
 .kplex-node-visual img {
   display: block;
   width: 100%;
@@ -2942,16 +2948,21 @@ body.kplex-filter-panel-open .tooltip { z-index: 100300; }
   object-fit: contain;
   background: var(--background-secondary);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-muted) 28%, transparent);
-  transition: transform .12s ease, box-shadow .12s ease;
-  transform-origin: center;
 }
-.kplex-node-visual.is-replace { width: 26px; height: 22px; }
-.kplex-role-center .kplex-node-visual.is-replace { width: 38px; height: 30px; }
-.kplex-node-visual.is-replace img { object-fit: contain; }
-.kplex-node-visual.kplex-local-video-visual { width: 13px; height: 13px; margin-inline-end: .5rem; }
-.kplex-role-center .kplex-node-visual.kplex-local-video-visual { width: 18px; height: 18px; }
-.kplex-local-video-visual > .kplex-node-icon { margin-right: 0; }
-.kplex-local-video-slot, .kplex-local-video-slot img { position: absolute; inset: 0; }
+.kplex-node-visual.is-replace {
+  --kplex-inline-media-width: calc(var(--kplex-inline-media-size) + 8px);
+  --kplex-inline-media-height: calc(var(--kplex-inline-media-size) + 4px);
+}
+.kplex-role-center .kplex-node-visual.is-replace {
+  --kplex-inline-media-width: calc(var(--kplex-inline-media-size) + 14px);
+  --kplex-inline-media-height: calc(var(--kplex-inline-media-size) + 6px);
+}
+.kplex-local-video-visual { margin-inline-end: max(0px, calc(.5rem - 5px)); }
+.kplex-local-video-visual > .kplex-node-icon { position: absolute; margin-right: 0; }
+.kplex-local-video-slot { position: relative; border-radius: inherit; }
+.kplex-local-video-slot:not(.has-frame) { width: 13px; height: 13px; }
+.kplex-role-center .kplex-local-video-slot:not(.has-frame) { width: 18px; height: 18px; }
+.kplex-local-video-slot img { position: absolute; inset: 0; }
 /* The label row centers the line box. Lower the frame slightly to align with the title's ink. */
 .kplex-local-video-slot { transform: translateY(.05em); }
 .kplex-thought-label > .kplex-node-visual:last-child { overflow: visible; text-overflow: clip; }
@@ -2959,8 +2970,17 @@ body.kplex-filter-panel-open .tooltip { z-index: 100300; }
   .kplex-thought.has-node-visual:hover { z-index: 40; }
   .kplex-node-visual:hover { z-index: 70; }
   .kplex-node-visual:hover img {
-    transform: scale(7);
-    box-shadow: 0 0 0 1px var(--background-modifier-border);
+    position: absolute;
+    inset: 50% auto auto 50%;
+    translate: -50% -50%;
+    box-sizing: border-box;
+    width: var(--kplex-node-thumbnail-hover-size);
+    height: var(--kplex-node-thumbnail-hover-size);
+    max-width: none;
+    max-height: none;
+    border-radius: 12%;
+    border: 4px solid var(--background-modifier-border);
+    pointer-events: none;
   }
 }
 

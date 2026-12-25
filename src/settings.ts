@@ -19,6 +19,7 @@
  * Cross-link visibility is shared persisted presentation state for the filter panel and Plex settings.
  * Bulk visibility retains each section's boolean inventory and one durable render-only writer.
  * Remote node imagery requires explicit local opt-in; absent or malformed persisted consent stays off.
+ * Saved lenses remember a global reflow choice; the shared inline and hover thumbnail sizes are presentation only.
  * Style editors publish only durable queued drafts, exclude duplicate operations and distinguish
  * storage failure from saved changes whose presentation/manager refresh still needs recovery.
  * File-deletion cleanup is a local workflow preference with a stable native settings anchor;
@@ -77,6 +78,7 @@ import { noteTypeTagDefaultStyle } from "./index/style";
 import { styleNumberSlider } from "./ui/styleNumberSlider";
 import {numberSlider} from "./ui/numberSlider";
 import {TRACKPAD_PINCH_SENSITIVITY, trackpadPinchSensitivity} from "./core/plex/trackpadNavigation";
+import {NODE_THUMBNAIL_SIZE, nodeThumbnailSize} from "./core/plex/nodeImagePolicy";
 import {COMPASS_DIRECTIONS, SEMANTIC_COLOR_DEFAULTS} from "./core/plex/colorPreferences";
 import { ColorSourceModal } from "./ui/ColorSourceModal";
 import {App, Notice, PluginSettingTab, getIconIds, type SettingDefinitionItem, type SettingDefinition, } from "obsidian";
@@ -453,6 +455,12 @@ export interface KplexSettings extends StartupIndexPreferences {
   animationSpeed: number;
   /** Named local Graph Lenses. Definitions are persisted; evaluation is limited to the visible Plex. */
   graphLenses: GraphLensDefinition[];
+  /** Repack the canvas when an enabled saved lens filters the scene. */
+  graphLensesReflow: boolean;
+  /** Inline media size in canvas pixels before node bounds and center scaling. */
+  nodeThumbnailSize: number;
+  /** Size of the image or video frame shown on pointer hover. */
+  nodeThumbnailHoverSize: number;
   /** Frontmatter/Dataview-style property used for a small image before the node label. */
   thumbnailProperty: string;
   /** Frontmatter/Dataview-style property whose image replaces the node label. */
@@ -635,6 +643,9 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   documentSyncMode: "off",
   animationSpeed: 0.5,
   graphLenses: [],
+  graphLensesReflow: false,
+  nodeThumbnailSize: NODE_THUMBNAIL_SIZE.nodeThumbnailSize.default,
+  nodeThumbnailHoverSize: NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize.default,
   thumbnailProperty: "thumbnail",
   nodeImageProperty: "node-image",
   attachmentImageDisplay: "thumbnail-label",
@@ -948,6 +959,9 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     documentSyncMode,
     animationSpeed: Math.max(0, Math.min(2, finite(old.animationSpeed, 1))),
     graphLenses: sanitizeGraphLensDefinitions(old.graphLenses),
+    graphLensesReflow: old.graphLensesReflow === true,
+    nodeThumbnailSize: nodeThumbnailSize("nodeThumbnailSize", old.nodeThumbnailSize),
+    nodeThumbnailHoverSize: nodeThumbnailSize("nodeThumbnailHoverSize", old.nodeThumbnailHoverSize),
     thumbnailProperty: String(old.thumbnailProperty ?? DEFAULT_SETTINGS.thumbnailProperty).trim() || DEFAULT_SETTINGS.thumbnailProperty,
     nodeImageProperty: String(old.nodeImageProperty ?? DEFAULT_SETTINGS.nodeImageProperty).trim() || DEFAULT_SETTINGS.nodeImageProperty,
     attachmentImageDisplay: old.attachmentImageDisplay === "label" || old.attachmentImageDisplay === "image" ? old.attachmentImageDisplay : "thumbnail-label",

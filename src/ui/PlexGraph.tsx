@@ -38,6 +38,7 @@
  */
 import { wheelCamera } from "./components/wheelCamera";
 import {trackpadPinchSensitivity} from "../core/plex/trackpadNavigation";
+import {NODE_THUMBNAIL_SIZE, nodeThumbnailSize} from "../core/plex/nodeImagePolicy";
 import {youtubeThumbnailLoader} from "../adapters/obsidian/youtubeThumbnails";
 import {editorOverlayClip, editorOverlayFrame} from "./editorOverlayFrame";
 import {edgeViewportClip, edgeViewportEndpoints, revealRowScrollTop, editorToolbarInsets} from "./plexViews/areaVisibility";
@@ -6654,6 +6655,16 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     return `${help} ${translate(customized ? "typography.customized" : "typography.inherited")}`;
   };
 
+  /** Persist one shared media size through the queued settings writer without changing camera or semantic layout. */
+  const changeThumbnailSize = async (key: keyof typeof NODE_THUMBNAIL_SIZE, value: number): Promise<void> => {
+    plugin.settings[key] = nodeThumbnailSize(key, value);
+    try {
+      await plugin.saveSettings(false, true);
+    } catch (error) {
+      new Notice(translate("actions.saveFailed", {error: String(error)}));
+    }
+  };
+
   /** Stage scalar values in the captured device record and debounce storage only; late saves never replay overrides after reset. */
   const changeTypography = (patch: Partial<TypographyValues>): void => {
     const draft = {};
@@ -7003,6 +7014,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         })}`} />}
       <CanvasViewLayoutControls key={`${viewDefinition.id}:${viewLifetime}`} controls={contributedLayoutControls} configuration={configuredLayout} translate={translate} onChange={changeViewLayoutValue}
         readValue={control => readViewConfigurationAt(viewDefinition, settings.canvasViewSettings ?? {}, control)} />
+      <div className="kplex-density-axes">
       <div className="kplex-typography-group">
       <div className="kplex-typography-scope">
         <span>{translate("typography.scopeHint", { device: translate(`typography.${typographyDevice}`),
@@ -7036,6 +7048,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           hint={typographyHint("wrapNodeLabels", translate("settings.ui.wrap.node.labels.help"))} controlId="wrap-node-labels"
           onChange={/** Set this device fixed two-line label setting. */ enabled => changeTypography({wrapNodeLabels: enabled})} />
       </div>
+      </div>
+      <LayoutSlider label={translate("graph.nodeThumbnailSize")} caption={translate("graph.nodeThumbnailSize")}
+        icon={<ObsidianIcon name="image" size={11} />} value={settings.nodeThumbnailSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailSize.default}
+        displayValue={String} {...NODE_THUMBNAIL_SIZE.nodeThumbnailSize}
+        onChange={/** Resize inline images and video frames within their existing node boxes. */ value => changeThumbnailSize("nodeThumbnailSize", value)} />
+      <LayoutSlider label={translate("graph.nodeThumbnailHoverSize")} caption={translate("graph.nodeThumbnailHoverSize")}
+        icon={<ObsidianIcon name="scan" size={11} />} value={settings.nodeThumbnailHoverSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize.default}
+        displayValue={String} {...NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize}
+        onChange={/** Resize only the enlarged frame shown on hover. */ value => changeThumbnailSize("nodeThumbnailHoverSize", value)} />
       </div>
     </LayoutControls>
 
