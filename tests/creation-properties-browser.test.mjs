@@ -135,6 +135,38 @@ test('Add relationship can be dragged by touch and remains reachable when the ke
  `,{styles:true,width:390,height:800}),true);
 });
 
+test('expanded Add relationship reveals the focused Template and results above a mobile keyboard',async()=>{
+ assert.equal(await authoringScenario(`
+ document.body.classList.add('is-mobile');
+ const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:10,width:390,height:770});
+ Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
+ p.settings.addRelationshipDetailsExpanded=true;
+ p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'}],selected:'',root:''});
+ const modal=openComposer();await waitFor(()=>modal.contentEl.querySelector('.kplex-template-picker input'));
+ const content=modal.contentEl,template=content.querySelector('.kplex-template-picker input');
+ const list=()=>document.getElementById(template.getAttribute('aria-controls'));
+ const insideForm=()=>{
+  const field=template.getBoundingClientRect(),scrollport=content.getBoundingClientRect();
+  const hit=document.elementFromPoint(field.left+field.width/2,field.top+field.height/2);
+  return field.top>=scrollport.top&&field.bottom<=scrollport.bottom+1&&hit===template;
+ };
+ template.focus();reactInput(template,'Plan');await waitFor(()=>list()?.textContent.includes('Plan.md'));
+ check(insideForm(),'Initial Template must be visible before the keyboard opens');
+ viewport.offsetTop=20;viewport.height=260;viewport.dispatchEvent(new Event('resize'));
+ check(!insideForm(),'Fixture did not reproduce the Template being clipped by the keyboard resize');
+ await waitFor(()=>insideForm()&&content.scrollTop>0);
+ const option=()=>list()?.querySelector('[role=option]');
+ await waitFor(()=>{
+  const result=option(),popup=list()?.getBoundingClientRect(),rect=result?.getBoundingClientRect();
+  return rect&&popup.top>=viewport.offsetTop&&popup.bottom<=viewport.offsetTop+viewport.height+1&&
+    result.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+ });
+ check(document.activeElement===template,'Keyboard resize moved focus away from Template');
+ option().click();await waitFor(()=>template.value==='Folder/Plan.md'&&!list());
+ check(links.length===0,'Choosing a template submitted the relationship');modal.close();
+ `,{styles:true,width:390,height:800}),true);
+});
+
 test('native creation audit locates all real inline shared fields and rejects a missing section',async()=>{
  assert.equal(await authoringScenario(`${controls}
  const sections=(${nativeSectionLocators[0]}),modal=openComposer();await waitFor(()=>noteTypeInput(modal));

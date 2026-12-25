@@ -118,13 +118,24 @@ async function creationTypes(app,c){
     }finally{web.sendInputEvent({type:'mouseUp',...end,button:'left',clickCount:1});}
     f.check(input.value==='Draft while moving','Moving the native composer lost the name draft');
     await f.click(panel.querySelector('button[aria-controls][aria-expanded]'));
+    const content=floating.contentEl,normalHeight=viewport.height;
+    await select(content,'markdown');
+    const template=picker(content);
+    await f.click(template);await c.type(f,template,markdown.basename);
+    const templateList=()=>doc.getElementById(template.getAttribute('aria-controls'));
+    const option=()=>[...templateList()?.querySelectorAll('[role=option]')??[]].find(row=>row.textContent.includes(markdown.path));
+    await f.until(()=>option(),'Expanded mobile Markdown search offered its template');
     viewport.height=260;viewport.offsetTop=20;viewport.dispatchEvent(new view.Event('resize'));
-    const content=floating.contentEl,visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=20&&rect.bottom<=281};
+    const visible=()=>{const rect=panel.getBoundingClientRect();return rect.top>=20&&rect.bottom<=281};
     await f.until(()=>visible()&&content.scrollHeight>content.clientHeight,'Keyboard viewport cannot contain a scrollable moved composer');
-    const close=c.close(panel),rect=close.getBoundingClientRect();
-    f.check(close.contains(doc.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)),'Keyboard viewport hides the native close button');
+    const hit=element=>{const box=element?.getBoundingClientRect();return box&&element.contains(doc.elementFromPoint(box.left+box.width/2,box.top+box.height/2));};
+    await f.until(()=>doc.activeElement===template&&hit(template)&&hit(option())&&templateList().getBoundingClientRect().bottom<=281,'Keyboard covers the expanded Markdown Template or its choices');
     if(c.captureRoot)require('node:fs').writeFileSync(c.captureRoot+'/related-floating-keyboard.png',(await web.capturePage()).toPNG());
-    results.push({relationshipMobileDrag:true,keyboardViewport:viewport.height,nativeCloseReachable:true});
+    await f.click(option());await f.until(()=>template.value===markdown.path&&!templateList(),'Native keyboard-visible template could not be selected');
+    f.check(hit(c.close(panel)),'Keyboard viewport hides the native close button');
+    results.push({relationshipMobileDrag:true,keyboardViewport:viewport.height,nativeCloseReachable:true,relationshipTemplateReachable:true});
+    viewport.height=normalHeight;viewport.offsetTop=10;viewport.dispatchEvent(new view.Event('resize'));
+    content.scrollTop=0;await select(content,'placeholder');
    }finally{
     floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;
     if(viewportDescriptor)Object.defineProperty(view,'visualViewport',viewportDescriptor);else delete view.visualViewport;

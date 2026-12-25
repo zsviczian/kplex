@@ -23,7 +23,7 @@ export class KplexModal extends Modal {
   open(): void {
     this.releaseFormViewport?.(); this.releaseFormViewport = null;
     super.open();
-    if (this.modalEl.isConnected) this.releaseFormViewport = fitMobileModalToViewport(this.modalEl, this.mobileLayout);
+    if (this.modalEl.isConnected) this.releaseFormViewport = fitMobileModalToViewport(this.modalEl, this.contentEl, this.mobileLayout);
   }
 
   /** Subclasses keep their own onClose cleanup; native dismissal always releases viewport work. */
