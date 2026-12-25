@@ -265,7 +265,7 @@ for(const width of [900,360])for(const locale of ['en','de'])test(`compact relat
  const modal=openComposer();await waitFor(()=>name(modal)&&modal.contentEl.querySelector('.kplex-creation-types'));
  reactInput(name(modal),'A'.repeat(160));await waitFor(()=>modal.contentEl.querySelector('.kplex-creation-status'));
  const rows=[...modal.contentEl.querySelectorAll('.kplex-create-name-pair .kplex-form-inline,.kplex-add-related-details > .kplex-form-inline,.kplex-creation-property-section .kplex-form-inline,.kplex-creation-completion')];
- equal(rows.map(row=>row.querySelector('label').textContent),[p.translator('common.name'),p.translator('creation.noteType'),p.translator('folderPicker.label'),p.translator('creation.alias'),p.translator('creation.action')],'Compact field labels follow the common/type creation order');
+ equal(rows.map(row=>row.querySelector('label').textContent),[p.translator('common.name'),p.translator('creation.noteType'),p.translator('folderPicker.label'),p.translator('creation.action'),p.translator('creation.alias')],'Compact field labels follow the common/type creation order');
  for(const row of rows){const label=row.querySelector('label'),control=row.querySelector('input,select'),a=label.getBoundingClientRect(),b=control.getBoundingClientRect(),r=row.getBoundingClientRect();
  check(a.right<b.left&&b.width>=r.width*.65,'A short inline label squeezed the input');check(control.id===label.htmlFor,'Compact row lost visible label association');}
  const active=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]');
@@ -962,7 +962,7 @@ test('creation type tabs preserve shared drafts, isolated template choices and k
  const tab=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]'),picker=()=>modal.contentEl.querySelector('.kplex-template-picker input');
  const alias=modal.contentEl.querySelector('.kplex-create-alias-input'),folderInput=modal.contentEl.querySelector('.kplex-create-folder-row input');reactInput(name(modal),'Unresolved draft');reactInput(alias,'Shared alias');reactInput(folderInput,'/');
  await waitFor(()=>picker().value==='Templates/Article.md');const originalDefault=p.settings.newNodeDefaultType;
- const completion=modal.contentEl.querySelector('.kplex-creation-completion'),types=modal.contentEl.querySelector('.kplex-creation-types');check(types.getBoundingClientRect().bottom<=completion.getBoundingClientRect().top,'Action must follow the full creation type section');
+ const completion=modal.contentEl.querySelector('.kplex-creation-completion'),types=modal.contentEl.querySelector('.kplex-creation-types');check(completion.previousElementSibling.contains(folderInput)&&completion.getBoundingClientRect().bottom<=types.getBoundingClientRect().top,'Action must follow Folder and precede the creation types');
  tab('markdown').focus();tab('markdown').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
  await waitFor(()=>tab('excalidraw').getAttribute('aria-selected')==='true'&&picker().value===t('drawing.blank'));check(document.activeElement===tab('excalidraw'),'Shared tab keyboard selection lost focus');
  picker().focus();reactInput(picker(),'Sketch');await waitFor(()=>document.querySelector('.kplex-search-results button'));check(!document.querySelector('.kplex-search-results').textContent.includes('Article.md'),'Drawing tab exposed Markdown templates');document.querySelector('.kplex-search-results button').click();await waitFor(()=>picker().value==='Drawings/Sketch.md');

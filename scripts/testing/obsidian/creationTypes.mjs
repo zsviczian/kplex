@@ -44,9 +44,8 @@ async function creationTypes(app,c){
     f.check(content.scrollWidth<=content.clientWidth+2,label+' horizontal overflow');
     const types=content.querySelector('.kplex-creation-types'),tabs=types?.querySelector('[role=tablist]'),completion=content.querySelector('.kplex-creation-completion');
     f.check(types&&tabs&&completion,label+' shared type and completion controls');
-    const actionBelowTypes=label==='related';
-    f.check(actionBelowTypes ? types.getBoundingClientRect().bottom<=completion.getBoundingClientRect().top+1
-      : completion.getBoundingClientRect().bottom<=tabs.getBoundingClientRect().top+1,label+' Action position relative to the type section');
+    f.check(completion.getBoundingClientRect().bottom<=tabs.getBoundingClientRect().top+1,label+' Action precedes creation type selection');
+    if(label==='related')f.check(completion.previousElementSibling?.classList.contains('kplex-create-folder-row'),'Add relationship Action follows Folder');
     f.check(types.querySelectorAll('[role=tabpanel]:not([hidden])').length===1,label+' multiple active type panels');
     f.check(doc===leaf.view.containerEl.ownerDocument,label+' modal is outside its invoking native window');
     const close=c.close(modal.modalEl);f.check(close&&close.getBoundingClientRect().width>0,label+' native top-right X missing');
@@ -58,7 +57,7 @@ async function creationTypes(app,c){
     const actions=types.querySelector('[role=tabpanel]:not([hidden]) .kplex-field-actions,[role=tabpanel]:not([hidden]) .kplex-creation-type-actions'),button=actions?.querySelector('button'),glyph=button?.querySelector('svg');
     f.check(button&&glyph&&button.getAttribute('aria-label')&&!button.hasAttribute('title'),label+' create glyph/tooltip ownership');
     if(chrome){const a=chrome.getBoundingClientRect(),b=button.getBoundingClientRect();f.check(a.right<b.left&&Math.abs(a.top+a.height/2-b.top-b.height/2)<2,label+' Template and create action do not share a row');}
-    results.push({form:label,theme,width,destination:c.destination,nativeWindow:native.id,actionBelowTypes,fullWidth:true,nativeChrome:true});
+    results.push({form:label,theme,width,destination:c.destination,nativeWindow:native.id,actionAboveTypes:true,fullWidth:true,nativeChrome:true});
     if(c.captureRoot){const shot=await native.webContents.capturePage();require('node:fs').writeFileSync(c.captureRoot+'/'+label+'-'+theme+'-'+width+'-'+c.destination+'.png',shot.toPNG());}
    }}finally{themes.forEach((theme,index)=>doc.body.classList.toggle(theme,original[index]));native.setMinimumSize(...minimum);native.setBounds(bounds);if(maximized)native.maximize();}
   };
@@ -107,24 +106,48 @@ async function creationTypes(app,c){
     native.setMinimumSize(200,200);native.setContentSize(900,820);doc.body.classList.add('is-mobile','is-tablet');doc.body.classList.remove('is-phone');await f.wait(200);
     const viewport=Object.assign(new view.EventTarget(),{offsetLeft:0,offsetTop:0,width:view.innerWidth,height:view.innerHeight});
     Object.defineProperty(view,'visualViewport',{configurable:true,value:viewport});p.settings.addRelationshipDetailsExpanded=false;
-    floating=await openRelated();const panel=floating.modalEl,title=floating.titleEl,input=panel.querySelector('.kplex-add-related-note-search input');
-    await c.type(f,input,'Draft while moving');
-    const initial=panel.getBoundingClientRect(),start=f.point(title),end={x:start.x,y:Math.min(start.y+150,view.innerHeight-12)};
-    f.check(panel.classList.contains('kplex-draggable-dialog')&&initial.height<viewport.height&&initial.top>=viewport.offsetTop,'Wide tablet composer should float inside the viewport');
+    floating=await openRelated();const tablet=floating.modalEl,title=floating.titleEl,tabletInput=tablet.querySelector('.kplex-add-related-note-search input');
+    await c.type(f,tabletInput,'Draft while moving');
+    const initial=tablet.getBoundingClientRect(),start=f.point(title),end={x:start.x,y:Math.min(start.y+150,view.innerHeight-12)};
+    f.check(tablet.classList.contains('kplex-draggable-dialog')&&initial.height<viewport.height&&initial.top>=viewport.offsetTop,'Wide tablet composer should float inside the viewport');
     const web=native.webContents;
     try{
      web.sendInputEvent({type:'mouseMove',...start});web.sendInputEvent({type:'mouseDown',...start,button:'left',clickCount:1});
      web.sendInputEvent({type:'mouseMove',...end,modifiers:['leftbuttondown']});
-     await f.until(()=>panel.classList.contains('is-dragging')&&panel.getBoundingClientRect().top>initial.top+30,'Native title drag did not move the composer');
+     await f.until(()=>tablet.classList.contains('is-dragging')&&tablet.getBoundingClientRect().top>initial.top+30,'Native title drag did not move the composer');
     }finally{web.sendInputEvent({type:'mouseUp',...end,button:'left',clickCount:1});}
-    f.check(input.value==='Draft while moving','Moving the native composer lost the name draft');
+    f.check(tabletInput.value==='Draft while moving','Moving the native composer lost the name draft');floating.close();
     native.setContentSize(420,600);doc.body.classList.add('is-phone');doc.body.classList.remove('is-tablet');await f.wait(200);
     // The emulated phone still has native desktop window controls at the top of the popout.
     const topInset=40,keyboardHeight=260,keyboardBottom=topInset+keyboardHeight;
     Object.assign(viewport,{offsetTop:topInset,width:view.innerWidth,height:view.innerHeight-topInset});viewport.dispatchEvent(new view.Event('resize'));
-    await f.until(()=>!panel.classList.contains('kplex-draggable-dialog')&&view.getComputedStyle(panel).position==='relative','Narrow phone composer must use Obsidian placement');
-    await f.click(panel.querySelector('button[aria-controls][aria-expanded]'));
-    const content=floating.contentEl;
+    floating=await openRelated();const panel=floating.modalEl,content=floating.contentEl,input=panel.querySelector('.kplex-add-related-note-search input');
+    const toggle=panel.querySelector('button[aria-controls][aria-expanded]'),details=doc.getElementById(toggle.getAttribute('aria-controls'));
+    const fullPhone=()=>{const rect=panel.getBoundingClientRect();return rect.left===0&&Math.abs(rect.top-topInset)<1&&Math.abs(rect.right-viewport.width)<1&&Math.abs(rect.bottom-view.innerHeight)<1};
+    await f.until(()=>panel.classList.contains('kplex-phone-adaptive-modal')&&!panel.classList.contains('kplex-draggable-dialog')&&fullPhone(),'Phone composer must fill the safe window');
+    const nativeTap=async(element,during)=>{
+     const point=f.point(element),session=web.debugger;
+     f.check(!session.isAttached(),'Phone tap requires its own debugger session');session.attach('1.3');
+     try{
+      await session.sendCommand('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+      await during?.();
+      await session.sendCommand('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await f.wait(100);
+     }finally{if(session.isAttached())session.detach();}
+    };
+    f.check(details.hidden,'Phone composer opens in the saved compact view');
+    await nativeTap(toggle);await f.until(()=>!details.hidden&&panel.isConnected,'First phone tap must open details');
+    await nativeTap(toggle);await f.until(()=>details.hidden,'Phone tap collapses details');
+    await c.type(f,input,'Draft while tapping');
+    doc.body.style.setProperty('--keyboard-height',(view.innerHeight-keyboardBottom)+'px');
+    await f.until(()=>panel.classList.contains('kplex-keyboard-viewport'),'Phone keyboard opened while editing Name');
+    const duringTap=async()=>{
+     doc.body.style.setProperty('--keyboard-height','0px');await f.wait(80);
+     f.check(panel.classList.contains('kplex-keyboard-viewport'),'Keyboard relaid the dialog before the touch could click its control');
+    };
+    await nativeTap(toggle,duringTap);
+    await f.until(()=>!details.hidden&&!panel.classList.contains('kplex-keyboard-viewport')&&fullPhone(),'Phone details tap must survive keyboard dismissal');
+    const backdrop=floating.containerEl.querySelector('.modal-bg');f.check(backdrop,'Native modal backdrop');backdrop.click();
+    f.check(panel.isConnected&&input.value==='Draft while tapping'&&floating.isSessionOpen(),'Backdrop click must not dismiss or invalidate the phone draft');
     tab(content,'markdown').scrollIntoView({block:'nearest'});
     await select(content,'markdown');
     const template=picker(content);
@@ -144,7 +167,7 @@ async function creationTypes(app,c){
     f.check(hit(c.close(panel)),'Keyboard viewport hides the native close button');
     doc.body.style.setProperty('--keyboard-height','0px');
     await f.until(()=>!panel.classList.contains('kplex-keyboard-viewport')&&Math.abs(content.scrollTop-before)<1,'Closing keyboard did not restore native placement and scroll');
-    const extra=content.createDiv();extra.style.cssText='height:300px;flex:none';
+    const extra=content.createDiv();extra.style.cssText='height:700px;flex:none';
     f.check(content.scrollHeight-content.clientHeight>before,'No remaining scroll range after keyboard dismissal');
     const point=f.point(content),debuggerSession=web.debugger;
     let touch;const observe=event=>{touch=event};content.addEventListener('touchstart',observe,{capture:true,once:true});
@@ -158,8 +181,9 @@ async function creationTypes(app,c){
      await f.until(()=>touch?.isTrusted&&content.scrollTop>before,'Trusted swipe did not scroll after keyboard dismissal',5000);
     }catch(error){throw Error(String(error)+' '+JSON.stringify({trusted:touch?.isTrusted,before,current:content.scrollTop,max:content.scrollHeight-content.clientHeight,overflow:view.getComputedStyle(content).overflowY,touchAction:view.getComputedStyle(content).touchAction,hit:doc.elementFromPoint(point.x,point.y)?.className}));}
     finally{if(debuggerSession.isAttached())debuggerSession.detach();content.removeEventListener('touchstart',observe,true);extra.remove();}
-    results.push({relationshipTabletDrag:true,nativePhoneModal:true,keyboardViewport:keyboardHeight,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
+    results.push({relationshipTabletDrag:true,fullscreenPhoneModal:true,tapSurvivesKeyboard:true,keyboardViewport:keyboardHeight,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
     tab(content,'placeholder').scrollIntoView({block:'nearest'});await select(content,'placeholder');
+    await f.click(c.close(panel));await f.until(()=>!panel.isConnected,'Explicit native X closes the phone dialog');
    }finally{
     floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;
     if(viewportDescriptor)Object.defineProperty(view,'visualViewport',viewportDescriptor);else delete view.visualViewport;

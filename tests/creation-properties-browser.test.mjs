@@ -137,6 +137,35 @@ test('Add relationship supports touch dragging on a wide tablet and releases it 
  `,{styles:true,width:900,height:800}),true);
 });
 
+test('phone Add relationship opens details and keeps the draft when a tap dismisses the keyboard',async()=>{
+ assert.equal(await authoringScenario(`
+ document.body.classList.add('is-mobile','is-phone');
+ p.settings.addRelationshipDetailsExpanded=false;
+ const modal=openComposer();await waitFor(()=>name(modal));
+ const panel=modal.modalEl,input=name(modal),toggle=panel.querySelector('button[aria-controls][aria-expanded]');
+ const details=document.getElementById(toggle.getAttribute('aria-controls'));
+ const pointer=(target,type)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:5,isPrimary:true}));
+ const tap=async(target,during)=>{pointer(target,'pointerdown');await during?.();pointer(target,'pointerup');target.click();};
+ const releaseDuringTap=async()=>{
+  document.body.style.removeProperty('--keyboard-height');
+  await new Promise(resolve=>requestAnimationFrame(resolve));
+  check(panel.classList.contains('kplex-keyboard-viewport'),'The viewport reflowed before the pending touch could click its control');
+ };
+ check(panel.classList.contains('kplex-phone-adaptive-modal')&&details.hidden&&document.activeElement!==input&&!modal.canDismiss(),'Phone must open compact with the keyboard closed and an explicit close action');
+ await tap(toggle);await waitFor(()=>!details.hidden);
+ await tap(toggle);await waitFor(()=>details.hidden);
+ input.focus();reactInput(input,'Targ');await waitFor(()=>document.querySelector('.kplex-fuzzy-floating-results'));
+ document.body.style.setProperty('--keyboard-height','300px');await waitFor(()=>panel.classList.contains('kplex-keyboard-viewport'));
+ await tap(panel.querySelector('.kplex-create-name-pair'),releaseDuringTap);
+ await waitFor(()=>!panel.classList.contains('kplex-keyboard-viewport'));
+ check(panel.isConnected&&details.hidden&&input.value==='Targ'&&!document.querySelector('.kplex-fuzzy-floating-results'),'An ordinary tap closed the dialog or lost its draft');
+ input.focus();document.body.style.setProperty('--keyboard-height','300px');await waitFor(()=>panel.classList.contains('kplex-keyboard-viewport'));
+ await tap(toggle,releaseDuringTap);await waitFor(()=>!details.hidden&&!panel.classList.contains('kplex-keyboard-viewport'));
+ check(panel.isConnected&&input.value==='Targ'&&links.length===0,'Expanding details closed the form or submitted the draft');
+ modal.close();check(!panel.isConnected,'The explicit close still dismisses the phone modal');
+ `,{styles:true,width:390,height:800}),true);
+});
+
 test('expanded Add relationship reveals the focused Template and results above a mobile keyboard',async()=>{
  assert.equal(await authoringScenario(`
  document.body.classList.add('is-mobile','is-phone');
@@ -156,7 +185,8 @@ test('expanded Add relationship reveals the focused Template and results above a
   return field.top>=scrollport.top&&field.bottom<=scrollport.bottom+1&&hit===template;
  };
  template.focus();reactInput(template,'Plan');await waitFor(()=>list()?.textContent.includes('Plan.md'));
- check(insideForm()&&getComputedStyle(panel).position==='relative'&&!panel.classList.contains('kplex-draggable-dialog'),'Phone must open with native placement');
+ const fillsPhone=()=>{const rect=panel.getBoundingClientRect();return rect.left===0&&Math.abs(rect.top-24)<1&&Math.abs(rect.width-390)<1&&Math.abs(rect.bottom-viewport.height)<1};
+ check(insideForm()&&fillsPhone()&&!panel.classList.contains('kplex-draggable-dialog'),'Phone must fill the safe viewport without a floating card');
  const before=content.scrollTop;
  document.body.style.setProperty('--keyboard-height',(window.innerHeight-284)+'px');
  await waitFor(()=>insideForm()&&content.scrollTop>0);
@@ -169,8 +199,8 @@ test('expanded Add relationship reveals the focused Template and results above a
  check(document.activeElement===template,'Keyboard resize moved focus away from Template');
  option().click();await waitFor(()=>template.value==='Folder/Plan.md'&&!list());
  document.body.style.removeProperty('--keyboard-height');
- await waitFor(()=>!panel.classList.contains('kplex-keyboard-viewport')&&getComputedStyle(panel).position==='relative'&&content.scrollTop===before);
- const tall=content.appendChild(document.createElement('div'));tall.style.cssText='height:300px;flex:none';
+ await waitFor(()=>!panel.classList.contains('kplex-keyboard-viewport')&&fillsPhone()&&content.scrollTop===before);
+ const tall=content.appendChild(document.createElement('div'));tall.style.cssText='height:700px;flex:none';
  content.scrollTop=content.scrollHeight;
  check(content.scrollTop>before&&getComputedStyle(content).overflowY==='auto','The native scrollport cannot scroll after the keyboard closes');
  check(links.length===0,'Choosing a template submitted the relationship');modal.close();

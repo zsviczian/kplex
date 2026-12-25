@@ -18,6 +18,7 @@ import {ontologyConfiguration} from '../core/contracts/ontologyConfiguration';
 import {normalizeFieldName} from '../core/contracts/fieldName';
 import {ontologyFieldViews,ontologyFieldDetail,ontologyFuzzyMatches,ontologySelectionFields} from './features/ontologyPresentation';
 import { FolderPathInput } from "./FolderPathInput";
+import { usesPhoneModalLayout } from "./mobileModalViewport";
 import { ObsidianIcon } from "./ObsidianIcon";
 import { PartialRelatedFileError } from "../adapters/obsidian/relatedFileOutcome";
 import type { CompletionIntent } from "../core/plex/actions";
@@ -558,7 +559,7 @@ function RelatedNoteComposer({
     getDetail: (page: GraphPage) => page.path,
     placeholder: plugin.translator("addRelated.searchPlaceholder"),
     ariaLabel: plugin.translator("addRelated.searchAria"),
-    autoFocus: true,
+    autoFocus: session.initialNameFocus !== false,
     disabled: busy || Boolean(savedPending) || Boolean(partialFile),
     className: `kplex-add-related-note-search${selectedTarget ? " has-selection" : ""}`,
     openResultsOnFocus: false,
@@ -861,7 +862,7 @@ function RelatedNoteComposer({
         }},
       actions: actionArea, status,
     }) : null,
-    showDetails ? completionSelect : null,
+    session.importSource ? completionSelect : null,
     creation ? null : createElement(FormActions, {status}, actionArea));
 
   return createElement(
@@ -876,6 +877,7 @@ function RelatedNoteComposer({
       aliasInput ? createElement(FormField, {label: plugin.translator("creation.alias"), layout: "inline", controlId: aliasId, children: aliasInput}) : null,
       typeRow,
       folderRow,
+      showDetails && !session.importSource ? completionSelect : null,
       properties),
     recovery,
     footer,
@@ -910,6 +912,12 @@ export class NewRelatedNoteModal extends Modal {
   readonly initialRoleFilter?: "all";
   readonly importSource?: File;
   importedFile?: TFile;
+
+  /** Opening the phone form leaves the software keyboard to an explicit edit. */
+  get initialNameFocus(): boolean { return !usesPhoneModalLayout(this.modalEl.ownerDocument); }
+
+  /** The phone screen closes through the native Close or Back actions, not a relaid backdrop. */
+  override canDismiss(): boolean { return !usesPhoneModalLayout(this.modalEl.ownerDocument); }
 
   /** Capture origin and invoker now; future shared-center changes never replace them. */
   constructor(
@@ -1044,6 +1052,7 @@ export class NewRelatedNoteModal extends Modal {
   /** Recognize only this modal and its exact portaled suggester identity, never another modal's list. */
   private ownsInteractionTarget(target: EventTarget): boolean {
     if (this.modalEl.contains(target as Node) || this.ontologyEditor.owns(target)) return true;
+    if (this.opened && usesPhoneModalLayout(this.modalEl.ownerDocument) && this.containerEl.contains(target as Node)) return true;
     return this.ownsSuggestionTarget(target);
   }
 

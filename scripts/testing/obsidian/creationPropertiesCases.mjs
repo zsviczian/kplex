@@ -83,8 +83,8 @@ export async function creationPropertiesCases(app, c) {
      * Keep this helper closure-free so the portable browser lane can exercise the native selector. */
     function creationPropertyFormSections(content, noteTypeControl) {
       return [content.querySelector('.kplex-create-name-pair'), noteTypeControl?.closest('.kplex-form-inline'),
-        content.querySelector('.kplex-create-folder-row'), content.querySelector('.kplex-creation-property-section'),
-        content.querySelector('.kplex-creation-types'), content.querySelector('.kplex-creation-completion')];
+        content.querySelector('.kplex-create-folder-row'), content.querySelector('.kplex-creation-completion'),
+        content.querySelector('.kplex-creation-property-section'), content.querySelector('.kplex-creation-types')];
     }
     /** A responsive audit preserves native window bounds and theme even on a failed assertion. */
     const audit = async (modal, prefix, commonEditor = false) => {
@@ -109,7 +109,7 @@ export async function creationPropertiesCases(app, c) {
             f.check(rowActions.length === common.length * 3 && rowActions.every(/** Every row action retains a visible host-owned glyph. */ button => button.querySelector('svg')), 'Common property row actions have Lucide glyphs');
           } else {
             const order = creationPropertyFormSections(content, noteTypeInput(modal));
-            f.check(order.every(Boolean) && order.slice(1).every(/** Compare actual DOM flow rather than guessed Y positions in a scroll container. */ (element, index) => Boolean(order[index].compareDocumentPosition(element) & doc.defaultView.Node.DOCUMENT_POSITION_FOLLOWING)), 'Creation Name/type/folder/properties/kind/action order');
+            f.check(order.every(Boolean) && order.slice(1).every(/** Compare actual DOM flow rather than guessed Y positions in a scroll container. */ (element, index) => Boolean(order[index].compareDocumentPosition(element) & doc.defaultView.Node.DOCUMENT_POSITION_FOLLOWING)), 'Creation Name/type/folder/action/properties/kind order');
             const field = content.querySelector('.kplex-add-related-note-search input');field.scrollIntoView({block: 'center'});await f.key(doc, 'End', [], field);
             f.check(doc.activeElement === field && field.getBoundingClientRect().width >= Math.min(180, content.clientWidth - 100), 'Name remains focusable and uses available native width');
           }
