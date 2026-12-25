@@ -3974,6 +3974,10 @@ body.is-mobile > .app-container > .mobile-navbar.kplex-mobile-navbar-hidden { di
   overflow: hidden;
   background-color: var(--background-primary);
 }
+/* Keep the cover viewport-sized for native chrome detection and place the graph below the OS status bar. */
+body.is-mobile > .kplex-fullscreen-overlay {
+  padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+}
 /* Keep the graph viewport and left gutter; Windows fullscreen action bars share measured native-control exclusion. */
 .kplex-fullscreen-overlay.kplex-windows-fullscreen .kplex-topbar {
   padding-right: calc(10px + var(--kplex-window-controls-inset, 0px));

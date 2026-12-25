@@ -171,7 +171,7 @@ abstract class BaseKplexView extends ItemView {
 
   /** Mount the existing native display/action/index integration only after settings and services are authoritative. */
   private mountInitializedView(): void {
-    this.displayModes = new KplexDisplayModes(this.contentEl, true);
+    this.displayModes = new KplexDisplayModes(this.contentEl, true, this.app);
     const workspace = this.app.workspace;
     /** Layout/migration can replace active native views without another focus event. */
     const syncNavigation = (): void => {
