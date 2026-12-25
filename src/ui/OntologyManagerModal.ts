@@ -59,7 +59,7 @@ export class OntologyManagerModal extends Modal {
     if(!this.opened)return;
     this.cancelRefresh();
     const focus=this.contentEl.ownerDocument.activeElement,scroll=this.contentEl.scrollTop;
-    const dialog=new AddToOntologyModal(this.plugin,field,()=>this.renderList(),/** Exact child closure releases its lifetime and restores the manager's position. */ ()=>{this.children.delete(dialog);if(this.opened){this.contentEl.scrollTop=scroll;if(focus instanceof this.contentEl.ownerDocument.defaultView!.HTMLElement&&focus.isConnected)focus.focus({preventScroll:true});else this.manager?.search.focus({preventScroll:true});}},/** Reuse an already requested document list; never start a second lookup on editor return. */ (name,result)=>{if(this.opened)this.rememberCount(name,result);});
+    const dialog=new AddToOntologyModal(this.plugin,field,()=>this.renderList(),/** Exact child closure releases its lifetime and restores the manager's position. */ ()=>{this.children.delete(dialog);if(this.opened){this.contentEl.scrollTop=scroll;if(focus instanceof this.contentEl.ownerDocument.defaultView!.HTMLElement&&focus.isConnected)focus.focus({preventScroll:true});else this.manager?.search.focus({preventScroll:true});}},/** Reuse an already requested document list; never start a second lookup on editor return. */ (name,result)=>{if(this.opened)this.rememberCount(name,result);},{allowRename:true});
     this.children.add(dialog);dialog.open();
   }
 

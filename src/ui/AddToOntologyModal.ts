@@ -28,7 +28,7 @@ export class AddToOntologyModal extends Modal {
   private createPartner=false;
   private removing=false;
   private composing=false;
-  private newField=false;
+  private draftFieldName='';
   private structuralValidation:Readonly<{key:string;valid:boolean}>|null=null;
   private readonly descriptionDrafts=new Map<string,string>();
   private readonly physicalNames=new Map<string,string>();
@@ -51,9 +51,8 @@ export class AddToOntologyModal extends Modal {
   private releaseWindow:(()=>void)|null=null;
   private readonly usageDialogs=new Set<OntologyUsageModal>();
 
-  /** Empty names open Add field; a connection caller can retain its captured relationship role.
-   * Existing identities stay read-only. Save returns the accepted physical name to its owner. */
-  constructor(private plugin:KplexPlugin,private fieldName:string,private onSaved?:(field:string)=>void,private onClosed?:()=>void,private onUsage?:(field:string,result:OntologyUsageResult)=>void,private context?:Readonly<{role:OntologyRole}>){super(plugin.app);}
+  /** Manage ontology can rename its configuration entry. Contextual callers retain their captured identity. */
+  constructor(private plugin:KplexPlugin,private fieldName:string,private onSaved?:(field:string)=>void,private onClosed?:()=>void,private onUsage?:(field:string,result:OntologyUsageResult)=>void,private context?:Readonly<{role?:OntologyRole;allowRename?:boolean}>){super(plugin.app);}
 
   /** Obsidian places the picker and usage windows beside this modal. Only its live descendants
    * can preserve the parent draft when the document captures an outside pointer press. */
@@ -68,12 +67,12 @@ export class AddToOntologyModal extends Modal {
 
   /** Capture raw configuration and remote owner before mounting an explicit Save/Cancel form. */
   onOpen():void {
-    this.opened=true;this.committed=false;this.newField=!this.fieldName;this.generation++;
+    this.opened=true;this.committed=false;this.generation++;
     this.structuralValidation=null;
     this.opening=structuredClone({hierarchy:this.plugin.settings.hierarchy,ontologyPairingVersion:this.plugin.settings.ontologyPairingVersion,ontologyDescriptions:this.plugin.settings.ontologyDescriptions});
     this.physicalNames.clear();
     for(const field of ontologyReadModel(ontologyConfiguration(this.opening)))this.physicalNames.set(field.key,field.name);
-    if(!this.newField)this.fieldName=this.canonicalName(this.fieldName);
+    this.fieldName=this.canonicalName(this.fieldName);
     const hierarchyOwner=this.plugin.receivedSettingsOwner('hierarchy'),descriptionOwner=this.plugin.receivedSettingsOwner('ontologyDescriptions');
     this.current=/** Both roots belong to this detached vocabulary draft. */ ()=>hierarchyOwner()&&descriptionOwner();
     this.descriptionDrafts.clear();
@@ -88,6 +87,7 @@ export class AddToOntologyModal extends Modal {
   private render():void {
     this.suggestions?.close();this.contentEl.empty();
     const t=this.plugin.translator,config=ontologyConfiguration(this.opening!);
+    this.draftFieldName=this.fieldName;
     this.selected=config.roles.get(normalizeFieldName(this.fieldName))??this.context?.role??'child';
     this.partner=config.pairs.get(normalizeFieldName(this.fieldName))?.partner??'';
     this.createPartner=false;this.removing=false;
@@ -97,10 +97,12 @@ export class AddToOntologyModal extends Modal {
       this.endpointControl=dropdown;dropdown.addOption(pair.field,pair.field).addOption(pair.partner,pair.partner).setValue(pair.field).onChange(/** Endpoint navigation never saves a draft. */ value=>{this.fieldName=value;this.render();});
     });
     else this.endpointControl=null;
-    new Setting(this.contentEl).setName(t('ontology.manager.fieldName')).addText(/** Existing names are physical identities, not captions to rename. */ text=>{
-      text.setValue(this.fieldName);text.inputEl.readOnly=Boolean(this.fieldName);
+    const nameRow=new Setting(this.contentEl).setName(t('ontology.manager.fieldName'));
+    if(this.context?.allowRename&&config.roles.has(normalizeFieldName(this.fieldName)))nameRow.setDesc(t('ontology.manager.renameHelp'));
+    nameRow.addText(/** Keep the opened endpoint separate from the authored name until Save. */ text=>{
+      text.setValue(this.draftFieldName);text.inputEl.readOnly=Boolean(this.fieldName)&&!this.context?.allowRename;
       text.inputEl.setAttribute('aria-label',t('ontology.manager.fieldName'));
-      if(!this.fieldName)text.onChange(/** New names remain local until explicit Save; their description follows the typed draft. */ value=>{const description=this.description(this.fieldName);this.fieldName=value;this.descriptionDrafts.set(this.canonicalName(value),description);this.refresh();});
+      if(!text.inputEl.readOnly)text.onChange(/** A draft rename leaves the original description and pair attached to the editor. */ value=>{this.draftFieldName=value;this.refresh();});
     });
     if(this.fieldName)new Setting(this.contentEl).addButton(/** Inspect the selected physical name without submitting or replacing this draft. */ button=>iconButton(button, t('ontology.usage.show'), "file-search").onClick(/** Each child owns a cancellable read-only lookup. */ ()=>{
       const field=this.fieldName,dialog=new OntologyUsageModal(this.plugin,field,()=>this.usageDialogs.delete(dialog),/** Pass the captured physical field, without changing the editor draft. */ result=>{if(this.opened)this.onUsage?.(field,result);});this.usageDialogs.add(dialog);dialog.open();
@@ -162,7 +164,7 @@ export class AddToOntologyModal extends Modal {
   /** Offer creation only when the canonical validator accepts both current draft endpoints. */
   private canCreatePartner(field:string):boolean {
     if(!this.opened||this.busy||this.committed||this.composing||this.removing)return false;
-    try{applyOntologyEdit(this.plugin.settings,{kind:'assign',field:this.fieldName.trim(),role:this.selected,partner:field,createPartner:true});return true;}catch{return false;}
+    try{applyOntologyEdit(this.plugin.settings,{kind:'assign',field:this.draftFieldName.trim(),role:this.selected,partner:field,createPartner:true},this.renamedEndpoint());return true;}catch{return false;}
   }
 
   /** Resolve existing normalized aliases to their saved physical spelling; new names retain trimmed authored identity. */
@@ -171,11 +173,23 @@ export class AddToOntologyModal extends Modal {
   /** Read an exact-name draft before its opening saved value; a new name starts with no inferred meaning. */
   private description(field:string):string {const name=this.canonicalName(field);return this.descriptionDrafts.get(name)??ontologyDescription(this.opening?.ontologyDescriptions,name)??'';}
 
+  /** A discovered but unassigned name has no stored assignment to move. */
+  private renamedEndpoint():string|undefined {
+    return this.context?.allowRename&&this.draftFieldName.trim()!==this.fieldName&&ontologyConfiguration(this.opening!).roles.has(normalizeFieldName(this.fieldName))
+      ?this.fieldName:undefined;
+  }
+
+  /** Reject an empty name or a collision with any other configured ontology identity. */
+  private nameAvailable():boolean {
+    const key=normalizeFieldName(this.draftFieldName);
+    return Boolean(key&&(key===normalizeFieldName(this.fieldName)||!ontologyConfiguration(this.opening!).roles.has(key)));
+  }
+
   /** Convert local controls to one finite typed operation; the writer repeats all validation. */
   private operation():OntologyEdit {
     if(this.removing)return {kind:'remove',field:this.fieldName};
     const config=ontologyConfiguration(this.opening!),pair=config.pairs.get(normalizeFieldName(this.fieldName)),partner=this.partner.trim()?this.canonicalName(this.partner):null;
-    return {kind:'assign',field:this.canonicalName(this.fieldName),role:this.selected,partner,createPartner:this.createPartner,description:this.description(this.fieldName),partnerDescription:partner?this.description(partner):undefined,
+    return {kind:'assign',field:this.draftFieldName.trim(),role:this.selected,partner,createPartner:this.createPartner,description:this.description(this.fieldName),partnerDescription:partner?this.description(partner):undefined,
       movePair:Boolean(pair&&partner&&normalizeFieldName(pair.partner)===normalizeFieldName(partner)&&this.selected!==pair.role)};
   }
 
@@ -185,11 +199,11 @@ export class AddToOntologyModal extends Modal {
   private valid():boolean {
     try{
       const operation=this.operation(),structure=operation.kind==='assign'?{...operation,description:undefined,partnerDescription:undefined}:operation;
-      const key=JSON.stringify([this.newField,structure]);
+      const key=JSON.stringify([this.fieldName,structure]);
       if(this.structuralValidation?.key!==key){
         this.structuralValidation={key,valid:false};
-        if(this.newField&&ontologyConfiguration(this.opening!).roles.has(normalizeFieldName(this.fieldName)))return false;
-        applyOntologyEdit(this.opening!,structure);this.structuralValidation={key,valid:true};
+        if(operation.kind==='assign'&&!this.nameAvailable())return false;
+        applyOntologyEdit(this.opening!,structure,this.renamedEndpoint());this.structuralValidation={key,valid:true};
       }
       if(!this.structuralValidation.valid)return false;
       if(operation.kind==='assign'){validateOntologyDescription(operation.description??'');validateOntologyDescription(operation.partnerDescription??'');}
@@ -208,7 +222,7 @@ export class AddToOntologyModal extends Modal {
     this.createPartnerControl?.setValue(this.createPartner).setDisabled(this.busy||this.removing);
     this.resolutionRow?.settingEl.toggle(Boolean(this.partner));
     if(this.preview){
-      const primary=`${this.fieldName} · ${pair&&this.selected!==pair.role?ontologyRoleLabel(pair.role,t)+' → ':''}${ontologyRoleLabel(this.selected,t)}`;
+      const primary=`${this.draftFieldName} · ${pair&&this.selected!==pair.role?ontologyRoleLabel(pair.role,t)+' → ':''}${ontologyRoleLabel(this.selected,t)}`;
       // Hidden/Excluded drafts still name their configured partner until explicit unpairing.
       // Hiding the optional input must not hide which physical assignment will be preserved.
       const partnerRole=reciprocal??pair?.partnerRole;
@@ -216,14 +230,14 @@ export class AddToOntologyModal extends Modal {
       const retained=pair&&normalizeFieldName(this.partner)!==normalizeFieldName(pair.partner)?' · '+t('ontology.manager.retainedPartner',{field:pair.partner,role:ontologyRoleLabel(pair.partnerRole,t)}):'';
       this.preview.setText(this.removing?t('ontology.manager.removeConfirm',{field:this.fieldName}):[primary,partner].filter(Boolean).join(' ↔ ')+retained);
     }
-    if(this.feedback){this.feedback.setText(valid?'':t(!normalizeFieldName(this.fieldName)||this.newField&&ontologyConfiguration(this.opening!).roles.has(normalizeFieldName(this.fieldName))?'ontology.manager.nameRequired':'ontology.pairIncompatible'));this.feedback.toggle(!valid);}
+    if(this.feedback){this.feedback.setText(valid?'':t(!this.nameAvailable()?'ontology.manager.nameRequired':'ontology.pairIncompatible'));this.feedback.toggle(!valid);}
     const pairMove=reciprocal&&pair&&this.partner&&normalizeFieldName(pair.partner)===normalizeFieldName(this.partner)&&this.selected!==pair.role;
     this.modalEl.setAttribute('aria-busy',String(this.busy));
     for(const button of Array.from(this.contentEl.querySelectorAll('button')))if(button!==this.cancelButton?.buttonEl)button.disabled=this.busy||this.committed;
     if(this.saveButton)iconButton(this.saveButton,t(this.removing?'ontology.manager.confirmRemove':pairMove?'ontology.manager.saveBoth':'common.save'),this.removing?'trash-2':'save').setDisabled(this.busy||this.committed||this.composing||!valid);
-    this.roleControl?.setDisabled(this.busy||this.removing||Boolean(this.context));this.partnerControl?.setDisabled(this.busy||this.removing);
+    this.roleControl?.setDisabled(this.busy||this.removing||Boolean(this.context?.role));this.partnerControl?.setDisabled(this.busy||this.removing);
     for(const input of Array.from(this.contentEl.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>('input,textarea')))input.disabled=this.busy||this.committed||this.removing;
-    this.endpointControl?.setDisabled(this.busy||this.removing||this.createPartner||this.composing||this.selected!==pair?.role||this.partner!==pair?.partner||[...this.descriptionDrafts].some(/** Endpoint navigation cannot discard unsaved wording. */ ([field,text])=>text!==(ontologyDescription(this.opening?.ontologyDescriptions,this.canonicalName(field))??'')));
+    this.endpointControl?.setDisabled(this.busy||this.removing||this.createPartner||this.composing||this.draftFieldName!==this.fieldName||this.selected!==pair?.role||this.partner!==pair?.partner||[...this.descriptionDrafts].some(/** Endpoint navigation cannot discard unsaved wording. */ ([field,text])=>text!==(ontologyDescription(this.opening?.ontologyDescriptions,this.canonicalName(field))??'')));
   }
 
   /** Queue acceptance fences remote owners and affected raw endpoints; saved-pending is never retried. */
@@ -231,14 +245,15 @@ export class AddToOntologyModal extends Modal {
     if(!this.opened||this.busy||this.committed||this.composing||!this.opening||!this.valid())return;
     this.busy=true;this.refresh();const generation=this.generation;
     try{
-      const result=await this.plugin.editOntologyConfiguration(this.operation(),this.opening,this.current);
+      const operation=this.operation();
+      const result=await this.plugin.editOntologyConfiguration(operation,this.opening,this.current,this.renamedEndpoint());
       if(!this.opened||this.generation!==generation)return;
       this.committed=true;
       if(result.refreshPending)new Notice(this.plugin.translator('styles.operation.savedRefreshPending'));
-      this.onSaved?.(this.fieldName.trim());this.close();
+      this.onSaved?.(operation.field);this.close();
     }catch(error){
       if(this.opened&&this.generation===generation&&this.feedback){this.feedback.setText(this.plugin.translator(this.committed?'styles.operation.savedRefreshPending':error instanceof Error&&error.name==='SettingsValidationError'?'ontology.pairInvalid':error instanceof Error&&error.name==='SettingsConflictError'?'settings.ontology.conflict':'styles.operation.notSaved'));this.feedback.toggle(true);}
-    }finally{this.busy=false;if(this.opened&&this.generation===generation){this.modalEl.setAttribute('aria-busy','false');for(const button of Array.from(this.contentEl.querySelectorAll('button')))if(button!==this.cancelButton?.buttonEl)button.disabled=this.committed;this.saveButton?.setDisabled(this.committed||!this.valid());this.roleControl?.setDisabled(this.committed||this.removing||Boolean(this.context));this.createPartnerControl?.setDisabled(this.committed||this.removing);for(const input of Array.from(this.contentEl.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>('input,textarea')))input.disabled=this.committed||this.removing;}}
+    }finally{this.busy=false;if(this.opened&&this.generation===generation){this.modalEl.setAttribute('aria-busy','false');for(const button of Array.from(this.contentEl.querySelectorAll('button')))if(button!==this.cancelButton?.buttonEl)button.disabled=this.committed;this.saveButton?.setDisabled(this.committed||!this.valid());this.roleControl?.setDisabled(this.committed||this.removing||Boolean(this.context?.role));this.createPartnerControl?.setDisabled(this.committed||this.removing);for(const input of Array.from(this.contentEl.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>('input,textarea')))input.disabled=this.committed||this.removing;}}
   }
 
   /** Retire only this invocation; an operation already accepted by storage remains owned by the queue. */

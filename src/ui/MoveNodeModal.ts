@@ -57,7 +57,12 @@ export class MoveNodeModal extends Modal {
     this.root = createRoot(row.controlEl.createDiv());
     /** Controlled typing keeps native folder identity separate from path text. */
     const render = (): void => this.root?.render(createElement(FolderPathInput, {value: path, folders: folders.map(/** Offer existing destinations only. */ f => f.path), translate: this.t, disabled: this.busy,
-      onChange: /** Selecting after a replacement captures its new identity explicitly. */ value => {if (this.busy) return; path = value; this.destinationPath = value; this.destination = folders.find(f => f.path === value) ?? null; render();}}));
+      onChange: /** Preserve the continuation slash in the input while binding an exact captured folder. */ value => {
+        if (this.busy) return;
+        path = value; this.destinationPath = value.replace(/\/+$/, "") || "/";
+        this.destination = value ? folders.find(/** Match the original inventory so same-path replacements remain ineligible. */ f => f.path === this.destinationPath) ?? null : null;
+        render();
+      }}));
     this.renderPicker = render; render(); this.feedback = this.contentEl.createDiv({attr: {role: "status"}});
     formActions(this.contentEl)
       .addButton(/** Cancel preserves all files and links. */ b => {labelIconButton(b.buttonEl, this.t("common.cancel"), "x"); b.onClick(/** Retire the draft only. */ () => this.close());})

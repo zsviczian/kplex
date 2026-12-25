@@ -475,6 +475,8 @@ export interface KplexSettings extends StartupIndexPreferences {
   newNodeDefaultType: NewNodeType;
   /** Last explicitly selected creation tab, including cancelled forms; null preserves the former initial selection. */
   newNodeCreationTab: NewNodeType | "placeholder" | null;
+  /** Remember whether Add relationship shows its additional controls. */
+  addRelationshipDetailsExpanded: boolean;
   /** Null uses the first configured template; empty explicitly selects a blank drawing. */
   lastDrawingTemplatePath: string | null;
   /** Optional source folder for explicit Markdown templates; discovery executes no content. */
@@ -645,6 +647,7 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   linkAfterSaving: "return",
   newNodeDefaultType: "markdown",
   newNodeCreationTab: null,
+  addRelationshipDetailsExpanded: true,
   lastDrawingTemplatePath: null,
   markdownTemplateFolder: "",
   alsoWriteInverseOntology: false,
@@ -964,6 +967,7 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     alsoWriteInverseOntology: old.alsoWriteInverseOntology === true,
     newNodeDefaultType: old.newNodeDefaultType === "excalidraw" ? "excalidraw" : "markdown",
     newNodeCreationTab: old.newNodeCreationTab === "markdown" || old.newNodeCreationTab === "excalidraw" || old.newNodeCreationTab === "placeholder" ? old.newNodeCreationTab : null,
+    addRelationshipDetailsExpanded: old.addRelationshipDetailsExpanded !== false,
     startupIndexInfoBubbleSeen: Boolean(old.startupIndexInfoBubbleSeen),
     deletePromptInitialized: Boolean(old.deletePromptInitialized),
     confirmFileDelete: old.confirmFileDelete !== false,

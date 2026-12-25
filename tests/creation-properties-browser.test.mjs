@@ -18,6 +18,64 @@ const controls=`
  const setType=async(modal,value)=>{reactInput(noteTypeInput(modal),value);await waitFor(()=>noteTypeInput(modal).value===value)};
 `;
 
+test('folder Tab completes a path segment while keeping focus and suggesting descendants',async()=>{
+ assert.equal(await authoringScenario(`
+ await p.app.vault.createFolder('Folder/Plans');await p.app.vault.createFolder('Folder/Plans/Annual');
+ const modal=openComposer();await waitFor(()=>modal.contentEl.querySelector('.kplex-folder-path-input input'));
+ const folderField=modal.contentEl.querySelector('.kplex-folder-path-input input');folderField.focus();reactInput(folderField,'Fol');
+ const popup=()=>document.querySelector('.kplex-folder-path-results');
+ const tab=()=>{const event=new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});folderField.dispatchEvent(event);return event.defaultPrevented;};
+ await waitFor(()=>popup()?.querySelector('.is-selected')?.textContent==='Folder');
+ check(tab(),'Tab did not accept the folder segment');
+ await waitFor(()=>folderField.value==='Folder/'&&popup()?.querySelector('.is-selected')?.textContent==='Folder/Plans');
+ check(document.activeElement===folderField&&tab(),'Tab did not retain the focused field for the next segment');
+ await waitFor(()=>folderField.value==='Folder/Plans/'&&popup()?.querySelector('.is-selected')?.textContent==='Folder/Plans/Annual');
+ check(document.activeElement===folderField,'Completing the next segment moved input focus');modal.close();
+ `,{styles:true,width:420}),true);
+});
+
+test('keyboard Enter accepts the highlighted ontology value before advancing to the next field',async()=>{
+ assert.equal(await authoringScenario(`${controls}
+ p.settings.hierarchy={...p.settings.hierarchy,children:['similar','related']};
+ const modal=openComposer();await waitFor(()=>field(modal)&&noteTypeInput(modal));
+ const ontology=field(modal),next=noteTypeInput(modal);
+ check(Boolean(name(modal).compareDocumentPosition(ontology)&Node.DOCUMENT_POSITION_FOLLOWING),'Name must precede the ontology picker');
+ check(ontology.enterKeyHint==='enter','The keyboard was allowed to perform a native Next without confirming the picker');
+ ontology.focus();reactInput(ontology,'Simil');
+ await waitFor(()=>document.querySelector('.kplex-ontology-results .is-selected')?.textContent.includes('similar'));
+ const key=(input,key,options={})=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options}));
+ key(ontology,'Enter',{isComposing:true});check(ontology.value==='Simil'&&document.activeElement===ontology,'IME composition was consumed');
+ key(ontology,'Enter');await waitFor(()=>ontology.value==='similar'&&document.activeElement===next);
+ check(!document.querySelector('.kplex-ontology-results')&&links.length===0,'Confirmation left stale suggestions or submitted the dialog');
+ key(next,'Backspace');check(document.activeElement===ontology&&ontology.selectionStart===0&&ontology.selectionEnd==='similar'.length,'Empty Backspace did not select the previous field');modal.close();
+ `,{styles:true,width:420}),true);
+});
+
+test('Add relationship keeps advanced drafts when collapsed and restores the saved disclosure on reopening',async()=>{
+ assert.equal(await authoringScenario(`${controls}
+ p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'}],selected:'',root:''});
+ const toggle=modal=>modal.contentEl.querySelector('button[aria-controls][aria-expanded]');
+ const details=modal=>document.getElementById(toggle(modal).getAttribute('aria-controls'));
+ let modal=openComposer();await waitFor(()=>toggle(modal)&&noteTypeInput(modal));
+ await enterName(modal,'Draft');await setType(modal,'person');
+ const folderField=modal.contentEl.querySelector('.kplex-folder-path-input input');reactInput(folderField,'Folder');
+ const template=()=>modal.contentEl.querySelector('.kplex-template-picker input');template().focus();reactInput(template(),'Plan');
+ await waitFor(()=>document.querySelector('.kplex-search-result.is-selected')?.textContent.includes('Plan'));
+ template().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+ await waitFor(()=>template().value==='Folder/Plan.md');
+ toggle(modal).click();await waitFor(()=>details(modal).hidden);
+ check(!template()&&!modal.contentEl.querySelector('.kplex-creation-completion')&&Boolean(button(modal,'addRelated.createMarkdownLink')),'Compact mode lost the create action or exposed advanced controls');
+ check(name(modal).value==='Draft'&&modal.contentEl.querySelector('.kplex-creation-types'),'Compact mode lost the name or creation tabs');
+ toggle(modal).click();await waitFor(()=>!details(modal).hidden&&template()?.value==='Folder/Plan.md');
+ check(noteTypeInput(modal).value==='person'&&folderField.value==='Folder'&&field(modal).value==='Child','Expanding lost draft values');
+ toggle(modal).click();await waitFor(()=>details(modal).hidden);modal.close();await p.settingsWriteQueue;
+ check(p.writes.at(-1)?.addRelationshipDetailsExpanded===false,'Disclosure was not durably saved on cancel');
+ modal=openComposer();await waitFor(()=>toggle(modal));
+ check(details(modal).hidden&&toggle(modal).getAttribute('aria-expanded')==='false','Next modal ignored the saved disclosure');
+ check(name(modal).value===''&&links.length===0,'Disclosure wrote a note or retained the previous title');modal.close();
+ `,{styles:true,width:420}),true);
+});
+
 test('native creation audit locates all real inline shared fields and rejects a missing section',async()=>{
  assert.equal(await authoringScenario(`${controls}
  const sections=(${nativeSectionLocators[0]}),modal=openComposer();await waitFor(()=>noteTypeInput(modal));

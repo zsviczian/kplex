@@ -20,7 +20,8 @@ export function noteTypeSuggestionNames(pages: Iterable<Pick<GraphPage, "tags" |
 
 export class TagNameSuggest extends KplexInputSuggest<string> {
   /** Capture one form's input and already-discovered tag names. */
-  constructor(app: App, input: HTMLInputElement, private readonly names: readonly string[], startClosed = false, private readonly ownerId?: string) {
+  constructor(app: App, input: HTMLInputElement, private readonly names: readonly string[], startClosed = false, private readonly ownerId?: string,
+    private readonly onPlainEnter?: () => void) {
     super(app, input, startClosed);
     this.limit = 40;
   }
@@ -31,8 +32,9 @@ export class TagNameSuggest extends KplexInputSuggest<string> {
     if (this.ownerId) element.dataset.fuzzyOwner = this.ownerId;
     element.setText(`#${value.replace(/^#/, "")}`);
   }
-  /** Use the owning document's event constructor, including a popout form. */
-  selectSuggestion(value: string): void {
+  /** Emit the committed input event before moving focus for a plain keyboard confirmation. */
+  selectSuggestion(value: string, event?: MouseEvent | KeyboardEvent): void {
     this.acceptValue(value);
+    if(event&&'key' in event&&event.key==='Enter'&&!event.isComposing&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)this.onPlainEnter?.();
   }
 }

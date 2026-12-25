@@ -59,6 +59,10 @@ export type FuzzySuggesterProps<T> = {
   resultsOwnerId?: string;
   /** Composer submit keys accept the selected suggestion before invoking their parent form. */
   preferSuggestionOnModifiedEnter?: boolean;
+  /** Complete an active suggestion in place while preserving the editing and popup session. */
+  onSuggestionTab?: (value: T) => void;
+  /** Confirm the field, after accepting any selected suggestion, before the owning form moves focus. */
+  onPlainEnter?: (input: HTMLInputElement) => void;
   resultPrefix?: (value: T) => ReactNode;
   onEnterWithoutResult?: () => void;
   onCtrlEnter?: () => void;
@@ -155,6 +159,8 @@ export function FuzzySuggester<T>({
   matchingQuery,
   resultsOwnerId,
   preferSuggestionOnModifiedEnter = false,
+  onSuggestionTab,
+  onPlainEnter,
   resultPrefix,
   onEnterWithoutResult,
   onCtrlEnter,
@@ -235,10 +241,11 @@ export function FuzzySuggester<T>({
   /** Outside interaction and native blur retain their existing focus-release behavior. */
   const close = () => closeResults(true);
 
-  const choose = (item: T) => {
+  /** Confirm the highlighted value; keyboard confirmation can transfer focus without a transient blur. */
+  const choose = (item: T, keepInputFocus = false) => {
     onChoose(item);
     if (closeOnChoose) {
-      closeResults(!combobox);
+      closeResults(!combobox && !keepInputFocus);
       return;
     }
     if (advanceOnChoose && visibleResults.length > 0) {
@@ -394,6 +401,13 @@ export function FuzzySuggester<T>({
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
     if (event.nativeEvent.isComposing || event.key === "Dead" || event.getModifierState("AltGraph")) return;
     if (event.key === "Tab") {
+      const selected = visibleResults[clampedSelectedIndex];
+      if (onSuggestionTab && selected !== undefined && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) onSuggestionTab(selected);
+        return;
+      }
       // Leave normal browser focus order intact. Tab dismisses suggestions without choosing one;
       // a retained floating list must never cover the next form control after focus has moved.
       dismissResults(); setFocused(false); onFocusChange?.(false);
@@ -424,6 +438,15 @@ export function FuzzySuggester<T>({
     }
     if (event.key === "Enter" && event.repeat) {
       event.preventDefault(); event.stopPropagation(); return;
+    }
+    if (event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && onPlainEnter && inputRef.current) {
+      const input = inputRef.current;
+      event.preventDefault(); event.stopPropagation();
+      const selected = visibleResults[clampedSelectedIndex];
+      if (selected !== undefined) choose(selected, true);
+      else {dismissResults(); onEnterWithoutResult?.();}
+      onPlainEnter(input);
+      return;
     }
     if (event.key === "Enter" && visibleResults.length && (!(event.ctrlKey || event.metaKey) || preferSuggestionOnModifiedEnter)) {
       event.preventDefault(); event.stopPropagation();
@@ -511,6 +534,7 @@ export function FuzzySuggester<T>({
       aria-autocomplete={combobox ? "list" : undefined}
       aria-controls={combobox && popupVisible ? popupId : undefined}
       aria-activedescendant={combobox && popupVisible ? `${popupId}-option-${clampedSelectedIndex}` : undefined}
+      enterKeyHint={onPlainEnter ? "enter" : undefined}
       autoComplete="off"
     />
     {disclosure ? <button

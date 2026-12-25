@@ -2172,8 +2172,14 @@ button.kplex-sidecar-unfold-plex,
   max-width: min(680px, calc(100vw - 24px));
 }
 .kplex-add-related-form {
+  --kplex-inline-label-width: min(5em, 14%);
   display: grid;
   gap: 12px;
+  min-width: 0;
+}
+.kplex-add-related-details:not([hidden]) {
+  display: grid;
+  gap: var(--kplex-form-gap, 12px);
   min-width: 0;
 }
 .kplex-add-related-form .kplex-fuzzy-search {
@@ -4514,7 +4520,7 @@ body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-vi
 /* Compact authored rows keep a short visible label and all remaining width for the native input. */
 .kplex-modal .kplex-form-inline {
   display: grid;
-  grid-template-columns: minmax(0, 5em) minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--kplex-inline-label-width, 5em)) minmax(0, 1fr);
   align-items: center;
   gap: var(--kplex-control-gap);
   min-width: 0;
@@ -4522,7 +4528,7 @@ body.kplex-status-bar-hidden:not(.is-mobile) .workspace-leaf-content > .kplex-vi
 }
 .kplex-form-inline > label { margin: 0; overflow-wrap: anywhere; }
 .kplex-modal .kplex-form-inline > :not(label):not(.kplex-field-actions) { min-width: 0; width: 100%; max-width: none; box-sizing: border-box; }
-.kplex-modal .kplex-form-inline.has-actions { grid-template-columns: minmax(0, 5em) minmax(0, 1fr) auto; }
+.kplex-modal .kplex-form-inline.has-actions { grid-template-columns: minmax(0, var(--kplex-inline-label-width, 5em)) minmax(0, 1fr) auto; }
 .kplex-field-actions { display: flex; align-items: center; justify-content: flex-end; min-width: 0; gap: var(--kplex-control-gap); }
 .kplex-field-actions .kplex-add-related-action-area { min-width: 0; height: auto; }
 .kplex-creation-types { container-type: inline-size; }

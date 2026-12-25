@@ -110,7 +110,7 @@ import {applyPortableImport, PortableSharingCapacityError, type PreparedImport, 
 import { appearanceColorReferences } from "./core/contracts/appearance";
 import { requireNamedColor } from "./core/plex/colorEditing";
 import * as appearanceThemes from "./core/plex/appearanceThemes";
-import {editOntologyDescriptions,type OntologyDescriptions} from './core/contracts/ontologyReadModel';
+import {editOntologyDescriptions,ontologyDescription,type OntologyDescriptions} from './core/contracts/ontologyReadModel';
 import {createPublicApi, type KplexPublicApi, type PublicApiOwner} from './publicApi/createPublicApi';
 import {CONFIGURATION_ROOTS, matchesConfigurationPatch, type ConfigurationPlan, type ConfigurationState} from './application/configurationEdits';
 import {PublicApiError} from './application/publicApiContracts';
@@ -6921,16 +6921,22 @@ export default class KplexPlugin extends Plugin {
   /** Submit a finite field/pair intent through the existing settings queue, never an arbitrary UI mutation.
    * Compare all affected raw endpoint declarations at queue acceptance; unrelated field edits merge.
    * Once accepted, dismissal cannot cancel storage or replay an already committed operation. */
-  async editOntologyConfiguration(edit:OntologyEdit,expected:OntologyConfigurationInput,current:()=>boolean):Promise<StyleCommitResult> {
+  async editOntologyConfiguration(edit:OntologyEdit,expected:OntologyConfigurationInput,current:()=>boolean,previousField?:string):Promise<StyleCommitResult> {
     const opening=structuredClone(expected),submitted={...edit};
-    const previous=ontologyConfiguration(opening).pairs.get(normalizeFieldName(edit.field));
-    const endpoints=[edit.field,...(previous?[previous.partner]:[]),...(edit.kind==='assign'&&edit.partner?[edit.partner]:[])];
+    const renamed=edit.kind==='assign'&&previousField&&previousField!==edit.field?previousField:undefined;
+    const previous=ontologyConfiguration(opening).pairs.get(normalizeFieldName(renamed??edit.field));
+    const endpoints=[...new Set([edit.field,...(renamed?[renamed]:[]),...(previous?[previous.partner]:[]),...(edit.kind==='assign'&&edit.partner?[edit.partner]:[])])];
     return this.updateOntologyConfiguration(/** Reauthorize affected declarations against the latest accepted durable snapshot. */ source=>{
       for(const field of endpoints)if(!appearanceThemes.themeValuesEqual(ontologyEndpointState(opening,field),ontologyEndpointState(source,field))){
         const error=new Error(this.translator('settings.ontology.conflict'));error.name='SettingsConflictError';throw error;
       }
-      return applyOntologyEdit(source,submitted);
-    },current,/** Preserve all unchanged exact names, including an old partner when pairing changes. */ source=>editOntologyDescriptions(source.ontologyDescriptions,submitted.kind==='remove'?[{field:submitted.field,description:''}]:[{field:submitted.field,description:submitted.description},...(submitted.partner?[{field:submitted.partner,description:submitted.partnerDescription}]:[])]));
+      return applyOntologyEdit(source,submitted,renamed);
+    },current,/** Move the literal description with the renamed assignment in the same settings write. */ source=>{
+      if(submitted.kind==='remove')return editOntologyDescriptions(source.ontologyDescriptions,[{field:submitted.field,description:''}]);
+      const description=submitted.description??(renamed?ontologyDescription(source.ontologyDescriptions,renamed):undefined);
+      return editOntologyDescriptions(source.ontologyDescriptions,[...(renamed?[{field:renamed,description:''}]:[]),
+        {field:submitted.field,description},...(submitted.partner?[{field:submitted.partner,description:submitted.partnerDescription}]:[])]);
+    });
   }
 
   /** Commit one fully reviewed ontology batch through the same queue and durable writer as

@@ -264,7 +264,7 @@ for(const width of [900,360])for(const locale of ['en','de'])test(`compact relat
  p.translator=M.createTranslator(${JSON.stringify(locale)});p.isExcalidrawAvailable=()=>true;p.settings.newNodeCreationTab='markdown';
  const modal=openComposer();await waitFor(()=>name(modal)&&modal.contentEl.querySelector('.kplex-creation-types'));
  reactInput(name(modal),'A'.repeat(160));await waitFor(()=>modal.contentEl.querySelector('.kplex-creation-status'));
- const rows=[...modal.contentEl.querySelectorAll('.kplex-create-name-pair .kplex-form-inline,.kplex-add-related-form > .kplex-form-inline,.kplex-creation-property-section .kplex-form-inline,.kplex-creation-completion')];
+ const rows=[...modal.contentEl.querySelectorAll('.kplex-create-name-pair .kplex-form-inline,.kplex-add-related-details > .kplex-form-inline,.kplex-creation-property-section .kplex-form-inline,.kplex-creation-completion')];
  equal(rows.map(row=>row.querySelector('label').textContent),[p.translator('common.name'),p.translator('creation.noteType'),p.translator('folderPicker.label'),p.translator('creation.alias'),p.translator('creation.action')],'Compact field labels follow the common/type creation order');
  for(const row of rows){const label=row.querySelector('label'),control=row.querySelector('input,select'),a=label.getBoundingClientRect(),b=control.getBoundingClientRect(),r=row.getBoundingClientRect();
  check(a.right<b.left&&b.width>=r.width*.65,'A short inline label squeezed the input');check(control.id===label.htmlFor,'Compact row lost visible label association');}
@@ -896,12 +896,12 @@ test('late native editor focus does not disable the reviewed daily-gap Link butt
  `),true);
 });
 
-test('native Move picker rejects replacement and Tab dismisses suggestions without accepting one',async()=>{
+test('native Move picker retains Tab completion and rejects a replaced destination',async()=>{
  assert.equal(await authoringScenario(`
  const modal=new M.MoveNodeModal(p.app,origin.file,t,()=>true,()=>{},host);modal.open();await waitFor(()=>modal.contentEl.querySelector('input'));
  const picker=modal.contentEl.querySelector('input');picker.focus();reactInput(picker,'Folder');await waitFor(()=>document.querySelector('.kplex-folder-path-results'));
  picker.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}));await waitFor(()=>!document.querySelector('.kplex-folder-path-results'));
- check(picker.value==='Folder','Tab changed the typed folder');
+ check(picker.value==='Folder/'&&document.activeElement===picker,'Tab did not retain the completed path in the focused field');
  folders.set('Folder',Object.assign(new M.TFolder(),{path:'Folder',name:'Folder',parent:root,children:[]}));button(modal,'moveNode.move').click();await new Promise(r=>setTimeout(r,0));
  check(!writes.some(row=>row[0]==='move'),'Replacement inherited the selected destination');check(modal.feedback.textContent,'Replacement was silently ignored');modal.close();
  `),true);
