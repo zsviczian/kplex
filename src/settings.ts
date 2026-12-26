@@ -457,7 +457,7 @@ export interface KplexSettings extends StartupIndexPreferences {
   graphLenses: GraphLensDefinition[];
   /** Repack the canvas when an enabled saved lens filters the scene. */
   graphLensesReflow: boolean;
-  /** Inline media size in canvas pixels before node bounds and center scaling. */
+  /** Inline media size in canvas pixels, bounded by the card when its size is fixed. */
   nodeThumbnailSize: number;
   /** Size of the image or video frame shown on pointer hover. */
   nodeThumbnailHoverSize: number;
@@ -960,8 +960,11 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     animationSpeed: Math.max(0, Math.min(2, finite(old.animationSpeed, 1))),
     graphLenses: sanitizeGraphLensDefinitions(old.graphLenses),
     graphLensesReflow: old.graphLensesReflow === true,
-    nodeThumbnailSize: nodeThumbnailSize("nodeThumbnailSize", old.nodeThumbnailSize),
-    nodeThumbnailHoverSize: nodeThumbnailSize("nodeThumbnailHoverSize", old.nodeThumbnailHoverSize),
+    // The preview build saved 18/144 as its default pair. The old inline default is outside the
+    // new range, so it can identify that pair without resetting a newly chosen hover value of 144.
+    nodeThumbnailSize: nodeThumbnailSize("nodeThumbnailSize", old.nodeThumbnailSize === 18 ? undefined : old.nodeThumbnailSize),
+    nodeThumbnailHoverSize: nodeThumbnailSize("nodeThumbnailHoverSize",
+      old.nodeThumbnailSize === 18 && old.nodeThumbnailHoverSize === 144 ? undefined : old.nodeThumbnailHoverSize),
     thumbnailProperty: String(old.thumbnailProperty ?? DEFAULT_SETTINGS.thumbnailProperty).trim() || DEFAULT_SETTINGS.thumbnailProperty,
     nodeImageProperty: String(old.nodeImageProperty ?? DEFAULT_SETTINGS.nodeImageProperty).trim() || DEFAULT_SETTINGS.nodeImageProperty,
     attachmentImageDisplay: old.attachmentImageDisplay === "label" || old.attachmentImageDisplay === "image" ? old.attachmentImageDisplay : "thumbnail-label",

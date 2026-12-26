@@ -38,7 +38,7 @@
  */
 import { wheelCamera } from "./components/wheelCamera";
 import {trackpadPinchSensitivity} from "../core/plex/trackpadNavigation";
-import {NODE_THUMBNAIL_SIZE, nodeThumbnailSize} from "../core/plex/nodeImagePolicy";
+import {canDisplayNodeImage, NODE_THUMBNAIL_SIZE, nodeThumbnailSize} from "../core/plex/nodeImagePolicy";
 import {youtubeThumbnailLoader} from "../adapters/obsidian/youtubeThumbnails";
 import {editorOverlayClip, editorOverlayFrame} from "./editorOverlayFrame";
 import {edgeViewportClip, edgeViewportEndpoints, revealRowScrollTop, editorToolbarInsets} from "./plexViews/areaVisibility";
@@ -825,10 +825,18 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const [nodePropertyRevision, refreshNodeProperties] = useState(0);
   const readNodeProperties = useMemo(/** Rebind only lazy presentation reads when common/type definitions, actual font metrics or admitted metadata change. */ () => nodePropertyReader(plugin.app, viewSettings.noteTypeProperties, viewSettings.commonNodeProperties, measureProperties),
     [plugin, viewSettings.noteTypeProperties, viewSettings.commonNodeProperties, measureProperties, renderRevision, semanticRevision, viewPropertyRevision, nodePropertyRevision]);
+  const [nodeVisuals, setNodeVisuals] = useState<Map<string, NodeVisual>>(new Map());
+  const readNodeThumbnail = useCallback(/** Measure admitted imagery without decoding a video or resolving additional notes. */ (page: GraphPage): NodeVisual["mode"] | undefined => {
+    if (page.transient) return undefined;
+    const visual = nodeVisuals.get(page.path);
+    if (visual && canDisplayNodeImage(visual.path, viewSettings.allowRemoteNodeImages)) return visual.mode;
+    return page.file && viewSettings.generateLocalVideoThumbnails && plugin.localVideoThumbnails?.eligible(page.file)
+      ? "thumbnail" : undefined;
+  }, [nodeVisuals, plugin, viewSettings.allowRemoteNodeImages, viewSettings.generateLocalVideoThumbnails]);
   const classicRead = useMemo(() => ({titleFor: (page: GraphPage) => index.titleFor(page),
-    detailsFor: readNodeProperties,
+    detailsFor: readNodeProperties, thumbnailFor: readNodeThumbnail,
     neighbours: (page: GraphPage, role: Role) => index.neighbours(page, role), neighbourCount: (page: GraphPage) => index.neighbourCount(page),
-    gateStats: (page: GraphPage) => index.gateStats(page), visibleRelationshipsWithin: (source: GraphPage, paths: ReadonlySet<string>) => index.visibleRelationshipsWithin(source, paths)}), [index, readNodeProperties]);
+    gateStats: (page: GraphPage) => index.gateStats(page), visibleRelationshipsWithin: (source: GraphPage, paths: ReadonlySet<string>) => index.visibleRelationshipsWithin(source, paths)}), [index, readNodeProperties, readNodeThumbnail]);
   const occurrenceEditorCapable = viewDefinition.editorHosting !== undefined;
   const boundEditorBinding = occurrenceEditorCapable ? viewSession?.editors.bindings[0] : undefined;
   const occurrenceEditorPolicy = occurrenceEditorCapable && ((!classic && viewDefinition.editorHosting !== "attention-and-occurrence") || Boolean(boundEditorBinding));
@@ -1125,7 +1133,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       propertyProvider ? {...propertyProvider, viewDependencies} : undefined);
     const sections = viewDefinition.capabilities.sections === true && sectionExpanded
       ? effectiveSectionExpansion && createPlexSectionViewContext(effectiveSectionExpansion, `section-${sectionRevision.current.value}`, expandedSectionIds, index, current) : undefined;
-    return prepareViewScene(viewDefinition, read, {get, titleFor: page => index.titleFor(page), detailsFor: readNodeProperties}, activePath, state, settings, current,
+    return prepareViewScene(viewDefinition, read, {get, titleFor: page => index.titleFor(page), detailsFor: readNodeProperties, thumbnailFor: readNodeThumbnail}, activePath, state, settings, current,
       bindings.length ? undefined : centralEditorSize,
       node => !globalFiltering || Boolean(elastic) || filterLayoutMode === "keep" && !settings.groupRelations || (matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter)
         && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter)),
@@ -1140,7 +1148,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   useLayoutEffect(/** Refuse a branch-state mutation before it can remove the exact live editor occurrence. */ () =>
     viewSession?.guardState(state => branchPreflight.current(state)), [viewSession, viewLifetime]);
   const preparedDefinitionScene = useMemo(() => classic ? null : prepareSelectedDefinition(viewSession?.state),
-    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, webViewerAvailable, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties, elastic, elasticCrossLinks, spatialWindow, spatialSelection, Boolean(findQuery.trim())]);
+    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, webViewerAvailable, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties, elastic ? null : readNodeThumbnail, elastic, elasticCrossLinks, spatialWindow, spatialSelection, Boolean(findQuery.trim())]);
   useLayoutEffect(/** Only an actually admitted selected scene can request finite source frontiers or commit stable side/fold intent. */ () => {
     if (!viewDefinition.hierarchy || !viewSession) return;
     const current = viewSession.capture();
@@ -1193,6 +1201,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   // Reader wrappers may change on equivalent source publications. Only expanded-strip filters
   // add geometry inputs; ordinary paint/source wrappers retain the existing measured scene.
   }, [classic, preparedDefinitionScene, scenePolicyKey, sceneGeometryKey, semanticRevision, layoutSectionExpansion, layoutSectionExpansion ? settings : null,
+    layoutSectionExpansion ? readNodeThumbnail : null,
     settings.graphDepth === 2 && globalFiltering ? predicate : null, settings.graphDepth === 2 && globalFiltering ? lenses : null,
     settings.graphDepth === 2 && globalFiltering ? predicateRevision : 0,
     expandedSectionIds, index, layoutRevision, showCrossLinks, globalFiltering, centralEditorSize, viewLifetime, boundEditorBinding, boundEditorPage, nodePropertyRevision]);
@@ -1287,7 +1296,6 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   }, [onPropertiesFileChange, propertiesFile, propertiesFile?.path]);
   const centralEditorGeometry = useRef<{node: PositionedNode | null; page: GraphPage | null; clip?: ZoneViewport}>({node: centralEditorNode, page: centralEditorPage});
   centralEditorGeometry.current = {node: centralEditorNode, page: centralEditorPage};
-  const [nodeVisuals, setNodeVisuals] = useState<Map<string, NodeVisual>>(new Map());
   const thumbnailLoader = useMemo(/** Remote fallback reads current permission independently of React's render timing. */ () =>
     youtubeThumbnailLoader(/** The existing settings owner grants only an explicit opt-in. */ () => plugin.settings.allowRemoteNodeImages === true), [plugin]);
   const visualRefreshTimers = useRef(new Map<string, number>());
@@ -1313,14 +1321,22 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     let cancelled = false;
     const revision = index.getNodeVisualRevision();
     if (!visualPages.length) {
-      setNodeVisuals(new Map());
+      setNodeVisuals(/** An already empty scene has no visual geometry to retire. */ current => current.size ? new Map() : current);
       return () => { cancelled = true; };
     }
     const releaseView = viewSession?.own(() => {cancelled = true;});
     void index.resolveNodeVisuals(visualPages).then(/** Reject results resolved before a permission change. */ (resolved) => {
       if (!cancelled && revision === index.getNodeVisualRevision()) {
-        setNodeVisuals(/** Recheck the epoch if React defers this update past a later consent save. */ (current) =>
-          !cancelled && revision === index.getNodeVisualRevision() ? resolved : current);
+        setNodeVisuals(/** Recheck the epoch at publication. Equivalent results must retain identity
+         * because a thumbnail can change scene geometry and start another visible resolution. */ current => {
+          if (cancelled || revision !== index.getNodeVisualRevision()) return current;
+          if (current.size === resolved.size && [...resolved].every(/** Reuse the current frame when its complete presentation is equal. */ ([path, visual]) => {
+            const previous = current.get(path);
+            return previous?.src === visual.src && previous.path === visual.path && previous.mode === visual.mode
+              && previous.alt === visual.alt && previous.youtubeId === visual.youtubeId;
+          })) return current;
+          return resolved;
+        });
       }
     });
     return () => { cancelled = true; releaseView?.(); };
@@ -6655,7 +6671,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     return `${help} ${translate(customized ? "typography.customized" : "typography.inherited")}`;
   };
 
-  /** Persist one shared media size through the queued settings writer without changing camera or semantic layout. */
+  /** Persist one shared media size through the queued settings writer without changing semantic data. */
   const changeThumbnailSize = async (key: keyof typeof NODE_THUMBNAIL_SIZE, value: number): Promise<void> => {
     plugin.settings[key] = nodeThumbnailSize(key, value);
     try {
@@ -7052,7 +7068,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       <LayoutSlider label={translate("graph.nodeThumbnailSize")} caption={translate("graph.nodeThumbnailSize")}
         icon={<ObsidianIcon name="image" size={11} />} value={settings.nodeThumbnailSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailSize.default}
         displayValue={String} {...NODE_THUMBNAIL_SIZE.nodeThumbnailSize}
-        onChange={/** Resize inline images and video frames within their existing node boxes. */ value => changeThumbnailSize("nodeThumbnailSize", value)} />
+        onChange={/** Resize inline images and video frames, reserving room in automatically placed nodes. */ value => changeThumbnailSize("nodeThumbnailSize", value)} />
       <LayoutSlider label={translate("graph.nodeThumbnailHoverSize")} caption={translate("graph.nodeThumbnailHoverSize")}
         icon={<ObsidianIcon name="scan" size={11} />} value={settings.nodeThumbnailHoverSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize.default}
         displayValue={String} {...NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize}

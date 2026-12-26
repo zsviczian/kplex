@@ -6,11 +6,11 @@
  */
 
 export const NODE_THUMBNAIL_SIZE = {
-  nodeThumbnailSize: {min: 8, max: 48, step: 1, default: 18},
-  nodeThumbnailHoverSize: {min: 64, max: 320, step: 1, default: 144},
+  nodeThumbnailSize: {min: 24, max: 96, step: 1, default: 48},
+  nodeThumbnailHoverSize: {min: 100, max: 400, step: 1, default: 200},
 } as const;
 
-/** Clamp a saved or edited size in canvas pixels, using the existing scale when absent. */
+/** Clamp a saved or edited size in canvas pixels, using the slider's default when absent. */
 export function nodeThumbnailSize(key: keyof typeof NODE_THUMBNAIL_SIZE, value: unknown): number {
   const {min, max, default: fallback} = NODE_THUMBNAIL_SIZE[key];
   return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;

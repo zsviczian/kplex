@@ -7,7 +7,7 @@ import {classicPorts, classicNodePorts} from "../../../core/plex/views/classic/d
 import {mirrorClassicCoordinates} from "../../../core/plex/views/classic/geometry";
 import {nodeId} from "../../../core/graph/model";
 import type {PlexProjection} from "../../../core/plex/views/contracts";
-import {nodeSize, sectionNodeSize, countsForLayout} from "../measurement";
+import {nodeSize, sectionNodeSize, countsForLayout, sizeNodeThumbnail} from "../measurement";
 import {siblingNodeSize} from "../../../core/plex/nodeGeometry";
 import type {NodeDetailsRead} from "../measurement";
 /**
@@ -80,14 +80,17 @@ export function sceneLayoutPolicyKey(settings: ClassicSceneSettings): string {
  * and section projections retain their separate caller-owned invalidation. */
 export function neighborhoodSceneKey(neighborhood: Neighborhood | null, index: Pick<GraphIndex, "titleFor"> & NodeDetailsRead, settings: KplexSettings): string {
   if (!neighborhood) return "";
-  const node = (page: GraphPage, relation: Neighbour | null, role: Role | "center"): unknown => [
-    page.path, page.isFolder, page.isTag, Boolean(page.file), page.url, page.noteType,
-    page.transient?.kind === "group" ? page.name : index.titleFor(page),
-    index.detailsFor?.(page),
-    page.transient?.groupMembers?.map(member => member.page.path),
-    appearanceWithoutColors("baseNodeStyle", resolveNodeStyle(page, relation, role, settings)),
-    relation?.relationType, relation?.typeDefinition, relation?.linkDirection,
-  ];
+  const node = (page: GraphPage, relation: Neighbour | null, role: Role | "center"): unknown => {
+    const thumbnail = index.thumbnailFor?.(page);
+    return [
+      page.path, page.isFolder, page.isTag, Boolean(page.file), page.url, page.noteType,
+      page.transient?.kind === "group" ? page.name : index.titleFor(page),
+      index.detailsFor?.(page), thumbnail, thumbnail ? settings.nodeThumbnailSize : undefined,
+      page.transient?.groupMembers?.map(member => member.page.path),
+      appearanceWithoutColors("baseNodeStyle", resolveNodeStyle(page, relation, role, settings)),
+      relation?.relationType, relation?.typeDefinition, relation?.linkDirection,
+    ];
+  };
   return JSON.stringify([node(neighborhood.center, null, "center"),
     ...(["parents", "children", "leftFriends", "rightFriends", "siblings"] as const).map(
       /** Preserve exact rendered order, including sorting and filtered candidate admission. */ key => neighborhood[key].map(row => node(row.page, row, row.role)),
@@ -131,7 +134,8 @@ function makeNode(
   const label = n.page.transient?.kind === "group" ? n.page.name : index.titleFor(n.page);
   const propertyLines = index.detailsFor?.(n.page);
   const baseSize = nodeSize(`${resolved.prefix ?? ""}${label}`, resolved.fontSize ?? 18, settings, false, resolved.maxLabelLength ?? 30, resolved.maxWidth ?? settings.baseNodeStyle.maxWidth, resolved.strokeWidth, propertyLines);
-  const size = siblingNodeSize(baseSize, scale, style.fontSize ?? 18, settings, style.strokeWidth, propertyLines);
+  const size = sizeNodeThumbnail(siblingNodeSize(baseSize, scale, style.fontSize ?? 18, settings, style.strokeWidth, propertyLines),
+    index.thumbnailFor?.(n.page), settings, resolved.maxWidth ?? settings.baseNodeStyle.maxWidth, style.strokeWidth, propertyLines);
   const node: PositionedNode = {
     page: n.page,
     role,
@@ -235,7 +239,10 @@ export function buildScene(
   const centerStyle = resolveNodeStyle(neighborhood.center, null, "center", settings);
   const centerLabel = index.titleFor(neighborhood.center);
   const propertyLines = index.detailsFor?.(neighborhood.center);
-  const normalCenterSize = nodeSize(`${centerStyle.prefix ?? ""}${centerLabel}`, centerStyle.fontSize ?? 30, settings, true, centerStyle.maxLabelLength ?? 30, centerStyle.maxWidth ?? settings.centralNodeStyle.maxWidth ?? settings.baseNodeStyle.maxWidth, centerStyle.strokeWidth, propertyLines);
+  const centerWidth = centerStyle.maxWidth ?? settings.centralNodeStyle.maxWidth ?? settings.baseNodeStyle.maxWidth ?? 370;
+  const normalCenterSize = sizeNodeThumbnail(nodeSize(`${centerStyle.prefix ?? ""}${centerLabel}`, centerStyle.fontSize ?? 30, settings,
+    true, centerStyle.maxLabelLength ?? 30, centerWidth, centerStyle.strokeWidth, propertyLines),
+    index.thumbnailFor?.(neighborhood.center), settings, centerWidth, centerStyle.strokeWidth, propertyLines);
   const centerSize = centerSizeOverride
     ? { width: Math.max(180, centerSizeOverride.width), height: Math.max(48, centerSizeOverride.height) }
     : normalCenterSize;

@@ -49,9 +49,13 @@ test('saved lens reflow and independent thumbnail sizes survive plugin reload wi
  assert.equal(await scenario(`
  const {migrateAndMergeSettings}=sourceModules;
  const old=migrateAndMergeSettings({graphLensesReflow:'true',nodeThumbnailSize:-3,nodeThumbnailHoverSize:1000});
- check(old.graphLensesReflow===false&&old.nodeThumbnailSize===8&&old.nodeThumbnailHoverSize===320,'Use safe defaults and bounds for old settings');
+ check(old.graphLensesReflow===false&&old.nodeThumbnailSize===24&&old.nodeThumbnailHoverSize===400,'Use safe defaults and bounds for old settings');
  const p=await create();
- check(p.settings.graphLensesReflow===false&&p.settings.nodeThumbnailSize===18&&p.settings.nodeThumbnailHoverSize===144,'Existing vaults keep the default presentation');
+ check(p.settings.graphLensesReflow===false&&p.settings.nodeThumbnailSize===48&&p.settings.nodeThumbnailHoverSize===200,'Absent values use the new media defaults');
+ const preview=migrateAndMergeSettings({nodeThumbnailSize:18,nodeThumbnailHoverSize:144});
+ check(preview.nodeThumbnailSize===48&&preview.nodeThumbnailHoverSize===200,'The former preview defaults update together');
+ const priorCustom=migrateAndMergeSettings({nodeThumbnailSize:32,nodeThumbnailHoverSize:144});
+ check(priorCustom.nodeThumbnailSize===32&&priorCustom.nodeThumbnailHoverSize===144,'A saved range value remains available');
  p.settings.graphLensesReflow=true;p.settings.nodeThumbnailSize=28;p.settings.nodeThumbnailHoverSize=192;
  await p.saveSettings();
  const reloaded=await create();

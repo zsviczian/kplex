@@ -1,12 +1,35 @@
-/** Shared note/heading measurement and lazy displayed-count binding. No view topology or geometry policy. */
+/** Shared note/heading measurement, thumbnail space and lazy displayed-count binding. No view topology. */
 import type {KplexSettings} from "../../settings";
-import type {GraphPage, PositionedNode} from "../../types";
+import type {GraphPage, NodeVisual, PositionedNode} from "../../types";
 import type {GraphIndex} from "../../index/GraphIndex";
-import {type NodePropertyLine} from "../../core/plex/nodeProperties";
-import {nodeLabelFontSize, nodeSize} from "../../core/plex/nodeGeometry";
+import {nodePropertyFontSize, type NodePropertyLine} from "../../core/plex/nodeProperties";
+import {nodeLabelFontSize, nodePropertyLinesHeight, nodeSize} from "../../core/plex/nodeGeometry";
+import {nodeThumbnailSize} from "../../core/plex/nodeImagePolicy";
 export {effectiveLabelLimit, gateDiameter, nodeLabelFontSize, nodePropertyLineWidth, nodePropertyLinesHeight, nodePropertyLinesWidth, nodeSize} from "../../core/plex/nodeGeometry";
 
-export type NodeDetailsRead = Readonly<{detailsFor?: (page: GraphPage) => readonly NodePropertyLine[]}>;
+export type NodeDetailsRead = Readonly<{
+  detailsFor?: (page: GraphPage) => readonly NodePropertyLine[];
+  /** Read the already-resolved visual mode or a known local video slot without acquiring a frame. */
+  thumbnailFor?: (page: GraphPage) => NodeVisual["mode"] | undefined;
+}>;
+
+/** Leave enough vertical room for the label, image and properties, sharing the stroke/ink clearance with paint. */
+export function nodeThumbnailVerticalInsets(settings: Pick<KplexSettings, "propertyFontSize">, strokeWidth = 1,
+  properties: readonly NodePropertyLine[] = []): number {
+  return 6 + 2 * Math.max(0, strokeWidth) + nodePropertyLinesHeight(properties, nodePropertyFontSize(settings.propertyFontSize));
+}
+
+/** Honor an inline thumbnail's size before positioning automatic cards and their gates. Fixed editors and
+ * authored canvas cards retain their own measurements. Text shares the style's existing width cap. */
+export function sizeNodeThumbnail(size: {width: number; height: number}, mode: NodeVisual["mode"] | undefined,
+  settings: KplexSettings, maximumWidth: number | undefined, strokeWidth: number | undefined,
+  properties: readonly NodePropertyLine[] | undefined): {width: number; height: number} {
+  if (!mode) return size;
+  const thumbnail = nodeThumbnailSize("nodeThumbnailSize", settings.nodeThumbnailSize);
+  const limit = Math.max(size.width, maximumWidth ?? 286);
+  const width = mode === "replace" ? Math.max(size.width, thumbnail + 28) : Math.min(limit, size.width + thumbnail + 8);
+  return {width, height: Math.max(size.height, Math.ceil(thumbnail + nodeThumbnailVerticalInsets(settings, strokeWidth, properties)))};
+}
 /** Reserve the shared heading marker/padding and minimum readable label width. All section
  * consumers start with ordinary measured text; Classic may retain its existing density insets.
  * This changes presentation bounds only, never source text or its configured character limit. */

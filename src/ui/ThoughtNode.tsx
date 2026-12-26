@@ -19,7 +19,7 @@
  * Branch chevrons and Markdown section plus/minus controls remain separate, with shared gesture
  * isolation and caller-owned actions. This component owns neither traversal nor source loading.
  */
-import {physicalGateStats} from "./plexViews/measurement";
+import {nodeThumbnailVerticalInsets, physicalGateStats} from "./plexViews/measurement";
 import {nodePropertyFontSize} from "../core/plex/nodeProperties";
 import {NodePropertyCaption} from "./NodePropertyCaption";
 import {thoughtCornerRadius} from "./plexViews/nodeConnections";
@@ -187,7 +187,8 @@ export function ThoughtNode({
   };
   const paint = nodePaint(style, nodePaintFallbacks(node));
   const gateSize = gateDiameter(style);
-  const visualLimit = Math.max(1, Math.min(node.width / 2, node.height - 4 - 2 * (style.strokeWidth ?? 1)));
+  const visualLimit = hasVisual ? Math.max(1, Math.min(node.width - (visual?.mode === "replace" ? 28 : 44),
+    node.height - nodeThumbnailVerticalInsets(settings, style.strokeWidth, node.propertyLines))) : undefined;
   const nodeCss = {
     background: isSection || content ? undefined : paint.background,
     color: isSection || content ? undefined : paint.foreground,
@@ -201,7 +202,7 @@ export function ThoughtNode({
     "--kplex-gate-stroke": paint.gateStroke,
     "--kplex-gate-fill": paint.gateFill,
     "--kplex-section-level": String(node.page.transient?.kind === "section" ? (node.page.transient.level ?? 1) : 0),
-    "--kplex-node-visual-limit": hasVisual ? `${visualLimit}px` : undefined,
+    "--kplex-node-visual-limit": visualLimit === undefined ? undefined : `${visualLimit}px`,
     "--kplex-node-thumbnail-size": hasVisual ? `${settings.nodeThumbnailSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailSize.default}px` : undefined,
     "--kplex-node-thumbnail-hover-size": hasVisual ? `${settings.nodeThumbnailHoverSize ?? NODE_THUMBNAIL_SIZE.nodeThumbnailHoverSize.default}px` : undefined,
   } as CSSProperties;

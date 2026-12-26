@@ -43,7 +43,7 @@ test('Node images exposes both bounded thumbnail sliders against the shared save
  const images=node.items.find(group=>group.heading==='Node images');
  const host=document.body.createDiv(),releases=[];
  try {
-  const rows=[['Node thumbnail size','nodeThumbnailSize',8,48,24,32],['Hover thumbnail size','nodeThumbnailHoverSize',64,320,160,208]];
+  const rows=[['Node thumbnail size','nodeThumbnailSize',24,96,24,48],['Hover thumbnail size','nodeThumbnailHoverSize',100,400,160,208]];
   const inputs=rows.map(([name,key,min,max,opening])=>{
    const definition=images.items.find(row=>row.name===name),row=new M.Setting(host);
    check(definition?.render,'Find '+name+' through the native Settings hierarchy');
@@ -58,9 +58,9 @@ test('Node images exposes both bounded thumbnail sliders against the shared save
    input.value=String(next);input.dispatchEvent(new Event('input',{bubbles:true}));
    await waitFor(()=>p.writes.at(-1)?.[key]===next);
   }
-  check(p.settings.nodeThumbnailSize===32&&p.settings.nodeThumbnailHoverSize===208,'The Settings controls persist the two canvas fields independently');
-  p.settings.nodeThumbnailSize=20;p.index.notifyPresentation();
-  check(inputs[0].value==='20'&&inputs[1].value==='208','Presentation refresh reads the same live values');
+  check(p.settings.nodeThumbnailSize===48&&p.settings.nodeThumbnailHoverSize===208,'The Settings controls persist the two canvas fields independently');
+  p.settings.nodeThumbnailSize=36;p.index.notifyPresentation();
+  check(inputs[0].value==='36'&&inputs[1].value==='208','Presentation refresh reads the same live values');
   return true;
  } finally {releases.forEach(release=>release());host.remove();tab.hide();}
  })()`,{width:360}),true);
