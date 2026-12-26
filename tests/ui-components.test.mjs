@@ -1124,7 +1124,7 @@ function relatedComposerBrowserEntry() {
     && composerFunctions.includes(statement.name?.text)).map((statement) => statement.getText(source)).join("\n");
   const production = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.None } }).outputText;
   return `
-import React, { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from "react";
+import React, { createElement, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { FuzzySuggester } from ${JSON.stringify(join(root, "src/ui/components/FuzzySuggester.tsx"))};
