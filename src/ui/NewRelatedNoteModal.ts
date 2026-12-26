@@ -1,5 +1,5 @@
 /**
- * Native Obsidian shell and shared React composer for related-note creation. Canonical link interpretation selects link mode; common/type property drafts apply only to new writable files after template completion. The plugin owns native mutations and separate workflow preferences. The modal retains exact file/metadata receipts, drafts, focus and cleanup so relationship retry cannot replay creation or overwrite authored properties. Successful links request hidden-node feedback only from the captured originating Plex before completion navigation.
+ * Native Obsidian shell and shared React composer for related-note creation. Canonical link interpretation selects link mode; common/type property drafts apply only to new writable files after template completion. The plugin owns native mutations and separate workflow preferences, including both disclosure levels. The modal retains exact file/metadata receipts, drafts, focus and cleanup so relationship retry cannot replay creation or overwrite authored properties. Successful links request hidden-node feedback only from the captured originating Plex before completion navigation.
  */
 import {KplexModal as Modal} from "../adapters/obsidian/KplexModal";
 import {CreationTypeTabs, type CreationType} from "./features/CreationTypeTabs";
@@ -7,7 +7,7 @@ import { SavedRelationshipPendingError } from "../adapters/obsidian/relationship
 import {ReciprocalRelationshipWriteError, reciprocalPreflight, reciprocalApprovalCurrent, type ReciprocalApproval} from "../adapters/obsidian/reciprocalRelationshipWrite";
 import {drawingAutomation} from "../adapters/obsidian/drawingTemplates";
 import {Notice, type TFile, type Scope, type WorkspaceLeaf} from "obsidian";
-import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createElement, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {FormField, FormActions} from "./components/FormField";
 import {TooltipButton} from "./components/TooltipButton";
 import { createRoot, type Root } from "react-dom/client";
@@ -113,6 +113,8 @@ function onRelatedFieldKey(event: ReactKeyboardEvent<HTMLDivElement>): void {
   } else if (event.key === "Backspace" && !input.value && !event.repeat && focusRelatedField(input, -1)) event.preventDefault();
 }
 
+type RelationshipDisclosure = "compact" | "ontology" | "details";
+
 /** Render the reusable related-node form with localized labels and injected creation actions; note/query values remain user data. */
 function RelatedNoteComposer({
   plugin,
@@ -135,9 +137,13 @@ function RelatedNoteComposer({
 }) {
   const [,setVocabularyRevision]=useState(0);
   useEffect(/** Update clean selection annotations after saved configuration publications without replacing typed drafts. */ ()=>plugin.index.subscribePresentation?.(/** Bump only this composer's current rendering. */ ()=>setVocabularyRevision(value=>value+1)),[plugin]);
-  const [detailsExpanded, setDetailsExpanded] = useState(() => plugin.settings.addRelationshipDetailsExpanded !== false);
-  const detailsId = useId();
-  const showDetails = Boolean(session.importSource) || detailsExpanded;
+  const [disclosure, setDisclosure] = useState<RelationshipDisclosure>(/** Capture the last usable combination when this form opens. */ () => {
+    if (plugin.settings.addRelationshipOntologyExpanded === false) return "compact";
+    return plugin.settings.addRelationshipDetailsExpanded === false ? "ontology" : "details";
+  });
+  const ontologyId = useId(), detailsId = useId();
+  const showOntology = Boolean(session.importSource) || disclosure !== "compact";
+  const showDetails = Boolean(session.importSource) || disclosure === "details";
   const [roleFilter, setRoleFilter] = useState<RelationshipRole | "all">(session.initialRoleFilter ?? initialRole);
   const [query, setQuery] = useState(/** Import names retain their extension and exact recovery file; historical endpoints keep the existing preselection. */ () => session.importedFile?.name ?? session.importSource?.name ?? (fixedTarget ? plugin.index.titleFor(fixedTarget) : ""));
   const [alias, setAlias] = useState("");
@@ -148,10 +154,11 @@ function RelatedNoteComposer({
   const noteTypeId = useId();
   const noteTypeInput = useRef<HTMLInputElement>(null);
   const noteTypeSuggest = useRef<TagNameSuggest | null>(null);
-  useLayoutEffect(/** Attach the Set note type picker to this modal's native input for its lifetime. */ () => {
+  const noteTypeNames = useRef<ReturnType<typeof noteTypeSuggestionNames> | null>(null);
+  useLayoutEffect(/** Lease the native picker only while its advanced field is mounted, reusing this dialog's inventory. */ () => {
     const input = noteTypeInput.current;
-    if (!input) return;
-    const names = noteTypeSuggestionNames(plugin.index.allPages(), Object.keys(plugin.settings.noteTypeProperties ?? {}));
+    if (!showDetails || !input) return;
+    const names = noteTypeNames.current ??= noteTypeSuggestionNames(plugin.index.allPages(), Object.keys(plugin.settings.noteTypeProperties ?? {}));
     const suggest = new TagNameSuggest(plugin.app, input, names, true, session.suggestionOwnerId,
       /** The native tag popup commits before handing focus back to the form. */ () => advanceRelatedField(input));
     noteTypeSuggest.current = suggest;
@@ -159,7 +166,7 @@ function RelatedNoteComposer({
       suggest.dispose();
       noteTypeSuggest.current = null;
     };
-  }, [plugin, session]);
+  }, [plugin, session, showDetails]);
   const commonProperties = plugin.settings.commonNodeProperties ?? DEFAULT_COMMON_NODE_PROPERTIES;
   const creationRows = mergedNodePropertyRows(commonProperties, nodePropertyRows(plugin.settings.noteTypeProperties, noteType));
   const creationAliasRow = creationRows.find(/** Only an explicitly offered Alias property shares captions across creation modes. */ row => row.creationVisible !== false && ["alias", "aliases"].includes(normalizeFieldName(row.field)));
@@ -585,25 +592,35 @@ function RelatedNoteComposer({
     },
   }) : null;
 
+  /** Save both explicit disclosure choices in one settings write without touching any form draft. */
+  const changeDisclosure = (next: RelationshipDisclosure): void => {
+    setDisclosure(next);
+    if (next === "compact") setBrowseOntology(false);
+    plugin.settings.addRelationshipOntologyExpanded = next !== "compact";
+    plugin.settings.addRelationshipDetailsExpanded = next === "details";
+    void plugin.saveSettings(false, false).catch(/** The open dialog remains usable if the preference cannot be saved. */ () => new Notice(plugin.translator("styles.operation.notSaved")));
+  };
+  const ontologyToggle = !session.importSource ? createElement(TooltipButton, {
+    className: "kplex-icon-action kplex-add-related-ontology-toggle",
+    label: plugin.translator(showOntology ? "addRelated.hideRelationshipOptions" : "addRelated.showRelationshipOptions"),
+    "aria-expanded": showOntology,
+    "aria-controls": ontologyId,
+    children: createElement(ObsidianIcon, {name: showOntology ? "chevron-up" : "chevron-down", size: 16}),
+    onClick: /** The first expansion reveals ontology alone and the first collapse closes both levels. */ () => changeDisclosure(showOntology ? "compact" : "ontology"),
+  }) : null;
   const detailsToggle = !session.importSource ? createElement(TooltipButton, {
-    className: "kplex-icon-action",
-    label: plugin.translator(detailsExpanded ? "addRelated.hideDetails" : "addRelated.showDetails"),
-    "aria-expanded": detailsExpanded,
+    className: "kplex-icon-action kplex-add-related-details-toggle",
+    label: plugin.translator(showDetails ? "addRelated.hideDetails" : "addRelated.showDetails"),
+    "aria-expanded": showDetails,
     "aria-controls": detailsId,
-    children: createElement(ObsidianIcon, {name: detailsExpanded ? "chevrons-up" : "chevrons-down", size: 16}),
-    onClick: /** An explicit disclosure changes presentation and its preference, without reinitializing any form draft. */ () => {
-      const expanded = !detailsExpanded;
-      setDetailsExpanded(expanded);
-      if (plugin.settings.addRelationshipDetailsExpanded === expanded) return;
-      plugin.settings.addRelationshipDetailsExpanded = expanded;
-      void plugin.saveSettings(false, false).catch(/** The open dialog remains usable if the preference cannot be saved. */ () => new Notice(plugin.translator("styles.operation.notSaved")));
-    },
+    children: createElement(ObsidianIcon, {name: showDetails ? "chevrons-up" : "chevrons-down", size: 16}),
+    onClick: /** The second collapse leaves the ontology picker ready for editing. */ () => changeDisclosure(showDetails ? "ontology" : "details"),
   }) : null;
 
   const nameEditor = createElement(
     "div",
     { className: `kplex-create-name-pair${selectedTarget ? " has-selection" : ""}` },
-    createElement(FormField, {label: plugin.translator("common.name"), layout: "inline", controlId: noteId, actions: detailsToggle, children: noteSearch}),
+    createElement(FormField, {label: plugin.translator("common.name"), layout: "inline", controlId: noteId, actions: ontologyToggle, children: noteSearch}),
   );
 
   const ontologySearch: FuzzySearchInputProps<string> = {
@@ -767,6 +784,7 @@ function RelatedNoteComposer({
     icons: {tag: createElement(ObsidianIcon, {name: "tags", size: 16}), edit: createElement(ObsidianIcon, {name: "pencil", size: 18})},
     role: roleFilter, search: ontologySearch, translate: plugin.translator,
     detail: ontologyViews.find(value => value.key === normalizeFieldName(ontology))?.description,
+    afterEdit: detailsToggle,
     disabled: busy || Boolean(savedPending) || Boolean(partialFile), canEdit: Boolean(assignedRole),
     onRoleChange: /** Changing the shared direction preserves validation and explicit new-field assignment. */ value => {
       if (busyRef.current) return;
@@ -796,15 +814,15 @@ function RelatedNoteComposer({
   const creationPropertiesAvailable = !selectedTarget && !webUrl && targetCanOwnProperties && creationType !== "placeholder" && !session.importSource;
   const metadataDisabled = busy || Boolean(savedPending) || Boolean(partialFile) || !creationPropertiesAvailable;
   useLayoutEffect(/** Switching to link or placeholder mode retires the popup without clearing the draft. */ () => {
-    if (metadataDisabled || !showDetails) noteTypeSuggest.current?.close();
-  }, [metadataDisabled, showDetails]);
+    if (metadataDisabled) noteTypeSuggest.current?.close();
+  }, [metadataDisabled]);
   const typeRow = !session.importSource ? createElement(FormField, {label: plugin.translator("creation.noteType"), layout: "inline", controlId: noteTypeId,
     children: createElement("input", {id: noteTypeId, type: "text", enterKeyHint: "enter", ref: noteTypeInput,
-      placeholder: plugin.translator("noteType.placeholder"), disabled: metadataDisabled,
+      defaultValue: noteType, placeholder: plugin.translator("noteType.placeholder"), disabled: metadataDisabled,
       onInput: /** Typing and native suggestion acceptance both deliver the same input event. */ event => setNoteType(event.currentTarget.value),
     })}) : null;
-  const properties = !session.importSource ? createElement("div", {className: "kplex-creation-property-section"},
-    createElement("hr"),
+  const hasCreationProperties = creationRows.some(/** Avoid a layout row when no additional creation properties are offered. */ row => row.creationVisible !== false);
+  const properties = !session.importSource && (hasCreationProperties || creationMetadataInvalid) ? createElement("div", {className: "kplex-creation-property-section"},
     creationMetadataInvalid ? createElement("p", {className: "setting-item-description is-error", role: "alert"}, plugin.translator("creation.propertiesInvalid")) : null,
     createElement(CreationPropertyFields, {rows: creationRows, drafts: propertyDrafts, kind: /** Read widget presentation lazily for just the offered rows. */ field => creationPropertyKind(plugin.app, field),
       disabled: metadataDisabled, translate: plugin.translator,
@@ -871,14 +889,16 @@ function RelatedNoteComposer({
     composeRow,
     ontologySelectionInvalid ? createElement("div", {className: "kplex-add-related-create-hint is-error", role: "alert"}, plugin.translator("addRelated.chooseDirection")) : null,
     reciprocalReason ? createElement("div", {className: "kplex-add-related-create-hint is-error", role: "alert"}, plugin.translator(reciprocalReason)) : null,
-    createElement("div", { id: detailsId, className: "kplex-add-related-details", hidden: !showDetails },
-      controlRow,
-      session.importSource ? createElement("p", {className: "setting-item-description"}, plugin.translator("fileImport.incoming", {name: session.importSource.name})) : direction,
-      aliasInput ? createElement(FormField, {label: plugin.translator("creation.alias"), layout: "inline", controlId: aliasId, children: aliasInput}) : null,
-      typeRow,
-      folderRow,
-      showDetails && !session.importSource ? completionSelect : null,
-      properties),
+    createElement("div", { id: ontologyId, className: "kplex-add-related-ontology", hidden: !showOntology },
+      showOntology ? controlRow : null,
+      createElement("div", { id: detailsId, className: "kplex-add-related-details", hidden: !showDetails },
+        showDetails ? createElement(Fragment, null,
+          session.importSource ? createElement("p", {className: "setting-item-description"}, plugin.translator("fileImport.incoming", {name: session.importSource.name})) : direction,
+          aliasInput ? createElement(FormField, {label: plugin.translator("creation.alias"), layout: "inline", controlId: aliasId, children: aliasInput}) : null,
+          typeRow,
+          folderRow,
+          session.importSource ? null : completionSelect,
+          properties) : null)),
     recovery,
     footer,
   );

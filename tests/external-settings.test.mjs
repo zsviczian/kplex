@@ -66,6 +66,29 @@ test('saved lens reflow and independent thumbnail sizes survive plugin reload wi
  `),true);
 });
 
+test('Add relationship restores all three folding states and migrates the former single toggle', async () => {
+ assert.equal(await scenario(`
+ const {migrateAndMergeSettings}=sourceModules;
+ const fold=settings=>[settings.addRelationshipOntologyExpanded,settings.addRelationshipDetailsExpanded];
+ for(const [old,expected] of [
+  [{},[true,true]],
+  [{addRelationshipDetailsExpanded:false},[false,false]],
+  [{addRelationshipDetailsExpanded:true},[true,true]],
+  [{addRelationshipOntologyExpanded:false,addRelationshipDetailsExpanded:true},[false,false]],
+ ]){
+  check(JSON.stringify(fold(migrateAndMergeSettings(old)))===JSON.stringify(expected),'Legacy or inconsistent folding state was not normalized');
+ }
+ const p=await create();
+ for(const expected of [[true,false],[true,true],[false,false]]){
+  [p.settings.addRelationshipOntologyExpanded,p.settings.addRelationshipDetailsExpanded]=expected;
+  await p.saveSettings(false,false);
+  const reloaded=await create();
+  check(JSON.stringify(fold(disk))===JSON.stringify(expected)&&JSON.stringify(fold(reloaded.settings))===JSON.stringify(expected),'Both choices must survive writing and reopening data.json');
+ }
+ check(!p.work.semantic&&!p.work.invalidate,'Folding the form must stay out of semantic indexing');
+ `),true);
+});
+
 test('calendar visibility publishes only canvas rendering while journal field memories remain workflow preferences',async()=>{
  assert.equal(await scenario(`
  const p=await create();p.settings.showDailyCalendar=false;p.settings.dailyNoteLinkFields={previous:'Yesterday',next:'Tomorrow'};
