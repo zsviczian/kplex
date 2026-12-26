@@ -1,9 +1,9 @@
 /** Host composition for explicit tag membership and physical moves; semantic relationship policy stays unchanged. */
-import { Notice, type App, type TFile, type Modal, type TAbstractFile } from "obsidian";
+import { Notice, type App, type TFile, type TFolder, type Modal, type TAbstractFile } from "obsidian";
 import type { GraphPage } from "../types";
 import type { Translator } from "../lang";
 import { graphTagValue, hasYamlTagMembership } from "../adapters/obsidian/tagMembership";
-import { preparePhysicalMove, commitPhysicalMove } from "../adapters/obsidian/physicalNodeMove";
+import { preparePhysicalMove, prepareNativeMove, commitPhysicalMove, type PhysicalMovePreparation } from "../adapters/obsidian/physicalNodeMove";
 import { assignTag, demoteNoteType, noteTypeSelection, unlinkTagAssignment, setNoteType, ensureNoteTypeMembership, NoteTypeChangedError, type NoteTypeSelection, type TagAssignment } from "../adapters/obsidian/tagNoteType";
 import {initializeNoteProperties} from "../adapters/obsidian/noteTypeProperties";
 import type {NodeProperty} from "../core/plex/nodeProperties";
@@ -46,28 +46,38 @@ export class StructuralNodeDropActions {
     const kind = structuralDropKind(origin, target);
     if (kind === "move") {
       const prepared = origin.isFolder && target.file ? preparePhysicalMove(this.app, target, origin) : preparePhysicalMove(this.app, origin, target);
-      if (!prepared.ok) { new Notice(this.translate(`moveNode.${prepared.reason}`)); return true; }
-      if (options.immediateMove || this.moveConfirmation?.needed() === false) {
-        const {plan} = prepared;
-        if (this.moving.has(plan.source)) return true;
-        this.moving.add(plan.source);
-        void (async () => {
-          try {
-            if (this.disposed) return;
-            const result = await commitPhysicalMove(this.app, plan);
-            if (!this.disposed && (!result.ok || result.warning)) new Notice(this.translate(!result.ok ? `moveNode.${result.reason}` : "moveNode.movedWarning"));
-          } catch (error) {if (!this.disposed) new Notice(this.translate("moveNode.failed", {error: error instanceof Error ? error.message : String(error)}));}
-          finally {this.moving.delete(plan.source);}
-        })();
-        return true;
-      }
-      const modal = new MoveToFolderModal(this.app, prepared.plan, this.translate,
-        /** Plugin unload fences unsubmitted operations and late notices. */ () => !this.disposed,
-        /** Remove exactly the shell that retired. */ () => { this.dialogs.delete(modal); }, this.moveConfirmation?.skip);
-      this.dialogs.add(modal); modal.open(); return true;
+      return this.openMove(prepared, options.immediateMove);
     }
     const pair = kind === "tag" ? tagMembershipPair(origin, target) : null;
     return pair ? this.assign(pair.note, pair.tag) : false;
+  }
+
+  /** Files and canvas folder drags carry native endpoints even while the source graph is cold. */
+  openFolderMove(source: TFolder, target: TFolder, immediateMove: boolean): boolean {
+    return !this.disposed && this.openMove(prepareNativeMove(this.app, source, target), immediateMove);
+  }
+
+  /** Share confirmation, preference handling and guarded native rename across all physical drops. */
+  private openMove(prepared: PhysicalMovePreparation, immediateMove = false): boolean {
+    if (!prepared.ok) { new Notice(this.translate(`moveNode.${prepared.reason}`)); return true; }
+    if (immediateMove || this.moveConfirmation?.needed() === false) {
+      const {plan} = prepared;
+      if (this.moving.has(plan.source)) return true;
+      this.moving.add(plan.source);
+      void (async () => {
+        try {
+          if (this.disposed) return;
+          const result = await commitPhysicalMove(this.app, plan);
+          if (!this.disposed && (!result.ok || result.warning)) new Notice(this.translate(!result.ok ? `moveNode.${result.reason}` : "moveNode.movedWarning"));
+        } catch (error) {if (!this.disposed) new Notice(this.translate("moveNode.failed", {error: error instanceof Error ? error.message : String(error)}));}
+        finally {this.moving.delete(plan.source);}
+      })();
+      return true;
+    }
+    const modal = new MoveToFolderModal(this.app, prepared.plan, this.translate,
+      /** Plugin unload fences unsubmitted operations and late notices. */ () => !this.disposed,
+      /** Remove exactly the shell that retired. */ () => { this.dialogs.delete(modal); }, this.moveConfirmation?.skip);
+    this.dialogs.add(modal); modal.open(); return true;
   }
 
   /** Drag and conversion share a native draft, one per-file queue and fresh conflict decisions. */

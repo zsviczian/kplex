@@ -17,7 +17,7 @@ after(() => rmSync(temp, { recursive: true, force: true }));
 
 /** Supply finite host capabilities with hard failures for source work and one native drag owner. */
 function fixture() {
-  const calls = [], files = new Map();
+  const calls = [], files = new Map(), folders = new Map();
   const manager = {
     draggable: null,
     dragLink(event, linktext, sourcePath, title, source) {
@@ -29,9 +29,14 @@ function fixture() {
     onDragEnd() { calls.push({ kind: "end" }); this.draggable = null; },
   };
   const forbidden = () => { throw Error("Unexpected source acquisition or enumeration"); };
-  const app = { dragManager: manager, vault: { getFileByPath: path => files.get(path) ?? null, read: forbidden, getFiles: forbidden, getMarkdownFiles: forbidden } };
-  const transfer = new Map(), event = { dataTransfer: { setData: (kind, value) => transfer.set(kind, value) } };
-  return { app, manager, calls, files, event, transfer };
+  const app = { dragManager: manager, vault: { getFileByPath: path => files.get(path) ?? null, getFolderByPath: path => folders.get(path) ?? null,
+    getRoot: () => folders.get("/") ?? null, read: forbidden, getFiles: forbidden, getMarkdownFiles: forbidden } };
+  const transfer = new Map(), event = { type: "dragstart", dataTransfer: {
+    get types() { return [...transfer.keys()]; },
+    getData: kind => transfer.get(kind) ?? "",
+    setData: (kind, value) => transfer.set(kind, value),
+  } };
+  return { app, manager, calls, files, folders, event, transfer };
 }
 
 test('native tag links and plain tag text resolve existing tag facets without treating file headings as tags',()=>{
@@ -111,6 +116,62 @@ test("unsupported nodes, competing drags and missing host methods remain inert",
   f.manager.dragLink = undefined;
   assert.equal(api.startNodeLinkDrag(f.app, page(), f.event, {}, "center", "x", ""), null);
   assert.equal(f.calls.length, 0);
+});
+
+test("canvas folders carry one exact native source for navigation or a physical move", () => {
+  const f = fixture(), folder = {path: "Research/Archive"}, p = page({path: `folder:${folder.path}`, isFolder: true});
+  f.folders.set(folder.path, folder);
+  assert.equal(api.canDragNodeLink(p), false);
+  assert.equal(api.canDragCanvasNode(p), true);
+  assert.equal(api.canDragCanvasNode(page({path: "folder:/", isFolder: true})), false);
+  assert.equal(api.canDragCanvasNode({...p, transient: {kind: "section"}}), false);
+  assert.equal(api.startNodeLinkDrag(f.app, p, f.event, {}, "center", "Archive", ""), null, "A folder move requires a displayed occurrence");
+  let live = true;
+  const occurrence = {id: "archive", current: () => live};
+  const source = api.startNodeLinkDrag(f.app, p, f.event, {}, "center", "Archive", "", occurrence);
+  assert.equal(source.node.kind, "folder");
+  assert.equal(f.event.dataTransfer.effectAllowed, "copyMove");
+  assert.deepEqual(f.calls, []);
+  const [type] = f.event.dataTransfer.types;
+  assert.match(type, /^application\/x-kplex-/);
+  assert.equal(f.transfer.size, 1, "The folder path cannot escape into a normal link or text payload");
+  const over = {type: "dragover", dataTransfer: {types: [type], getData: () => ""}};
+  const drop = {type: "drop", dataTransfer: f.event.dataTransfer};
+  assert.deepEqual(api.readFolderDropSource(f.app, over), {folder, fromCanvas: true});
+  assert.deepEqual(api.readFolderDropSource(f.app, drop), {folder, fromCanvas: true});
+  const invalid = {folder: null, fromCanvas: true};
+  assert.deepEqual(api.readFolderDropSource(f.app, {...over, type: "drop"}), invalid);
+  assert.equal(api.nodeLinkDragSource(f.app), null);
+  assert.equal(api.draggedGraphPage(f.app, {get: () => { throw Error("Folder drag escaped its move route"); }}, drop), null);
+  live = false;
+  assert.deepEqual(api.readFolderDropSource(f.app, drop), invalid);
+  live = true;
+  f.folders.set(folder.path, {...folder});
+  assert.deepEqual(api.readFolderDropSource(f.app, drop), invalid, "Same-path replacement must lose move authority");
+  f.folders.set(folder.path, folder);
+  const previous = folder.path;
+  folder.path = "Research/Renamed";
+  assert.deepEqual(api.readFolderDropSource(f.app, drop), invalid, "Renaming a source retires its captured path");
+  folder.path = previous;
+  api.finishNodeLinkDrag(f.app, source);
+  assert.deepEqual(api.readFolderDropSource(f.app, drop), invalid, "A retired payload cannot fall through as a normal drag");
+  const newer = api.startNodeLinkDrag(f.app, p, f.event, {}, "center", "Archive", "", occurrence);
+  api.finishNodeLinkDrag(f.app, source);
+  assert.deepEqual(api.readFolderDropSource(f.app, drop), {folder, fromCanvas: true}, "Late cleanup cannot retire a different gesture");
+  api.finishNodeLinkDrag(f.app, newer);
+});
+
+test("native Files folders stay distinct from notes and operating-system drops", () => {
+  const f = fixture(), folder = {path: "Projects"};
+  f.folders.set(folder.path, folder);
+  f.manager.draggable = {type: "folder", file: folder};
+  assert.deepEqual(api.readFolderDropSource(f.app, f.event), {folder, fromCanvas: false});
+  f.folders.set(folder.path, {...folder});
+  assert.deepEqual(api.readFolderDropSource(f.app, f.event), {folder: null, fromCanvas: false}, "Native drag cannot move a same-path replacement");
+  f.manager.draggable = {type: "files", files: [folder, {path: "Second"}]};
+  assert.equal(api.readFolderDropSource(f.app, f.event), null);
+  f.manager.draggable = null;
+  assert.equal(api.readFolderDropSource(f.app, {type: "drop", dataTransfer: {types: ["Files"]}}), null);
 });
 
 test("cleanup is idempotent and cannot retire a newer drag; native file fallback remains available", () => {

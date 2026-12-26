@@ -3942,6 +3942,7 @@ button.kplex-sidecar-unfold-plex:focus-visible,
   pointer-events: none;
 }
 .kplex-center-drop-preview { z-index: 27; border-radius: 18px; }
+.kplex-plex .is-folder-drop-target { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
 
 /* Typography matches the other layout cards, with full-width rails in stacked panes. */
 .kplex-typography-controls { min-width: 0; max-width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
