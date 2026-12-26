@@ -161,13 +161,20 @@ GitHub release as a prerelease. BRAT reads the version from the release assets.
 
 #### Stable releases
 
-When asked to prepare a stable release, update the version in the local root
-`manifest.json` only, on the current branch. Branch creation, commits, pushes,
-tagging, builds, and publication require a separate request.
+“Prepare a stable release” means running `npm run release:prepare -- X.Y.Z` on
+the current branch with the exact requested version, then validating the metadata.
+For example, to prepare 0.5.2, run:
 
-When asked to build or publish the release, use the matching numeric version
-with `npm run release:prepare -- 0.5.0` to synchronize both manifests,
-`package.json`, the lockfile's root versions, and `versions.json`.
+```bash
+npm run release:prepare -- 0.5.2
+npm run check:release
+```
+
+The preparation command synchronizes `manifest.json`, `manifest-beta.json`,
+`package.json`, both root version entries in `package-lock.json`, and
+`versions.json`. Preparation ends when the metadata is verified and the changes
+are ready for review in the local working tree. Branch creation, commits, pushes,
+tagging, builds, and publication require a separate request.
 
 Obsidian discovers updates from the root `manifest.json` on `main`. When
 publishing, push the stable tag from the validated release commit to trigger
