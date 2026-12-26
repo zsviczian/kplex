@@ -66,7 +66,7 @@ test('saved lens reflow and independent thumbnail sizes survive plugin reload wi
  `),true);
 });
 
-test('Add relationship restores all three folding states and migrates the former single toggle', async () => {
+test('Add relationship restores both folding preferences and migrates the former single toggle', async () => {
  assert.equal(await scenario(`
  const {migrateAndMergeSettings}=sourceModules;
  const fold=settings=>[settings.addRelationshipOntologyExpanded,settings.addRelationshipDetailsExpanded];
@@ -74,12 +74,12 @@ test('Add relationship restores all three folding states and migrates the former
   [{},[true,true]],
   [{addRelationshipDetailsExpanded:false},[false,false]],
   [{addRelationshipDetailsExpanded:true},[true,true]],
-  [{addRelationshipOntologyExpanded:false,addRelationshipDetailsExpanded:true},[false,false]],
+  [{addRelationshipOntologyExpanded:false,addRelationshipDetailsExpanded:true},[false,true]],
  ]){
   check(JSON.stringify(fold(migrateAndMergeSettings(old)))===JSON.stringify(expected),'Legacy or inconsistent folding state was not normalized');
  }
  const p=await create();
- for(const expected of [[true,false],[true,true],[false,false]]){
+ for(const expected of [[true,false],[true,true],[false,true],[false,false]]){
   [p.settings.addRelationshipOntologyExpanded,p.settings.addRelationshipDetailsExpanded]=expected;
   await p.saveSettings(false,false);
   const reloaded=await create();

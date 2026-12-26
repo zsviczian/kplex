@@ -113,7 +113,7 @@ function onRelatedFieldKey(event: ReactKeyboardEvent<HTMLDivElement>): void {
   } else if (event.key === "Backspace" && !input.value && !event.repeat && focusRelatedField(input, -1)) event.preventDefault();
 }
 
-type RelationshipDisclosure = "compact" | "ontology" | "details";
+type RelationshipDisclosure = Readonly<{ontologyExpanded: boolean; detailsExpanded: boolean}>;
 
 /** Render the reusable related-node form with localized labels and injected creation actions; note/query values remain user data. */
 function RelatedNoteComposer({
@@ -137,13 +137,13 @@ function RelatedNoteComposer({
 }) {
   const [,setVocabularyRevision]=useState(0);
   useEffect(/** Update clean selection annotations after saved configuration publications without replacing typed drafts. */ ()=>plugin.index.subscribePresentation?.(/** Bump only this composer's current rendering. */ ()=>setVocabularyRevision(value=>value+1)),[plugin]);
-  const [disclosure, setDisclosure] = useState<RelationshipDisclosure>(/** Capture the last usable combination when this form opens. */ () => {
-    if (plugin.settings.addRelationshipOntologyExpanded === false) return "compact";
-    return plugin.settings.addRelationshipDetailsExpanded === false ? "ontology" : "details";
-  });
+  const [disclosure, setDisclosure] = useState<RelationshipDisclosure>(/** Capture both preferences when this form opens, including hidden details. */ () => ({
+    ontologyExpanded: plugin.settings.addRelationshipOntologyExpanded !== false,
+    detailsExpanded: plugin.settings.addRelationshipDetailsExpanded !== false,
+  }));
   const ontologyId = useId(), detailsId = useId();
-  const showOntology = Boolean(session.importSource) || disclosure !== "compact";
-  const showDetails = Boolean(session.importSource) || disclosure === "details";
+  const showOntology = Boolean(session.importSource) || disclosure.ontologyExpanded;
+  const showDetails = Boolean(session.importSource) || (showOntology && disclosure.detailsExpanded);
   const [roleFilter, setRoleFilter] = useState<RelationshipRole | "all">(session.initialRoleFilter ?? initialRole);
   const [query, setQuery] = useState(/** Import names retain their extension and exact recovery file; historical endpoints keep the existing preselection. */ () => session.importedFile?.name ?? session.importSource?.name ?? (fixedTarget ? plugin.index.titleFor(fixedTarget) : ""));
   const [alias, setAlias] = useState("");
@@ -595,9 +595,9 @@ function RelatedNoteComposer({
   /** Save both explicit disclosure choices in one settings write without touching any form draft. */
   const changeDisclosure = (next: RelationshipDisclosure): void => {
     setDisclosure(next);
-    if (next === "compact") setBrowseOntology(false);
-    plugin.settings.addRelationshipOntologyExpanded = next !== "compact";
-    plugin.settings.addRelationshipDetailsExpanded = next === "details";
+    if (!next.ontologyExpanded) setBrowseOntology(false);
+    plugin.settings.addRelationshipOntologyExpanded = next.ontologyExpanded;
+    plugin.settings.addRelationshipDetailsExpanded = next.detailsExpanded;
     void plugin.saveSettings(false, false).catch(/** The open dialog remains usable if the preference cannot be saved. */ () => new Notice(plugin.translator("styles.operation.notSaved")));
   };
   const ontologyToggle = !session.importSource ? createElement(TooltipButton, {
@@ -606,7 +606,8 @@ function RelatedNoteComposer({
     "aria-expanded": showOntology,
     "aria-controls": ontologyId,
     children: createElement(ObsidianIcon, {name: showOntology ? "chevron-up" : "chevron-down", size: 16}),
-    onClick: /** The first expansion reveals ontology alone and the first collapse closes both levels. */ () => changeDisclosure(showOntology ? "compact" : "ontology"),
+    onClick: /** Hide both sections or restore their last visibility without resetting the inner preference. */ () =>
+      changeDisclosure({...disclosure, ontologyExpanded: !disclosure.ontologyExpanded}),
   }) : null;
   const detailsToggle = !session.importSource ? createElement(TooltipButton, {
     className: "kplex-icon-action kplex-add-related-details-toggle",
@@ -614,7 +615,8 @@ function RelatedNoteComposer({
     "aria-expanded": showDetails,
     "aria-controls": detailsId,
     children: createElement(ObsidianIcon, {name: showDetails ? "chevrons-up" : "chevrons-down", size: 16}),
-    onClick: /** The second collapse leaves the ontology picker ready for editing. */ () => changeDisclosure(showDetails ? "ontology" : "details"),
+    onClick: /** Change the extra fields while leaving the ontology picker ready for editing. */ () =>
+      changeDisclosure({...disclosure, detailsExpanded: !disclosure.detailsExpanded}),
   }) : null;
 
   const nameEditor = createElement(

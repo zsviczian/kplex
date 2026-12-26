@@ -485,7 +485,7 @@ export interface KplexSettings extends StartupIndexPreferences {
   newNodeCreationTab: NewNodeType | "placeholder" | null;
   /** Remember whether Add relationship shows its direction and ontology picker. */
   addRelationshipOntologyExpanded: boolean;
-  /** Remember the extra fields inside the ontology section. */
+  /** Remember whether the extra fields should be open when the ontology section is visible. */
   addRelationshipDetailsExpanded: boolean;
   /** Null uses the first configured template; empty explicitly selects a blank drawing. */
   lastDrawingTemplatePath: string | null;
@@ -780,8 +780,8 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
   const colors = migrateColorPreferences(old.colorPreferences);
   const defaults = old.standardStyleDefaults === "native" || Object.keys(old).length === 0 ? DEFAULT_SETTINGS : LEGACY_DEFAULT_SETTINGS;
   const futureLensColors = appearanceHasUnsupportedColors({graphLenses: old.graphLenses});
-  // The former single disclosure maps to compact or fully expanded. With both keys present,
-  // a closed outer section cannot restore an expanded inner section.
+  // The former single disclosure initializes both choices. With both keys present,
+  // the hidden inner section keeps its own preference when the outer section is closed.
   const addRelationshipOntologyExpanded = typeof old.addRelationshipOntologyExpanded === "boolean"
     ? old.addRelationshipOntologyExpanded : old.addRelationshipDetailsExpanded !== false;
   // Only an empty loaded-data object receives paired factory fields. Older native-color
@@ -992,7 +992,7 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     newNodeDefaultType: old.newNodeDefaultType === "excalidraw" ? "excalidraw" : "markdown",
     newNodeCreationTab: old.newNodeCreationTab === "markdown" || old.newNodeCreationTab === "excalidraw" || old.newNodeCreationTab === "placeholder" ? old.newNodeCreationTab : null,
     addRelationshipOntologyExpanded,
-    addRelationshipDetailsExpanded: addRelationshipOntologyExpanded && old.addRelationshipDetailsExpanded !== false,
+    addRelationshipDetailsExpanded: old.addRelationshipDetailsExpanded !== false,
     startupIndexInfoBubbleSeen: Boolean(old.startupIndexInfoBubbleSeen),
     deletePromptInitialized: Boolean(old.deletePromptInitialized),
     confirmFileDelete: old.confirmFileDelete !== false,

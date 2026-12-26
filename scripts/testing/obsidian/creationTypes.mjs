@@ -105,6 +105,10 @@ async function creationTypes(app,c){
   await f.click(ontologyToggle);await f.until(()=>advancedToggle()&&disclosureRegion(advancedToggle()).hidden,'Open only the ontology picker');
   await f.click(advancedToggle());await f.until(()=>!disclosureRegion(advancedToggle()).hidden,'Open the advanced fields');
   await expectDisclosure(true,true);
+  await f.click(ontologyToggle);await f.until(()=>disclosureRegion(ontologyToggle).hidden&&!advancedToggle(),'Folding the top hides both expanded levels');
+  await expectDisclosure(false,true);
+  await f.click(ontologyToggle);await f.until(()=>advancedToggle()&&!disclosureRegion(advancedToggle()).hidden,'Unfolding the top restores the remembered open details');
+  await expectDisclosure(true,true);
   await select(modal.contentEl,'placeholder');await f.click(c.close(modal.modalEl));
   /** Reopening and unsupported-surface fallbacks exercise persisted selection without creating anything. */
   const openRelated=async()=>{await f.focus(leaf.view.contentEl.ownerDocument);const value=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf});dialogs.push(value);await f.until(()=>value.contentEl.querySelector('.kplex-creation-types'),'Reopened related types');return value;};
