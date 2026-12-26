@@ -889,6 +889,8 @@ const japaneseTranslations = {
   "addRelated.allDirections": "???",
   "addRelated.showDetails": "関係の詳細を表示",
   "addRelated.hideDetails": "関係の詳細を非表示",
+  "addRelated.showRelationshipOptions": "関係の設定を表示",
+  "addRelated.hideRelationshipOptions": "関係の設定を非表示",
   "addRelated.chooseDirection": "????????????????????????????????",
   "settings.areaOutline.name": "エリアの輪郭表示に修飾キーを必要とする",
   "settings.areaOutline.help": "エリアにポインターを合わせながら {key} を押すと、輪郭とサイズ変更用の端を表示します。エリア設定では輪郭が常に表示されます。",

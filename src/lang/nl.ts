@@ -889,6 +889,8 @@ const dutchTranslations = {
   "addRelated.allDirections": "Alle",
   "addRelated.showDetails": "Relatiedetails tonen",
   "addRelated.hideDetails": "Relatiedetails verbergen",
+  "addRelated.showRelationshipOptions": "Relatieopties tonen",
+  "addRelated.hideRelationshipOptions": "Relatieopties verbergen",
   "addRelated.chooseDirection": "Kies een richting voordat je een nieuw ontologieveld toevoegt.",
   "settings.areaOutline.name": "Toets vereisen voor gebiedsomtrekken",
   "settings.areaOutline.help": "Houd {key} ingedrukt terwijl je een gebied aanwijst om de omtrek en de rand voor formaatwijziging te tonen. Gebiedsinstellingen tonen altijd de omtrekken.",

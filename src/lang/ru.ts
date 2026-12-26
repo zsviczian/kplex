@@ -889,6 +889,8 @@ const russianTranslations = {
   "addRelated.allDirections": "???",
   "addRelated.showDetails": "Показать подробности связи",
   "addRelated.hideDetails": "Скрыть подробности связи",
+  "addRelated.showRelationshipOptions": "Показать параметры связи",
+  "addRelated.hideRelationshipOptions": "Скрыть параметры связи",
   "addRelated.chooseDirection": "???????? ??????????? ????? ??????????? ?????? ???? ?????????.",
   "settings.areaOutline.name": "Показывать контуры областей только с клавишей",
   "settings.areaOutline.help": "Удерживайте {key} при наведении на область, чтобы показать её контур и границу изменения размера. В настройках областей контуры видны всегда.",

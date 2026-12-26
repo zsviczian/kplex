@@ -2177,6 +2177,7 @@ button.kplex-sidecar-unfold-plex,
   gap: 12px;
   min-width: 0;
 }
+.kplex-add-related-ontology:not([hidden]),
 .kplex-add-related-details:not([hidden]) {
   display: grid;
   gap: var(--kplex-form-gap, 12px);
@@ -3318,7 +3319,6 @@ button.kplex-style-manager-row { height: fit-content; }
 .kplex-create-name-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; width: 100%; }
 .kplex-creation-properties,
 .kplex-creation-property-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--kplex-form-gap, 16px); min-width: 0; }
-.kplex-creation-property-section > hr { box-sizing: border-box; width: 100%; margin: 0; }
 .kplex-create-name-pair .kplex-add-related-note-search { width: 100%; min-width: 0; max-width: none; }
 .kplex-create-alias-input { width: 100%; min-width: 0; }
 
@@ -4509,6 +4509,7 @@ body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
 .kplex-modal .kplex-add-related-create-actions { height: auto; }
 .kplex-modal .kplex-add-related-create-actions { align-items: center; }
 .kplex-relationship-field-control { width: 100%; display: flex; align-items: center; gap: 8px; }
+.kplex-relationship-field-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .kplex-relationship-field-control > .kplex-add-related-role-select { flex: 0 1 160px; min-width: 90px; }
 .kplex-relationship-field-control > .kplex-add-related-ontology-search { flex: 1 1 160px; min-width: 0; max-width: none; }
 .kplex-import-modal .kplex-relationship-field-control { margin-block: 0 16px; }

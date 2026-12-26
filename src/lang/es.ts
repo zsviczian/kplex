@@ -889,6 +889,8 @@ const spanishTranslations = {
   "addRelated.allDirections": "Todas",
   "addRelated.showDetails": "Mostrar detalles de la relación",
   "addRelated.hideDetails": "Ocultar detalles de la relación",
+  "addRelated.showRelationshipOptions": "Mostrar opciones de relación",
+  "addRelated.hideRelationshipOptions": "Ocultar opciones de relación",
   "addRelated.chooseDirection": "Elige una direcci?n antes de a?adir un nuevo campo de ontolog?a.",
   "settings.areaOutline.name": "Exigir modificador para los contornos de áreas",
   "settings.areaOutline.help": "Mantén {key} al pasar el cursor sobre un área para mostrar su contorno y el borde para cambiar su tamaño. Los ajustes de áreas siempre muestran los contornos.",

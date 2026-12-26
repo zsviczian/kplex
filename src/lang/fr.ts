@@ -889,6 +889,8 @@ const frenchTranslations = {
   "addRelated.allDirections": "Toutes",
   "addRelated.showDetails": "Afficher les détails de la relation",
   "addRelated.hideDetails": "Masquer les détails de la relation",
+  "addRelated.showRelationshipOptions": "Afficher les options de la relation",
+  "addRelated.hideRelationshipOptions": "Masquer les options de la relation",
   "addRelated.chooseDirection": "Choisissez une direction avant d?ajouter un nouveau champ d?ontologie.",
   "settings.areaOutline.name": "Exiger une touche pour les contours des zones",
   "settings.areaOutline.help": "Maintenez {key} en survolant une zone pour afficher son contour et sa bordure de redimensionnement. Les réglages des zones affichent toujours les contours.",

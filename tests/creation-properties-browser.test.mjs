@@ -70,23 +70,35 @@ test('keyboard Enter accepts the highlighted ontology value before advancing to 
  `,{styles:true,width:420}),true);
 });
 
-test('Add relationship keeps advanced drafts when collapsed and restores the saved disclosure on reopening',async()=>{
+test('Add relationship has three saved disclosure levels and preserves drafts and creation tabs',async()=>{
  assert.equal(await authoringScenario(`${controls}
  p.isExcalidrawAvailable=()=>true;
  p.creationTemplateOptions=()=>({files:[{path:'Folder/Plan.md',kind:'markdown'},{path:'Folder/Drawing.md',kind:'excalidraw'}],selected:'',root:''});
- const toggle=modal=>modal.contentEl.querySelector('button[aria-controls][aria-expanded]');
- const details=modal=>document.getElementById(toggle(modal).getAttribute('aria-controls'));
- const icon=modal=>toggle(modal).querySelector('svg')?.getAttribute('data-icon');
- let modal=openComposer();await waitFor(()=>toggle(modal)&&noteTypeInput(modal));
- check(icon(modal)==='chevrons-up','Expanded details should show the collapse chevrons');
+ const outer=modal=>modal.contentEl.querySelector('.kplex-add-related-ontology-toggle');
+ const inner=modal=>modal.contentEl.querySelector('.kplex-add-related-details-toggle');
+ const region=toggle=>document.getElementById(toggle.getAttribute('aria-controls'));
+ const icon=toggle=>toggle.querySelector('svg')?.getAttribute('data-icon');
+ const draftFolder=modal=>modal.contentEl.querySelector('.kplex-folder-path-input input');
+ const preferences=(ontology,details)=>p.writes.at(-1)?.addRelationshipOntologyExpanded===ontology&&p.writes.at(-1)?.addRelationshipDetailsExpanded===details;
+ let modal=openComposer();await waitFor(()=>outer(modal)&&inner(modal)&&noteTypeInput(modal));
+ check(icon(outer(modal))==='chevron-up'&&icon(inner(modal))==='chevrons-up','Fully expanded mode offers two distinct collapse actions');
+ check(inner(modal).previousElementSibling.classList.contains('kplex-edit-selected-ontology'),'Advanced disclosure sits next to Edit ontology');
+ check(!modal.contentEl.querySelector('hr'),'Extra divider still separates the creation tabs');
  await enterName(modal,'Draft');await setType(modal,'person');
- const folderField=modal.contentEl.querySelector('.kplex-folder-path-input input');reactInput(folderField,'Folder');
+ reactInput(draftFolder(modal),'Folder');
  const template=()=>modal.contentEl.querySelector('.kplex-template-picker input');template().focus();reactInput(template(),'Plan');
  await waitFor(()=>document.querySelector('.kplex-search-result.is-selected')?.textContent.includes('Plan'));
  template().dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
  await waitFor(()=>template().value==='Folder/Plan.md');
- toggle(modal).click();await waitFor(()=>details(modal).hidden);
- check(icon(modal)==='chevrons-down','Collapsed details should show the expand chevrons');
+ inner(modal).click();await waitFor(()=>region(inner(modal)).hidden);
+ check(icon(outer(modal))==='chevron-up'&&icon(inner(modal))==='chevrons-down'&&field(modal)&&!noteTypeInput(modal),'Double up chevron folds the additional fields only');
+ check(template()?.value==='Folder/Plan.md'&&modal.contentEl.querySelector('.kplex-creation-types'),'Ontology-only mode lost the tabs or selected template');
+ outer(modal).click();await waitFor(()=>region(outer(modal)).hidden);
+ outer(modal).click();await waitFor(()=>inner(modal)&&field(modal));
+ check(region(inner(modal)).hidden&&!noteTypeInput(modal),'Unfolding the top level keeps previously folded details closed');
+ inner(modal).click();await waitFor(()=>noteTypeInput(modal));
+ outer(modal).click();await waitFor(()=>region(outer(modal)).hidden);
+ check(icon(outer(modal))==='chevron-down'&&!inner(modal)&&!field(modal),'Single up chevron folds both sections even from fully expanded');
  check(template()?.value==='Folder/Plan.md'&&!modal.contentEl.querySelector('.kplex-creation-completion')&&Boolean(button(modal,'addRelated.createMarkdownLink')),'Compact mode must keep the entire Markdown tab and hide Action');
  check(name(modal).value==='Draft'&&modal.contentEl.querySelector('.kplex-creation-types'),'Compact mode lost the name or creation tabs');
  const tab=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]');
@@ -97,14 +109,24 @@ test('Add relationship keeps advanced drafts when collapsed and restores the sav
  await waitFor(()=>template()?.value==='Folder/Drawing.md');
  tab('placeholder').click();await waitFor(()=>!template()&&Boolean(button(modal,'addRelated.createPlaceholder')));
  tab('markdown').click();await waitFor(()=>template()?.value==='Folder/Plan.md');
- toggle(modal).click();await waitFor(()=>!details(modal).hidden&&template()?.value==='Folder/Plan.md');
- check(noteTypeInput(modal).value==='person'&&folderField.value==='Folder'&&field(modal).value==='Child','Expanding lost draft values');
- toggle(modal).click();await waitFor(()=>details(modal).hidden);modal.close();await p.settingsWriteQueue;
- check(p.writes.at(-1)?.addRelationshipDetailsExpanded===false,'Disclosure was not durably saved on cancel');
- modal=openComposer();await waitFor(()=>toggle(modal));
- check(details(modal).hidden&&toggle(modal).getAttribute('aria-expanded')==='false'&&icon(modal)==='chevrons-down','Next modal ignored the saved disclosure');
- check(name(modal).value===''&&noteTypeInput(modal).value===''&&modal.contentEl.querySelector('.kplex-folder-path-input input').value==='/'&&links.length===0,
-   'The next dialog must use its own defaults and disclosure must not create notes');modal.close();
+ outer(modal).click();await waitFor(()=>noteTypeInput(modal));
+ check(outer(modal).getAttribute('aria-expanded')==='true'&&!region(inner(modal)).hidden,'Unfolding the top level restores previously open details');
+ check(noteTypeInput(modal).value==='person'&&draftFolder(modal).value==='Folder'&&field(modal).value==='Child'&&template()?.value==='Folder/Plan.md','Expanding lost draft values');
+ outer(modal).click();await waitFor(()=>region(outer(modal)).hidden);modal.close();await p.settingsWriteQueue;
+ check(preferences(false,true),'The saved compact state erased the remembered open details');
+ modal=openComposer();await waitFor(()=>outer(modal));
+ check(region(outer(modal)).hidden&&outer(modal).getAttribute('aria-expanded')==='false'&&!inner(modal),'Next modal ignored the saved compact state');
+ outer(modal).click();await waitFor(()=>noteTypeInput(modal));
+ check(!region(inner(modal)).hidden,'Unfolding in a new dialog restores remembered open details');
+ inner(modal).click();await waitFor(()=>region(inner(modal)).hidden);modal.close();await p.settingsWriteQueue;
+ check(preferences(true,false),'Ontology-only disclosure was not durably saved');
+ modal=openComposer();await waitFor(()=>inner(modal));
+ check(!region(outer(modal)).hidden&&region(inner(modal)).hidden,'Next modal ignored the saved ontology-only state');
+ inner(modal).click();await waitFor(()=>noteTypeInput(modal));modal.close();await p.settingsWriteQueue;
+ check(preferences(true,true),'Fully expanded disclosure was not durably saved');
+ modal=openComposer();await waitFor(()=>noteTypeInput(modal));
+ check(!region(inner(modal)).hidden&&name(modal).value===''&&noteTypeInput(modal).value===''&&draftFolder(modal).value==='/'&&links.length===0,
+   'The next expanded dialog must use its own defaults and disclosure must not create notes');modal.close();
  `,{styles:true,width:420}),true);
 });
 
@@ -114,8 +136,9 @@ test('Add relationship supports touch dragging on a wide tablet and releases it 
  const viewport=Object.assign(new EventTarget(),{offsetLeft:0,offsetTop:10,width:900,height:770});
  Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
  p.settings.addRelationshipDetailsExpanded=false;
+ p.settings.addRelationshipOntologyExpanded=false;
  const modal=openComposer();await waitFor(()=>name(modal));
- const panel=modal.modalEl,title=modal.titleEl,toggle=panel.querySelector('button[aria-controls][aria-expanded]');
+ const panel=modal.modalEl,title=modal.titleEl,toggle=panel.querySelector('.kplex-add-related-ontology-toggle');
  const pointer=(target,type,x,y)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:5,button:0,clientX:x,clientY:y}));
  const bounds=()=>panel.getBoundingClientRect();
  const fits=()=>bounds().top>=viewport.offsetTop&&bounds().bottom<=viewport.offsetTop+viewport.height+1;
@@ -128,6 +151,7 @@ test('Add relationship supports touch dragging on a wide tablet and releases it 
  check(panel.classList.contains('is-positioned')&&bounds().top>start.top+40&&fits(),'Touch drag did not move the card or keep it in bounds');
  check(name(modal).value==='Draft while moving'&&links.length===0,'Moving the card lost or submitted the draft');
  toggle.click();await waitFor(()=>!document.getElementById(toggle.getAttribute('aria-controls')).hidden&&fits());
+ panel.querySelector('.kplex-add-related-details-toggle').click();await waitFor(()=>noteTypeInput(modal)&&fits());
  viewport.width=390;viewport.dispatchEvent(new Event('resize'));
  check(!panel.classList.contains('is-positioned')&&!title.classList.contains('kplex-draggable-dialog-handle')&&getComputedStyle(panel).position!=='fixed','Compact tablet must return to native placement');
  check(name(modal).value==='Draft while moving','Changing layout lost the name draft');
@@ -141,8 +165,9 @@ test('phone Add relationship opens details and keeps the draft when a tap dismis
  assert.equal(await authoringScenario(`
  document.body.classList.add('is-mobile','is-phone');
  p.settings.addRelationshipDetailsExpanded=false;
+ p.settings.addRelationshipOntologyExpanded=false;
  const modal=openComposer();await waitFor(()=>name(modal));
- const panel=modal.modalEl,input=name(modal),toggle=panel.querySelector('button[aria-controls][aria-expanded]');
+ const panel=modal.modalEl,input=name(modal),toggle=panel.querySelector('.kplex-add-related-ontology-toggle');
  const details=document.getElementById(toggle.getAttribute('aria-controls'));
  const pointer=(target,type)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType:'touch',pointerId:5,isPrimary:true}));
  const tap=async(target,during)=>{pointer(target,'pointerdown');await during?.();pointer(target,'pointerup');target.click();};
@@ -153,6 +178,9 @@ test('phone Add relationship opens details and keeps the draft when a tap dismis
  };
  check(panel.classList.contains('kplex-phone-adaptive-modal')&&details.hidden&&document.activeElement!==input&&!modal.canDismiss(),'Phone must open compact with the keyboard closed and an explicit close action');
  await tap(toggle);await waitFor(()=>!details.hidden);
+ const full=panel.querySelector('.kplex-add-related-details-toggle');
+ await tap(full);await waitFor(()=>!panel.querySelector('.kplex-add-related-details').hidden);
+ await tap(full);await waitFor(()=>panel.querySelector('.kplex-add-related-details').hidden&&!details.hidden);
  await tap(toggle);await waitFor(()=>details.hidden);
  input.focus();reactInput(input,'Targ');await waitFor(()=>document.querySelector('.kplex-fuzzy-floating-results'));
  document.body.style.setProperty('--keyboard-height','300px');await waitFor(()=>panel.classList.contains('kplex-keyboard-viewport'));

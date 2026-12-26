@@ -483,7 +483,9 @@ export interface KplexSettings extends StartupIndexPreferences {
   newNodeDefaultType: NewNodeType;
   /** Last explicitly selected creation tab, including cancelled forms; null preserves the former initial selection. */
   newNodeCreationTab: NewNodeType | "placeholder" | null;
-  /** Remember whether Add relationship shows its additional controls. */
+  /** Remember whether Add relationship shows its direction and ontology picker. */
+  addRelationshipOntologyExpanded: boolean;
+  /** Remember whether the extra fields should be open when the ontology section is visible. */
   addRelationshipDetailsExpanded: boolean;
   /** Null uses the first configured template; empty explicitly selects a blank drawing. */
   lastDrawingTemplatePath: string | null;
@@ -658,6 +660,7 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   linkAfterSaving: "return",
   newNodeDefaultType: "markdown",
   newNodeCreationTab: null,
+  addRelationshipOntologyExpanded: true,
   addRelationshipDetailsExpanded: true,
   lastDrawingTemplatePath: null,
   markdownTemplateFolder: "",
@@ -777,6 +780,10 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
   const colors = migrateColorPreferences(old.colorPreferences);
   const defaults = old.standardStyleDefaults === "native" || Object.keys(old).length === 0 ? DEFAULT_SETTINGS : LEGACY_DEFAULT_SETTINGS;
   const futureLensColors = appearanceHasUnsupportedColors({graphLenses: old.graphLenses});
+  // The former single disclosure initializes both choices. With both keys present,
+  // the hidden inner section keeps its own preference when the outer section is closed.
+  const addRelationshipOntologyExpanded = typeof old.addRelationshipOntologyExpanded === "boolean"
+    ? old.addRelationshipOntologyExpanded : old.addRelationshipDetailsExpanded !== false;
   // Only an empty loaded-data object receives paired factory fields. Older native-color
   // settings still retain their historical ontology, including omitted role lists.
   const freshInstall = Object.keys(old).length === 0;
@@ -984,6 +991,7 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     alsoWriteInverseOntology: old.alsoWriteInverseOntology === true,
     newNodeDefaultType: old.newNodeDefaultType === "excalidraw" ? "excalidraw" : "markdown",
     newNodeCreationTab: old.newNodeCreationTab === "markdown" || old.newNodeCreationTab === "excalidraw" || old.newNodeCreationTab === "placeholder" ? old.newNodeCreationTab : null,
+    addRelationshipOntologyExpanded,
     addRelationshipDetailsExpanded: old.addRelationshipDetailsExpanded !== false,
     startupIndexInfoBubbleSeen: Boolean(old.startupIndexInfoBubbleSeen),
     deletePromptInitialized: Boolean(old.deletePromptInitialized),

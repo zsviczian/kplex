@@ -1542,6 +1542,8 @@ export const englishCatalog = {
   "addRelated.allDirections": {"message": "All", "context": "Relationship composer direction filter. All preserves existing ontology assignments.", "params": []},
   "addRelated.showDetails": {"message": "Show relationship details", "context": "Accessible action to expand the additional Add relationship fields.", "params": []},
   "addRelated.hideDetails": {"message": "Hide relationship details", "context": "Accessible action to collapse the additional Add relationship fields.", "params": []},
+  "addRelated.showRelationshipOptions": {"message": "Show relationship options", "context": "Accessible action to reveal the direction and ontology picker in Add relationship.", "params": []},
+  "addRelated.hideRelationshipOptions": {"message": "Hide relationship options", "context": "Accessible action to fold the ontology picker and any additional fields in Add relationship.", "params": []},
   "addRelated.chooseDirection": {"message": "Choose a direction before adding a new ontology field.", "context": "Relationship composer direction filter. All preserves existing ontology assignments.", "params": []},
   "addRelated.completionMode": { message: "After saving", context: "Action management and keyboard workflow UI.", params: [] },
   "addRelated.completion.configured": { message: "Use configured behavior", context: "Action management and keyboard workflow UI.", params: [] },

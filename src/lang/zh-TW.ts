@@ -889,6 +889,8 @@ const traditionalChineseTranslations = {
   "addRelated.allDirections": "??",
   "addRelated.showDetails": "顯示關係詳細資料",
   "addRelated.hideDetails": "隱藏關係詳細資料",
+  "addRelated.showRelationshipOptions": "顯示關係選項",
+  "addRelated.hideRelationshipOptions": "隱藏關係選項",
   "addRelated.chooseDirection": "???????????????",
   "settings.areaOutline.name": "區域輪廓需要修飾鍵",
   "settings.areaOutline.help": "將游標停在區域上時，按住 {key} 即可顯示輪廓和調整大小的邊緣。區域設定會一直顯示輪廓。",

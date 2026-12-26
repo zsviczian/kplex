@@ -889,6 +889,8 @@ const germanTranslations = {
   "addRelated.allDirections": "Alle",
   "addRelated.showDetails": "Beziehungsdetails anzeigen",
   "addRelated.hideDetails": "Beziehungsdetails ausblenden",
+  "addRelated.showRelationshipOptions": "Beziehungsoptionen anzeigen",
+  "addRelated.hideRelationshipOptions": "Beziehungsoptionen ausblenden",
   "addRelated.chooseDirection": "W?hle eine Richtung, bevor du ein neues Ontologiefeld hinzuf?gst.",
   "settings.areaOutline.name": "Bereichsumrisse nur mit Zusatztaste",
   "settings.areaOutline.help": "Halte {key} beim Zeigen auf einen Bereich gedrückt, um seinen Umriss und die Kante zum Ändern der Größe anzuzeigen. In den Bereichseinstellungen sind die Umrisse immer sichtbar.",

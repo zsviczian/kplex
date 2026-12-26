@@ -20,7 +20,8 @@ async function creationTypes(app,c){
   const originalDrawing=p.drawingTemplateOptions,originalAvailability=p.isExcalidrawAvailable;
   p.drawingTemplateOptions=()=>({files:[drawing],selected:drawing.path,root:f.folder});p.isExcalidrawAvailable=()=>true;
   f.restores.push(()=>{p.drawingTemplateOptions=originalDrawing;p.isExcalidrawAvailable=originalAvailability});
-  p.settings.markdownTemplateFolder=f.folder;p.settings.folderCreationTab='note';p.settings.newNodeAfterSaving='return';p.settings.alsoWriteInverseOntology=false;p.settings.addRelationshipDetailsExpanded=true;await p.saveSettings(false,false);
+  p.settings.markdownTemplateFolder=f.folder;p.settings.folderCreationTab='note';p.settings.newNodeAfterSaving='return';p.settings.alsoWriteInverseOntology=false;
+  p.settings.addRelationshipOntologyExpanded=true;p.settings.addRelationshipDetailsExpanded=true;await p.saveSettings(false,false);
   /** Native buttons and type tabs have distinct roles even when their translated names overlap. */
   const tab=(content,kind)=>content.querySelector('.kplex-creation-types [role=tab][id$="-tab-'+kind+'"]');
   const picker=content=>content.querySelector('.kplex-creation-types .kplex-template-picker input');
@@ -82,16 +83,32 @@ async function creationTypes(app,c){
   f.check(relatedDoc.activeElement===relatedName&&!relatedDoc.querySelector('.kplex-fuzzy-floating-results'),'Name completion must keep native input focus and dismiss the popup');
   await c.type(f,relatedName,'Related draft');await select(modal.contentEl,'markdown');await choose(modal.contentEl,markdown,drawing);
   await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl)&&relatedName.value==='Related draft','Placeholder exposes file templates or loses common draft');await select(modal.contentEl,'markdown');f.check(picker(modal.contentEl).value===markdown.path,'Related template draft not restored');await audit(modal,'related');
-  const detailsToggle=modal.contentEl.querySelector('.kplex-create-name-pair button[aria-controls][aria-expanded]');
-  const details=modal.contentEl.ownerDocument.getElementById(detailsToggle.getAttribute('aria-controls'));
-  f.check(detailsToggle.querySelector('svg.lucide-chevrons-up'),'Expanded details show collapse chevrons');
-  await f.click(detailsToggle);await f.until(()=>details.hidden,'Collapse Add relationship details');
-  f.check(detailsToggle.querySelector('svg.lucide-chevrons-down'),'Collapsed details show expand chevrons');
+  const ontologyToggle=modal.contentEl.querySelector('.kplex-add-related-ontology-toggle');
+  const advancedToggle=()=>modal.contentEl.querySelector('.kplex-add-related-details-toggle');
+  const disclosureRegion=toggle=>toggle?.ownerDocument.getElementById(toggle.getAttribute('aria-controls'));
+  /** Check durable workflow state before the next gesture can update it. */
+  const expectDisclosure=async(ontology,details)=>{
+   await p.settingsWriteQueue;const stored=await p.loadData();
+   f.check(stored.addRelationshipOntologyExpanded===ontology&&stored.addRelationshipDetailsExpanded===details,'Both relationship disclosures were saved');
+  };
+  f.check(ontologyToggle?.querySelector('svg.lucide-chevron-up')&&advancedToggle()?.querySelector('svg.lucide-chevrons-up'),'Expanded composer offers distinct collapse chevrons');
+  f.check(!modal.contentEl.querySelector('hr'),'Expanded Add relationship has no divider above its tabs');
+  await f.click(advancedToggle());await f.until(()=>disclosureRegion(advancedToggle())?.hidden&&!disclosureRegion(ontologyToggle).hidden,'Collapse the advanced fields only');
+  await expectDisclosure(true,false);
+  await f.click(ontologyToggle);await f.until(()=>disclosureRegion(ontologyToggle).hidden,'Collapse both relationship sections');
+  f.check(ontologyToggle.querySelector('svg.lucide-chevron-down')&&!advancedToggle(),'Compact composer shows only the first disclosure');
+  await expectDisclosure(false,false);
   f.check(picker(modal.contentEl)?.value===markdown.path&&!modal.contentEl.querySelector('.kplex-creation-completion'),'Collapse lost Markdown template or left Action visible');
   await select(modal.contentEl,'excalidraw');await choose(modal.contentEl,drawing,markdown);
   await select(modal.contentEl,'placeholder');f.check(!picker(modal.contentEl),'Collapsed Placeholder offered a template');
   await select(modal.contentEl,'markdown');f.check(picker(modal.contentEl)?.value===markdown.path,'Collapsed tab switch lost Markdown template');
-  await f.click(detailsToggle);await f.until(()=>!details.hidden,'Expand Add relationship details');
+  await f.click(ontologyToggle);await f.until(()=>advancedToggle()&&disclosureRegion(advancedToggle()).hidden,'Open only the ontology picker');
+  await f.click(advancedToggle());await f.until(()=>!disclosureRegion(advancedToggle()).hidden,'Open the advanced fields');
+  await expectDisclosure(true,true);
+  await f.click(ontologyToggle);await f.until(()=>disclosureRegion(ontologyToggle).hidden&&!advancedToggle(),'Folding the top hides both expanded levels');
+  await expectDisclosure(false,true);
+  await f.click(ontologyToggle);await f.until(()=>advancedToggle()&&!disclosureRegion(advancedToggle()).hidden,'Unfolding the top restores the remembered open details');
+  await expectDisclosure(true,true);
   await select(modal.contentEl,'placeholder');await f.click(c.close(modal.modalEl));
   /** Reopening and unsupported-surface fallbacks exercise persisted selection without creating anything. */
   const openRelated=async()=>{await f.focus(leaf.view.contentEl.ownerDocument);const value=p.openRelationModal({mode:'create',origin:p.index.get(seed.path),semanticRole:'child',hostLeaf:leaf});dialogs.push(value);await f.until(()=>value.contentEl.querySelector('.kplex-creation-types'),'Reopened related types');return value;};
@@ -100,12 +117,14 @@ async function creationTypes(app,c){
    const doc=leaf.view.contentEl.ownerDocument,view=doc.defaultView,native=f.owner(doc),bounds=native.getBounds(),minimum=native.getMinimumSize();
    const mobileClasses=['is-mobile','is-tablet','is-phone'],originalClasses=mobileClasses.map(name=>doc.body.classList.contains(name));
    const keyboardStyle=doc.body.style.getPropertyValue('--keyboard-height'),keyboardPriority=doc.body.style.getPropertyPriority('--keyboard-height');
-   const detailsExpanded=p.settings.addRelationshipDetailsExpanded,viewportDescriptor=Object.getOwnPropertyDescriptor(view,'visualViewport');
+   const ontologyExpanded=p.settings.addRelationshipOntologyExpanded,detailsExpanded=p.settings.addRelationshipDetailsExpanded;
+   const viewportDescriptor=Object.getOwnPropertyDescriptor(view,'visualViewport');
    let floating;
    try{
     native.setMinimumSize(200,200);native.setContentSize(900,820);doc.body.classList.add('is-mobile','is-tablet');doc.body.classList.remove('is-phone');await f.wait(200);
     const viewport=Object.assign(new view.EventTarget(),{offsetLeft:0,offsetTop:0,width:view.innerWidth,height:view.innerHeight});
-    Object.defineProperty(view,'visualViewport',{configurable:true,value:viewport});p.settings.addRelationshipDetailsExpanded=false;
+    Object.defineProperty(view,'visualViewport',{configurable:true,value:viewport});
+    p.settings.addRelationshipOntologyExpanded=false;p.settings.addRelationshipDetailsExpanded=false;
     floating=await openRelated();const tablet=floating.modalEl,title=floating.titleEl,tabletInput=tablet.querySelector('.kplex-add-related-note-search input');
     await c.type(f,tabletInput,'Draft while moving');
     const initial=tablet.getBoundingClientRect(),start=f.point(title),end={x:start.x,y:Math.min(start.y+150,view.innerHeight-12)};
@@ -122,7 +141,9 @@ async function creationTypes(app,c){
     const topInset=40,keyboardHeight=260,keyboardBottom=topInset+keyboardHeight;
     Object.assign(viewport,{offsetTop:topInset,width:view.innerWidth,height:view.innerHeight-topInset});viewport.dispatchEvent(new view.Event('resize'));
     floating=await openRelated();const panel=floating.modalEl,content=floating.contentEl,input=panel.querySelector('.kplex-add-related-note-search input');
-    const toggle=panel.querySelector('button[aria-controls][aria-expanded]'),details=doc.getElementById(toggle.getAttribute('aria-controls'));
+    const toggle=panel.querySelector('.kplex-add-related-ontology-toggle'),ontology=doc.getElementById(toggle.getAttribute('aria-controls'));
+    const detailsToggle=()=>panel.querySelector('.kplex-add-related-details-toggle');
+    const details=()=>doc.getElementById(detailsToggle()?.getAttribute('aria-controls'));
     const fullPhone=()=>{const rect=panel.getBoundingClientRect();return rect.left===0&&Math.abs(rect.top-topInset)<1&&Math.abs(rect.right-viewport.width)<1&&Math.abs(rect.bottom-view.innerHeight)<1};
     await f.until(()=>panel.classList.contains('kplex-phone-adaptive-modal')&&!panel.classList.contains('kplex-draggable-dialog')&&fullPhone(),'Phone composer must fill the safe window');
     const nativeTap=async(element,during)=>{
@@ -134,9 +155,11 @@ async function creationTypes(app,c){
       await session.sendCommand('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await f.wait(100);
      }finally{if(session.isAttached())session.detach();}
     };
-    f.check(details.hidden,'Phone composer opens in the saved compact view');
-    await nativeTap(toggle);await f.until(()=>!details.hidden&&panel.isConnected,'First phone tap must open details');
-    await nativeTap(toggle);await f.until(()=>details.hidden,'Phone tap collapses details');
+    f.check(ontology.hidden,'Phone composer opens in the saved compact view');
+    await nativeTap(toggle);await f.until(()=>!ontology.hidden&&details()?.hidden&&panel.isConnected,'First phone tap reveals ontology only');
+    await nativeTap(detailsToggle());await f.until(()=>!details()?.hidden,'Second phone tap reveals additional fields');
+    await nativeTap(detailsToggle());await f.until(()=>details()?.hidden&&!ontology.hidden,'Double chevrons collapse only additional fields');
+    await nativeTap(toggle);await f.until(()=>ontology.hidden,'Single chevron collapses the whole disclosure');
     await c.type(f,input,'Draft while tapping');
     doc.body.style.setProperty('--keyboard-height',(view.innerHeight-keyboardBottom)+'px');
     await f.until(()=>panel.classList.contains('kplex-keyboard-viewport'),'Phone keyboard opened while editing Name');
@@ -145,7 +168,8 @@ async function creationTypes(app,c){
      f.check(panel.classList.contains('kplex-keyboard-viewport'),'Keyboard relaid the dialog before the touch could click its control');
     };
     await nativeTap(toggle,duringTap);
-    await f.until(()=>!details.hidden&&!panel.classList.contains('kplex-keyboard-viewport')&&fullPhone(),'Phone details tap must survive keyboard dismissal');
+    await f.until(()=>!ontology.hidden&&details()?.hidden&&!panel.classList.contains('kplex-keyboard-viewport')&&fullPhone(),'Phone ontology tap must survive keyboard dismissal');
+    await nativeTap(detailsToggle());await f.until(()=>!details()?.hidden,'Second disclosure opens after keyboard dismissal');
     const backdrop=floating.containerEl.querySelector('.modal-bg');f.check(backdrop,'Native modal backdrop');backdrop.click();
     f.check(panel.isConnected&&input.value==='Draft while tapping'&&floating.isSessionOpen(),'Backdrop click must not dismiss or invalidate the phone draft');
     tab(content,'markdown').scrollIntoView({block:'nearest'});
@@ -181,11 +205,11 @@ async function creationTypes(app,c){
      await f.until(()=>touch?.isTrusted&&content.scrollTop>before,'Trusted swipe did not scroll after keyboard dismissal',5000);
     }catch(error){throw Error(String(error)+' '+JSON.stringify({trusted:touch?.isTrusted,before,current:content.scrollTop,max:content.scrollHeight-content.clientHeight,overflow:view.getComputedStyle(content).overflowY,touchAction:view.getComputedStyle(content).touchAction,hit:doc.elementFromPoint(point.x,point.y)?.className}));}
     finally{if(debuggerSession.isAttached())debuggerSession.detach();content.removeEventListener('touchstart',observe,true);extra.remove();}
-    results.push({relationshipTabletDrag:true,fullscreenPhoneModal:true,tapSurvivesKeyboard:true,keyboardViewport:keyboardHeight,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
+    results.push({relationshipTabletDrag:true,fullscreenPhoneModal:true,twoStageDisclosure:true,tapSurvivesKeyboard:true,keyboardViewport:keyboardHeight,nativeCloseReachable:true,relationshipTemplateReachable:true,scrollAfterKeyboard:true});
     tab(content,'placeholder').scrollIntoView({block:'nearest'});await select(content,'placeholder');
     await f.click(c.close(panel));await f.until(()=>!panel.isConnected,'Explicit native X closes the phone dialog');
    }finally{
-    floating?.close();p.settings.addRelationshipDetailsExpanded=detailsExpanded;
+    floating?.close();p.settings.addRelationshipOntologyExpanded=ontologyExpanded;p.settings.addRelationshipDetailsExpanded=detailsExpanded;
     if(viewportDescriptor)Object.defineProperty(view,'visualViewport',viewportDescriptor);else delete view.visualViewport;
     doc.body.style.setProperty('--keyboard-height',keyboardStyle,keyboardPriority);
     mobileClasses.forEach((name,index)=>doc.body.classList.toggle(name,originalClasses[index]));native.setMinimumSize(...minimum);native.setBounds(bounds);
