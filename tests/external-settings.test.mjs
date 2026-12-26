@@ -45,6 +45,27 @@ test('local video thumbnails default on and preserve a saved opt-out',async()=>{
  `),true);
 });
 
+test('saved lens reflow and independent thumbnail sizes survive plugin reload without semantic work', async () => {
+ assert.equal(await scenario(`
+ const {migrateAndMergeSettings}=sourceModules;
+ const old=migrateAndMergeSettings({graphLensesReflow:'true',nodeThumbnailSize:-3,nodeThumbnailHoverSize:1000});
+ check(old.graphLensesReflow===false&&old.nodeThumbnailSize===24&&old.nodeThumbnailHoverSize===400,'Use safe defaults and bounds for old settings');
+ const p=await create();
+ check(p.settings.graphLensesReflow===false&&p.settings.nodeThumbnailSize===48&&p.settings.nodeThumbnailHoverSize===200,'Absent values use the new media defaults');
+ const preview=migrateAndMergeSettings({nodeThumbnailSize:18,nodeThumbnailHoverSize:144});
+ check(preview.nodeThumbnailSize===48&&preview.nodeThumbnailHoverSize===200,'The former preview defaults update together');
+ const priorCustom=migrateAndMergeSettings({nodeThumbnailSize:32,nodeThumbnailHoverSize:144});
+ check(priorCustom.nodeThumbnailSize===32&&priorCustom.nodeThumbnailHoverSize===144,'A saved range value remains available');
+ p.settings.graphLensesReflow=true;p.settings.nodeThumbnailSize=28;p.settings.nodeThumbnailHoverSize=192;
+ await p.saveSettings();
+ const reloaded=await create();
+ check(reloaded.settings.graphLensesReflow===true&&reloaded.settings.nodeThumbnailSize===28&&reloaded.settings.nodeThumbnailHoverSize===192,'Revive each saved setting independently');
+ check(p.work.presentation>0&&p.work.semantic===0&&p.work.invalidate===0,'Reflow and media sizes must stay presentation-only');
+ reloaded.settings.nodeThumbnailHoverSize=104;await reloaded.saveSettings();
+ check(disk.nodeThumbnailSize===28&&disk.nodeThumbnailHoverSize===104,'Editing the hover frame does not change the inline size');
+ `),true);
+});
+
 test('calendar visibility publishes only canvas rendering while journal field memories remain workflow preferences',async()=>{
  assert.equal(await scenario(`
  const p=await create();p.settings.showDailyCalendar=false;p.settings.dailyNoteLinkFields={previous:'Yesterday',next:'Tomorrow'};

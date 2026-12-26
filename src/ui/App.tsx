@@ -128,7 +128,7 @@ import { compilePlexFilter } from "../lens/SimplePlexFilter";
 import { compileGraphLensDefinitions, type GraphLensDefinition } from "../lens/GraphLens";
 import { installKplexLongPressTooltips, KPLEX_CONTROL_LONG_PRESS_EVENT } from "./LongPressTooltip";
 
-type BooleanToolbarSetting = PlexVisibilitySetting | "renderAlias" | "showCrossLinks" | "groupRelations";
+type BooleanToolbarSetting = PlexVisibilitySetting | "renderAlias" | "showCrossLinks" | "groupRelations" | "graphLensesReflow";
 type IndexStatus = ReturnType<KplexPlugin["getIndexStatus"]>;
 
 /**
@@ -427,6 +427,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   const plexFilterPredicate = useMemo(() => compilePlexFilter(plexFilter), [plexFilter]);
   const [graphLenses, setGraphLensesState] = useState<GraphLensDefinition[]>(() => plugin.settings.graphLenses);
   const compiledGraphLenses = useMemo(() => compileGraphLensDefinitions(graphLenses), [graphLenses]);
+  // Both active filters share the scene's layout. A disabled or paint-only lens cannot trigger reflow.
+  const savedLensesReflow = plugin.settings.graphLensesReflow
+    && compiledGraphLenses.lenses.some(/** Only compiled filtering lenses can hide a node or relation. */ lens => lens.mode !== "style");
+  const reflowFilteredScene = savedLensesReflow || (plexFilterPredicate !== null && filterLayoutMode === "reflow");
   const [predicateRevision, refreshPredicates] = useState(0);
   const [hostWidth, setHostWidth] = useState(0);
   const [sidecarRevision, setSidecarRevision] = useState(0);
@@ -2329,6 +2333,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
             onLayoutModeChange={/** An explicit layout choice belongs to the filter panel. */ (mode) => {
               setFindFilterOwner(null); setFilterLayoutMode(mode);
             }}
+            savedLensesReflow={plugin.settings.graphLensesReflow}
+            onSavedLensesReflowChange={/** Saved lens layout survives view recreation and shares the normal settings writer. */ () => void toggleToolbarSetting("graphLensesReflow")}
             showSiblings={plugin.settings.renderSiblings}
             onShowSiblingsChange={(show) => void setSiblingVisibility(show)}
             visibility={{
@@ -2412,7 +2418,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       <main className="kplex-workspace">
         <section className="kplex-graph-area" data-kplex-tooltip-boundary>
           {ViewLabels && <ViewLabels translate={translate} configuration={readViewConfiguration(plexViewDefinition, plugin.settings.canvasViewSettings)} />}
-          <PlexGraph publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={elasticActive ? "keep" : filterLayoutMode} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest} elastic={elasticPort}
+          <PlexGraph publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={reflowFilteredScene && !elasticActive ? "reflow" : "keep"} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest} elastic={elasticPort}
           onToggleVisibility={/** Match the Views and lenses controls without changing the active filter. */ key =>
             key === "renderSiblings" ? setSiblingVisibility(!plugin.settings.renderSiblings) : toggleToolbarSetting(key)}
             onEditStyleLens={/** A canvas source menu opens only this canvas's existing lens editor. */ id => setStyleLensRequest(previous => ({id, sequence: (previous?.sequence ?? 0) + 1}))}

@@ -68,6 +68,21 @@ type LensDraft = Pick<GraphLensDefinition, "id" | "name" | "scope" | "mode" | "e
   style?: GraphLensStyle;
 };
 
+/** Present the same layout switch for temporary and saved filters, including fixed-layout help. */
+function ReflowToggle({checked, disabled, label, name, help, onChange}: {
+  checked: boolean; disabled: boolean; label: string; name: string; help: string;
+  onChange: (enabled: boolean) => void;
+}) {
+  return <label className="kplex-filter-layout-toggle" aria-label={help}
+    data-tooltip-position="top" data-kplex-long-press-tooltip data-kplex-control-tooltip
+    data-kplex-tooltip-disabled-reason={disabled || undefined}>
+    <span>{label}</span>
+    <input type="checkbox" checked={!disabled && checked} disabled={disabled} aria-label={name}
+      onChange={/** Forward the actual native checkbox state to its owning preference. */ event => onChange(event.currentTarget.checked)} />
+    <span className="kplex-filter-switch" aria-hidden="true" />
+  </label>;
+}
+
 /** Use the stored lens name when present, otherwise supply the localized display-only fallback. */
 function lensDisplayName(name: string, translate: Translator): string {
   return name.trim() || translate("filter.untitledLens");
@@ -165,6 +180,8 @@ export function PlexFilter({
   onLensesChange, onEditColor, onShareLens, lensesReadOnly = false, colorPalette = [], appearance, styleEditRequest,
   layoutMode,
   onLayoutModeChange,
+  savedLensesReflow,
+  onSavedLensesReflowChange,
   showSiblings,
   onShowSiblingsChange,
   visibility,
@@ -191,6 +208,8 @@ export function PlexFilter({
   colorPalette?: readonly SemanticColorPair[];
   layoutMode: GraphFilterLayoutMode;
   onLayoutModeChange: (mode: GraphFilterLayoutMode) => void;
+  savedLensesReflow: boolean;
+  onSavedLensesReflowChange: () => void;
   showSiblings: boolean;
   onShowSiblingsChange: (show: boolean) => void;
   visibility: Record<PlexVisibilitySetting, boolean>;
@@ -544,14 +563,9 @@ export function PlexFilter({
     <section className="kplex-filter-section">
       <div className="kplex-filter-section-heading kplex-filter-heading-row">
         <span>{translate("filter.quickLens")}</span>
-        <label className="kplex-filter-layout-toggle" aria-label={translate(fixedDocumentLayout ? "elastic.reflowUnavailable" : "filter.reflowHelp")}
-          data-tooltip-position="top" data-kplex-long-press-tooltip data-kplex-control-tooltip
-          data-kplex-tooltip-disabled-reason={fixedDocumentLayout || undefined}>
-          <span>{translate("filter.reflow")}</span>
-          <input type="checkbox" checked={!fixedDocumentLayout && layoutMode === "reflow"} disabled={fixedDocumentLayout}
-            aria-label={translate("filter.reflowAria")} onChange={(event) => onLayoutModeChange(event.currentTarget.checked ? "reflow" : "keep")} />
-          <span className="kplex-filter-switch" aria-hidden="true" />
-        </label>
+        <ReflowToggle checked={layoutMode === "reflow"} disabled={fixedDocumentLayout} label={translate("filter.reflow")}
+          name={translate("filter.reflowAria")} help={translate(fixedDocumentLayout ? "elastic.reflowUnavailable" : "filter.reflowHelp")}
+          onChange={/** Quick lens layout belongs to this view's temporary filter. */ enabled => onLayoutModeChange(enabled ? "reflow" : "keep")} />
       </div>
       <div className="kplex-quick-lens-row">
         <label>{translate("filter.scope")}<select
@@ -589,6 +603,9 @@ export function PlexFilter({
       <div className="kplex-filter-section-heading kplex-lens-heading">
         <span>{translate("filter.graphLenses")}</span>
         <div className="kplex-lens-heading-actions">
+          <ReflowToggle checked={savedLensesReflow} disabled={fixedDocumentLayout} label={translate("filter.reflow")}
+            name={translate("filter.savedLensesReflow")} help={translate(fixedDocumentLayout ? "elastic.reflowUnavailable" : "filter.savedLensesReflowHelp")}
+            onChange={onSavedLensesReflowChange} />
           {onShareLens && <>
             <button onClick={event => shareLens(event.currentTarget, "import")}>{translate("sharing.importLens")}</button>
             <button onClick={event => shareLens(event.currentTarget, "prompt")}>{translate("sharing.copyPrompt")}</button>

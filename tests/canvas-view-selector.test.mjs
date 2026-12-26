@@ -12,7 +12,7 @@ const registry=new M.PlexViewRegistry([alpha,M.classicViewDefinition,beta,blocke
 const writes={a:0,b:0,lenses:0,filter:0,settings:0,sources:0},session=(name,registry)=>new M.PlexViewSession(registry,()=>writes[name]++);
 const index={suggestionCatalog:()=>({tags:[],noteTypes:[],folders:[],properties:[],paths:[]}),acquireSemanticDemand:()=>{writes.sources++;throw Error('Unexpected acquisition')},read:()=>{writes.sources++;throw Error('Unexpected read')}};
 const lens={id:'lens',name:'Opening',enabled:true,scope:'node',mode:'style',expression:'node.kind == "note"',style:{node:{textColor:'#abcdef'}}};
-const base={index,revision:0,value:{...M.EMPTY_PLEX_FILTER,value:'retained filter'},onChange:()=>writes.filter++,lenses:[lens],onLensesChange:()=>{writes.lenses++;return{refreshPending:false}},layoutMode:'keep',onLayoutModeChange:()=>{},showSiblings:false,onShowSiblingsChange:()=>{},visibility:{},onVisibilityChange:()=>writes.settings++,sortOrder:'name-asc',onSortOrderChange:()=>{},translate:t};
+const base={index,revision:0,value:{...M.EMPTY_PLEX_FILTER,value:'retained filter'},onChange:()=>writes.filter++,lenses:[lens],onLensesChange:()=>{writes.lenses++;return{refreshPending:false}},layoutMode:'keep',onLayoutModeChange:()=>{},savedLensesReflow:false,onSavedLensesReflowChange:()=>{},showSiblings:false,onShowSiblingsChange:()=>{},visibility:{},onVisibilityChange:()=>writes.settings++,sortOrder:'name-asc',onSortOrderChange:()=>{},translate:t};
 const mount=(owner,doc=document,extra={})=>{
  const container=doc.createElement('div');container.className='kplex-app';container.style.cssText='width:390px;min-height:500px';doc.body.append(container);
  const style=doc.createElement('style');style.textContent=${JSON.stringify(readFileSync('styles.css','utf8'))};doc.head.append(style);
@@ -53,7 +53,7 @@ test('a one-definition panel shows labelled disabled Compass and no test definit
 
 test('Exploration Canvas disables filter choices for automatically arranged areas',async()=>{
  assert.equal(await scenario(`
- const owner=session('a',M.builtInPlexViews),ui=mount(owner,document,{showSiblings:true,layoutMode:'reflow',
+ const owner=session('a',M.builtInPlexViews),ui=mount(owner,document,{showSiblings:true,layoutMode:'reflow',savedLensesReflow:true,
   onVisibilitySet:async()=>{},onLayoutModeChange:()=>{writes.settings++},onSortOrderChange:()=>{writes.settings++}});
  ui.open();await waitFor(ui.select);await ui.change('elastic');
  const panel=ui.panel();
@@ -63,11 +63,34 @@ test('Exploration Canvas disables filter choices for automatically arranged area
  check(sort?.disabled,'Sort within zone is unavailable');
  check(row('filter.siblings')?.disabled&&!row('filter.siblings').checked,'Siblings are unavailable');
  check(row('filter.reflow')?.disabled&&!row('filter.reflow').checked,'Reflow is unavailable');
+ const savedReflow=()=>[...ui.panel().querySelectorAll('input[type="checkbox"]')].find(input=>input.getAttribute('aria-label')===t('filter.savedLensesReflow'));
+ check(savedReflow()?.disabled&&!savedReflow().checked,'Saved lens reflow is unavailable in saved positions');
  check(row('filter.crossLinks')&&!row('filter.crossLinks').disabled,'Cross-link visibility still applies');
  check(row('filter.visibilityMarkdown')&&!row('filter.visibilityMarkdown').disabled,'Markdown visibility still applies');
  await ui.change('classic');
  check(!sort.disabled&&!row('filter.siblings').disabled&&row('filter.siblings').checked&&!row('filter.reflow').disabled&&row('filter.reflow').checked,'Returning restores both existing filter choices');
+ check(!savedReflow().disabled&&savedReflow().checked,'Returning restores the saved Reflow preference');
  equal(writes.settings,0,'Changing views did not write filter settings');ui.close();
+ `),true);
+});
+
+test('the Graph Lenses Reflow switch submits independently of the temporary Quick lens', async () => {
+ assert.equal(await scenario(`
+ const owner=session('a',M.builtInPlexViews);let saved=0,quick=0;
+ const ui=mount(owner,document,{onSavedLensesReflowChange:()=>saved++,onLayoutModeChange:()=>quick++});
+ ui.open();await waitFor(ui.panel);
+ const checkbox=key=>[...ui.panel().querySelectorAll('input[type="checkbox"]')].find(input=>input.getAttribute('aria-label')===t(key));
+ const savedOption=checkbox('filter.savedLensesReflow'),quickOption=checkbox('filter.reflowAria');
+ check(savedOption.closest('fieldset')&&!quickOption.closest('fieldset'),'Controls belong to separate lens sections');
+ for(const option of [savedOption,quickOption]){
+  const label=option.closest('label'),caption=label.firstElementChild.getBoundingClientRect(),toggle=label.lastElementChild.getBoundingClientRect();
+  check(caption.right<toggle.left&&caption.top<toggle.bottom&&toggle.top<caption.bottom,'Both switches keep their captions beside the control');
+ }
+ savedOption.click();equal([saved,quick],[1,0],'Saved choice uses its own writer');
+ ui.props.savedLensesReflow=true;ui.render();
+ check(savedOption.checked&&!quickOption.checked,'Restored saved choice leaves Quick lens unchanged');
+ quickOption.click();equal([saved,quick],[1,1],'Quick choice stays local');
+ ui.close();
  `),true);
 });
 

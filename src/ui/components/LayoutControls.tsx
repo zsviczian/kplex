@@ -19,8 +19,8 @@ export function LayoutControls({ width, height, expanded, toggle, children }: {
   children: ReactNode;
 }) {
   const owner = useRef<HTMLDivElement | null>(null);
-  // Seven current rails require 506px including their disclosure; five opposite zoom/display
-  // buttons need another 170px plus margins. Fit never changes the caller's typography device.
+  // The compact rail and its disclosure require 506px; five opposite zoom/display buttons
+  // need another 170px plus margins. Fit never changes the caller's typography device.
   const stacked = width < 760 || (height > 0 && height < 300);
   const panelStyle = { "--kplex-layout-panel-height": `${height > 0 ? Math.max(24, height - 112) : 320}px` } as CSSProperties;
   useEffect(/** Bind native bubbling before the surrounding graph's touch listener, then retire on unmount. */ () => {

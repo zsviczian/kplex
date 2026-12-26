@@ -3873,7 +3873,10 @@ export default class KplexPlugin extends Plugin {
     const effects = classifySettingsChange(previousPolicy ?? next, next);
     const localVideoPreferenceChanged = this.localVideoThumbnails?.syncPreference();
     const consentOnly = effects.changedKeys.length === 1 && effects.changedKeys[0] === "allowRemoteNodeImages";
-    const layoutOnly = effects.changedKeys.length > 0 && effects.changedKeys.every(key => key === "layoutProfiles" || key === "groupRelations" || key === "canvasViewSettings" || key === "commonNodeProperties" || key === "noteTypeProperties" || key === "trackpadPinchSensitivity");
+    const layoutOnly = effects.changedKeys.length > 0 && effects.changedKeys.every(key =>
+      key === "layoutProfiles" || key === "groupRelations" || key === "canvasViewSettings" || key === "commonNodeProperties"
+      || key === "noteTypeProperties" || key === "trackpadPinchSensitivity" || key === "graphLensesReflow"
+      || key === "nodeThumbnailSize" || key === "nodeThumbnailHoverSize");
     const appearanceChanged = effects.changedKeys.some(/** Legacy imperative saves delegate appearance synchronization to the one queued owner. */ key => STYLE_SETTINGS_KEYS.some(/** This is the appearance-write inventory, not the theme schema. */ field => field === key));
     const queuedAppearance = appearanceChanged && (this.settings.appearanceThemes || this.settings.appearanceThemesFuture !== undefined);
     // The appearance queue owns its durable policy baseline. Advancing it here would make a
