@@ -364,8 +364,8 @@ assert(mainSource.includes("createNewNodeInFolder(folder: GraphPage"), "Folder c
 assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared responsive row");
 assert(newRelatedSource.includes('className: "kplex-add-related-compose-row" }, nameEditor)') && newRelatedSource.includes('actions: actionArea, status,')
   && newRelatedSource.includes('layout: "inline", controlId: noteId'), "Compact authored name/alias fields must use shared labelled rows followed by the selected type's shared template/action panel");
-assert(/composeRow,[\s\S]*?className: "kplex-add-related-details", hidden: !showDetails \},\s*controlRow,/.test(newRelatedSource),
-  "Name must precede the collapsible relationship controls");
+assert(/composeRow,[\s\S]*?className: "kplex-add-related-ontology", hidden: !showOntology \},\s*showOntology \? controlRow : null,\s*createElement\("div", \{ id: detailsId, className: "kplex-add-related-details", hidden: !showDetails \}/.test(newRelatedSource),
+  "Name must precede the collapsible ontology controls, with the additional details nested after those controls");
 assert(newRelatedSource.includes('className: "kplex-create-alias-input"'), "Create-related UI must provide an optional alias field");
 assert(newRelatedSource.includes('import {interpretRelatedTarget} from "../adapters/obsidian/relatedTarget"')
   && newRelatedSource.includes("interpretRelatedTarget(plugin.app,")
