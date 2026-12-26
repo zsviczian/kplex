@@ -65,6 +65,7 @@ export function ThoughtNode({
   spatialId,
   spatialAnchored,
   dragging,
+  folderDropTarget,
   flair = false,
   connectionState = "normal",
   onActivate,
@@ -109,6 +110,7 @@ export function ThoughtNode({
   spatialId?: string;
   spatialAnchored?: boolean;
   dragging?: boolean;
+  folderDropTarget?: boolean;
   flair?: boolean;
   connectionState?: ConnectionDragState;
   onActivate: (node: PositionedNode, event: MouseEvent<HTMLDivElement>) => void;
@@ -120,7 +122,7 @@ export function ThoughtNode({
   onGatePointerDown: (node: PositionedNode, gate: GateSide, event: ReactPointerEvent<HTMLSpanElement>) => void;
   onNodePointerDown: (node: PositionedNode, event: ReactPointerEvent<HTMLDivElement>) => void;
   nativeDraggable?: boolean;
-  nativeExport?: Readonly<{label: string; copy: () => void}>;
+  nativeExport?: Readonly<{label: string; icon?: string; activate: () => void}>;
   spatialActions?: Readonly<{label: string; open: () => void}>;
   onNativeDragStart?: (node: PositionedNode, event: ReactDragEvent<HTMLDivElement>) => void;
   onNativeDragEnd?: () => void;
@@ -216,6 +218,7 @@ export function ThoughtNode({
     highlighted ? "is-highlighted" : "",
     dimmed ? "is-dimmed" : "",
     dragging ? "is-dragging" : "",
+    folderDropTarget ? "is-folder-drop-target" : "",
     flair ? "is-new-flair" : "",
     connectionState !== "normal" ? `is-connect-${connectionState}` : "",
     node.page.isFolder || node.page.isTag ? "is-structural-thought" : "",
@@ -323,12 +326,12 @@ export function ThoughtNode({
     {nativeExport && <TooltipButton className="kplex-thought-link-export" label={nativeExport.label} draggable
       data-kplex-link-export="true"
       onPointerDown={/** An export starts native HTML dragging and never a spatial body gesture. */ event => event.stopPropagation()}
-      onClick={/** Click, touch, and keyboard give the same existing clipboard affordance. */ event => {
+      onClick={/** Click, touch and keyboard use the existing clipboard or Move action. */ event => {
         event.stopPropagation();
-        nativeExport.copy();
+        nativeExport.activate();
       }}
       onDoubleClick={/** Export is independent of native document opening. */ event => event.stopPropagation()}
-    ><ObsidianIcon name="link-2" size={13} /></TooltipButton>}
+    ><ObsidianIcon name={nativeExport.icon ?? "link-2"} size={13} /></TooltipButton>}
     {spatialAnchored && <span className="kplex-thought-anchor" role="img" aria-label={translate("elastic.anchorHint")}
       data-kplex-control-tooltip><ObsidianIcon name="anchor" size={12} /></span>}
     {spatialActions && <TooltipButton className="kplex-thought-spatial-actions" label={spatialActions.label}

@@ -9539,6 +9539,11 @@ export default class KplexPlugin extends Plugin {
     return !this.unloading && this.structuralDropOwner().open(origin, target, options);
   }
 
+  /** Move an explicitly dropped native folder using the existing structural confirmation. */
+  openCanvasFolderDrop(source: TFolder, target: TFolder, immediateMove: boolean): boolean {
+    return !this.unloading && this.structuralDropOwner().openFolderMove(source, target, immediateMove);
+  }
+
   /** Reuse the structural assignment dialog for an explicit connector conversion. */
   changeTagAssignment(note: GraphPage, tag: GraphPage, toNoteType: boolean, current: () => boolean): boolean {
     return !this.unloading && this.structuralDropOwner().assign(note, tag, toNoteType ? "note-type" : "tag", true, current);

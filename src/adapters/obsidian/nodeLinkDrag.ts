@@ -1,16 +1,16 @@
 /**
- * Native Obsidian link-drag boundary for Plex nodes. Desktop HTML drag events use the same
- * guarded DragManager.dragLink/onDragStart pair as native links; touch/gate gestures remain
- * caller-owned. One captured canonical node, displayed occurrence/relationship and view-owner
- * lifetime live only for the gesture.
- * Reading a drop resolves that exact existing node, with no enumeration, acquisition or writes.
+ * Obsidian drag boundary for Plex nodes. Desktop links use the native DragManager; folders
+ * use a private HTML drag payload that only Plex can turn into a physical move. Touch and
+ * gate gestures remain caller-owned. Captured node identity and occurrence live for one
+ * gesture. Reading a drop performs no enumeration, acquisition or writes.
  */
-import type { App } from "obsidian";
+import type { App, TFolder } from "obsidian";
 import type { NodeRef } from "../../core/plex/actions";
 import { tagDisplayName } from "../../core/graph/presentation";
 import type { GraphPage, LinkDirection, RelationType, Role } from "../../types";
 import { actionNodeRef, resolveActionPage } from "./actionNode";
-import { getDraggedFile } from "./fileExplorerDrag";
+import { getDraggedFile, getDraggedFolder, singleFileExplorerDragCandidate } from "./fileExplorerDrag";
+import { graphFolder, graphFolderPath } from "./graphFolder";
 import {canonicalWebUrl, webUrlOrigin} from "./urlIdentity";
 
 /** Captured canonical relationship context, never permission to mutate without current scene admission. */
@@ -41,6 +41,15 @@ type DragManagerBridge = {
 // plain HTML text travels through CodeMirror's ordinary external-text drop path.
 const plainTagDrags = new WeakMap<App, NodeLinkDragSource>();
 
+const canvasFolderDragType = "application/x-kplex-folder";
+const canvasFolderDrags = new WeakMap<App, Readonly<{
+  source: NodeLinkDragSource;
+  folder: TFolder;
+  path: string;
+  token: string;
+}>>();
+let folderDragSequence = 0;
+
 /** Feature-detect the reviewed unpublished API at one host boundary. */
 function dragManager(app: App): DragManagerBridge | undefined {
   return (app as App & { dragManager?: DragManagerBridge }).dragManager;
@@ -51,20 +60,34 @@ export function canDragNodeLink(page: GraphPage): boolean {
   return !page.transient && !page.isFolder;
 }
 
+/** A regular canvas can also export a persistent folder other than the vault root. */
+export function canDragCanvasNode(page: GraphPage): boolean {
+  const folderPath = graphFolderPath(page);
+  return canDragNodeLink(page) || (!page.transient && folderPath !== null && folderPath !== "/");
+}
+
 /**
- * Start an actual native drag synchronously during HTML dragstart. Never manufacture a DragEvent
- * or claim another drag's manager state. Tags travel as ordinary tag text, rather than a fictitious
- * internal heading link. Missing native link capabilities refuse file/URL/placeholder gestures;
- * tags use standard HTML text and the same bounded captured identity for Plex consumers.
+ * Start the drag synchronously during HTML dragstart. Native links use Obsidian's manager,
+ * tags travel as plain text, and folders carry a private navigation and move token. Never claim
+ * another drag's manager state or use a folder as an outbound link.
  * @returns The exact source token to retire on drag end, or null when no drag was accepted.
  */
 export function startNodeLinkDrag(app: App, page: GraphPage, event: DragEvent, owner: object, role: Role | "center", title: string, sourcePath: string,
   occurrence?: NodeLinkDragOccurrence): NodeLinkDragSource | null {
   const manager = dragManager(app);
-  if (!event.dataTransfer || !canDragNodeLink(page) || manager?.draggable || plainTagDrags.has(app)) return null;
+  if (!event.dataTransfer || !canDragCanvasNode(page) || manager?.draggable || plainTagDrags.has(app) || canvasFolderDrags.has(app)) return null;
   if (page.file && app.vault.getFileByPath(page.file.path) !== page.file) return null;
   const source: NodeLinkDragSource = { kind: "kplex-node-link", owner, node: actionNodeRef(page), role, ...(occurrence ? {occurrence} : {}) };
   try {
+    if (page.isFolder) {
+      const folder = graphFolder(app, page);
+      if (!folder || !occurrence?.id) return null;
+      const token = String(++folderDragSequence);
+      event.dataTransfer.setData(canvasFolderDragType, token);
+      event.dataTransfer.effectAllowed = "copyMove";
+      canvasFolderDrags.set(app, {source, folder, path: folder.path, token});
+      return source;
+    }
     if (page.isTag) {
       event.dataTransfer.setData("text/plain", `#${tagDisplayName(page.path, true).replace(/^#/, "")}`);
       event.dataTransfer.effectAllowed = "copyLink";
@@ -104,6 +127,23 @@ export function isNodeLinkDragCurrent(source: NodeLinkDragSource | null): boolea
     && typeof source.occurrence.current === "function" && source.occurrence.current());} catch {return false;}
 }
 
+/** Recognize both native Files folders and exact, live canvas folder drags. A retired
+ * private payload stays handled so it cannot fall through to a generic link or import. */
+export function readFolderDropSource(app: App, event: Pick<DragEvent, "dataTransfer" | "type">): {folder: TFolder | null; fromCanvas: boolean} | null {
+  const nativeDrag = dragManager(app)?.draggable;
+  if (!event.dataTransfer?.types?.includes(canvasFolderDragType)) {
+    const folder = getDraggedFolder(app);
+    return folder ? {folder: singleFileExplorerDragCandidate(nativeDrag) === folder ? folder : null, fromCanvas: false} : null;
+  }
+  const drag = canvasFolderDrags.get(app);
+  // The browser exposes only the type while hovering. The drop must also present the
+  // token from this exact gesture, including across documents within one Obsidian app.
+  const folder = drag && !nativeDrag && isNodeLinkDragCurrent(drag.source)
+    && drag.folder.path === drag.path && app.vault.getFolderByPath(drag.path) === drag.folder
+    && (event.type !== "drop" || event.dataTransfer.getData(canvasFolderDragType) === drag.token) ? drag.folder : null;
+  return {folder, fromCanvas: true};
+}
+
 /** Read the one URL from a browser URI-list. Comments carry no target identity. */
 export function draggedHttpUrl(event?: Pick<DragEvent, "dataTransfer">): string | null {
   const uris = event?.dataTransfer?.getData("text/uri-list").split(/\r?\n/).map(line => line.trim())
@@ -115,6 +155,7 @@ export function draggedHttpUrl(event?: Pick<DragEvent, "dataTransfer">): string 
 
 /** Resolve exact native files, captured Plex identities and single existing web/tag links without scans, parsing note bodies or creating targets. Selected cold files may use the existing physical-search facade; only accepted navigation materializes them. */
 export function draggedGraphPage(app: App, read: {get(path: string): GraphPage | undefined; getVaultSearchPage?(path: string): GraphPage | null | undefined}, event?: Pick<DragEvent, "dataTransfer">): GraphPage | null {
+  if (event?.dataTransfer?.types?.includes(canvasFolderDragType)) return null;
   const source = nodeLinkDragSource(app);
   if (source) {
     const page = resolveActionPage({get: identity => read.get(identity) ?? read.getVaultSearchPage?.(identity) ?? undefined}, source.node);
@@ -139,6 +180,7 @@ export function draggedGraphPage(app: App, read: {get(path: string): GraphPage |
 
 /** Retire only the exact accepted source; native global dragend may already have cleaned it up. */
 export function finishNodeLinkDrag(app: App, source: NodeLinkDragSource | null): void {
+  if (source && canvasFolderDrags.get(app)?.source === source) canvasFolderDrags.delete(app);
   if (source && plainTagDrags.get(app) === source) plainTagDrags.delete(app);
   const manager = dragManager(app);
   if (source && manager?.draggable?.source === source) manager.onDragEnd?.();

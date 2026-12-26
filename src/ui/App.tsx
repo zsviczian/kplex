@@ -102,13 +102,13 @@ import {nodeMarkdownLink} from "./nodeMarkdownLink";
 import { createLegacyGraphSearchRead } from "../adapters/obsidian/graphContracts";
 import { isEmbeddedMarkdownLeaf } from "../adapters/obsidian/embeddedMarkdownLeaf";
 import { focusEmbeddedMarkdown } from "../adapters/obsidian/embeddedMarkdownFocus";
-import { getDraggedFile, getDraggedFolder } from "../adapters/obsidian/fileExplorerDrag";
+import { getDraggedFile } from "../adapters/obsidian/fileExplorerDrag";
 import { graphFolder } from "../adapters/obsidian/graphFolder";
 import {captureAttachmentVisibility} from "../core/plex/attachmentVisibility";
 import {isObsidianUri} from "../adapters/obsidian/urlIdentity";
 import {readViewConfiguration} from "../core/plex/views/configuration";
 import {externalFilesPayload} from "../adapters/obsidian/externalFileImport";
-import { canDragNodeLink, draggedGraphPage, finishNodeLinkDrag, nodeLinkDragSource, startNodeLinkDrag, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
+import { canDragNodeLink, draggedGraphPage, finishNodeLinkDrag, nodeLinkDragSource, readFolderDropSource, startNodeLinkDrag, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
 import { registerFilePropertiesCenter, type FilePropertiesCenterLease } from "../adapters/obsidian/filePropertiesCenter";
 import { ActionButton } from "./components/ActionButton";
 import { DoubleTapGesture } from "./components/DoubleTapGesture";
@@ -1368,9 +1368,12 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   /** Accept current native files and exact Plex URL/tag/placeholder links without source acquisition. */
   const handlePlexDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
     if (documentSession.plexView.definition.editorHosting !== undefined && (event.target as Element).closest(".kplex-central-editor-overlay")) return;
-    if (getDraggedFolder(plugin.app)) {event.preventDefault(); return;}
+    const folderDrop = readFolderDropSource(plugin.app, event);
+    if (folderDrop) {
+      event.preventDefault(); event.dataTransfer.dropEffect = folderDrop.folder ? "copy" : "none"; return;
+    }
     const target = draggedGraphPage(plugin.app, plugin.index, event);
-    if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !getDraggedFolder(plugin.app) && !nodeLinkDragSource(plugin.app)) {
+    if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !nodeLinkDragSource(plugin.app)) {
       event.preventDefault(); event.dataTransfer.dropEffect = "copy"; return;
     }
     if (!target && (nodeLinkDragSource(plugin.app) || !getDraggedFile(plugin.app)) && !event.dataTransfer.types.includes("text/plain")) return;
@@ -1380,19 +1383,21 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   /** Re-center on an existing dropped endpoint; only native files may wait for partial indexing. */
   const handlePlexDrop = (event: ReactDragEvent<HTMLDivElement>) => {
     if (documentSession.plexView.definition.editorHosting !== undefined && (event.target as Element).closest(".kplex-central-editor-overlay")) return;
-    if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !getDraggedFolder(plugin.app) && !nodeLinkDragSource(plugin.app)) {
+    const folderDrop = readFolderDropSource(plugin.app, event);
+    if (folderDrop) {
       event.preventDefault(); event.stopPropagation();
-      const origin = plugin.index.get(activePathRef.current);
-      if (origin) plugin.openExternalFileImports(origin, externalFilesPayload(event.dataTransfer), "child", hostLeaf, actions.surfaceId);
-      return;
-    }
-    const folder = getDraggedFolder(plugin.app);
-    if (folder) {
-      event.preventDefault(); event.stopPropagation();
+      const {folder} = folderDrop;
+      if (!folder) return;
       pendingFileExplorerDropRef.current = null;
       const path = folder === plugin.app.vault.getRoot() ? "folder:/" : `folder:${folder.path}`;
       plugin.index.primeSavedNavigation([path]);
       const page = plugin.index.get(path); if (page?.isFolder) activate(page, true, true, "user", true);
+      return;
+    }
+    if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !nodeLinkDragSource(plugin.app)) {
+      event.preventDefault(); event.stopPropagation();
+      const origin = plugin.index.get(activePathRef.current);
+      if (origin) plugin.openExternalFileImports(origin, externalFilesPayload(event.dataTransfer), "child", hostLeaf, actions.surfaceId);
       return;
     }
     let target = draggedGraphPage(plugin.app, plugin.index, event);

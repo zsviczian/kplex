@@ -73,7 +73,9 @@ import { Keymap, Menu, Notice, Platform, type TFile, type WorkspaceLeaf } from "
 import { addNativeSubmenu } from "../adapters/obsidian/nativeSubmenu";
 import {addNodeLinkCopyMenu} from "../adapters/obsidian/nodeLinkClipboard";
 import { getDraggedFile, getDraggedFolder } from "../adapters/obsidian/fileExplorerDrag";
-import { canDragNodeLink, draggedGraphPage, draggedHttpUrl, finishNodeLinkDrag, isNodeLinkDragCurrent, nodeLinkDragSource, startNodeLinkDrag, type NodeLinkDragRelationship, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
+import { graphFolder } from "../adapters/obsidian/graphFolder";
+import { prepareNativeMove } from "../adapters/obsidian/physicalNodeMove";
+import { canDragCanvasNode, draggedGraphPage, draggedHttpUrl, finishNodeLinkDrag, isNodeLinkDragCurrent, nodeLinkDragSource, readFolderDropSource, startNodeLinkDrag, type NodeLinkDragRelationship, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
 import { urlEmbed, youtubeEmbed } from "./features/urlEmbed";
 import { isWebViewerAvailable } from "../adapters/obsidian/externalUrl";
 import {isObsidianUri} from "../adapters/obsidian/urlIdentity";
@@ -1473,10 +1475,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const areaOutline = useRef<HoverHighlight<Exclude<AreaHoverState, null>> | null>(null);
   const [externalDropZone, setDropZone] = useState<GateRole | "center" | null>(null);
   const [externalDropTip, setExternalDropTip] = useState<CanvasDropTip | null>(null);
-  /** One lifecycle clears navigation, import and relationship guidance with the corresponding preview. */
-  const setExternalDropZone = (zone: GateRole | "center" | null, tip: CanvasDropTip | null = null): void => {
+  const [folderDropId, setFolderDropId] = useState<string | null>(null);
+  /** Clear all native previews together, including the exact folder body highlighted by a move. */
+  const setExternalDropZone = (zone: GateRole | "center" | null, tip: CanvasDropTip | null = null, folderId: string | null = null): void => {
     setDropZone(zone);
     setExternalDropTip(tip);
+    setFolderDropId(folderId);
   };
   const [propertyDropArea, setPropertyDropArea] = useState<string | null>(null);
   const [spatialDropReady, setSpatialDropReady] = useState(false);
@@ -3640,7 +3644,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     // HTML dragstart requires the default mouse gesture and its original DOM source. Moving an
     // overflow row through pointer capture would remove that source before native drag can begin.
     // Touch and pen retain their existing pointer owner; gates keep their connector gesture.
-    if (event.pointerType === "mouse" && event.button === 0 && canDragNodeLink(node.page)) {
+    if (event.pointerType === "mouse" && event.button === 0 && canDragCanvasNode(node.page)) {
       areaOutline.current?.clear();
       clearHoverIntent(true);
       event.stopPropagation();
@@ -4309,11 +4313,52 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     return true;
   };
 
+  /** Folder moves require an explicit child target; center drops use the shell's navigation route. */
+  const routeFolderDrop = (event: DragEvent<HTMLDivElement>, commit: boolean): boolean => {
+    const source = readFolderDropSource(plugin.app, event);
+    if (!source) return false;
+    const root = event.currentTarget;
+    const {clientX, clientY} = event;
+    const hit = root.ownerDocument.elementFromPoint(clientX, clientY);
+    const target = hit && root.contains(hit) ? externalFileDropTarget(clientX, clientY, hit) : "blocked";
+    // Keep Files admission into empty Exploration Canvas space. Its center is still a destination.
+    if (source.folder && !source.fromCanvas && elastic && target === null) return false;
+    const navigate = source.folder && (target === "center" || (!elastic && target === null));
+    if (commit && navigate) return true;
+    if (navigate) {
+      setExternalDropZone("center");
+      setPropertyDropArea(null);
+      setSpatialDropReady(false);
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+      return true;
+    }
+    const page = target === "child" ? dropOriginAt(clientX, clientY, hit) : undefined;
+    const destination = page ? graphFolder(plugin.app, page) : null;
+    const folderId = hit?.closest("[data-kplex-gate]")?.closest<HTMLElement>("[data-kplex-keyboard-id]")?.dataset.kplexKeyboardId;
+    const allowed = !viewFailed && (!elastic || canEditElastic(elastic.documentKey));
+    event.preventDefault();
+    event.stopPropagation();
+    setSpatialDropReady(false);
+    setPropertyDropArea(null);
+    if (commit) {
+      if (allowed && source.folder && destination) plugin.openCanvasFolderDrop(source.folder, destination, event.altKey);
+      return true;
+    }
+    const eligible = allowed && source.folder && destination && prepareNativeMove(plugin.app, source.folder, destination).ok;
+    if (eligible && !folderId) externalDropPoint.current = toWorld(clientX, clientY);
+    setExternalDropZone(eligible && !folderId ? "child" : null, eligible ? "tips.dropFolder" : null, eligible ? folderId ?? null : null);
+    event.dataTransfer.dropEffect = eligible ? "move" : "none";
+    return true;
+  };
+
   /** Accept native files or captured Plex links; same-view node drags retain relinking semantics. */
   const dragExternalFileOver = (event: DragEvent<HTMLDivElement>): void => {
     // A bound occurrence editor owns its native text drop; changing dropEffect here can suppress
     // the browser's drop before the corresponding drop handler has a chance to yield ownership.
     if ((event.target as Element | null)?.closest(".kplex-central-editor-overlay")) {setExternalDropZone(null);setPropertyDropArea(null);setSpatialDropReady(false); return;}
+    if (routeFolderDrop(event, false)) return;
     if (routeSpatialDrop(event, false)) return;
     externalDropPoint.current = toWorld(event.clientX, event.clientY);
     if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !getDraggedFolder(plugin.app) && !nodeLinkDragSource(plugin.app)) {
@@ -4409,6 +4454,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     setExternalDropZone(null);
     setPropertyDropArea(null);
     if ((event.target as Element | null)?.closest(".kplex-central-editor-overlay")) return;
+    if (routeFolderDrop(event, true)) return;
     if (routeSpatialDrop(event, true)) return;
     if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !getDraggedFolder(plugin.app) && !nodeLinkDragSource(plugin.app)) {
       const element = event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY);
@@ -6311,13 +6357,19 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       spatialId={spatialId}
       spatialAnchored={Boolean(spatialId && elastic?.isAnchored?.(spatialId))}
       dragging={isDraggedNode(baseNode)}
+      folderDropTarget={folderDropId === sceneNodeKeys.get(baseNode)}
       flair={activeNodeFlair === baseNode.page.path}
       connectionState={connectionStateFor(baseNode)}
       onActivate={/** Capture the clicked occurrence; explicit placeholder folder gestures retain their target. */ (_node, event) => {if (!viewFailed) activateNode(baseNode.page, sceneNodeKeys.get(baseNode), event);}}
       onOpen={/** Explicit create/center gestures cannot also open a file on their double-click event. */ (_, event) => { if (!viewFailed && !isPlaceholderFolderGesture(baseNode.page, event) && !isCenterNodeGesture(event)) openNode(baseNode.page); }}
-      nativeDraggable={!elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor}
-      nativeExport={elastic && !viewFailed && canDragNodeLink(baseNode.page) && !hasCentralEditor ? {label: elastic.labels.exportHandle,
-        copy: () => runNodeAction("node.copy-link", baseNode.page, sceneNodeKeys.get(baseNode))} : undefined}
+      nativeDraggable={!elastic && !viewFailed && canDragCanvasNode(baseNode.page) && !hasCentralEditor}
+      nativeExport={elastic && !viewFailed && canDragCanvasNode(baseNode.page) && !hasCentralEditor ? baseNode.page.isFolder ? {
+        label: translate("actions.node.move"), icon: "folder-input",
+        activate: () => runNodeAction("node.move", baseNode.page, sceneNodeKeys.get(baseNode)),
+      } : {
+        label: elastic.labels.exportHandle,
+        activate: () => runNodeAction("node.copy-link", baseNode.page, sceneNodeKeys.get(baseNode)),
+      } : undefined}
       spatialActions={spatialId !== undefined && spatialId === spatialActionsCard && !viewFailed && !hasCentralEditor ? {
           label: translate("elastic.cardActions"),
           open: /** Show this card's Canvas actions from its own button. */ () => {
@@ -6577,12 +6629,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
                 nodeStyleLayers(node.page, child.relation, node.role, paintSettings), trace.layers, paint));
             return <div
               key={child.key}
-              className={`kplex-expanded-mini-thought${cluster.parent.role === "sibling" ? " is-sibling-descendant" : ""}${findNodePaths.has(child.relation.page.path) ? " is-find-match" : ""}${keyboardSelection === child.key ? " is-keyboard-selected" : ""}`}
+              className={`kplex-expanded-mini-thought${cluster.parent.role === "sibling" ? " is-sibling-descendant" : ""}${findNodePaths.has(child.relation.page.path) ? " is-find-match" : ""}${keyboardSelection === child.key ? " is-keyboard-selected" : ""}${folderDropId === child.key ? " is-folder-drop-target" : ""}`}
               data-kplex-keyboard-id={child.key}
               aria-current={keyboardSelection === child.key ? "true" : undefined}
               aria-labelledby={accessibleNameId}
               data-kplex-path={child.relation.page.path}
-              draggable={canDragNodeLink(child.relation.page)}
+              draggable={canDragCanvasNode(child.relation.page)}
               onDragStart={/** A descendant exports its exact displayed key without acquiring another occurrence's primary-edge authority. */ (event: DragEvent<HTMLDivElement>) => beginNativeNodeDrag(child.relation.page, "child", child.label, event)}
               onDragEnd={endNativeNodeDrag}
               style={{

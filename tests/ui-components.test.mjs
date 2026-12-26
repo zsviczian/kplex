@@ -1407,7 +1407,7 @@ const classicFixturePolicy=(layout=classicLayout.buildScene)=>({policyKey:classi
   layout,sections:classicLayout.buildSectionExpandedScene,bind:classicLayout.bindSceneNeighborhood,dropRole:classicAreaDropRole,editorKey:classicEditorKey,editorIdentity:classicEditorIdentity});
 const classic=classicFixturePolicy();
 
-import {canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag} from ${JSON.stringify(join(root,"src/adapters/obsidian/nodeLinkDrag.ts"))};
+import {canDragCanvasNode,startNodeLinkDrag,finishNodeLinkDrag} from ${JSON.stringify(join(root,"src/adapters/obsidian/nodeLinkDrag.ts"))};
 import React, { useId, useMemo, useCallback } from "react";
 import {classicExpandedChildren} from ${JSON.stringify(join(root,'src/core/plex/views/classic/projection.ts'))};
 import { flushSync } from "react-dom";
@@ -1473,7 +1473,7 @@ function Scene({ scene: sourceScene, expanded }) {
   const miniNamePrefix = useId();
   const scene = useMemo(() => ({ ...sourceScene, edges:sourceScene.edges??[], zoneViewports: {}, zoneAreas: {} }), [sourceScene]);
   const centralEditorPage = expanded ? centerPage : null;
-  const sectionExpansion = null, expandedScrollTop = useMemo(() => ({}), []);
+  const sectionExpansion = null, folderDropId = null, expandedScrollTop = useMemo(() => ({}), []);
   const visibleNodePaths = useMemo(() => new Set(scene.nodes.map((item) => item.page.path)), [scene.nodes]);
   const renderedNodeMap = useMemo(() => new Map(scene.nodes.map((item) => [item.page.path, { ...item }])), [scene.nodes]);
   ${uiDefinitions("src/ui/PlexGraph.tsx", ["expandedChildRelations", "areaForNode", "isEditorOccurrence", "canExpandEditorForNode", "navigationNode", "isDraggedNode", "paintedNodeStyles", "classicEditorCounts", "sceneNodeKeys", "expandedClusters", "nativeDragRelationship", "beginNativeNodeDrag", "endNativeNodeDrag", "renderNode", "renderExpandedCluster"])}
@@ -1662,7 +1662,7 @@ const classicFixturePolicy=(layout=classicLayout.buildScene)=>({policyKey:classi
   layout,sections:classicLayout.buildSectionExpandedScene,bind:classicLayout.bindSceneNeighborhood,dropRole:classicAreaDropRole});
 const classic=classicFixturePolicy();
 
-import {canDragNodeLink} from ${JSON.stringify(join(root,"src/adapters/obsidian/nodeLinkDrag.ts"))};
+import {canDragCanvasNode} from ${JSON.stringify(join(root,"src/adapters/obsidian/nodeLinkDrag.ts"))};
 import {markdownZoomMode,withMarkdownZoomMode} from ${JSON.stringify(join(root,"src/core/plex/markdownZoomPreferences.ts"))};
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from "react";
 import {TooltipButton} from ${JSON.stringify(join(root,"src/ui/components/TooltipButton.tsx"))};
@@ -1743,9 +1743,9 @@ try{
 
 /** Exercise production fixed-target routing with real DOM hit tests and the actual host file-drag adapter. */
 function externalAndPinnedDropBrowserEntry() {
-  const callbacks = uiDefinitions("src/ui/structuralConnectionActions.ts",["tagMembershipPair"])+uiDefinitions("src/ui/StructuralNodeDropActions.ts",["structuralDropKind", "structuralAreaDrop"])+uiDefinitions("src/ui/PlexGraph.tsx", ["normalizedRole", "semanticRoleForGate", "toWorld", "isAreaControlTarget", "isEmptyAreaTarget", "areaHoverAt",
+  const callbacks = uiDefinitions("src/ui/App.tsx",["handlePlexDrop"])+uiDefinitions("src/ui/structuralConnectionActions.ts",["tagMembershipPair"])+uiDefinitions("src/ui/StructuralNodeDropActions.ts",["structuralDropKind", "structuralAreaDrop"])+uiDefinitions("src/ui/PlexGraph.tsx", ["normalizedRole", "semanticRoleForGate", "toWorld", "isAreaControlTarget", "isEmptyAreaTarget", "areaHoverAt",
     "relationshipDropRoles", "historyRelationshipTarget", "clearHistoryDragHover", "updateHistoryDragHover", "openHistoryRelationshipMenu",
-    "beginNativeNodeDrag", "endNativeNodeDrag", "nativeDragRelationship", "navigationNode", "isDraggedNode", "dropOriginAt", "externalFileDropTarget", "propertyAssignmentAt", "routeSpatialDrop", "dragExternalFileOver", "leaveExternalFile", "dropExternalFile", "semanticRoleForPosition", "nodeDropRole", "commitNodeAreaDrop", "relationshipDropArea", "up"]);
+    "beginNativeNodeDrag", "endNativeNodeDrag", "nativeDragRelationship", "navigationNode", "isDraggedNode", "dropOriginAt", "externalFileDropTarget", "propertyAssignmentAt", "routeSpatialDrop", "routeFolderDrop", "dragExternalFileOver", "leaveExternalFile", "dropExternalFile", "semanticRoleForPosition", "nodeDropRole", "commitNodeAreaDrop", "relationshipDropArea", "up"]);
   return `
 import {gateGroupRole,gateCreationRole,sourceGateRole} from ${JSON.stringify(join(root,'src/ui/features/gateRelationshipIntent.ts'))};
 import {areaContains} from ${JSON.stringify(join(root,'src/core/contracts/areaGeometry.ts'))};
@@ -1758,8 +1758,11 @@ const classicFixturePolicy=(layout=classicLayout.buildScene)=>({policyKey:classi
 let classic=classicFixturePolicy(),occurrenceEditorPolicy=false;
 const elastic=undefined,spatialPointer={current:null},setSpatialDropReady=()=>{};
 
-import {getDraggedFile} from ${JSON.stringify(join(root,"src/adapters/obsidian/fileExplorerDrag.ts"))};
-import {draggedGraphPage,nodeLinkDragSource,startNodeLinkDrag,finishNodeLinkDrag,isNodeLinkDragCurrent} from ${JSON.stringify(join(root,"src/adapters/obsidian/nodeLinkDrag.ts"))};
+import {TFolder} from 'obsidian';
+import {getDraggedFile,getDraggedFolder} from ${JSON.stringify(join(root,"src/adapters/obsidian/fileExplorerDrag.ts"))};
+import {graphFolder} from ${JSON.stringify(join(root,"src/adapters/obsidian/graphFolder.ts"))};
+import {prepareNativeMove} from ${JSON.stringify(join(root,"src/adapters/obsidian/physicalNodeMove.ts"))};
+import {draggedGraphPage,nodeLinkDragSource,startNodeLinkDrag,finishNodeLinkDrag,isNodeLinkDragCurrent,readFolderDropSource} from ${JSON.stringify(join(root,"src/adapters/obsidian/nodeLinkDrag.ts"))};
 import {actionNodeRef,resolveActionPage} from ${JSON.stringify(join(root,'src/adapters/obsidian/actionNode.ts'))};
 import {captureSurfaceContinuation} from ${JSON.stringify(join(root,"src/ui/surfaceContinuation.ts"))};
 import {plexAreaDropMeaning} from ${JSON.stringify(join(root,"src/core/plex/views/dropTargets.ts"))};
@@ -1767,18 +1770,21 @@ const check=(ok,message)=>{if(!ok)throw new Error(message)},result=document.quer
 try {
  const origin={path:"Origin.md",file:{path:"Origin.md",extension:"md"}},target={path:"Dropped.md",file:{path:"Dropped.md",extension:"md"}};
  const pages=new Map([[origin.path,origin],[target.path,target]]),filePaths=new Set([origin.path,target.path]),blocked=new Map();
- const index={get:path=>pages.get(path),isSemanticWriteReady:()=>true,neighbours:(page,role)=>(scene.edges??[]).filter(edge=>edge.sourcePath===page.path&&edge.role===role).map(edge=>({page:pages.get(edge.targetPath),role:edge.role,relationType:edge.relationType,typeDefinition:edge.typeDefinition,linkDirection:edge.direction})),gateNeighbourPaths:(page,gate)=>blocked.get(gate)||new Set()};
- const calls=[],navigated=[],destinationIntents=[],hostLeaf={id:"owning-leaf"},actionSurfaceId="drop-fixture";
+ const index={get:path=>pages.get(path),primeSavedNavigation:()=>{},isSemanticWriteReady:()=>true,neighbours:(page,role)=>(scene.edges??[]).filter(edge=>edge.sourcePath===page.path&&edge.role===role).map(edge=>({page:pages.get(edge.targetPath),role:edge.role,relationType:edge.relationType,typeDefinition:edge.typeDefinition,linkDirection:edge.direction})),gateNeighbourPaths:(page,gate)=>blocked.get(gate)||new Set()};
+ const calls=[],navigated=[],destinationIntents=[],moves=[],folders=new Map(),hostLeaf={id:"owning-leaf"},actionSurfaceId="drop-fixture";
+ const rootFolder=Object.assign(new TFolder(),{path:"/",name:"",parent:null});
  const snapshot={mounted:true,interactionRevision:1,center:{identity:origin.path}};let shown=null,hoverCleared=0;
- const plugin={settings:{lateralCreationRoles:{left:"left",right:"right"}},app:{dragManager:{draggable:{type:"file",file:{path:target.path}}},vault:{getFileByPath:path=>filePaths.has(path)?pages.get(path)?.file??{path}:null}},
+ const plugin={index,settings:{lateralCreationRoles:{left:"left",right:"right"}},app:{dragManager:{draggable:{type:"file",file:{path:target.path}}},vault:{getFileByPath:path=>filePaths.has(path)?pages.get(path)?.file??{path}:null,getRoot:()=>rootFolder,getFolderByPath:path=>folders.get(path)??null,getAbstractFileByPath:path=>folders.get(path)??null}},
   actionManager:{readSnapshot:()=>({...snapshot,center:{...snapshot.center}})},
-  openStructuralNodeDrop:()=>false,openRelationModal:options=>calls.push(options),showKplexMenuAtPosition:(menu,point,doc)=>{shown={menu,point,doc}}};
+  openStructuralNodeDrop:()=>false,openCanvasFolderDrop:(...args)=>moves.push(args),openRelationModal:options=>calls.push(options),showKplexMenuAtPosition:(menu,point,doc)=>{shown={menu,point,doc}}};
  const translate=key=>key,clearHoverIntent=()=>hoverCleared++,onActivate=(page,intent)=>{navigated.push(page);destinationIntents.push(intent)};
+ const documentSession={plexView:{definition:{editorHosting:undefined}}},pendingFileExplorerDropRef={current:null};
+ const activate=page=>onActivate(page,"destination");
  class Menu {items=[];addItem(build){const item={setTitle(value){this.title=value;return this},setIcon(){return this},onClick(value){this.run=value;return this}};build(item);this.items.push(item)}}
  const surface=document.body.appendChild(document.createElement("div"));surface.style.cssText="position:absolute;left:0;top:0;width:900px;height:650px";
  const nativeNodeDrag={current:null},viewSession=undefined;const viewport={current:surface},camera={current:{x:0,y:0,scale:1}},neighborhood={center:origin},historyDragHover={current:null};
  const settings={lateralArrangement:"split"};
- const externalDropPoint={current:null};let connectDrag=null,nodeDrag=null,externalDropZone=null,propertyDropArea=null;const setExternalDropZone=value=>{externalDropZone=value},setPropertyDropArea=value=>{propertyDropArea=value};const areaResizeDrag={current:null},pendingGateLongPress={current:null},touchLongPress={current:null},suppressActivateUntil={current:0};
+ const externalDropPoint={current:null};let connectDrag=null,nodeDrag=null,externalDropZone=null,propertyDropArea=null,folderHover=null;const setExternalDropZone=(value,tip,folder=null)=>{externalDropZone=value;folderHover=folder},setPropertyDropArea=value=>{propertyDropArea=value};const areaResizeDrag={current:null},pendingGateLongPress={current:null},touchLongPress={current:null},suppressActivateUntil={current:0};
  const finishAreaSettingsDismiss=()=>{},setConnectDrag=value=>{connectDrag=value},setNodeDrag=value=>{nodeDrag=value},renderedNodeMap=new Map();
  const optimisticCommitToken={current:0};let optimistic=null,updating=false;
  const setOptimisticRelink=value=>{optimistic=value},setRelationshipUpdating=value=>{updating=value};
@@ -1907,6 +1913,46 @@ try {
   check(calls.at(-1).mode==="relink"&&calls.at(-1).origin===origin,"Compass sequential primary move lost its existing authority");endNativeNodeDrag();
  }
  other.removeEventListener("dragstart",startHandler);
+
+ // A folder center always navigates. A child gate or explicit child area is the physical move target.
+ const sourceFolder=Object.assign(new TFolder(),{path:"Source",name:"Source",parent:rootFolder});
+ const targetFolder=Object.assign(new TFolder(),{path:"Destination",name:"Destination",parent:rootFolder});
+ for(const folder of [sourceFolder,targetFolder])folders.set(folder.path,folder);
+ const sourcePage={path:"folder:Source",isFolder:true},folderPage={path:"folder:Destination",isFolder:true};
+ pages.set(sourcePage.path,sourcePage);pages.set(folderPage.path,folderPage);
+ const folderCenter={page:folderPage,role:"center"};scene.nodes=[folderCenter];scene.projection=undefined;scene.entryOccurrence=undefined;
+ center.dataset.kplexPath=folderPage.path;center.dataset.kplexKeyboardId=folderPage.path;sceneNodeKeys.set(folderCenter,folderPage.path);
+ const childGate=center.appendChild(document.createElement("span"));childGate.dataset.kplexGate="bottom";
+ childGate.style.cssText="position:absolute;left:45px;top:90px;width:12px;height:12px";
+ const finishFolderDrop=event=>{dropExternalFile(event);if(!event.stopped)handlePlexDrop(event);};
+ plugin.app.dragManager.draggable={type:"folder",file:sourceFolder};
+ e=event(90,90);dragExternalFileOver(e);
+ check(e.stopped&&externalDropZone==="center"&&folderHover===null&&e.dataTransfer.dropEffect==="copy","Folder center did not preview navigation");
+ finishFolderDrop(event(90,90));
+ check(navigated.at(-1)===sourcePage&&moves.length===0,"Native Files drop on a folder center attempted a physical move");
+ e=event(110,155);dragExternalFileOver(e);
+ check(e.stopped&&folderHover===folderPage.path&&e.dataTransfer.dropEffect==="move","Native Files drop did not preview the folder child gate");
+ finishFolderDrop(event(110,155));
+ check(moves.length===1&&moves[0][0]===sourceFolder&&moves[0][1]===targetFolder&&folderHover===null,"Native Files drop did not dispatch the exact structural move");
+ targetFolder.parent=sourceFolder;
+ e=event(110,155);dragExternalFileOver(e);
+ check(e.stopped&&e.dataTransfer.dropEffect==="none"&&folderHover===null,"Descendant folder incorrectly accepted a move");
+ targetFolder.parent=rootFolder;
+ plugin.app.dragManager.draggable=null;
+ const folderTransfer=new DataTransfer(),folderOwner=document.createElement("div");
+ const folderDrag=startNodeLinkDrag(plugin.app,sourcePage,new DragEvent("dragstart",{dataTransfer:folderTransfer}),folderOwner,"center","Source","",{id:"another-canvas-folder",current:()=>true});
+ check(folderDrag,"Second canvas did not create a folder drag");
+ const priorFolderNavigation=navigated.length;
+ finishFolderDrop({...event(90,90),type:"drop",dataTransfer:folderTransfer,altKey:true});
+ check(navigated.length===priorFolderNavigation+1&&navigated.at(-1)===sourcePage&&moves.length===1,"Cross-canvas center drop must navigate even with Alt");
+ other.dataset.kplexPath=folderPage.path;
+ finishFolderDrop({...event(330,110),type:"drop",dataTransfer:folderTransfer});
+ check(moves.length===1,"Another folder body was treated as a child target");
+ finishFolderDrop({...event(520,80),type:"drop",dataTransfer:folderTransfer,altKey:true});
+ check(moves.length===2&&moves[1][0]===sourceFolder&&moves[1][1]===targetFolder&&moves[1][2],"Second canvas did not dispatch the same physical move with Alt");
+ finishNodeLinkDrag(plugin.app,folderDrag);
+ finishFolderDrop({...event(90,90),type:"drop",dataTransfer:folderTransfer});
+ check(moves.length===2&&navigated.length===priorFolderNavigation+1,"Retired canvas folder was accepted again");
  result.dataset.status="passed";result.textContent="External and pinned drop behavior passed";
 }catch(error){result.dataset.status="failed";result.textContent=String(error.stack||error)}
 `;
@@ -1917,7 +1963,7 @@ test("External file areas and pinned relationship targets use shared production 
   const pins=readFileSync(join(root,"src/ui/PinnedNodeBar.tsx"),"utf8");
   assert.match(app, /<PinnedNodeBar rows=\{pinnedPages\}/);
   assert.match(pins, /className="kplex-pinned-open" data-kplex-pinned-path=\{row.path \?\? undefined\}/);
-  runBrowserDom(externalAndPinnedDropBrowserEntry(),"External and pinned drop behavior passed");
+  runBrowserDom(externalAndPinnedDropBrowserEntry(),"External and pinned drop behavior passed",nativeColorControls);
 });
 
 /** Verify painted gate coordinates and approach directions through real zoomed, scrolled DOM. */
