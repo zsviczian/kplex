@@ -29,6 +29,7 @@ const nativeStub=`
 return await build({stdin:{resolveDir:process.cwd(),contents:`
   export {createElement,useSyncExternalStore} from 'react';export {createRoot} from 'react-dom/client';export {flushSync} from 'react-dom';
   export {PlexGraph} from './src/ui/PlexGraph';export {migrateAndMergeSettings} from './src/settings';export {createTranslator} from './src/lang';export {compileGraphLensDefinitions} from './src/lens/GraphLens';
+  export {readGateTooltipContent} from './src/ui/features/gateTooltipContent';
   export {PlexViewRegistry} from './src/core/plex/views/registry';export {PlexViewSession} from './src/application/PlexViewSession';
   export {builtInPlexViews} from './src/ui/plexViews/builtins';export {probeViewDefinition} from './tests/support/plexViewProbe';
   export {ActionManager} from './src/application/ActionManager';export {actionNodeRef} from './src/adapters/obsidian/actionNode';

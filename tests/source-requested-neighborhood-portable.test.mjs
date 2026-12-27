@@ -411,7 +411,8 @@ async function compareGates(result, full, scope, semantic, expected, view, fixtu
     assert.deepEqual(Object.keys(result.gates).sort(), ["bottom", "left", "right", "top"]);
     assert.deepEqual(Object.keys(expected).sort(), ["bottom", "left", "right", "top"]);
     for (const side of ["top", "bottom", "left", "right"]) {
-      assert.deepEqual(result.gates[side], { hasAny: expected[side].hasAny, visibleCount: expected[side].visibleCount });
+      assert.deepEqual(result.gates[side], { hasAny: expected[side].hasAny, visibleCount: expected[side].visibleCount,
+        ...(expected[side].lateralCounts ? {lateralCounts: expected[side].lateralCounts} : {}) });
       assert.deepEqual(expected[side], { ...result.gates[side], complete: false, coverage: "local" });
     }
   } else assert.deepEqual(result.gates, expected);

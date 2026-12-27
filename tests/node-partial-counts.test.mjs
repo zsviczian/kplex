@@ -41,7 +41,8 @@ function renderGate(overrides = {}, pageOverrides = {}) {
 test("partial nonzero and filtered counts use lower bounds with a localized availability tooltip", () => {
   const html = renderGate({ visibleCount: 4, hasAny: true, complete: false });
   assert.match(html, />≥4<\/span>/);
-  assert.match(html, /4 visible · Additional relationships may be available/);
+  assert.match(html, /data-kplex-gate-tooltip="≥4 Parents"/);
+  assert.match(html, /data-kplex-tooltip-alt-detail="Additional relationships may be available"/);
   for (const gate of html.matchAll(/<span class="kplex-gate gate-[^>]+>/g)) assert.doesNotMatch(gate[0], / title=/);
   const filtered = renderGate({ visibleCount: 4, shownCount: 2, hasAny: true, complete: false });
   assert.match(filtered, />2\/≥4<\/span>/);
@@ -50,10 +51,10 @@ test("partial nonzero and filtered counts use lower bounds with a localized avai
 test("zero partial incidence avoids a false empty gate claim and preserves structural editing hints", () => {
   const html = renderGate({ complete: false });
   assert.match(html, />…<\/span>/);
-  assert.match(html, /0 visible · Additional relationships may be available/);
-  assert.doesNotMatch(html, /no relationships/);
+  assert.match(html, /data-kplex-gate-tooltip="Additional relationships may be available"/);
+  assert.doesNotMatch(html, /0 Parents|0 Children/);
   const tag = renderGate({ visibleCount: 1, hasAny: true, complete: false }, { isTag: true });
-  assert.ok(tag.includes(`${translate("node.gateTagDisabled", { gate: "top" })} · ${translate("node.gatePartial")}`));
+  assert.ok(tag.includes(`${translate("node.gateTagDisabled", { gate: "top" })}\n${translate("node.gatePartial")}`));
   assert.match(tag, />≥1<\/span>/);
   const folder = renderGate({ complete: false }, { isFolder: true });
   assert.ok(folder.includes(translate("moveNode.gate")) && folder.includes(translate("node.gatePartial")));
@@ -63,7 +64,7 @@ test("omitted coverage preserves exact complete gate numbers, ratios and empty t
   assert.match(renderGate({ visibleCount: 4, hasAny: true }), /class="kplex-gate-count">4<\/span>/);
   assert.match(renderGate({ visibleCount: 4, shownCount: 2, hasAny: true }), />2\/4<\/span>/);
   const empty = renderGate();
-  assert.match(empty, /no relationships/);
+  assert.match(empty, /data-kplex-gate-tooltip="0 Children"/);
   assert.doesNotMatch(empty, /kplex-gate-count|Additional relationships may be available/);
 });
 

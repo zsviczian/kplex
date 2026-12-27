@@ -3,7 +3,7 @@
  * captured order before persistence. Ordinary buttons, native drags and touch scroll are untouched.
  * This component owns capture/listeners only in its actual document and retires on migration.
  * Disabling reordering cancels any captured drag while optional body scrolling remains active. */
-import {useEffect, useRef, type ReactNode} from "react";
+import {useEffect, useId, useRef, type ReactNode} from "react";
 import {useHorizontalDragScroll} from "./HorizontalDragScroll";
 
 /** One relative insertion request; the caller owns semantic identity, persistence and feedback. */
@@ -24,6 +24,7 @@ export function ReorderableList({ids, className, label, children, onMove, grabSc
   directionalLinks?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null), latest = useRef({ids, onMove});latest.current = {ids, onMove};
+  const labelId = useId();
   useHorizontalDragScroll(root, grabScroll, "[data-reorder-handle]", directionalLinks);
   useEffect(/** Capture exact document ownership; migrated/unmounted roots cannot commit old gestures. */ () => {
     const element = root.current, doc = element?.ownerDocument, owner = doc?.defaultView;
@@ -87,5 +88,9 @@ export function ReorderableList({ids, className, label, children, onMove, grabSc
       doc.removeEventListener("pointermove", move);doc.removeEventListener("pointerup", up);doc.removeEventListener("pointercancel", cancel);doc.removeEventListener("keydown", key, true);owner.removeEventListener("blur", finish);
     };
   }, [reorderEnabled]);
-  return <div ref={root} className={className} role="list" aria-label={label}>{children}</div>;
+  // Keep the label outside the sortable rows and expose it to assistive technology through its ID.
+  return <>
+    <span id={labelId} className="kplex-accessible-name">{label}</span>
+    <div ref={root} className={className} role="list" aria-labelledby={labelId}>{children}</div>
+  </>;
 }

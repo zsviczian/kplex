@@ -710,6 +710,41 @@ button.kplex-sidecar-unfold-plex:hover,
 .gate-wrap-left .kplex-gate-count { right: calc(100% + 4px); top: 50%; transform: translateY(-50%); text-align: right; }
 .gate-wrap-right .kplex-gate-count { left: calc(100% + 4px); top: 50%; transform: translateY(-50%); text-align: left; }
 
+/* Saved-gate chrome is outside the scrolling lists and has no layout or blank-space hit area. */
+.kplex-saved-connection-gates {
+  position: absolute;
+  z-index: 45;
+  --kplex-gate-size: 9px;
+  --kplex-gate-stroke: var(--text-muted);
+  pointer-events: none;
+}
+.kplex-saved-connection-gates > .gate-wrap-top { top: var(--kplex-saved-gate-top); }
+.kplex-saved-connection-gates > .gate-wrap-bottom { bottom: var(--kplex-saved-gate-bottom); }
+.kplex-saved-connection-gates > .gate-wrap-left { left: var(--kplex-saved-gate-left); }
+.kplex-saved-connection-gates > .gate-wrap-right { right: var(--kplex-saved-gate-right); }
+.kplex-saved-connection-gates .kplex-gate {
+  opacity: 1;
+  touch-action: none;
+}
+.kplex-saved-connection-gates .kplex-gate.is-empty { background: var(--background-primary); }
+.kplex-saved-connection-gates .kplex-gate-count {
+  padding: 1px 2px;
+  border-radius: 2px;
+  background: var(--background-primary);
+}
+.kplex-saved-connection-gates[data-near-left] > .gate-wrap-left .kplex-gate-count,
+.kplex-saved-connection-gates[data-near-right] > .gate-wrap-right .kplex-gate-count {
+  top: auto;
+  bottom: calc(100% + 3px);
+  transform: none;
+}
+.kplex-saved-connection-gates[data-near-left] > .gate-wrap-left .kplex-gate-count { left: 0; right: auto; }
+.kplex-saved-connection-gates[data-near-right] > .gate-wrap-right .kplex-gate-count { left: auto; right: 0; }
+.kplex-saved-connection-gates[data-counts-align-left] > :is(.gate-wrap-top, .gate-wrap-bottom) .kplex-gate-count {
+  left: auto;
+  right: calc(100% + 4px);
+}
+
 .kplex-sibling-scroll {
   position: absolute;
   z-index: 16;
@@ -863,6 +898,14 @@ button.kplex-sidecar-unfold-plex,
   stroke-width: 2.2px;
   stroke-dasharray: 5 4;
   filter: none;
+}
+.kplex-saved-connector-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 31;
 }
 
 .kplex-relation-actions button {
@@ -3267,6 +3310,35 @@ button.kplex-style-manager-row { height: fit-content; }
 }
 .tooltip.kplex-control-tooltip.is-measuring { visibility: hidden; }
 .tooltip.kplex-control-tooltip.is-multiline { white-space: pre-line; text-align: left; }
+.tooltip.kplex-control-tooltip.is-compact-node,
+.tooltip.kplex-control-tooltip.is-compact-gate {
+  padding: 3px 6px;
+  font-size: 11px;
+  line-height: 1.25;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kplex-gate-tooltip-content { min-width: 116px; }
+.kplex-gate-tooltip-section + .kplex-gate-tooltip-section,
+.kplex-gate-tooltip-section + .kplex-gate-tooltip-footer {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+}
+.kplex-gate-tooltip-heading {
+  margin-bottom: 2px;
+  font-size: .9em;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.kplex-gate-tooltip-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 0 12px;
+}
+.kplex-gate-tooltip-count { font-variant-numeric: tabular-nums; text-align: end; }
 
 /* Consolidated filter / lens controls ------------------------------------- */
 .kplex-filter-visibility-grid {

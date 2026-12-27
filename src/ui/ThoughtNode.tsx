@@ -9,8 +9,8 @@
  * Automatic URL previews delegate to the injected viewport/consent-aware image lease; this node
  * never acquires network or source data and retains the ordinary label and icon on failure.
  * The inline image or video fits the existing node box, with one shared frame size on hover.
- * A separately referenced accessible name avoids Obsidian's competing node tooltip; visible labels
- * retain the compact browser title, while gate hints and explicit page previews keep their owners.
+ * The shared compact tooltip shows the node's location. A referenced accessible name retains
+ * the visible label and contextual details alongside independent gate hints and page previews.
  * Optional native body dragging or a dedicated export handle delegate the same host payload.
  * Corner actions receive the original stopped click event so caller-owned modifier intent survives.
  * Relation groups replace ordinary gates with an external member count and an unfold accessible name.
@@ -31,9 +31,11 @@ import { nodePaint, nodePaintFallbacks } from "../index/style";
 import type { KplexSettings } from "../settings";
 import { nodeLabelFontSize, gateDiameter } from "./layout";
 import {PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText} from "./features/PlexPaint";
+import {nodeTooltipPath} from "./nodeTooltipPath";
 import { ObsidianIcon } from "./ObsidianIcon";
 import type { Translator } from "../lang";
-import { physicalPositionLabel } from "./features/positionPresentation";
+import {DEFAULT_GATE_ROLES, formatGateAnalytics, gateTooltipAttributes} from "./gateTooltipPresentation";
+import type {GateAnalytics, GateAnalyticsRole} from "../core/plex/gateAnalytics";
 import { canDisplayNodeImage, NODE_THUMBNAIL_SIZE } from "../core/plex/nodeImagePolicy";
 import {NodeVisualImage} from "./features/NodeVisualImage";
 import type {LocalVideoThumbnailLoader} from "../application/localVideoThumbnail";
@@ -72,6 +74,7 @@ export function ThoughtNode({
   onOpen,
   onHoverNode,
   onHoverGate,
+  readGateAnalytics,
   onHoverEnd,
   onHoverPreview,
   onGatePointerDown,
@@ -117,6 +120,7 @@ export function ThoughtNode({
   onOpen: (node: PositionedNode, event: MouseEvent<HTMLDivElement>) => void;
   onHoverNode: (node: PositionedNode, event: ReactPointerEvent) => void;
   onHoverGate: (node: PositionedNode, gate: GateSide, event: ReactPointerEvent) => void;
+  readGateAnalytics?: (role: GateAnalyticsRole, expectedCount?: number) => GateAnalytics | null;
   onHoverEnd: () => void;
   onHoverPreview: (node: PositionedNode, target: HTMLElement, event: PointerEvent) => void;
   onGatePointerDown: (node: PositionedNode, gate: GateSide, event: ReactPointerEvent<HTMLSpanElement>) => void;
@@ -237,7 +241,7 @@ export function ThoughtNode({
           return level <= 3 ? "#".repeat(level) : `H${level}`;
         })()}</span>
         : <>
-          {visual?.mode === "thumbnail" && <span className="kplex-node-visual is-thumbnail" title={visual.alt}>
+          {visual?.mode === "thumbnail" && <span className="kplex-node-visual is-thumbnail">
             <NodeVisualImage {...visual} alt="" allowRemote={settings.allowRemoteNodeImages} loader={thumbnailLoader} />
           </span>}
           {localVideo ? <span className="kplex-node-visual is-thumbnail kplex-local-video-visual">
@@ -246,7 +250,7 @@ export function ThoughtNode({
           </span> : visual?.mode !== "replace" ? icon : null}
         </>}
       {visual?.mode === "replace"
-        ? <span className="kplex-node-visual is-replace" title={visual.alt}>
+        ? <span className="kplex-node-visual is-replace">
           <NodeVisualImage {...visual} allowRemote={settings.allowRemoteNodeImages} loader={thumbnailLoader} />
         </span>
         : <PlexNodeText label={label} maximum={style.maxLabelLength} center={node.role === "center"} />}
@@ -256,6 +260,8 @@ export function ThoughtNode({
     className={classes}
     style={nodeCss}
     data-kplex-path={node.page.path}
+    data-kplex-node-tooltip={group ? undefined : nodeTooltipPath(node.page.file?.path ?? node.page.url
+      ?? node.page.transient?.actualPath ?? node.page.transient?.sourcePath ?? node.page.path)}
     data-kplex-spatial-id={spatialId}
     role={group ? "button" : undefined}
     aria-label={group ? translate("groups.unfold", { name: node.label, count: group.groupMembers?.length ?? 0 }) : undefined}
@@ -350,27 +356,15 @@ export function ThoughtNode({
     {group && <span className="kplex-group-count" aria-hidden="true">{group.groupMembers?.length}</span>}
     {!group && !hideGates && GATES.filter(gate => !node.physicalPorts || Boolean(node.physicalPorts[gate])).map((gate) => {
       // Structural nodes have no lateral relationship vocabulary, even before other counts close.
-      const semanticGate = node.physicalPorts?.[gate];
-      const structuralLateral = (node.page.isTag || node.page.isFolder) && (semanticGate ? semanticGate === "left" || semanticGate === "right" : gate === "left" || gate === "right");
-      const stat = structuralLateral ? { visibleCount: 0, hasAny: false, complete: true } : gateStats[gate];
+      const role = node.peerPort?.side === gate ? "peer" : node.physicalPorts?.[gate] ?? DEFAULT_GATE_ROLES[gate];
+      const kind = node.page.isTag ? "tag" : node.page.isFolder ? "folder" : undefined;
+      const structuralLateral = kind && (role === "left" || role === "right" || role === "peer");
+      const stat = structuralLateral ? {visibleCount: 0, hasAny: false, complete: true} : gateStats[gate];
       const gateDisabled = Boolean(node.page.transient);
-      const gateLabel = physicalPositionLabel(gate, translate);
-      const gateHint = node.page.isTag
-        ? translate("node.gateTagDisabled", { gate: gateLabel })
-        : node.page.isFolder
-          ? (semanticGate ? semanticGate === "child" : gate === "bottom")
-            ? translate("node.gateFolderChild")
-            : translate("moveNode.gate")
-          : stat.hasAny || stat.complete === false
-            ? translate("node.gateVisible", { gate: gateLabel, count: stat.visibleCount })
-            : translate("node.gateEmpty", { gate: gateLabel });
-      const gateTitle = stat.countUnavailable ? `${gateLabel} · ${translate("node.gateHostUnavailable")}`
-        : gateLabels[gate].retained ? `${gateHint} · ${translate("node.gateCachedCount")}`
-        : stat.coverage === "cached" ? `${gateHint} · ${translate("node.gateCachedCount")}`
-        : stat.coverage === "local" ? `${gateHint} · ${translate("node.gateLocalCount")}`
-        : stat.complete === false ? `${gateHint} · ${translate("node.gatePartial")}` : gateHint;
       return <PlexGate key={gate} side={gate} connected={stat.hasAny} highlighted={highlightedGates.has(gate)}
           disabled={gateDisabled} count={gateLabels[gate].text}
+          readTooltip={readGateAnalytics ? /** Resolve provenance only when the shared tooltip becomes visible. */ () =>
+            formatGateAnalytics(readGateAnalytics(role, stat.countUnavailable ? undefined : stat.shownCount ?? stat.visibleCount), role, translate) : undefined}
           onPointerEnter={(e: ReactPointerEvent<HTMLSpanElement>) => { e.stopPropagation(); onHoverGate(node, gate, e); }}
           onPointerLeave={/** A captured gate can release directly over empty canvas or another node. */ (e: ReactPointerEvent<HTMLSpanElement>) => {
             const next = e.relatedTarget;
@@ -381,10 +375,8 @@ export function ThoughtNode({
           }}
           onPointerDown={(e: ReactPointerEvent<HTMLSpanElement>) => { onGatePointerDown(node, gate, e); }}
           onClick={(e: MouseEvent<HTMLSpanElement>) => e.stopPropagation()}
-          aria-label={gateTitle}
-          data-kplex-control-tooltip
-          data-kplex-tooltip-requires-alt={settings.gateTooltipRequiresAlt !== false ? "true" : undefined}
-          data-tooltip-position={gate === "top" ? "bottom" : "top"}
+          {...gateTooltipAttributes(gate, role, stat, {translate, kind, requireModifier: settings.gateTooltipRequiresAlt !== false,
+            retained: gateLabels[gate].retained})}
         />;
     })}
   </PlexNodeCard>;

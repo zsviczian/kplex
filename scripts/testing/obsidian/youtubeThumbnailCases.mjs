@@ -43,7 +43,8 @@ export async function youtubeThumbnailCases(app, c) {
       for (const leaf of leaves) for (const [i, url] of urls.entries()) {
         const node = nodes(leaf).find(item => item.dataset.kplexPath === url);
         const text = node?.querySelector('.kplex-thought-text');
-        f.check(text?.textContent && text.getAttribute('title')?.endsWith(labels[i]), 'Authored label retained under native prefix/truncation in each document');
+        const accessibleName = node?.querySelector('.kplex-accessible-name')?.textContent;
+        f.check(text?.textContent && accessibleName?.includes(labels[i]), 'Authored label retained under native prefix/truncation in each document');
       }
       return pages;
     };

@@ -1428,6 +1428,8 @@ import {nodePropertyFontSize} from ${JSON.stringify(join(root,"src/core/plex/nod
 import {useGateCountPresentation} from ${JSON.stringify(join(root,'src/ui/useGateCountPresentation.ts'))};
 import {thoughtCornerRadius} from ${JSON.stringify(join(root,'src/ui/plexViews/nodeConnections.ts'))};
 import {PlexGate,PlexNodeCard,PlexNodeLabel,PlexNodeText} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
+import {nodeTooltipPath} from ${JSON.stringify(join(root,'src/ui/nodeTooltipPath.ts'))};
+import {DEFAULT_GATE_ROLES,gateTooltipAttributes} from ${JSON.stringify(join(root,'src/ui/gateTooltipPresentation.ts'))};
 ${uiDefinitions("src/ui/ThoughtNode.tsx", ["GATES", "ThoughtNode"])}
 
 const settings = { horizontalCompactingFactor: 2, compactingFactor: 2, baseFontSize: 12.4, wrapNodeLabels: false, showNeighborCount: true, graphDepth: 2, minLinkLength: 18, childColumns: 2, maxItemCount: 100, siblingRelativeSize: 85 };
@@ -1514,7 +1516,8 @@ try {
   check(activated.at(-1)?.[0]==='node.activate'&&activated.at(-1)?.[1]===placeholderPage&&activated.at(-1)?.[3]==='destination','Alt/Option placeholder click did not use shared explicit centering');
   check(materialized.length===beforeCenterWrites,'Alt/Option centering materialized a placeholder');
   const mini=container.querySelector(".kplex-expanded-mini-thought"),transfer=new DataTransfer();
-  check(!mini.hasAttribute("aria-label")&&mini.hasAttribute("title"),"Expanded rows retained competing native tooltip sources");
+  check(!mini.hasAttribute("aria-label")&&!mini.hasAttribute("title")&&mini.dataset.kplexNodeTooltip===miniPage.path,
+   "Expanded rows should expose just the full path in the shared tooltip");
   check(document.getElementById(mini.getAttribute("aria-labelledby"))?.textContent===miniPage.name,"Expanded row lost its full accessible name");
   const beforeCenterDoubleOpen=miniOpened.length;
   flushSync(()=>mini.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,altKey:true,detail:1})));
@@ -2424,7 +2427,7 @@ test("Native hotkey pills support disable, customize, restore, conflicts and rec
  runBrowserDom(internalHotkeySettingsBrowserEntry(),"Native hotkey pills and recording lifecycle passed");
 });
 
-/** Keep native compact titles separate from accessible naming without altering gate or preview ownership. */
+/** Keep compact location hints separate from accessible naming and native page previews. */
 function nodeTooltipBrowserEntry() {
  return `
 import React, {useId} from 'react';
@@ -2433,20 +2436,26 @@ import {createRoot} from 'react-dom/client';
 import {nodePaint,nodePaintFallbacks} from ${JSON.stringify(join(root,'src/index/style.ts'))};
 import {effectiveLabelLimit,nodeLabelFontSize,gateDiameter} from ${JSON.stringify(join(root,'src/ui/layout.ts'))};
 import {physicalPositionLabel} from ${JSON.stringify(join(root,'src/ui/features/positionPresentation.ts'))};
-import {canDisplayNodeImage} from ${JSON.stringify(join(root,'src/core/plex/nodeImagePolicy.ts'))};
+import {canDisplayNodeImage,NODE_THUMBNAIL_SIZE} from ${JSON.stringify(join(root,'src/core/plex/nodeImagePolicy.ts'))};
 import {NodeVisualImage} from ${JSON.stringify(join(root,'src/ui/features/NodeVisualImage.tsx'))};
 import {createTranslator} from ${JSON.stringify(join(root,'src/lang/index.ts'))};
 import {HoverPreview,bindHoverPreview} from ${JSON.stringify(join(root,'src/ui/components/hoverPreview.ts'))};
 const ObsidianIcon=()=>null;
-import {physicalGateStats} from ${JSON.stringify(join(root,"src/ui/plexViews/measurement.ts"))};
+import {nodeThumbnailVerticalInsets,physicalGateStats} from ${JSON.stringify(join(root,"src/ui/plexViews/measurement.ts"))};
 import {nodePropertyFontSize} from ${JSON.stringify(join(root,"src/core/plex/nodeProperties.ts"))};
 import {useGateCountPresentation} from ${JSON.stringify(join(root,'src/ui/useGateCountPresentation.ts'))};
 import {thoughtCornerRadius} from ${JSON.stringify(join(root,'src/ui/plexViews/nodeConnections.ts'))};
 import {PlexGate,PlexNodeCard,PlexNodeLabel,PlexNodeText} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
+import {nodeTooltipPath} from ${JSON.stringify(join(root,'src/ui/nodeTooltipPath.ts'))};
+import {DEFAULT_GATE_ROLES,gateTooltipAttributes} from ${JSON.stringify(join(root,'src/ui/gateTooltipPresentation.ts'))};
 ${uiDefinitions('src/ui/ThoughtNode.tsx',['GATES','ThoughtNode'])}
 const result=document.querySelector('#result'),container=document.body.appendChild(document.createElement('div')),root=createRoot(container);
 const check=(condition,message)=>{if(!condition)throw Error(message)},translate=createTranslator('en'),noop=()=>{};
 const label='A long meaningful note name',page={path:'Folder/Original.md',name:label},gates=Object.fromEntries(['top','bottom','left','right'].map(gate=>[gate,{visibleCount:0,complete:true,hasAny:false}]));
+gates.top={visibleCount:1,complete:true,hasAny:true};
+gates.bottom={visibleCount:2,complete:true,hasAny:true};
+gates.left={visibleCount:6,complete:true,hasAny:true,lateralCounts:{left:5,previous:1}};
+gates.right={visibleCount:3,complete:true,hasAny:true,lateralCounts:{right:1,next:2}};
 const node={page,label,role:'child',style:{prefix:'@ ',maxLabelLength:8},x:0,y:0,width:180,height:40,gateStats:gates},settings={baseFontSize:12.4,showNeighborCount:false};
 const events={preview:0,node:0,gate:0,end:0};
 const preview=new HoverPreview(),releasePreview=bindHoverPreview(container,preview);
@@ -2460,11 +2469,15 @@ try{
   check(name&&name.classList.contains('kplex-accessible-name'),'Node lost its established accessible-name mechanism');
   check(name.textContent===translate('node.accessibleLabel',{label,path:page.path}),'Localized accessible name lost note label/path');
   check(!element.hasAttribute('aria-label')&&!element.hasAttribute('title'),'Node reintroduced a competing host tooltip');
+  check(element.dataset.kplexNodeTooltip===page.path,'The node hint must use only its complete location');
   check(firstNameId===undefined||nameId===firstNameId,'Same mounted node changed its accessible name identity');firstNameId=nameId;
   const text=container.querySelector('.kplex-thought-text');
-  if(mode!=='replace')check(text.title==='@ '+label&&text.textContent==='@ A lon…','Compact full-title hint or visible truncation changed');
-  if(mode)check(container.querySelector('.kplex-node-visual').title===visual.alt,'Image compact title changed');
+  if(mode!=='replace')check(!text.hasAttribute('title')&&text.textContent==='@ A lon…','A native title competed with the path hint or the visible caption changed');
+  if(mode)check(!container.querySelector('.kplex-node-visual').hasAttribute('title'),'Image title competed with the node path hint');
   for(const gate of container.querySelectorAll('.kplex-gate'))check(gate.getAttribute('aria-label')&&!gate.hasAttribute('title'),'Gate native hint/accessibility changed');
+  const messages=Object.fromEntries([...container.querySelectorAll('[data-kplex-gate]')].map(gate=>[gate.dataset.kplexGate,gate.dataset.kplexGateTooltip]));
+  check(messages.top==='1 Parent'&&messages.bottom==='2 Children','Hierarchy gate singular/plural changed');
+  check(messages.left==='1 Previous\\n5 Friends'&&messages.right==='2 Next\\n1 Challenger','Lateral gate tooltip lost its separate counts');
  }
  const element=container.querySelector('.kplex-thought');
  element.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));
@@ -2492,7 +2505,7 @@ try{
 `;
 }
 
-test('nodes retain compact delayed titles and accessible names without a duplicate styled tooltip owner',()=>{
+test('nodes expose their compact path separately from accessible names and titles',()=>{
  runBrowserDom(nodeTooltipBrowserEntry(),'Node tooltip ownership passed');
 });
 
@@ -2512,6 +2525,8 @@ import {nodePropertyFontSize} from ${JSON.stringify(join(root,"src/core/plex/nod
 import {useGateCountPresentation} from ${JSON.stringify(join(root,'src/ui/useGateCountPresentation.ts'))};
 import {thoughtCornerRadius} from ${JSON.stringify(join(root,'src/ui/plexViews/nodeConnections.ts'))};
 import {PlexGate,PlexNodeCard,PlexNodeLabel,PlexNodeText} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
+import {nodeTooltipPath} from ${JSON.stringify(join(root,'src/ui/nodeTooltipPath.ts'))};
+import {DEFAULT_GATE_ROLES,gateTooltipAttributes} from ${JSON.stringify(join(root,'src/ui/gateTooltipPresentation.ts'))};
 ${uiDefinitions('src/ui/ThoughtNode.tsx',['GATES','ThoughtNode'])}
 const result=document.querySelector('#result'),container=document.body.appendChild(document.createElement('div')),root=createRoot(container),noop=()=>{};
 const check=(condition,message)=>{if(!condition)throw Error(message)};
@@ -2590,6 +2605,8 @@ import {nodePropertyFontSize} from ${JSON.stringify(join(root,"src/core/plex/nod
 import {useGateCountPresentation} from ${JSON.stringify(join(root,'src/ui/useGateCountPresentation.ts'))};
 import {thoughtCornerRadius} from ${JSON.stringify(join(root,'src/ui/plexViews/nodeConnections.ts'))};
 import {PlexGate,PlexNodeCard,PlexNodeLabel,PlexNodeText} from ${JSON.stringify(join(root,'src/ui/features/PlexPaint.tsx'))};
+import {nodeTooltipPath} from ${JSON.stringify(join(root,'src/ui/nodeTooltipPath.ts'))};
+import {DEFAULT_GATE_ROLES,gateTooltipAttributes} from ${JSON.stringify(join(root,'src/ui/gateTooltipPresentation.ts'))};
 ${uiDefinitions("src/ui/ThoughtNode.tsx", ["GATES", "ThoughtNode"])}
 const result=document.querySelector("#result"),container=document.createElement("div");document.body.append(container);
 container.className="kplex-view-host";container.style.fontFamily="Arial, sans-serif";

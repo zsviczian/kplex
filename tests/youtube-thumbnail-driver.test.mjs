@@ -24,7 +24,10 @@ function fixture({online=true,semanticChange=false,changeSource=false,onlineFaul
   canvas:async(_file,_type,destination='tab')=>{
    const doc={id:destination};documents.push(doc);
    const nodes=pages.map((page,i)=>({dataset:{kplexPath:page.path},
-    querySelector:selector=>{assert.equal(selector,'.kplex-thought-text');return{textContent:'Prefix '+labels[i],getAttribute:name=>name==='title'?'Prefix '+labels[i]:null}},
+    querySelector:selector=>{
+     assert(['.kplex-thought-text','.kplex-accessible-name'].includes(selector));
+     return {textContent:labels[i]};
+    },
     querySelectorAll:selector=>{assert.equal(selector,'.kplex-node-visual img');return p.settings.allowRemoteNodeImages&&online?[{getAttribute:name=>name==='src'?'blob:owned-'+destination:null,naturalWidth:320,complete:true}]:[]}}));
    return{id:destination,view:{contentEl:{ownerDocument:doc,querySelectorAll:selector=>{assert.equal(selector,'[data-kplex-path]');return nodes}}}};
   },cleanup:async()=>{cleaned=true;p.settings.allowRemoteNodeImages=false}};

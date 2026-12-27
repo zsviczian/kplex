@@ -7,6 +7,7 @@
  * document has one reference-counted owner; the last release removes all resources.
  */
 import {HOVER_PREVIEW_ACTIVE_ATTRIBUTE} from "./components/hoverPreview";
+import {readGateTooltipContent, type GateTooltipContent} from "./features/gateTooltipContent";
 const HOVER_MS = 650;
 const LONG_PRESS_MS = 450;
 const TOOLTIP_LIFETIME_MS = 1800;
@@ -45,8 +46,12 @@ function scopedTooltipTarget(target: EventTarget | null): HTMLElement | null {
   return element.closest("[data-kplex-tooltip-scope]") ? element : null;
 }
 
-/** Resolve referenced accessible names in this control's document; retain legacy aria/title/text fallbacks. */
-function tooltipText(element: HTMLElement): string {
+/** Prefer compact locations and gate counts to the control's accessible label. */
+function tooltipText(element: HTMLElement, alternatePressed: boolean): string {
+  const nodePath = element.dataset.kplexNodeTooltip;
+  if (nodePath) return nodePath;
+  const {kplexGateTooltip, kplexTooltipAltDetail} = element.dataset;
+  if (kplexGateTooltip) return alternatePressed && kplexTooltipAltDetail ? `${kplexGateTooltip}\n${kplexTooltipAltDetail}` : kplexGateTooltip;
   const referenced = element.getAttribute("aria-labelledby")?.trim().split(/\s+/)
     .map(/** Label IDs belong to the actual control document, including popouts. */ id => element.ownerDocument.getElementById(id)?.textContent?.trim() ?? "")
     .filter(Boolean).join(" ");
@@ -56,13 +61,30 @@ function tooltipText(element: HTMLElement): string {
     || "";
 }
 
+/** Render headings and values as distinct elements while keeping authored ontology names plain text. */
+function renderGateTooltip(parent: HTMLElement, content: GateTooltipContent, detail: string | undefined): void {
+  const root = parent.createDiv({cls: "kplex-gate-tooltip-content"});
+  for (const {heading, rows} of content.sections) {
+    const section = root.createDiv({cls: "kplex-gate-tooltip-section"});
+    section.createDiv({cls: "kplex-gate-tooltip-heading", text: heading});
+    for (const {label, count} of rows) {
+      const row = section.createDiv({cls: "kplex-gate-tooltip-row"});
+      row.createDiv({cls: "kplex-gate-tooltip-label", text: label});
+      if (count !== undefined) row.createDiv({cls: "kplex-gate-tooltip-count", text: String(count)});
+    }
+  }
+  const footer = [content.note, detail].filter(Boolean).join("\n");
+  if (footer) root.createDiv({cls: "kplex-gate-tooltip-footer", text: footer});
+}
+
 /** Resolve mouse hints. Marked wrappers supply help, including an explicit unavailable reason. */
 function hoverTooltipTarget(target: EventTarget | null): HTMLElement | null {
   if (!target || typeof target !== "object" || !("closest" in target)) return null;
-  const element = (target as Element).closest<HTMLElement>("button[aria-label], input[aria-label], [role=button][aria-label], [data-kplex-control-tooltip], [data-kplex-long-press-tooltip]");
+  const element = (target as Element).closest<HTMLElement>("button[aria-label], input[aria-label], [role=button][aria-label], [data-kplex-control-tooltip], [data-kplex-long-press-tooltip], [data-kplex-node-tooltip]");
   if (!element?.closest("[data-kplex-tooltip-scope]")) return null;
   const control = element.matches("input") ? element.closest<HTMLElement>("[data-kplex-control-tooltip]") ?? element : element;
   if (control.dataset.kplexTooltip === "callout") return null;
+  if (control.dataset.kplexNodeTooltip) return (target as Element).closest(".kplex-thought-embedded-content") ? null : control;
   const disabled = control.matches(":disabled") || control.querySelector(":disabled");
   return disabled && !control.hasAttribute("data-kplex-tooltip-disabled-reason") ? null : control;
 }
@@ -93,6 +115,7 @@ export function installKplexLongPressTooltips(doc: Document): () => void {
   let hoverTarget: HTMLElement | null = null;
   let hoverVisible = false;
   let alternatePressed = false;
+  let gateContent: {target: HTMLElement; content: GateTooltipContent | undefined} | null = null;
 
   /** Cancel only this document owner's pending long press. */
   const clearPressTimer = () => {
@@ -123,31 +146,57 @@ export function installKplexLongPressTooltips(doc: Document): () => void {
 
   /** Honor a control's preferred side, falling back only when it cannot fit inside its boundary. */
   const showTooltip = (element: HTMLElement, hover = false) => {
-    const text = tooltipText(element);
-    if (!text || !element.isConnected || !element.getClientRects().length) return;
+    if (!element.isConnected || !element.getClientRects().length) return;
+    const compactGate = Boolean(element.dataset.kplexGateTooltip);
+    if (compactGate && gateContent?.target !== element) gateContent = {target: element, content: readGateTooltipContent(element)};
+    const content = compactGate ? gateContent?.content : undefined;
+    const text = content ? undefined : tooltipText(element, alternatePressed);
+    if (!content && !text) return;
     removeTooltip();
     tooltip = doc.body.createDiv({ cls: "tooltip kplex-control-tooltip is-measuring", attr: { role: "tooltip" }, text });
+    if (element.dataset.kplexNodeTooltip) tooltip.addClass("is-compact-node");
+    if (compactGate) tooltip.addClass("is-compact-gate");
+    if (content) renderGateTooltip(tooltip, content, element.dataset.kplexTooltipGateDetail
+      ?? (alternatePressed ? element.dataset.kplexTooltipAltDetail : undefined));
     if (element.hasAttribute("data-kplex-tooltip-lines")) tooltip.addClass("is-multiline");
     if (!hover) tooltip.addClass("kplex-long-press-tooltip");
     const buttonRect = element.getBoundingClientRect();
     const boundary = element.closest("[data-kplex-tooltip-boundary]")?.getBoundingClientRect();
     const tooltipRect = tooltip.getBoundingClientRect();
     const margin = 8;
-    const left = Math.max(margin, Math.min(
+    let left = Math.max(margin, Math.min(
       buttonRect.left + (buttonRect.width - tooltipRect.width) / 2,
       view.innerWidth - tooltipRect.width - margin,
     ));
     const below = buttonRect.bottom + margin;
     const above = buttonRect.top - tooltipRect.height - margin;
-    const fitsBelow = below + tooltipRect.height <= Math.min(view.innerHeight, boundary?.bottom ?? view.innerHeight) - margin;
-    const fitsAbove = above >= Math.max(margin, (boundary?.top ?? 0) + margin);
+    let minTop = Math.max(margin, (boundary?.top ?? 0) + margin);
+    let fitsBelow = below + tooltipRect.height <= Math.min(view.innerHeight, boundary?.bottom ?? view.innerHeight) - margin;
+    let fitsAbove = above >= minTop;
+    // A longer gate breakdown can use the owning window when the canvas itself is shallow.
+    if (compactGate && !fitsBelow && !fitsAbove) {
+      minTop = margin;
+      fitsBelow = below + tooltipRect.height <= view.innerHeight - margin;
+      fitsAbove = above >= minTop;
+    }
     const placeAbove = element.dataset.tooltipPosition === "top" && fitsAbove || !fitsBelow;
-    const top = placeAbove ? above : below;
+    let top = placeAbove ? above : below;
+    const sideLeft = buttonRect.left - tooltipRect.width - margin;
+    const sideRight = buttonRect.right + margin;
+    const beside = compactGate && !fitsAbove && !fitsBelow && tooltipRect.height <= view.innerHeight - 2 * margin
+      && (sideLeft >= margin || sideRight + tooltipRect.width <= view.innerWidth - margin);
+    if (beside) {
+      left = sideLeft >= margin ? sideLeft : sideRight;
+      top = Math.max(margin, Math.min(buttonRect.top + (buttonRect.height - tooltipRect.height) / 2,
+        view.innerHeight - tooltipRect.height - margin));
+    }
     // If neither side fits, showing no hint is preferable to obscuring the control being used.
-    if (top < Math.max(margin, (boundary?.top ?? 0) + margin)) { removeTooltip(); return; }
-    tooltip.toggleClass("mod-top", placeAbove);
-    const arrow = tooltip.createDiv({ cls: "tooltip-arrow" });
-    arrow.setCssStyles({ left: `${Math.max(margin, Math.min(tooltipRect.width - margin, buttonRect.left + buttonRect.width / 2 - left))}px` });
+    if (top < minTop) { removeTooltip(); return; }
+    if (!beside) {
+      tooltip.toggleClass("mod-top", placeAbove);
+      const arrow = tooltip.createDiv({ cls: "tooltip-arrow" });
+      arrow.setCssStyles({ left: `${Math.max(margin, Math.min(tooltipRect.width - margin, buttonRect.left + buttonRect.width / 2 - left))}px` });
+    }
     tooltip.setCssStyles({ left: `${left}px`, top: `${Math.max(margin, top)}px` });
     tooltip.removeClass("is-measuring");
     hoverVisible = hover;
@@ -159,17 +208,18 @@ export function installKplexLongPressTooltips(doc: Document): () => void {
     if (hoverTimer) view.clearTimeout(hoverTimer);
     hoverTimer = 0;
     hoverTarget = null;
+    gateContent = null;
     if (hoverVisible) removeTooltip();
   };
 
-  /** Native page previews take priority over hints; gate callers retain their independent Alt policy. */
-  const hoverAllowed = (element: HTMLElement): boolean => !element.closest(`[${HOVER_PREVIEW_ACTIVE_ATTRIBUTE}]`)
-    && (!element.hasAttribute("data-kplex-tooltip-requires-alt") || alternatePressed);
+  /** Native page previews take priority over hints. */
+  const hoverAllowed = (element: HTMLElement): boolean => !element.closest(`[${HOVER_PREVIEW_ACTIVE_ATTRIBUTE}]`);
 
-  /** Preserve the hovered target while withholding a gated hint, allowing a stationary modifier press. */
+  /** Revalidate a stable hover before resolving its compact text or gate analytics. */
   const scheduleHover = (target: HTMLElement): void => {
     if (hoverTimer) view.clearTimeout(hoverTimer);
     hoverTimer = 0;
+    gateContent = null;
     if (hoverVisible) removeTooltip();
     if (!hoverAllowed(target)) return;
     hoverTimer = view.setTimeout(/** Re-read labels and eligibility after React/host updates. */ () => {
@@ -179,11 +229,11 @@ export function installKplexLongPressTooltips(doc: Document): () => void {
     }, HOVER_MS);
   };
 
-  /** Modifier release immediately hides only modifier-gated hints; ordinary controls keep their existing lifetime. */
+  /** Refresh visible gate details without retiring the counts when the modifier changes. */
   const updateAlternate = (pressed: boolean): void => {
     if (alternatePressed === pressed) return;
     alternatePressed = pressed;
-    if (hoverTarget?.hasAttribute("data-kplex-tooltip-requires-alt")) scheduleHover(hoverTarget);
+    if (hoverVisible && hoverTarget?.dataset.kplexTooltipAltDetail) showTooltip(hoverTarget, true);
   };
 
   /** Restart the full delay only when entering a different mouse-hover control. */
@@ -203,9 +253,9 @@ export function installKplexLongPressTooltips(doc: Document): () => void {
     if (hoverTarget && hoverTooltipTarget(event.relatedTarget) !== hoverTarget) clearHover();
   };
 
-  /** Escape retains application priority; an Alt/Option press can authorize the stationary hovered gate. */
+  /** Escape retains application priority. Alt/Option can expand details on a stationary gate. */
   const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") clearHover(); else updateAlternate(event.altKey || event.key === "Alt"); };
-  /** Key release does not require another pointer event to hide a gated hint. */
+  /** Key release hides the extra details without requiring another pointer event. */
   const onKeyUp = (event: KeyboardEvent) => { updateAlternate(event.altKey); };
   /** A blurred document cannot retain a modifier from another window's keyboard session. */
   const onBlur = (): void => { alternatePressed = false; clearHover(); };
@@ -304,7 +354,9 @@ export function installKplexLongPressTooltips(doc: Document): () => void {
     else if (hoverTarget && records.some(/** Reconcile only this hint's own modifier/preview policy, including an enclosing preview occurrence. */ record => record.type === "attributes"
       && (record.target === hoverTarget || record.attributeName === HOVER_PREVIEW_ACTIVE_ATTRIBUTE && record.target.contains(hoverTarget)))) scheduleHover(hoverTarget);
   });
-  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-kplex-tooltip-requires-alt", HOVER_PREVIEW_ACTIVE_ATTRIBUTE] });
+  observer.observe(doc.body, { childList: true, subtree: true, attributes: true,
+    attributeFilter: ["data-kplex-node-tooltip", "data-kplex-gate-tooltip",
+      "data-kplex-tooltip-alt-detail", "data-kplex-tooltip-gate-detail", HOVER_PREVIEW_ACTIVE_ATTRIBUTE] });
   doc.addEventListener("pointerover", onPointerOver, true);
   doc.addEventListener("pointerout", onPointerOut, true);
   doc.addEventListener("scroll", clearHover, true);

@@ -9,17 +9,18 @@ import {chromiumHarness} from './support/browserTypeScript.mjs';
 import {nativeIconBoundary} from './support/nativeIconBoundary.mjs';
 const source=ts.createSourceFile('App.tsx',readFileSync('src/ui/App.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const graph=ts.createSourceFile('PlexGraph.tsx',readFileSync('src/ui/PlexGraph.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-let history,pins,beginDrag,endDrag,enterPreview;
+let history,pins,beginDrag,endDrag,enterPreview,savedGates;
 /** Extract production JSX so shared style wiring and disabled/loading behavior are exercised. */
 function find(node){
  if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='enterSavedNodePreview')enterPreview=node.initializer.getText(source);
+ if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='savedConnectionGates')savedGates=node.initializer.getText(source);
  if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='historyBar')history=node.initializer.getText(source);
  if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='beginSavedNodeDrag')beginDrag=node.initializer.getText(source);
  if(ts.isVariableDeclaration(node)&&node.name.getText(source)==='endSavedNodeDrag')endDrag=node.initializer.getText(source);
  if(ts.isJsxExpression(node)&&node.expression?.getText(source).includes('<PinnedNodeBar rows={pinnedPages}'))pins=node.expression.getText(source);
  ts.forEachChild(node,find);
 }
-find(source);assert(history&&pins);
+find(source);assert(history&&pins&&savedGates);
 let bindColors;
 function findColorBinding(node){
  if(ts.isCallExpression(node)&&node.expression.getText(graph)==='useLayoutEffect'
@@ -35,6 +36,11 @@ import{nodeListPresentation}from'./src/ui/nodeListPresentation';
 import{ColorScope}from'./src/adapters/obsidian/colorScope';
 import{defaultColorPreferences}from'./src/core/plex/colorPreferences';
 import{PinnedNodeBar}from'./src/ui/PinnedNodeBar';
+import{TooltipButton}from'./src/ui/components/TooltipButton';
+import{nodeTooltipPath}from'./src/ui/nodeTooltipPath';
+import{createTranslator}from'./src/lang';
+import{useSavedConnectionGates}from'./src/ui/SavedConnectionGates';
+import{readGateTooltipContent}from'./src/ui/features/gateTooltipContent';
 import{ObsidianIcon}from'./src/ui/ObsidianIcon';
 import{canDragNodeLink,startNodeLinkDrag,finishNodeLinkDrag,draggedGraphPage,isNodeLinkDragCurrent}from'./src/adapters/obsidian/nodeLinkDrag';
 import{savedPinEntries,moveSavedPin}from'./src/core/plex/savedPins';
@@ -47,13 +53,32 @@ const settings={baseNodeStyle:{backgroundColor:'#222222',textColor:'#eeeeee',bor
 const pages=Array.from({length:16},(_,i)=>({path:'Note-'+i+'.md',name:'Note '+i,file:{extension:'md'},isFolder:false,isTag:false,url:null,primaryStyleTag:i===1||i===2?'#topic':null,styleTags:['#topic'],noteType:i===2?'Guide':null}));
 pages[3]={...pages[3],file:null,isFolder:true,path:'folder:Notes'};pages[4]={...pages[4],file:null,isTag:true,path:'tag:topic/child'};
 pages[5]={...pages[5],file:null};pages[6]={...pages[6],file:{extension:'pdf'}};pages[7]={...pages[7],file:null,url:'https://example.com'};
-window.clicks=[];const actions={dispatch:request=>clicks.push(request.id)},actionNodeRef=page=>({identity:page.path}),translate=key=>key;
+window.clicks=[];const actions={dispatch:request=>clicks.push(request.id)},actionNodeRef=page=>({identity:page.path}),translate=createTranslator('en');
 const plugin={settings:{navigationHistory:pages.map(p=>p.path),pinnedNodes:pages.slice(0,8).map(p=>p.path)},index:{get:path=>pages.find(p=>p.path===path),titleFor:page=>page.name},removePinnedEntry:async()=>{}};
 for(const page of pages)if(page.file)page.file.path=page.path;
 window.drags=[];plugin.app={vault:{getFileByPath:path=>pages.find(p=>p.path===path)?.file??null},dragManager:{draggable:null,
 dragLink(event,linktext,sourcePath,title,source){event.dataTransfer.setData('text/plain',linktext);drags.push({linktext,sourcePath,title});return{type:'link',source}},
 onDragStart(event,drag){this.draggable=drag},onDragEnd(){this.draggable=null}}};
 const savedNodeDrag={current:null},rootRef={current:null},savedNodePreview={current:new HoverPreview()};
+const hasPage=true,displayState={zen:false},hostLeaf={},graphFolder=()=>null;
+plugin.isKplexLeafVisible=()=>true;
+window.savedCountReads=[];window.savedGateStarts=[];window.savedAnalyticsReads=[];window.readGateTooltipContent=readGateTooltipContent;
+plugin.index.gateAnalytics=(target,role,options)=>{
+ savedAnalyticsReads.push({path:target.path,role,expected:options.expectedCount});
+ return {inferred:0,outgoing:1,incoming:0,yaml:1,body:0,folder:0,tag:0,roles:{},
+  ontologies:[{field:'Linked',count:1}],partial:false};
+};
+plugin.index.gateStats=(target,options)=>{
+ savedCountReads.push({path:target.path,requestProof:options.requestProof});
+ return {top:{visibleCount:0,hasAny:false,complete:true},bottom:{visibleCount:1,hasAny:true,complete:true},
+  left:{visibleCount:2,hasAny:true,complete:true,lateralCounts:{left:1,previous:1}},
+  right:{visibleCount:3,hasAny:true,complete:true,lateralCounts:{right:2,next:1}}};
+};
+const graphActionPorts={current:{beginSavedGateDrag(request){
+ savedGateStarts.push({path:request.page.path,gate:request.gate,live:request.current(),trusted:request.event.isTrusted});
+ window.finishSavedGate=request.onEnd;
+ return true;
+}}};
 window.previews=[];plugin.triggerHoverPreview=(target,element,event)=>previews.push({path:target.path,ctrl:event.ctrlKey,meta:event.metaKey});
 const enterSavedNodePreview=${enterPreview};
 const endSavedNodeDrag=${endDrag},beginSavedNodeDrag=${beginDrag};
@@ -65,8 +90,8 @@ const activePath=pages[2].path,page=pages[2],paintSettings=settings;
 const elasticActive=false,elastic=undefined,activeCanvasPath=undefined,historyCanvas=undefined;
 const navigateSavedNode=path=>actions.dispatch({id:'node.activate',target:{node:actionNodeRef(plugin.index.get(path))}});
 const movePin=move=>{const next=moveSavedPin(plugin.settings.pinnedNodes,move);if(next){plugin.settings.pinnedNodes=next;window.mount()}},pinMoveMenu=()=>{},activateSavedPin=id=>{const row=savedPinEntries(plugin.settings.pinnedNodes).find(row=>row.id===id);if(row)actions.dispatch({id:'node.activate',target:{node:actionNodeRef(plugin.index.get(row.entry))}})};
-let host,root,releasePreview;function Surface(){const pinnedPages=savedPinEntries(plugin.settings.pinnedNodes).map(row=>{const p=plugin.index.get(row.entry),v=nodeListPresentation(p,p.name,settings);return {id:row.id,path:row.entry,...v,active:row.entry===activePath,available:true,draggable:canDragNodeLink(p)}});return <>{${pins}}<div data-graph style={nodeListPresentation(page,page.name,settings).style}/>{${history}}</>};
-window.mount=()=>{if(!root){host=document.body.appendChild(document.createElement('div'));host.className='kplex-main-column';host.style.width='450px';rootRef.current=host;releasePreview=bindHoverPreview(host,savedNodePreview.current);root=createRoot(host)}flushSync(()=>root.render(<Surface/>))};window.unmount=()=>{releasePreview?.();endSavedNodeDrag();flushSync(()=>root.unmount())};
+let host,root,releasePreview;function Surface(){const savedConnectionGates=${savedGates};const pinnedPages=savedPinEntries(plugin.settings.pinnedNodes).map(row=>{const p=plugin.index.get(row.entry),v=nodeListPresentation(p,p.name,settings);return {id:row.id,path:row.entry,...v,active:row.entry===activePath,available:true,draggable:canDragNodeLink(p)}});return <><div style={{paddingTop:30,minWidth:0}}>{${pins}}</div><div data-graph style={nodeListPresentation(page,page.name,settings).style}/>{${history}}{savedConnectionGates.layer}</>};
+window.mount=()=>{if(!root){host=document.body.appendChild(document.createElement('div'));host.className='kplex-main-column';host.style.cssText='width:450px;position:relative';rootRef.current=host;releasePreview=bindHoverPreview(host,savedNodePreview.current);root=createRoot(host)}flushSync(()=>root.render(<Surface/>))};window.unmount=()=>{releasePreview?.();endSavedNodeDrag();flushSync(()=>root.unmount())};
 window.repaint=()=>{settings.tagNodeStyles["#Guide"].backgroundColor='#336699';delete settings.tagNodeStyles["#Guide"].prefix;window.mount()};
 window.expected=()=>nodePaint(resolveNodeStyle(pages[2],null,'child',settings),nodePaintFallbacks({page:pages[2],role:'child'}));
 window.project=()=>pages.slice(0,8).map(p=>nodeListPresentation(p,p.name,settings));
@@ -110,11 +135,11 @@ async function gapPoint(b,selector='.kplex-history-list'){return b.evaluate(`(()
 
 test('History and pins use live type/tag/kind node paint, prefix and icon without changing compact size',async()=>{
  const b=await browser();try{
-  const result=await b.evaluate(`(()=>{const all=project(),p=document.querySelector('[data-kplex-pinned-path="Note-2.md"]'),h=document.querySelector('[data-kplex-history-path="Note-2.md"]');return {all,paint:expected(),pin:{text:p.textContent,icon:p.querySelector('[data-icon]').dataset.icon,bg:getComputedStyle(p.parentElement).backgroundColor,color:getComputedStyle(p).color,border:getComputedStyle(p.parentElement).borderStyle},history:{text:h.textContent,icon:h.querySelector('[data-icon]').dataset.icon,bg:getComputedStyle(h).backgroundColor,color:getComputedStyle(h).color,border:getComputedStyle(h).borderStyle,width:h.getBoundingClientRect().width}}})()`);
+  const result=await b.evaluate(`(()=>{const all=project(),p=document.querySelector('[data-kplex-pinned-path="Note-2.md"]'),h=document.querySelector('[data-kplex-history-path="Note-2.md"]');return {all,paint:expected(),pin:{text:p.lastElementChild.textContent,icon:p.querySelector('[data-icon]').dataset.icon,bg:getComputedStyle(p.parentElement).backgroundColor,color:getComputedStyle(p).color,border:getComputedStyle(p.parentElement).borderStyle},history:{text:h.lastElementChild.textContent,icon:h.querySelector('[data-icon]').dataset.icon,bg:getComputedStyle(h).backgroundColor,color:getComputedStyle(h).color,border:getComputedStyle(h).borderStyle,width:h.getBoundingClientRect().width}}})()`);
   assert.equal(result.history.text,'G Note 2');assert.equal(result.pin.text,'G Note 2');assert.equal(result.history.icon,'book');assert.equal(result.pin.icon,'book');
   assert.equal(result.history.bg,'rgb(119, 68, 17)');assert.equal(result.pin.bg,result.history.bg);assert.equal(result.pin.color,result.history.color);assert.equal(result.history.border,'dashed');assert.equal(result.pin.border,'dashed');assert.equal(result.history.width,180);
   assert.equal(result.all[1].icon,'tag');assert.equal(result.all[1].style.borderStyle,'dotted');assert.equal(result.all[3].style.background,'#227722');assert(result.all[4].label.includes('#topic/child'));assert(result.all[5].style.background.includes('gradient'));assert.equal(result.all[6].style.background,'#777722');
-  await b.evaluate('repaint()');assert.deepEqual(await b.evaluate(`(()=>{const p=document.querySelector('[data-kplex-pinned-path="Note-2.md"]'),h=document.querySelector('[data-kplex-history-path="Note-2.md"]');return [getComputedStyle(p.parentElement).backgroundColor,getComputedStyle(h).backgroundColor,p.textContent,h.textContent]})()`),['rgb(51, 102, 153)','rgb(51, 102, 153)','T Note 2','T Note 2']);
+  await b.evaluate('repaint()');assert.deepEqual(await b.evaluate(`(()=>{const p=document.querySelector('[data-kplex-pinned-path="Note-2.md"]'),h=document.querySelector('[data-kplex-history-path="Note-2.md"]');return [getComputedStyle(p.parentElement).backgroundColor,getComputedStyle(h).backgroundColor,p.lastElementChild.textContent,h.lastElementChild.textContent]})()`),['rgb(51, 102, 153)','rgb(51, 102, 153)','T Note 2','T Note 2']);
  }finally{await b.cleanup()}
 });
 
@@ -136,6 +161,58 @@ test('pinned glyphs inherit the note foreground just like history glyphs',async(
   assert.equal(paint[1].stroke,'rgb(255, 255, 255)');
   assert.equal(paint[0].stroke,paint[0].foreground);
   assert.deepEqual(paint[0],paint[1]);
+ }finally{await b.cleanup()}
+});
+
+test('history and pins supply only the location to the compact tooltip and retain accessible names',async()=>{
+ const b=await browser();try{
+  const rows=await b.evaluate(`['pinned','history'].flatMap(kind=>['Note-2.md','tag:topic/child','folder:Notes'].map(path=>{
+   const button=document.querySelector('[data-kplex-'+kind+'-path="'+path+'"]');
+   return {tooltip:button.dataset.kplexNodeTooltip,accessible:!!document.getElementById(button.getAttribute('aria-labelledby'))?.textContent,
+    duplicate:button.hasAttribute('aria-label')||button.hasAttribute('title')};
+  }))`);
+  assert.deepEqual(rows.map(row=>row.tooltip),['Note-2.md','#topic/child','Notes','Note-2.md','#topic/child','Notes']);
+  assert(rows.every(row=>row.accessible&&!row.duplicate));
+  assert.deepEqual(await b.evaluate(`(()=>{
+   const list=document.querySelector('.kplex-pinned-bar');
+   return {name:document.getElementById(list.getAttribute('aria-labelledby'))?.textContent,nativeHint:list.hasAttribute('aria-label')||list.hasAttribute('title')};
+  })()`),{name:'Pinned nodes',nativeHint:false});
+ }finally{await b.cleanup()}
+});
+
+test('history and pins expose counted gates and keep their source live through a captured drag',async()=>{
+ const b=await browser();try{
+  assert.deepEqual(await b.evaluate('savedCountReads'),[]);
+  for(const [kind,path,side] of [['history','Note-15.md','top'],['pinned','Note-0.md','bottom']]){
+   const chip=await point(b,`[data-kplex-${kind}-path="${path}"]`);
+   await mouse(b,'mouseMoved',chip.x,chip.y);
+   const layer=`[data-kplex-saved-gates="${path}"]`,gate=`${layer} [data-kplex-gate="${side}"]`;
+   const counts=await b.evaluate(`[...document.querySelectorAll('${layer} .kplex-gate-count')].map(count=>count.textContent)`);
+   assert.deepEqual(counts,['0','1','2','3']);
+   assert.deepEqual(await b.evaluate(`[...document.querySelectorAll('${layer} [data-kplex-gate-tooltip]')].map(gate=>gate.dataset.kplexGateTooltip)`),
+    ['0 Parents','1 Child','1 Previous\n1 Friend','1 Next\n2 Challengers']);
+   assert.deepEqual(await b.evaluate(`readGateTooltipContent(document.querySelector('${gate}')).sections`),[
+    {heading:'Direction',rows:[{label:'Incoming',count:0},{label:'Outgoing',count:1}]},
+    {heading:'Source',rows:[{label:'YAML property',count:1},{label:'Markdown body',count:0}]},
+    {heading:'Ontology',rows:[{label:'Linked',count:1}]},
+   ]);
+   assert.deepEqual(await b.evaluate('savedAnalyticsReads.at(-1)'),{path,role:side==='top'?'parent':'child',expected:side==='top'?0:1});
+   assert.equal(await b.evaluate(`document.querySelector('${layer}').parentElement===document.querySelector('.kplex-main-column')`),true);
+   const from=await point(b,gate);
+   await mouse(b,'mousePressed',from.x,from.y,1);
+   await mouse(b,'mouseMoved',from.x+40,from.y+150,1);
+   assert.equal(await b.evaluate(`Boolean(document.querySelector('${gate}'))`),true);
+   assert.deepEqual(await b.evaluate('savedGateStarts.at(-1)'),{path,gate:side,live:true,trusted:true});
+   await mouse(b,'mouseReleased',from.x+40,from.y+150);
+   await b.evaluate('finishSavedGate()');
+   await b.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   assert.equal(await b.evaluate(`Boolean(document.querySelector('${layer}'))`),false);
+  }
+  assert.deepEqual(await b.evaluate('Array.from(new Set(savedCountReads.map(read=>JSON.stringify(read))))'),[
+   '{"path":"Note-15.md","requestProof":false}','{"path":"Note-0.md","requestProof":false}',
+  ]);
+  assert.equal(await b.evaluate('savedAnalyticsReads.length'),2,'Saved-list hover did not read analytics for its other gates');
+  assert.deepEqual(await b.evaluate('clicks'),[]);
  }finally{await b.cleanup()}
 });
 

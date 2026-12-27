@@ -10,7 +10,7 @@ import { Notice, Scope } from "obsidian";
 import type { WanderDestination, WanderScene } from "../application/WanderController";
 import type KplexPlugin from "../main";
 import type { WorkspaceLeaf } from "obsidian";
-import type { GraphPage } from "../types";
+import type { GateSide, GraphPage } from "../types";
 import type { KeyConvention } from "../core/contracts/presentationEnvironment";
 import { ACTION_CATALOG, type ActionId, type ActionRequest, type NodeRef } from "../core/plex/actions";
 import { actionBindingContexts, compileActionBindings, effectiveActionBindings } from "../core/plex/actionPreferences";
@@ -23,12 +23,23 @@ import { translateActionText } from "./actionPresentation";
 import { registerActionHotkeys } from "./internalHotkeyScope";
 
 export type SurfaceActionImplementations = Partial<Record<ActionId, ActionImplementation>>;
+/** A visible saved gate lends the canvas one exact pointer gesture and its source lifetime. */
+export type SavedGateDragRequest = Readonly<{
+  page: GraphPage;
+  gate: GateSide;
+  event: PointerEvent;
+  element: HTMLElement;
+  current: () => boolean;
+  onEnd: () => void;
+}>;
 export interface GraphActionPorts {
   implementations: SurfaceActionImplementations;
   /** Inspect this exact admitted scene; empty/decorative-only views expose no area-edit command. */
   canEditAreas?: () => boolean;
   /** Show the normal graph node menu for a saved destination across this surface. */
   openSavedNodeMenu?: (page: GraphPage, x: number, y: number) => void;
+  /** Transfer a saved row's pointer to the mounted canvas's normal connector owner. */
+  beginSavedGateDrag?: (request: SavedGateDragRequest) => boolean;
   /** Save/close the one native host before an explicit attention transition removes its occurrence. */
   prepareEditorTransition?: () => Promise<boolean>;
   /** A saved center editor can still be waiting for its current root occurrence to appear. */
