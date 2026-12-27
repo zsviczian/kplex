@@ -1,7 +1,7 @@
 /**
  * Exact-build native tooltip acceptance in the explicitly named disposable small vault. Trusted
  * pointer moves exercise real host CSS, every-hover delay, measured flipping, sliders, portalled
- * controls, compact native node titles without duplicate host hints, the extended canvas menu/native
+ * controls, compact path hints without duplicate host hints, the extended canvas menu/native
  * background draft and two-way popout ownership.
  * KPLEX_TOOLTIP_NODE_ONLY=true limits acceptance to canvas/node/gate hints and window migration;
  * that scope does not claim the separate control/menu/color cases. The temporary probe owns no files; finally restores the
@@ -63,22 +63,32 @@ function probe(nodeOnly=false){
   check(appeared-start>=600,'Warm/native shortcut bypassed delay');check(h.bottom<=r.top-7||h.top>=r.bottom+7,'Hint overlaps control');check(h.left>=7&&h.right<=doc.defaultView.innerWidth-7&&h.top>=7&&h.bottom<=doc.defaultView.innerHeight-7,'Hint outside viewport');check(style.pointerEvents==='none','Hint intercepts control');check(doc.querySelectorAll('.tooltip').length===1,'Duplicate native/browser hint');check(!element.hasAttribute('title'),'Competing title hint');if(expectedSide)check(side===expectedSide,'Incorrect placement side');
   passed(id,{elapsedMs:Math.round(appeared-start),side,text:hint.firstChild.textContent,control:{top:r.top,bottom:r.bottom},hint:{top:h.top,bottom:h.bottom,height:h.height},background:style.backgroundColor});
  };
- /** Keep the browser-owned compact title, accessible full name and independent host gate hints. */
+ /** Verify the compact location and accessible name without interfering with gate hints. */
  const nodeHints=async(scope,id)=>{
   const doc=scope.ownerDocument;c.timerWindow=doc.defaultView;
   const label=[...scope.querySelectorAll('.kplex-thought-text')].find(el=>{const r=el.getBoundingClientRect();return el.contains(doc.elementFromPoint(Math.round(r.left+r.width/2),Math.round(r.top+r.height/2)))});
   check(label,'Hit-testable node label required');const node=label.closest('.kplex-thought'),name=doc.getElementById(node.getAttribute('aria-labelledby'));
-  check(!node.hasAttribute('aria-label')&&name?.textContent?.trim(),'Node accessible name lost or duplicate host tooltip retained');check(Boolean(label.getAttribute('title')),'Compact browser title lost');
-  const inputOwner=doc.defaultView.require('@electron/remote').getCurrentWindow();inputOwner.focus();inputOwner.webContents.focus();await until(()=>doc.hasFocus(),'Node input window not focused');inputOwner.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});await wait(150);move(label);await wait(2200);
-  check(!doc.querySelector('.tooltip'),'Node still shows a competing styled hint');
-  const gate=node.querySelector('[data-kplex-gate="bottom"]');check(gate,'Child gate required');move(gate);
-  const requiresAlt=p.settings.gateTooltipRequiresAlt!==false;
-  if(requiresAlt){await wait(800);check(!doc.querySelector('.tooltip'),'Unmodified gate still shows a hint');inputOwner.webContents.sendInputEvent({type:'keyDown',keyCode:'Alt',modifiers:['alt']})}
-  await until(()=>doc.querySelector('.kplex-control-tooltip'),'Shared gate hint lost');
-  check(doc.querySelectorAll('.tooltip').length===1&&doc.querySelector('.tooltip').textContent===gate.getAttribute('aria-label'),'Gate hint changed or duplicated');
-  const hint=doc.querySelector('.tooltip'),hintRect=hint.getBoundingClientRect(),gateRect=gate.getBoundingClientRect();check(hint.classList.contains('mod-top')&&hintRect.bottom<=gateRect.top-7,'Child gate hint must appear above the gate');
-  if(requiresAlt){inputOwner.webContents.sendInputEvent({type:'keyUp',keyCode:'Alt'});await until(()=>!doc.querySelector('.tooltip'),'Released gate modifier retained hint')}
-  passed(id,{requiresAlt,stationaryModifier:requiresAlt,accessibleName:true,compactTitle:true,nodeStyledHints:0,gateStyledHints:1,observationMs:2200,browserTooltipPaint:'Browser chrome is outside the DOM; title retained, visual/device acceptance separate'});
+  check(!node.hasAttribute('aria-label')&&name?.textContent?.trim(),'Node accessible name lost or duplicate host tooltip retained');
+  const expected=node.dataset.kplexNodeTooltip;
+  check(expected&&!label.hasAttribute('title'),'Node location missing or competing with a native title');
+  const inputOwner=doc.defaultView.require('@electron/remote').getCurrentWindow();
+  await hover(label,id+'-path');
+  const compact=doc.querySelector('.tooltip.is-compact-node');
+  check(compact?.firstChild.textContent===expected&&doc.defaultView.getComputedStyle(compact).fontSize==='11px','Compact tooltip must contain only the full location');
+  const gate=node.querySelector('[data-kplex-gate="bottom"]');check(gate,'Child gate required');
+  await hover(gate,id+'-gate','above');
+  const sections=()=>Array.from(doc.querySelectorAll('.tooltip.is-compact-gate .kplex-gate-tooltip-section'));
+  const footer=()=>doc.querySelector('.tooltip.is-compact-gate .kplex-gate-tooltip-footer')?.textContent;
+  const summary=sections().map(section=>section.textContent).join('\n'), detail=gate.dataset.kplexTooltipAltDetail;
+  check(summary&&summary!==gate.dataset.kplexGateTooltip&&sections().slice(0,2).every(section=>section.querySelectorAll('.kplex-gate-tooltip-count').length===2),
+   'Ordinary hover must show both Direction and Source counts');
+  if(detail){
+   inputOwner.webContents.sendInputEvent({type:'keyDown',keyCode:'Alt',modifiers:['alt']});
+   await until(()=>footer()?.endsWith(detail),'Modifier did not open extra gate details');
+   inputOwner.webContents.sendInputEvent({type:'keyUp',keyCode:'Alt'});
+   await until(()=>!footer()?.endsWith(detail)&&sections().map(section=>section.textContent).join('\n')===summary,'Released modifier must retain the analytics');
+  }
+  passed(id,{stationaryModifier:Boolean(detail),accessibleName:true,compactPath:true,nodeStyledHints:1,gateStyledHints:1});
   inputOwner.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});await wait(150);
  };
  /** Restore the owning layout and modes, retiring timers through normal stop/unmount. */

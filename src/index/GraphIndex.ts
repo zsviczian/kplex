@@ -162,11 +162,13 @@
  * receipts retire coordinator backlog before subscriber notifications can deliver later edits.
  */
 import {captureAttachmentVisibility, isAttachmentVisible, attachmentVisibilitySignature} from "../core/plex/attachmentVisibility";
+import {GATE_ANALYTICS_ROLES, summarizeGateAnalytics, type GateAnalytics, type GateAnalyticsRole, type GateAnalyticsRow, type GateAnalyticsTarget} from "../core/plex/gateAnalytics";
 import {CLASSIC_NEIGHBOR_ROLES, classicSiblingCandidateLimit, projectClassicNeighborhood} from "../core/plex/views/classic/projection";
 import {fixedPinPaths} from "../core/plex/savedPins";
 import type {TAbstractFile} from 'obsidian';
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import { canonicalWebUrl, youtubeThumbnailCandidate } from "../adapters/obsidian/urlIdentity";
+import {createCachedGateLinkLocations} from "../adapters/obsidian/gateLinkLocations";
 import {deletedFileNavigationTarget} from "../adapters/obsidian/deletedFileNavigation";
 import { frontmatterUrlLabelSteps } from "../adapters/obsidian/metadataSourceCollector";
 import { remapGraphEndpoint } from "./remapGraphEndpoint";
@@ -12878,6 +12880,8 @@ export class GraphIndex {
     gateStats.bottom.visibleCount = visibleGatePaths.bottom.size;
     gateStats.left.visibleCount = visibleGatePaths.left.size;
     gateStats.right.visibleCount = visibleGatePaths.right.size;
+    if (gateStats.left.visibleCount) gateStats.left.lateralCounts = {left: roles.left.length, previous: roles.previous.length};
+    if (gateStats.right.visibleCount) gateStats.right.lateralCounts = {right: roles.right.length, next: roles.next.length};
 
     // A partial induced page can still have complete count-only proof. Keep its role lists and
     // editing authority partial; only replace gate presentation. A later pair overlay retires old
@@ -12894,6 +12898,8 @@ export class GraphIndex {
     }
     if (countProof && !hasPairOverlay && !savedRelationships && !definedOnly) {
       for (const gate of ["top", "bottom", "left", "right"] as const) {
+        // The narrow incidence may not account for the independently certified total.
+        if (gate === "left" || gate === "right") delete gateStats[gate].lateralCounts;
         Object.assign(gateStats[gate], countProof[gate], { complete: true });
       }
     }
@@ -12984,8 +12990,9 @@ export class GraphIndex {
     return target ? this.semanticRelationSource(target).page.neighbours.has(source.path) : false;
   }
 
-  /** Return local numerical coverage separately from global semantic/write completeness. */
-  gateStats(page: GraphPage): GateStats {
+  /** Return local numerical coverage separately from global semantic/write completeness.
+   * Saved-row hover previews may read the available counts without admitting a proof task. */
+  gateStats(page: GraphPage, {requestProof = true}: {requestProof?: boolean} = {}): GateStats {
     const startup = this.startupPeerGateView(page);
     if (startup) return startup.gateStats;
     const unavailable = this.onDemandUnavailableCounts.get(page.path);
@@ -13016,10 +13023,10 @@ export class GraphIndex {
         // Do not compile a weaker host-only result while the exact contributor's replacement
         // is private. Its commit will either invalidate the count or wake a fresh recount.
         const pending = this.pendingBodyReadOwners.get(this.state);
-        const assessing = pending?.files.size && this.semanticDemandCounts.size && this.pendingBodyReadOwnerIsPresent(this.state)
+        const assessing = requestProof && pending?.files.size && this.semanticDemandCounts.size && this.pendingBodyReadOwnerIsPresent(this.state)
           && [...pending.files.keys()].some(path => path === page.path || canonical.neighbours.has(path));
-        if (!assessing) this.ensureOnDemandGateCounts(canonical);
-        if (reusable && (assessing || this.onDemandGateTasks.has(page.path))) {
+        if (requestProof && !assessing) this.ensureOnDemandGateCounts(canonical);
+        if (reusable && (!requestProof || assessing || this.onDemandGateTasks.has(page.path))) {
           /** Retain only the old numerical label while the replacement is still private. */
           const cached = (side: GateSide) => ({...proof.gates[side], complete: false, coverage: "cached" as const});
           return {top: cached("top"), bottom: cached("bottom"), left: cached("left"), right: cached("right")};
@@ -13027,6 +13034,56 @@ export class GraphIndex {
       }
     }
     return this.relationView(page).gateStats;
+  }
+
+  /** Read overlapping facets for one hovered gate from the existing visible relation view.
+   * A finite live Lens target set restricts the same visible rows. No count proof is requested
+   * and the result cannot certify source, mutation, or whole-index readiness. */
+  gateAnalytics(page: GraphPage, role: GateAnalyticsRole, options: {
+    targets?: ReadonlySet<string>; expectedCount?: number;
+  } = {}): GateAnalytics | null {
+    if (this.diagnosticsClosed || page.transient) return null;
+    const current = this.get(page.path);
+    if (!current || current.file !== page.file) return null;
+    const view = this.startupPeerGateView(current) ?? this.relationView(current);
+    const selected = new Map<string, {page: GraphPage; rows: GateAnalyticsRow[]}>();
+    let remainingRows = 4096, limited = false;
+    // Analyze a bounded visible sample for very dense gates without delaying hover for every
+    // pair in a high-degree collection. A limited sample never appears as complete totals.
+    select: for (const concreteRole of GATE_ANALYTICS_ROLES[role]) {
+      for (const row of view.roles[concreteRole]) {
+        if (remainingRows-- <= 0) { limited = true; break select; }
+        const path = row.page.path;
+        if (options.targets && !options.targets.has(path)) continue;
+        const target = selected.get(path);
+        const classified = {role: concreteRole, relationType: row.relationType, linkDirection: row.linkDirection};
+        if (target) target.rows.push(classified);
+        else {
+          if (selected.size >= 512) { limited = true; break select; }
+          selected.set(path, {page: row.page, rows: [classified]});
+        }
+      }
+    }
+
+    /** Reuse the explanation reader's exact pair precedence without reclassifying the gate. */
+    function* readEvidence(index: GraphIndex, source: GraphPage): Iterable<GateAnalyticsTarget> {
+      let remainingEvidence = 4096;
+      for (const target of selected.values()) {
+        if (remainingEvidence <= 0) { yield {rows: target.rows, decisions: []}; continue; }
+        const pair = index.previewRelationshipRead(source, target.page) ?? index.semanticEvidence(source.path, target.page.path);
+        remainingEvidence -= pair.evidence.length;
+        // Never apply ontology precedence to a prefix that could exclude an overriding field.
+        yield {rows: target.rows, decisions: remainingEvidence < 0 ? [] : applyOntologyPrecedence(pair.evidence)};
+      }
+    }
+    const analytics = summarizeGateAnalytics(readEvidence(this, current), createCachedGateLinkLocations(this.app));
+    const {top, bottom, left, right} = view.gateStats;
+    const stats = role === "peer" ? [left, right]
+      : [role === "parent" ? top : role === "child" ? bottom : role === "left" ? left : right];
+    const expected = options.expectedCount ?? (options.targets ? selected.size
+      : stats.reduce((total, stat) => total + stat.visibleCount, 0));
+    return {...analytics, partial: analytics.partial || limited || expected !== selected.size
+      || stats.some(stat => stat.complete === false || stat.countUnavailable)};
   }
 
   /**

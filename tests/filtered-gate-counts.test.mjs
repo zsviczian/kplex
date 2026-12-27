@@ -19,21 +19,24 @@ writeFileSync(join(host, "index.js"), `
 class TFile { constructor(path) { this.path=path; this.name=path.split('/').pop(); this.extension=this.name.split('.').pop(); this.basename=this.name.slice(0,-this.extension.length-1); this.stat={mtime:1,ctime:1,size:1}; } }
 class TFolder { constructor(path) { this.path=path; } }
 module.exports={TFile,TFolder,Platform:{isMobile:false,isIosApp:false},normalizePath:x=>x,
+parseLinktext:link=>({path:link.split('#')[0],subpath:link.includes('#')?link.slice(link.indexOf('#')):''}),
 getAllTags:()=>[],getIcon:()=>null,PluginSettingTab:class{},Modal:class{},Notice:class{},Setting:class{},
 SuggestModal:class{},ColorComponent:class{},AbstractInputSuggest:class{},Scope:class{},getLanguage:()=>"en"};
 `);
 const output = join(directory, "gates.cjs");
 buildSync({ stdin: { resolveDir: process.cwd(), contents: `
 export * from "./src/index/GraphIndex"; export * from "./src/index/GraphState";
+export { resolveEvidencePair } from "./src/core/graph/resolver"; export { LinkDirection, RelationType } from "./src/core/graph/relations";
 export * from "./src/ui/filteredGateCounts"; export * from "./src/ui/layout";
 export * from "./src/core/plex/shownGateCounts"; export * from "./src/settings";
+export { summarizeGateAnalytics } from "./src/core/plex/gateAnalytics";
 export * from "./src/lens/GraphPredicate"; export * from "./src/lens/GraphLens";
 export * from "./src/lens/SimplePlexFilter";
 ` }, outfile: output, bundle: true, format: "cjs", platform: "node", external: ["obsidian"] });
 const require = createRequire(import.meta.url);
 const { GraphIndex, createGraphState, projectFilteredGateCounts, buildScene, accumulateShownGateCounts,
   migrateAndMergeSettings, GraphPredicateEngine, compilePlexFilter, compileGraphLensDefinitions,
-  matchesGraphLenses } = require(output);
+  matchesGraphLenses, resolveEvidencePair, LinkDirection, RelationType, summarizeGateAnalytics } = require(output);
 const { TFile, TFolder } = require(join(host, "index.js"));
 const baseline = JSON.parse(readFileSync("tests/fixtures/excalibrain-indexing/graph-baseline.json", "utf8"));
 
@@ -233,7 +236,86 @@ test("parent/child, symmetric challenger and previous/next classify each endpoin
       ["Note F.md", "Note E.md", "right"], ["Note E.md", "Note F.md", "left"]]) {
       assert.deepEqual(read.read(f.index.get(source), new Set([target])).get(target), [gate], `${source} → ${target}`);
     }
+    const d = f.index.gateStats(f.index.get("Note D.md"));
+    const e = f.index.gateStats(f.index.get("Note E.md"));
+    assert.deepEqual(d.left.lateralCounts, {left: 2, previous: 0});
+    assert.deepEqual(d.right.lateralCounts, {right: 0, next: 1});
+    assert.deepEqual(e.left.lateralCounts, {left: 0, previous: 1});
+    assert.deepEqual(e.right.lateralCounts, {right: 1, next: 0});
   } finally { f.close(); }
+});
+
+test("gate analytics count overlapping ontology, direction and physical source memberships in the visible gate", /** Explicit note pairs and cached native locations prove distinct, non-additive facets. */ () => {
+  const f = fixture();
+  try {
+    const metadata = f.index.app.metadataCache;
+    metadata.getFirstLinkpathDest = path => f.state.pages.get(`${path}.md`)?.file ?? null;
+    metadata.getFileCache = file => ({
+      "Note A.md": { links: [{link: "Note D#heading"}, {link: "Note D"}, {link: "Note F"}] },
+      "Note C.md": { frontmatterLinks: [{link: "Note D"}] },
+      "Note F.md": { links: [{link: "Note D"}, {link: "Note E"}] },
+    }[file.path] ?? null);
+    metadata.resolvedLinks = {"Note A.md": {"Note D.md": 2, "Note F.md": 1},
+      "Note C.md": {"Note D.md": 1}, "Note F.md": {"Note D.md": 1, "Note E.md": 1}};
+    const declare = /** Keep the production resolver responsible for the added fields and direction. */ (source, target, role, sourceKind, fieldName) => {
+      f.state.evidence.addDeclaration(source, target, role, RelationType.DEFINED, LinkDirection.FROM, {sourceKind, fieldName});
+      resolveEvidencePair(f.state.pages, f.state.evidence, source, target);
+      resolveEvidencePair(f.state.pages, f.state.evidence, target, source);
+    };
+    declare("Note A.md", "Note D.md", "left", "frontmatter-ontology", "Reflects On");
+    declare("Note A.md", "Note D.md", "left", "inline-ontology", "reflects on");
+    declare("Note A.md", "Note D.md", "right", "inline-ontology", "Suppressed field");
+    declare("Note C.md", "Note D.md", "left", "frontmatter-ontology", "Reflects On");
+    declare("Note D.md", "Note A.md", "left", "frontmatter-ontology", "Friend");
+
+    const d = f.index.get("Note D.md"), left = f.index.gateAnalytics(d, "left");
+    assert.deepEqual(left, {
+      inferred: 0, outgoing: 1, incoming: 2, yaml: 2, body: 1, folder: 0, tag: 0,
+      roles: {left: 2}, ontologies: [{field: "Friend", count: 2}, {field: "Reflects On", count: 2}],
+      partial: false,
+    });
+    const filtered = f.index.gateAnalytics(d, "left", {targets: new Set(["Note A.md"]), expectedCount: 1});
+    assert.deepEqual(filtered, {
+      inferred: 0, outgoing: 1, incoming: 1, yaml: 1, body: 1, folder: 0, tag: 0,
+      roles: {left: 1}, ontologies: [{field: "Friend", count: 1}, {field: "Reflects On", count: 1}],
+      partial: false,
+    });
+    assert.equal(f.index.gateAnalytics(d, "left", {targets: new Set(["Note A.md"]), expectedCount: 2}).partial, true);
+
+    const fPage = f.index.get("Note F.md");
+    assert.deepEqual(f.index.gateAnalytics(fPage, "peer"), {
+      inferred: 0, outgoing: 2, incoming: 0, yaml: 0, body: 2, folder: 0, tag: 0,
+      roles: {previous: 1, next: 1}, ontologies: [{field: "Next", count: 1}, {field: "Previous", count: 1}],
+      partial: false,
+    });
+    const inferredTarget = {targets: new Set(["Note A.md"]), expectedCount: 1};
+    assert.deepEqual(f.index.gateAnalytics(fPage, "parent", inferredTarget), {
+      inferred: 1, outgoing: 0, incoming: 1, yaml: 0, body: 1, folder: 0, tag: 0,
+      roles: {parent: 1}, ontologies: [], partial: false,
+    });
+    metadata.getFileCache = () => null;
+    const unknown = f.index.gateAnalytics(fPage, "parent", inferredTarget);
+    assert.equal(unknown.body, 0, "an aggregate reference does not prove a Markdown occurrence");
+    assert.equal(unknown.inferred, 1, "missing source location does not erase the visible relationship");
+    assert.equal(unknown.partial, true);
+    const hierarchy = f.index.gateAnalytics(d, "parent", {targets: new Set(["folder:/", "tag:fixture"]), expectedCount: 2});
+    assert.equal(hierarchy.folder, 1);
+    assert.equal(hierarchy.tag, 1);
+    assert.equal(hierarchy.partial, false);
+  } finally { f.close(); }
+});
+
+test("gate analytics distinguish a physical inline URL property from an unlocated YAML URL property", () => {
+  const rows = [{role: "child", relationType: RelationType.INFERRED, linkDirection: LinkDirection.FROM}];
+  const decision = evidence => ({active: true, evidence: {sourceKind: "property-url", role: "child", relationType: RelationType.INFERRED, ...evidence}});
+  const result = summarizeGateAnalytics([
+    {rows, decisions: [decision({line: 8}), decision({line: 9})]},
+    {rows, decisions: [decision({})]},
+  ], () => { throw Error("Explicit property evidence must not read native link placement"); });
+  assert.deepEqual(result, {
+    inferred: 2, outgoing: 2, incoming: 0, yaml: 1, body: 1, folder: 0, tag: 0,
+    roles: {child: 2}, ontologies: [], partial: false,
+  });
 });
 
 test("include/exclude and edge/evidence lenses use the existing endpoint survival convention", /** Compose production lens evaluation with semantic incidence, without a second evaluator. */ () => {
@@ -278,8 +360,11 @@ test("partial incidence and count-only proof stay separate; unavailable totals a
     assert.deepEqual(projection.counts.get(d.path), { top: 0, bottom: 0, left: 1, right: 0 });
     assert.equal(f.index.gateStats(d).right.visibleCount, 1);
     assert.equal(f.index.gateStats(d).right.complete, true, "count proof does not acquire missing F incidence");
+    assert.deepEqual(f.index.gateStats(d).right.lateralCounts, {right: 0, next: 1}, "the breakdown belongs to the complete count proof");
     assert.equal(d.neighbours.size, 1); assert.equal(JSON.stringify(proof), before);
     f.index.indexingMode = "on-demand"; f.index.onDemandBaselineReady = true;
+    assert.equal(f.index.gateStats(d, {requestProof: false}).right.visibleCount, 1, "saved hover can read published counts without requesting proof");
+    assert.throws(() => f.index.gateStats(d), /source acquisition forbidden/, "a regular canvas count would request proof here");
     f.index.onDemandUnavailableCounts.set(d.path, { sourceRevision: 0, hostRevision: f.index.hostPreview.observationRevision(),
       signature: f.index.semanticCoverageSignature(), revision: 0 });
     assert.equal(f.index.gateStats(d).right.countUnavailable, true);

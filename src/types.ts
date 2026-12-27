@@ -122,6 +122,8 @@ export type Neighborhood = {
 export type GateStat = {
   /** Available connections after visibility/inferred filters, before a local Plex filter/lens. */
   visibleCount: number;
+  /** Available lateral roles from the same observation as the combined badge total. */
+  lateralCounts?: Readonly<Partial<Record<"left" | "previous" | "right" | "next", number>>>;
   /** False means global semantic coverage is uncertified. With local coverage, numbers still count
    * all available host/indexed incidence; otherwise they are lower bounds. Never grants editing authority. */
   complete?: boolean;

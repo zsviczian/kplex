@@ -571,11 +571,15 @@ export function buildSectionExpandedScene(
       16 + (2 - 16) * horizontalDensityT, 3 * (1 - verticalDensityT)));
     // x is the card centre; rootLeft is the left edge of the first heading card.
     node.x = rootLeft + node.width / 2 + depth * depthIndent;
+    const previousCount = relations.left.filter(item => item.relation.role === "previous").length;
+    const nextCount = relations.right.filter(item => item.relation.role === "next").length;
     node.gateStats = {
       top: { visibleCount: relations.parent.length, hasAny: relations.parent.length > 0 },
       bottom: { visibleCount: relations.child.length, hasAny: relations.child.length > 0 },
-      left: { visibleCount: relations.left.length, hasAny: relations.left.length > 0 },
-      right: { visibleCount: relations.right.length, hasAny: relations.right.length > 0 },
+      left: { visibleCount: relations.left.length, hasAny: relations.left.length > 0,
+        lateralCounts: {left: relations.left.length - previousCount, previous: previousCount} },
+      right: { visibleCount: relations.right.length, hasAny: relations.right.length > 0,
+        lateralCounts: {right: relations.right.length - nextCount, next: nextCount} },
     };
     return node;
   };

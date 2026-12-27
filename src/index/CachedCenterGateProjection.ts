@@ -11,6 +11,7 @@ import type { SourcePatchReadPort } from "../core/graph/patch";
 import { RelationType } from "../core/graph/relations";
 import { classifyRelation } from "../core/graph/resolver";
 import type { SourceEntityRef } from "../core/graph/source";
+import type { GateStat } from "../types";
 import { SOURCE_MAX_BATCH_RECORDS, type SourceReason } from "./SourceFacts";
 
 /** Only gate visibility inputs; titles, sorting, top-N, lenses and layout are deliberately absent. */
@@ -33,10 +34,8 @@ export type CachedCenterGatePolicy = Readonly<{
 /** Physical center gates; previous/next share the left/right gate respectively. */
 export type CachedCenterGateSide = "top" | "bottom" | "left" | "right";
 /** Semantic fill and unique visible-path count before any display truncation. */
-export type CachedCenterGates = Readonly<Record<CachedCenterGateSide, Readonly<{
-  hasAny: boolean;
-  visibleCount: number;
-}>>>;
+type CachedCenterGate = Pick<GateStat, "hasAny" | "visibleCount" | "lateralCounts">;
+export type CachedCenterGates = Readonly<Record<CachedCenterGateSide, Readonly<CachedCenterGate>>>;
 /** Local projection only: ready here still requires the reader's final authentication fence. */
 export type CachedCenterGateProjection = Readonly<{
   outcome: "ready";
@@ -130,8 +129,9 @@ export async function projectCachedCenterGates(compilation: PortableGraphCompila
   };
   // An excluded center still exists and owns gates; its own visibility never filters its targets.
   if (!factFor(node)) return { outcome: "unproved", reason: failure };
-  const gates = { top: { hasAny: false, visibleCount: 0 }, bottom: { hasAny: false, visibleCount: 0 },
+  const gates: Record<CachedCenterGateSide, CachedCenterGate> = { top: { hasAny: false, visibleCount: 0 }, bottom: { hasAny: false, visibleCount: 0 },
     left: { hasAny: false, visibleCount: 0 }, right: { hasAny: false, visibleCount: 0 } };
+  const lateralCounts = {left: 0, previous: 0, right: 0, next: 0};
   const paths: Record<CachedCenterGateSide, Set<string>> = {
     top: new Set(), bottom: new Set(), left: new Set(), right: new Set(),
   };
@@ -158,19 +158,22 @@ export async function projectCachedCenterGates(compilation: PortableGraphCompila
       identityByPath.set(path, relation.target.id);
     }
     if (relation.isHidden) continue;
-    const classified = roles.map((role) => ({ gate: roleGates[role], type: classifyRelation(relation, role, inferAllLinksAsFriends) }))
+    const classified = roles.map((role) => ({ role, gate: roleGates[role], type: classifyRelation(relation, role, inferAllLinksAsFriends) }))
       .filter((item) => item.type !== null);
     if (!classified.length) continue;
     for (const { gate } of classified) gates[gate].hasAny = true;
     const fact = factFor(relation.target);
     if (!fact) return { outcome: "unproved", reason: failure };
     if (!visible(fact, settings)) continue;
-    for (const { gate, type } of classified) {
+    for (const { role, gate, type } of classified) {
       if (type === RelationType.INFERRED && !settings.showInferredNodes) continue;
       paths[gate].add(fact.path);
+      if (role !== "parent" && role !== "child") lateralCounts[role]++;
     }
   }
   if (!runtime.isCurrent()) return { outcome: "unproved", reason: "cancelled" };
   for (const gate of ["top", "bottom", "left", "right"] as const) gates[gate].visibleCount = paths[gate].size;
+  if (gates.left.visibleCount) gates.left.lateralCounts = {left: lateralCounts.left, previous: lateralCounts.previous};
+  if (gates.right.visibleCount) gates.right.lateralCounts = {right: lateralCounts.right, next: lateralCounts.next};
   return { outcome: "ready", gates, work: { relations, entityReads } };
 }

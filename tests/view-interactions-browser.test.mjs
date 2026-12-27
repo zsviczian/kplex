@@ -105,6 +105,97 @@ test('trusted Compass card input commits the clicked canonical destination', asy
   } finally { await host.cleanup(); }
 });
 
+test('canvas gate analytics use the same visible endpoints as the filtered badge', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  try {
+    const result = await host.evaluate(`(async()=>{${canvasSceneFixture}
+      const reads=[];
+      index.captureSemanticGateRead=()=>({isCurrent:()=>true,read:(page,targets)=>new Map([...targets]
+        .map(path=>[path,page.path==='A.md'?['bottom']:['top']]))});
+      index.gateStats=page=>Object.fromEntries(['top','bottom','left','right'].map(side=>[side,{
+        visibleCount:page.path==='A.md'&&side==='bottom'?2:0,hasAny:page.path==='A.md'&&side==='bottom',complete:true,
+      }]));
+      index.gateAnalytics=(page,role,options)=>{
+        reads.push({path:page.path,role,targets:[...options.targets],expected:options.expectedCount});
+        return {inferred:1,outgoing:1,incoming:0,yaml:0,body:1,folder:0,tag:0,roles:{child:1},ontologies:[],partial:false};
+      };
+      const ui=await mount(M.builtInPlexViews.resolve('classic'));
+      try{
+        ui.props.lenses=M.compileGraphLensDefinitions([{id:'visible',name:'Visible',enabled:true,scope:'node',mode:'include',expression:'node.label.contains("B.md")'}]);
+        ui.render();await wait();
+        const gate=ui.container.querySelector('[data-kplex-path="A.md"] [data-kplex-gate="bottom"]');
+        const badge=gate.nextElementSibling.textContent,before=reads.length;
+        const tooltip=M.readGateTooltipContent(gate).sections;
+        return {badge,before,tooltip,reads};
+      }finally{ui.close();}
+    })()`);
+    assert.deepEqual(result,{badge:'1/2',before:0,tooltip:[
+      {heading:'Direction',rows:[{label:'Incoming',count:0},{label:'Outgoing',count:1}]},
+      {heading:'Source',rows:[{label:'YAML property',count:0},{label:'Markdown body',count:1}]},
+      {heading:'Ontology',rows:[{label:'Inferred',count:1}]},
+    ],
+      reads:[{path:'A.md',role:'child',targets:['B.md'],expected:1}]});
+  } finally { await host.cleanup(); }
+});
+
+test('a saved gate connects its off-canvas source without navigating the canvas', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  const mouse = (type, point, extra = {}) => host.command('Input.dispatchMouseEvent',{type,...point,...extra});
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    const points = await host.evaluate(`(async()=>{${canvasSceneFixture}${register}
+      const saved={...pages.get('C.md'),path:'Saved.md',file:{...pages.get('C.md').file,path:'Saved.md'}};
+      pages.set(saved.path,saved);
+      index.gateNeighbourPaths=()=>new Set();
+      const calls=[];
+      plugin.openRelationModal=options=>calls.push({origin:options.origin.path,target:options.fixedTarget.path,role:options.semanticRole});
+      plugin.openStructuralNodeDrop=()=>false;
+      const ui=attach(await mount(M.builtInPlexViews.resolve('classic')));
+      const gate=document.createElement('span');
+      gate.style.cssText='position:absolute;left:36px;top:820px;width:24px;height:24px;z-index:90';
+      ui.container.append(gate);
+      let accepted=false,ended=0,live=true;
+      gate.addEventListener('pointerdown',event=>{accepted=ui.ports.current.beginSavedGateDrag({
+        page:saved,gate:'bottom',event,element:gate,current:()=>live,onEnd:()=>ended++,
+      });});
+      const center=el=>{const box=el.getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2}};
+      check(!ui.container.querySelector('[data-kplex-path="Saved.md"]'),'The endpoint only exists in the saved list');
+      window.savedGateProbe={
+        async state(){
+          await wait();
+          const route=ui.container.querySelector('.kplex-saved-connector-preview .kplex-drag-connector');
+          const start=route?.getPointAtLength(0).matrixTransform(route.getScreenCTM());
+          return {accepted,ended,calls,center:ui.props.activePath,start:start&&{x:start.x,y:start.y}};
+        },
+        expire(){live=false;},
+        close(){for(const release of releases)release();ui.close();},
+      };
+      return {from:center(gate),to:center(ui.container.querySelector('[data-kplex-path="B.md"]'))};
+    })()`);
+    const read = () => host.evaluate('window.savedGateProbe.state()');
+    const down = () => mouse('mousePressed',points.from,{button:'left',clickCount:1});
+    const move = () => mouse('mouseMoved',points.to,{button:'left',buttons:1});
+    const up = () => mouse('mouseReleased',points.to,{button:'left',clickCount:1});
+    await down();
+    await move();
+    const preview = await read();
+    assert.equal(preview.accepted,true);
+    assert(Math.hypot(preview.start.x-points.from.x,preview.start.y-points.from.y)<=1);
+    await up();
+    assert.deepEqual(await read(),{accepted:true,ended:1,calls:[{origin:'Saved.md',target:'B.md',role:'child'}],center:'A.md'});
+    await down();
+    await up();
+    const calls = [{origin:'Saved.md',target:'B.md',role:'child'},{origin:'Saved.md',target:'B.md',role:'child'}];
+    assert.deepEqual(await read(),{accepted:true,ended:2,calls,center:'A.md'});
+    await down();
+    await move();
+    await host.evaluate('window.savedGateProbe.expire()');
+    await up();
+    assert.deepEqual(await read(),{accepted:true,ended:3,calls,center:'A.md'});
+    await host.evaluate('window.savedGateProbe.close()');
+  } finally { await host.cleanup(); }
+});
+
 /** Follow live movement hints alongside the real previews and commits, including the read-only guard. */
 test('Elastic drags capture the connection depth, preview incident routes, and commit once without navigating', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');

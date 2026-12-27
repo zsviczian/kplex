@@ -3,6 +3,7 @@ import type {ComponentPropsWithoutRef, ReactNode} from 'react';
 import type {Role} from '../../core/graph/relations';
 import type {PhysicalPort, ViewPoint} from '../../core/plex/views/contracts';
 import {effectiveLabelLimit} from '../../core/plex/nodeGeometry';
+import {bindGateTooltipContent, type GateTooltipContent} from './gateTooltipContent';
 
 type CardBounds=ViewPoint&Readonly<{width:number;height:number}>;
 
@@ -13,11 +14,11 @@ export function PlexNodeCard({bounds,semanticRole,className,style,...properties}
     style={{left:bounds.x-bounds.width/2,top:bounds.y-bounds.height/2,width:bounds.width,height:bounds.height,...style}} />;
 }
 
-/** Keep clipping identical to the shared character limit, with full text available on hover. */
+/** Keep clipping identical to the shared character limit. */
 export function PlexNodeText({label,maximum,center}:{label:string;maximum?:number|null;center:boolean}) {
   const limit=effectiveLabelLimit(maximum??30,center);
   const display=label.length>limit?`${label.slice(0,Math.max(1,limit-1))}…`:label;
-  return <span className="kplex-thought-text" title={label}>{display}</span>;
+  return <span className="kplex-thought-text">{display}</span>;
 }
 
 /** Keep the existing label and optional icon/media slots in one measured inline box. */
@@ -26,11 +27,12 @@ export function PlexNodeLabel({wrap,children}:{wrap:boolean;children:ReactNode})
 }
 
 /** Render the physical gate and optional count. Native drag and tooltip policy are supplied by the caller. */
-export function PlexGate({side,connected,highlighted,disabled,count,...interaction}:ComponentPropsWithoutRef<'span'>&{
-  side:PhysicalPort;connected:boolean;highlighted?:boolean;disabled?:boolean;count:string|null;
+export function PlexGate({side,connected,highlighted,disabled,count,readTooltip,...interaction}:ComponentPropsWithoutRef<'span'>&{
+  side:PhysicalPort;connected:boolean;highlighted?:boolean;disabled?:boolean;count:string|null;readTooltip?:()=>GateTooltipContent;
 }) {
   return <span className={`kplex-gate-wrap gate-wrap-${side}${connected?'':' is-empty'}`}>
     <span {...interaction} data-kplex-gate={side}
+      ref={readTooltip && (gate => gate ? bindGateTooltipContent(gate,readTooltip) : undefined)}
       className={`kplex-gate gate-${side}${connected?' has-connections':' is-empty'}${highlighted?' is-highlighted':''}${disabled?' is-link-disabled':''}`} />
     {count!==null&&<span className="kplex-gate-count">{count}</span>}
   </span>;

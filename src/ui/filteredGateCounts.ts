@@ -46,5 +46,5 @@ export function projectFilteredGateCounts(
     if (classified === null) { available.delete(path); continue; }
     for (const [targetPath, gates] of classified) memberships.push({ nodePath: path, targetPath, gates });
   }
-  return { counts: accumulateShownGateCounts(available, memberships), isCurrent: read.isCurrent };
+  return { counts: accumulateShownGateCounts(available, memberships), pairs, isCurrent: read.isCurrent };
 }

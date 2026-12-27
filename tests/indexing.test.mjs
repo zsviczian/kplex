@@ -37,7 +37,7 @@ const ghostModalSource = readFileSync(join(root, "src/ui/MaterializeGhostModal.t
 const plexGraphSource = readFileSync(join(root, "src/ui/PlexGraph.tsx"), "utf8");
 const deleteNodeModalSource = readFileSync(join(root, "src/ui/DeleteNodeModal.ts"), "utf8");
 const createFolderNoteModalSource = readFileSync(join(root, "src/ui/CreateFolderNoteModal.ts"), "utf8");
-const thoughtNodeSource = readFileSync(join(root, "src/ui/ThoughtNode.tsx"), "utf8");
+const gateTooltipSource = readFileSync(join(root, "src/ui/gateTooltipPresentation.ts"), "utf8");
 const plexFilterSource = readFileSync(join(root, "src/ui/PlexFilter.tsx"), "utf8");
 const simpleFilterSource = readFileSync(join(root, "src/lens/SimplePlexFilter.ts"), "utf8");
 const longPressTooltipSource = readFileSync(join(root, "src/ui/LongPressTooltip.ts"), "utf8");
@@ -349,7 +349,7 @@ assert(createFolderNoteModalSource.includes('this.plugin.settings.newNodeDefault
 assert(!createFolderNoteModalSource.includes("addRelated.createPlaceholder"), "Folder creation must not offer a placeholder because folders require real files");
 assert(plexGraphSource.includes('if (event.button !== 0 || node.page.transient && !node.canvasText) return;'),
   "Gate drags allow persistent tags and physical folders, with canvas-only text as the only transient exception");
-assert(/if \(origin\?\.isFolder\) \{\s*if \(drag\.moved && !target && semanticRole === "child"\) plugin\.openCreateInFolderModal\(origin, hostLeaf, point && documentKey \? \{[\s\S]*?\} : undefined\);\s*return;/.test(plexGraphSource),
+assert(/if \(origin\?\.isFolder\) \{\s*if \(moved && !target && semanticRole === "child"\) plugin\.openCreateInFolderModal\(origin, hostLeaf, point && documentKey \? \{[\s\S]*?\} : undefined\);\s*return;/.test(plexGraphSource),
   "An empty-space child-gate drag opens the native folder composer with a continuation only for a captured Exploration Canvas");
 assert(mainSource.includes('const dialog = new CreateFolderNoteModal(this, folder, hostLeaf, {')
   && createFolderNoteModalSource.includes('this.tabRoot?.render(createElement(Tabs,')
@@ -358,7 +358,7 @@ assert(mainSource.includes('const dialog = new MoveNodeModal(this.app, source, t
   && plexGraphSource.includes('if (menuCurrent() && nativeRevealTarget(plugin.app, persistent) === capturedNativeTarget) runCapturedNodeAction("node.move", persistent);')
   && plexGraphSource.includes('plugin.openMoveNodeModal(target, hostLeaf, actionSurfaceId, current);'),
   "Physical node moves retain the separate native adapter-backed modal and captured context-menu lifetime through the shared action");
-assert(thoughtNodeSource.includes('translate("node.gateFolderChild")'), "Folder child gates must explain their creation gesture through localized copy");
+assert(gateTooltipSource.includes('role === "child" ? "node.gateFolderChild" : "moveNode.gate"'), "Folder child gates must explain their creation gesture through localized copy");
 assert(plexGraphSource.includes("plugin.openStructuralNodeDrop(origin, target, {immediateMove: e.altKey, semanticRole})"), "Dropping a physical node gate onto a folder must pass the source gate intent to the native move");
 assert(mainSource.includes("createNewNodeInFolder(folder: GraphPage"), "Folder creation must materialize directly in the selected folder");
 assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared responsive row");
@@ -578,11 +578,13 @@ for (const file of [
   "src/core/plex/predicate.ts",
   "src/core/plex/predicateParser.ts",
   "src/core/plex/lens.ts",
+  "src/core/plex/gateAnalytics.ts",
   "src/adapters/obsidian/startupDiagnostics.ts",
   "src/adapters/obsidian/yieldToHostTask.ts",
   "src/adapters/obsidian/backgroundIdle.ts",
   "src/adapters/obsidian/urlIdentity.ts",
   "src/adapters/obsidian/graphContracts.ts",
+  "src/adapters/obsidian/gateLinkLocations.ts",
   "src/adapters/obsidian/adjacentFileLeaf.ts",
   "src/adapters/obsidian/excalidrawIntegrationVersion.ts",
   "src/adapters/obsidian/embeddedMarkdownLeaf.ts",
@@ -2547,7 +2549,23 @@ try {
   if (secondOrder.siblingViewport) frozenBaseline.scene.zoneViewports.sibling = secondOrder.siblingViewport;
   else delete frozenBaseline.scene.zoneViewports.sibling;
   }
-  assert.deepEqual(baseline, frozenBaseline, "Exact compatibility except the documented presentation deltas, including second-order siblings");
+  // The archived scene contains only aggregate gates. Independently validate the new
+  // per-role values before comparing the legacy projection against the unmodified archive.
+  const sceneWithAggregateGates = {...baseline.scene, nodes: baseline.scene.nodes.map(node => {
+    const gateStats = {...node.gateStats};
+    for (const [side, sequence] of [["left", "previous"], ["right", "next"]]) {
+      const {lateralCounts, ...aggregate} = gateStats[side];
+      if (aggregate.visibleCount) {
+        const page = index.get(node.path);
+        assert(page, `Lateral counts require the canonical node ${node.path}`);
+        assert.deepEqual(lateralCounts, {[side]: index.neighbours(page, side).length, [sequence]: index.neighbours(page, sequence).length});
+        assert.equal(lateralCounts[side] + lateralCounts[sequence], aggregate.visibleCount);
+      } else assert.equal(lateralCounts, undefined);
+      gateStats[side] = aggregate;
+    }
+    return {...node, gateStats};
+  })};
+  assert.deepEqual({...baseline, scene: sceneWithAggregateGates}, frozenBaseline, "Exact compatibility except the documented presentation deltas, including second-order siblings");
 
   // A new Markdown file may arrive after the last complete snapshot and before the five-minute
   // edit idle write. Warm startup must reuse that snapshot and ingest only the new source.

@@ -11,7 +11,19 @@ import {chromiumHarness} from './support/browserTypeScript.mjs';
 const result=await build({stdin:{resolveDir:process.cwd(),contents:`export {installKplexLongPressTooltips} from './src/ui/LongPressTooltip';
 export {HoverPreview,bindHoverPreview} from './src/ui/components/hoverPreview';
 import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {TooltipButton} from './src/ui/components/TooltipButton';
+import {PlexGate} from './src/ui/features/PlexPaint';import {formatGateAnalytics} from './src/ui/gateTooltipPresentation';
+import {createTranslator} from './src/lang';
 let root;export function renderOwnedButton(label){root??=createRoot(document.querySelector('main').appendChild(document.createElement('div')));flushSync(()=>root.render(React.createElement(TooltipButton,{id:'owned',label,style:{position:'fixed',top:100,left:300}},React.createElement('span',{'aria-hidden':true},'Icon'))));}
+export function renderAnalyticsGate(){
+ root??=createRoot(document.querySelector('main').appendChild(document.createElement('div')));
+ window.analyticsReads=0;
+ flushSync(()=>root.render(React.createElement(PlexGate,{id:'analytics',side:'right',connected:true,count:'3',
+  'data-kplex-control-tooltip':true,'data-kplex-gate-tooltip':'1 Next\\n2 Challengers','data-kplex-tooltip-alt-detail':'More details',
+  style:{position:'fixed',top:140,left:240,width:10,height:10},
+  readTooltip:()=>{analyticsReads++;return formatGateAnalytics({inferred:1,outgoing:3,incoming:0,yaml:2,body:0,folder:0,tag:1,
+   roles:{right:2},ontologies:[{field:'Related',count:2},{field:'Challenges',count:1}],partial:false},'right',createTranslator('en'))},
+ })));
+}
 `},write:false,bundle:true,format:'iife',globalName:'sourceModules',platform:'browser'});
 const css=readFileSync('styles.css','utf8');
 /** Mount real nodes with only the host DOM-helper names bridged and an intentionally translated theme. */
@@ -94,21 +106,81 @@ test('referenced-label editor controls expose one accessible name and one shared
  }finally{await host.cleanup()}
 });
 
-test('gate modifier withholds hints, accepts a stationary Alt/Option press, and hides on release or live preference change',async()=>{
+test('a saved node uses the compact path hint and updates when its slot changes',async()=>{
+ const host=await chromiumHarness(result.outputFiles[0].text);
+ try{await fixture(host);
+  const point=await host.evaluate(`(()=>{
+   sourceModules.renderOwnedButton('Pinned note alias');
+   const button=document.querySelector('#owned');
+   button.dataset.kplexNodeTooltip='Notes/Project/Original.md';
+   const rect=button.getBoundingClientRect();
+   return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+  })()`);
+  await host.command('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+  const data=await host.evaluate(`(async()=>{
+   const button=document.querySelector('#owned');
+   await pause(720);
+   const hint=()=>document.querySelector('.tooltip.is-compact-node');
+   const first={text:hint()?.firstChild.textContent,font:getComputedStyle(hint()).fontSize,count:document.querySelectorAll('.tooltip').length};
+   button.dataset.kplexNodeTooltip='#media/books/sci-fi';await pause(720);
+   return {first,next:hint()?.firstChild.textContent,accessible:document.getElementById(button.getAttribute('aria-labelledby')).textContent};
+  })()`);
+  assert.deepEqual(data,{first:{text:'Notes/Project/Original.md',font:'11px',count:1},next:'#media/books/sci-fi',accessible:'Pinned note alias'});
+ }finally{await host.cleanup()}
+});
+
+test('compact counts are visible on hover with optional details on a stationary modifier press',async()=>{
+ const host=await chromiumHarness(result.outputFiles[0].text);
+ try{await fixture(host);
+  const data=await host.evaluate(String.raw`(async()=>{
+   const gate=document.querySelector('#top');gate.dataset.kplexControlTooltip='';gate.dataset.kplexGateTooltip='1 Previous\n5 Friends';
+   gate.dataset.kplexTooltipAltDetail='Additional relationships may be available';
+   fire('#top','pointerover');await pause(720);const ordinary=read();
+   const font=getComputedStyle(document.querySelector('.tooltip.is-compact-gate')).fontSize;
+   document.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Alt',altKey:true}));const held=read();
+   document.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'Alt',altKey:false}));const released=read();
+   gate.dataset.kplexGateTooltip='2 Previous\n1 Friend';await pause(720);const updated=read();
+   window.dispatchEvent(new Event('blur'));const blurred=read();
+   const accessible=gate.getAttribute('aria-label'),nativeSuppressed=getComputedStyle(gate).getPropertyValue('--no-tooltip').trim();window.release();
+   document.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Alt',altKey:true}));await pause(720);return{ordinary,held,released,updated,blurred,font,accessible,nativeSuppressed,retired:read()};
+  })()`);
+  assert.equal(data.ordinary.text,'1 Previous\n5 Friends');
+  assert.equal(data.held.text,data.ordinary.text+'\nAdditional relationships may be available');
+  assert.equal(data.released.text,data.ordinary.text);
+  assert.equal(data.updated.text,'2 Previous\n1 Friend');
+  assert.equal(data.font,'11px');assert.equal(data.blurred,null);assert.equal(data.accessible,'Top control');
+  assert.equal(data.nativeSuppressed,'true');assert.equal(data.retired,null);
+ }finally{await host.cleanup()}
+});
+
+test('gate analytics group overlapping facets with dividers and keep zero-count direction and source rows',async()=>{
  const host=await chromiumHarness(result.outputFiles[0].text);
  try{await fixture(host);
   const data=await host.evaluate(`(async()=>{
-   const gate=document.querySelector('#top');gate.dataset.kplexControlTooltip='';gate.dataset.kplexTooltipRequiresAlt='true';
-   fire('#top','pointerover');await pause(720);const ordinary=read();
-   document.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Alt',altKey:true}));await pause(250);const early=read();await pause(470);const held=read();
-   document.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'Alt',altKey:false}));const released=read();
-   delete gate.dataset.kplexTooltipRequiresAlt;await pause(720);const optedOut=read();
-   gate.dataset.kplexTooltipRequiresAlt='true';await pause(40);const optedIn=read();
-   document.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Alt',altKey:true}));await pause(720);const renewed=read();window.dispatchEvent(new Event('blur'));const blurred=read();
-   const accessible=gate.getAttribute('aria-label'),nativeSuppressed=getComputedStyle(gate).getPropertyValue('--no-tooltip').trim();window.release();
-   document.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Alt',altKey:true}));await pause(720);return{ordinary,early,held,released,optedOut,optedIn,renewed,blurred,accessible,nativeSuppressed,retired:read()};
+   sourceModules.renderAnalyticsGate();const initial=analyticsReads;
+   fire('#analytics','pointerover');await pause(250);const before=analyticsReads;
+   fire('#analytics','pointerout');await pause(530);const crossed=analyticsReads;
+   fire('#analytics','pointerover');await pause(720);
+   const tooltip=document.querySelector('.tooltip.is-compact-gate');
+   const groups=[...tooltip.querySelectorAll('.kplex-gate-tooltip-section')].map(section=>({
+    heading:section.firstElementChild.textContent,
+    uppercase:getComputedStyle(section.firstElementChild).textTransform,
+    divider:getComputedStyle(section).borderTopWidth,
+    rows:[...section.querySelectorAll('.kplex-gate-tooltip-row')].map(row=>[...row.children].map(cell=>cell.textContent)),
+   }));
+   const badge=document.querySelector('#analytics').nextElementSibling.textContent;
+   document.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Alt',altKey:true}));
+   const footer=document.querySelector('.kplex-gate-tooltip-footer').textContent;
+   return {initial,before,crossed,reads:analyticsReads,groups,badge,footer};
   })()`);
-  assert.equal(data.ordinary,null);assert.equal(data.early,null);assert.equal(data.held.text,'Top control');assert.equal(data.released,null);assert.equal(data.optedOut.text,'Top control');assert.equal(data.optedIn,null);assert.equal(data.renewed.text,'Top control');assert.equal(data.blurred,null);assert.equal(data.accessible,'Top control');assert.equal(data.nativeSuppressed,'true');assert.equal(data.retired,null);
+  assert.deepEqual(data,{initial:0,before:0,crossed:0,reads:1,badge:'3',footer:'More details',groups:[
+   {heading:'Direction',uppercase:'uppercase',divider:'0px',rows:[['Incoming','0'],['Outgoing','3']]},
+   {heading:'Source',uppercase:'uppercase',divider:'1px',rows:[['YAML property','2'],['Markdown body','0']]},
+   {heading:'Ontology',uppercase:'uppercase',divider:'1px',rows:[
+    ['Inferred','1'],['Related','2'],['Challenges','1'],['Tag hierarchy','1'],
+   ]},
+   {heading:'Type',uppercase:'uppercase',divider:'1px',rows:[['Challenger','2'],['Next','0']]},
+  ]});
  }finally{await host.cleanup()}
 });
 

@@ -90,7 +90,10 @@ import type { DocumentSyncMode, KplexViewSurface, NodeSortOrder, SidecarMarkdown
 import { SearchBox } from "./features/SearchBox";
 import { searchResultIconName } from "./features/searchResultPresentation";
 import { nodeListPresentation } from "./nodeListPresentation";
+import {nodeTooltipPath} from "./nodeTooltipPath";
 import {PinnedNodeBar, type PinnedNodeRow} from "./PinnedNodeBar";
+import {useSavedConnectionGates} from "./SavedConnectionGates";
+import {TooltipButton} from "./components/TooltipButton";
 import {captureSurfaceContinuation} from "./surfaceContinuation";
 import {type SavedPinMove} from "../core/plex/savedPins";
 import {isSavedCanvasDestination, isSavedNodeDestination, SAVED_CANVAS_ICON, savedCanvasLabel, savedNodeHistory, savedNodePath,
@@ -1360,7 +1363,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     if (target?.closest("[data-kplex-wander-control]")) return;
     wander.pause();
     // React portal capture still reaches this shell before the header's native drag listener.
-    if (target?.closest(".kplex-central-editor-content, .kplex-filter-panel, input, textarea, select, button, a, [contenteditable='true'], [role='button']")) return;
+    if (target?.closest(".kplex-central-editor-content, .kplex-filter-panel, [data-kplex-saved-gates], input, textarea, select, button, a, [contenteditable='true'], [role='button']")) return;
     graphActionPorts.current?.clearSelection?.();
     rootRef.current?.focus({ preventScroll: true });
   };
@@ -2069,13 +2072,32 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
 
   const savedNodeDrag = useRef<NodeLinkDragSource | null>(null);
   const savedNodePreview = useRef<HoverPreview | null>(null);
+  const savedConnectionGates = useSavedConnectionGates({
+    root: rootRef, translate, requireModifier: plugin.settings.gateTooltipRequiresAlt !== false,
+    readPage: /** Only published saved nodes in a live, enabled graph can own a connector. */ path => {
+      if (!hasPage || displayState.zen || !graphActionPorts.current?.beginSavedGateDrag || !plugin.isKplexLeafVisible(hostLeaf)) return;
+      const target = plugin.index.get(path);
+      if (!target || target.path !== path || target.transient || target.file && (target.file.path !== path || plugin.app.vault.getFileByPath(path) !== target.file)
+        || target.isFolder && !graphFolder(plugin.app, target)) return;
+      return target;
+    },
+    readCounts: /** Hover reads available count coverage without claiming index demand. */ target => plugin.index.gateStats(target, {requestProof: false}),
+    readAnalytics: /** Saved gates describe published relationships independently of canvas lenses. */ (target, role, expectedCount) =>
+      plugin.index.gateAnalytics(target, role, {expectedCount}),
+    begin: /** The graph takes over pointer capture and commit, including for nodes outside its neighborhood. */ request => {
+      savedNodePreview.current?.clear();
+      return graphActionPorts.current?.beginSavedGateDrag?.(request) ?? false;
+    },
+  });
   useEffect(/** Saved lists share one document-owned hover lease, including a modifier pressed after entry. */ () => {
     const root = rootRef.current;if (!root) return;
     const preview = new HoverPreview();savedNodePreview.current = preview;
     const release = bindHoverPreview(root, preview);
-    const releaseVisibility = plugin.subscribeKplexVisibility(/** Hidden tabs cannot retain a native preview candidate. */ () => {if (!plugin.isKplexLeafVisible(hostLeaf)) preview.clear();});
+    const releaseVisibility = plugin.subscribeKplexVisibility(/** Hidden tabs cannot retain hover affordances. */ () => {
+      if (!plugin.isKplexLeafVisible(hostLeaf)) {preview.clear();savedConnectionGates.clear();}
+    });
     return () => {releaseVisibility();release();if (savedNodePreview.current === preview) savedNodePreview.current = null;};
-  }, [plugin, hostLeaf]);
+  }, [plugin, hostLeaf, savedConnectionGates.clear]);
   /** Only this still-current physical saved destination can open the native page preview. */
   const enterSavedNodePreview = (path: string | null, element: HTMLButtonElement, event: PointerEvent): void => {
     const target = path ? plugin.index.get(path) ?? plugin.index.getVaultSearchPage(path, plugin.app.vault.getFileByPath(path) ?? undefined) : null;
@@ -2134,26 +2156,32 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         if (isSavedCanvasDestination(entry)) {
           const file = plugin.app.vault.getFileByPath(entry.path), title = savedCanvasLabel(entry.path);
           const current = entry.path === activeCanvasPath && historyCanvas === file;
-          return <button type="button" key={`elastic-canvas:${entry.path}`} data-kplex-history-canvas={entry.path} data-kplex-history-path={entry.path} aria-label={`${title}\n${entry.path}`}
+          return <TooltipButton key={`elastic-canvas:${entry.path}`} data-kplex-history-canvas={entry.path} data-kplex-history-path={entry.path}
+            label={`${title}\n${entry.path}`} data-kplex-node-tooltip={nodeTooltipPath(entry.path)}
             aria-current={current ? "page" : undefined} disabled={!file} className={current ? "is-active" : ""}
             draggable={Boolean(file)} onContextMenu={event => savedNodeMenu(entry.path, event)}
             onDragStart={event => beginSavedNodeDrag(entry.path, title, event)} onDragEnd={endSavedNodeDrag}
+            onPointerEnter={/** Saved documents expose gates only if already present as graph nodes. */ event => savedConnectionGates.enter(entry.path, event.currentTarget, event.nativeEvent)}
             onClick={/** Saved documents reopen with the same editor and draft guards as the Canvas file picker. */ () => {if (file) void openElasticFile(file);}}>
             <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{title}</span>
-          </button>;
+          </TooltipButton>;
         }
         const path = typeof entry === "string" ? entry : entry.path;
         const item = plugin.index.get(path);
         const {label: title, icon, style} = item ? nodeListPresentation(item, plugin.index.titleFor(item), paintSettings) : {label: path, icon: "file-question", style: undefined};
-        return <button key={`${path}:${indexValue}`} data-kplex-history-path={path} aria-label={`${title}\n${path}`} disabled={!item}
+        return <TooltipButton key={`${path}:${indexValue}`} data-kplex-history-path={path}
+          label={`${title}\n${path}`} data-kplex-node-tooltip={nodeTooltipPath(path)} disabled={!item}
           className={path === activePath && !(activeCanvasPath && historyCanvas === elastic?.file) ? "is-active" : ""} style={style}
           draggable={Boolean(item && canDragNodeLink(item))}
           onContextMenu={event => savedNodeMenu(path, event)}
           onDragStart={/** Dragging a history destination never changes navigation history. */ event => beginSavedNodeDrag(path, title, event)} onDragEnd={endSavedNodeDrag}
-          onPointerEnter={/** History references use the same native preview behavior as pins and nodes. */ event => enterSavedNodePreview(path, event.currentTarget, event.nativeEvent)} onPointerLeave={() => savedNodePreview.current?.clear()}
+          onPointerEnter={/** Share saved gates and the ordinary native hover preview. */ event => {
+            savedConnectionGates.enter(path, event.currentTarget, event.nativeEvent);
+            enterSavedNodePreview(path, event.currentTarget, event.nativeEvent);
+          }} onPointerLeave={() => savedNodePreview.current?.clear()}
           onClick={/** Restore the saved view before activating its exact note. */ () => {if (item) void navigateSavedNode(entry);}}>
           <ObsidianIcon name={icon} size={12} /><span className="kplex-history-text">{title}</span>
-        </button>;
+        </TooltipButton>;
       })}
     </HorizontalDragScroll>
   </footer>;
@@ -2413,7 +2441,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         {(pinnedPages.length > 0 || plugin.settings.showDailyCalendar) && <PinnedNodeBar rows={pinnedPages} translate={translate} onMove={movePin} onMenu={pinMoveMenu}
           onContextMenu={(row, event) => savedNodeMenu(row.path, event)}
           onDragStart={/** Saved bodies share history's exact native link and lifetime owner. */ (row, event) => beginSavedNodeDrag(row.path, row.label, event)} onDragEnd={endSavedNodeDrag}
-          onHoverPreview={(row, element, event) => {if (!row.canvas) enterSavedNodePreview(row.path, element, event);}} onHoverEnd={() => savedNodePreview.current?.clear()}
+          onHoverPreview={(row, element, event) => {
+            if (row.available) savedConnectionGates.enter(row.path, element, event);
+            if (!row.canvas) enterSavedNodePreview(row.path, element, event);
+          }} onHoverEnd={() => savedNodePreview.current?.clear()}
           onCalendar={plugin.settings.showDailyCalendar ? /** The native date picker retains this canvas and its current day. */ () => plugin.openDailyNoteCalendar(hostLeaf, actions.surfaceId, page.path) : undefined}
           onActivate={activateSavedPin} onRemove={/** Bookmark removal works without preparing a missing destination. */ id => {void plugin.removePinnedEntry(id).catch(/** Keep write failures visible. */ error => {
             console.error("K-Plex pin removal failed", error);new Notice(translate("pins.saveFailed"));
@@ -2467,5 +2498,6 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
 
       {historyBar}
     </div>
+    {savedConnectionGates.layer}
   </div>;
 }

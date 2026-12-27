@@ -7,6 +7,7 @@ import type {Translator} from "../lang";
 import {ObsidianIcon} from "./ObsidianIcon";
 import {ReorderableList, type ReorderMove} from "./components/ReorderableList";
 import {TooltipButton} from "./components/TooltipButton";
+import {nodeTooltipPath} from "./nodeTooltipPath";
 
 /** Unavailable saved entries remain visible and keep their canonical slot and reorder identity. */
 export type PinnedNodeRow = Readonly<{id: string; path: string | null; canvas?: true; label: string; icon: string; style?: CSSProperties; active: boolean; available: boolean; actionable?: boolean; detail?: string; draggable?: boolean}>;
@@ -37,14 +38,15 @@ export function PinnedNodeBar({rows, translate, onActivate, onRemove, onMove, on
       {editing && <button type="button" className="kplex-pin-reorder-handle" data-reorder-handle aria-label={translate("pins.reorder", {title: row.label})}
         onClick={/** Native menus provide the keyboard-accessible alternative to pointer dragging. */ event => onMenu(row.id, event.currentTarget)}
         onContextMenu={/** Context invocation retains the same captured saved entry. */ (event: MouseEvent<HTMLButtonElement>) => {event.preventDefault();onMenu(row.id, event.currentTarget);}}><ObsidianIcon name="grip-vertical" size={12} /></button>}
-      <button type="button" className="kplex-pinned-open" data-kplex-pinned-path={row.path ?? undefined}
-        data-kplex-pinned-canvas={row.canvas ? row.path ?? undefined : undefined} disabled={!(row.actionable ?? row.available)} aria-label={`${row.label}\n${row.detail ?? row.path ?? ""}`}
+      <TooltipButton className="kplex-pinned-open" data-kplex-pinned-path={row.path ?? undefined}
+        data-kplex-pinned-canvas={row.canvas ? row.path ?? undefined : undefined} disabled={!(row.actionable ?? row.available)}
+        label={`${row.label}\n${row.detail ?? row.path ?? ""}`} data-kplex-node-tooltip={nodeTooltipPath(row.path)}
         onContextMenu={event => onContextMenu?.(row, event)}
         draggable={Boolean(row.draggable && onDragStart)}
         onDragStart={/** Pin bodies export links; the separate grip alone owns reordering. */ event => onDragStart?.(row, event)} onDragEnd={onDragEnd}
         onPointerEnter={/** The host shares the ordinary node's native modifier preview owner. */ (event: ReactPointerEvent<HTMLButtonElement>) => onHoverPreview?.(row, event.currentTarget, event.nativeEvent)}
         onPointerLeave={onHoverEnd}
-        onClick={/** Only the host performs explicit guarded navigation. */ () => onActivate(row.id)}><ObsidianIcon name={row.icon} size={12} /><span>{row.label}</span></button>
+        onClick={/** Only the host performs explicit guarded navigation. */ () => onActivate(row.id)}><ObsidianIcon name={row.icon} size={12} /><span>{row.label}</span></TooltipButton>
       {editing && <button type="button" className="kplex-pinned-remove" aria-label={translate("app.unpinNode", {title: row.label})}
         onClick={/** Removing an unavailable bookmark never requires a graph page or a note write. */ () => onRemove(row.id)}><ObsidianIcon name="x" size={11} /></button>}
     </div>)}

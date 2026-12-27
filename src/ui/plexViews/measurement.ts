@@ -106,8 +106,15 @@ export function physicalGateStats(node: Pick<PositionedNode, "gateStats" | "phys
   }
   if (node.peerPort) {
     const peer = node.peerPort;
+    const {left, right} = node.gateStats;
+    // A view's provisional peer count may come from its bounded scene. Only use a
+    // breakdown when the same canonical observations account for that total.
+    const roleCounts = peer.count === left.visibleCount + right.visibleCount
+      && (!left.visibleCount || left.lateralCounts) && (!right.visibleCount || right.lateralCounts)
+      ? {...left.lateralCounts, ...right.lateralCounts} : undefined;
     result[peer.side] = {visibleCount: peer.count, complete: peer.complete, hasAny: peer.hasAny ?? peer.count > 0,
       shownCount: peer.shownCount, ...(peer.coverage ? {coverage: peer.coverage} : {}),
+      ...(roleCounts ? {lateralCounts: roleCounts} : {}),
       ...(peer.countUnavailable ? {countUnavailable: true} : {})};
   }
   return result;
