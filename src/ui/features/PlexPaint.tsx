@@ -1,9 +1,8 @@
 /** Shared card, gate, and connector paint. Hosts supply resolved presentation and actions. */
-import type {ComponentPropsWithoutRef, ReactNode} from 'react';
+import type {ComponentPropsWithRef, ComponentPropsWithoutRef, ReactNode} from 'react';
 import type {Role} from '../../core/graph/relations';
 import type {PhysicalPort, ViewPoint} from '../../core/plex/views/contracts';
 import {effectiveLabelLimit} from '../../core/plex/nodeGeometry';
-import {bindGateTooltipContent, type GateTooltipContent} from './gateTooltipContent';
 
 type CardBounds=ViewPoint&Readonly<{width:number;height:number}>;
 
@@ -27,12 +26,11 @@ export function PlexNodeLabel({wrap,children}:{wrap:boolean;children:ReactNode})
 }
 
 /** Render the physical gate and optional count. Native drag and tooltip policy are supplied by the caller. */
-export function PlexGate({side,connected,highlighted,disabled,count,readTooltip,...interaction}:ComponentPropsWithoutRef<'span'>&{
-  side:PhysicalPort;connected:boolean;highlighted?:boolean;disabled?:boolean;count:string|null;readTooltip?:()=>GateTooltipContent;
+export function PlexGate({side,connected,highlighted,disabled,count,...interaction}:ComponentPropsWithRef<'span'>&{
+  side:PhysicalPort;connected:boolean;highlighted?:boolean;disabled?:boolean;count:string|null;
 }) {
   return <span className={`kplex-gate-wrap gate-wrap-${side}${connected?'':' is-empty'}`}>
     <span {...interaction} data-kplex-gate={side}
-      ref={readTooltip && (gate => gate ? bindGateTooltipContent(gate,readTooltip) : undefined)}
       className={`kplex-gate gate-${side}${connected?' has-connections':' is-empty'}${highlighted?' is-highlighted':''}${disabled?' is-link-disabled':''}`} />
     {count!==null&&<span className="kplex-gate-count">{count}</span>}
   </span>;

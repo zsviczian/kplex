@@ -35,6 +35,7 @@ import {nodeTooltipPath} from "./nodeTooltipPath";
 import { ObsidianIcon } from "./ObsidianIcon";
 import type { Translator } from "../lang";
 import {DEFAULT_GATE_ROLES, formatGateAnalytics, gateTooltipAttributes} from "./gateTooltipPresentation";
+import {gateTooltipRef} from "./features/gateTooltipContent";
 import type {GateAnalytics, GateAnalyticsRole} from "../core/plex/gateAnalytics";
 import { canDisplayNodeImage, NODE_THUMBNAIL_SIZE } from "../core/plex/nodeImagePolicy";
 import {NodeVisualImage} from "./features/NodeVisualImage";
@@ -363,8 +364,8 @@ export function ThoughtNode({
       const gateDisabled = Boolean(node.page.transient);
       return <PlexGate key={gate} side={gate} connected={stat.hasAny} highlighted={highlightedGates.has(gate)}
           disabled={gateDisabled} count={gateLabels[gate].text}
-          readTooltip={readGateAnalytics ? /** Resolve provenance only when the shared tooltip becomes visible. */ () =>
-            formatGateAnalytics(readGateAnalytics(role, stat.countUnavailable ? undefined : stat.shownCount ?? stat.visibleCount), role, translate) : undefined}
+          ref={readGateAnalytics ? gateTooltipRef(/** Resolve provenance only when the shared tooltip becomes visible. */ () =>
+            formatGateAnalytics(readGateAnalytics(role, stat.countUnavailable ? undefined : stat.shownCount ?? stat.visibleCount), role, translate)) : undefined}
           onPointerEnter={(e: ReactPointerEvent<HTMLSpanElement>) => { e.stopPropagation(); onHoverGate(node, gate, e); }}
           onPointerLeave={/** A captured gate can release directly over empty canvas or another node. */ (e: ReactPointerEvent<HTMLSpanElement>) => {
             const next = e.relatedTarget;
