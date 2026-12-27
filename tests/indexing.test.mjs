@@ -349,8 +349,8 @@ assert(createFolderNoteModalSource.includes('this.plugin.settings.newNodeDefault
 assert(!createFolderNoteModalSource.includes("addRelated.createPlaceholder"), "Folder creation must not offer a placeholder because folders require real files");
 assert(plexGraphSource.includes('if (event.button !== 0 || node.page.transient && !node.canvasText) return;'),
   "Gate drags allow persistent tags and physical folders, with canvas-only text as the only transient exception");
-assert(/if \(origin\?\.isFolder\) \{\s*if \(drag\.moved && !target\) plugin\.openCreateInFolderModal\(origin, hostLeaf, point && documentKey \? \{[\s\S]*?\} : undefined\);\s*return;/.test(plexGraphSource),
-  "Empty-space folder gates open the native folder composer with a continuation only for a captured Exploration Canvas");
+assert(/if \(origin\?\.isFolder\) \{\s*if \(drag\.moved && !target && semanticRole === "child"\) plugin\.openCreateInFolderModal\(origin, hostLeaf, point && documentKey \? \{[\s\S]*?\} : undefined\);\s*return;/.test(plexGraphSource),
+  "An empty-space child-gate drag opens the native folder composer with a continuation only for a captured Exploration Canvas");
 assert(mainSource.includes('const dialog = new CreateFolderNoteModal(this, folder, hostLeaf, {')
   && createFolderNoteModalSource.includes('this.tabRoot?.render(createElement(Tabs,')
   && !mainSource.includes('this.structuralDropOwner().openFolderActions(folder,'), "Empty-space folder creation uses the existing note composer with shared tabs, without the old combined move chooser");
@@ -359,7 +359,7 @@ assert(mainSource.includes('const dialog = new MoveNodeModal(this.app, source, t
   && plexGraphSource.includes('plugin.openMoveNodeModal(target, hostLeaf, actionSurfaceId, current);'),
   "Physical node moves retain the separate native adapter-backed modal and captured context-menu lifetime through the shared action");
 assert(thoughtNodeSource.includes('translate("node.gateFolderChild")'), "Folder child gates must explain their creation gesture through localized copy");
-assert(plexGraphSource.includes("plugin.openStructuralNodeDrop(origin, target)"), "Dropping a physical node gate onto a folder must use native move confirmation");
+assert(plexGraphSource.includes("plugin.openStructuralNodeDrop(origin, target, {immediateMove: e.altKey, semanticRole})"), "Dropping a physical node gate onto a folder must pass the source gate intent to the native move");
 assert(mainSource.includes("createNewNodeInFolder(folder: GraphPage"), "Folder creation must materialize directly in the selected folder");
 assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared responsive row");
 assert(newRelatedSource.includes('className: "kplex-add-related-compose-row" }, nameEditor)') && newRelatedSource.includes('actions: actionArea, status,')
