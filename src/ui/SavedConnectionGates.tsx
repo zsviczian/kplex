@@ -11,6 +11,7 @@ import type {Translator} from "../lang";
 import {PlexGate} from "./features/PlexPaint";
 import {useGateCountPresentation} from "./useGateCountPresentation";
 import {DEFAULT_GATE_ROLES, formatGateAnalytics, gateTooltipAttributes} from "./gateTooltipPresentation";
+import {gateTooltipRef} from "./features/gateTooltipContent";
 import type {SavedGateDragRequest} from "./usePlexActions";
 
 type Anchor = Readonly<{path: string; button: HTMLButtonElement; root: HTMLElement; document: Document}>;
@@ -77,8 +78,8 @@ function SavedGateOverlay({anchor, bounds, page, gates, active, overlayRef, onPo
       const lateral = gate === "left" || gate === "right";
       const stat = kind && lateral ? {visibleCount: 0, hasAny: false, complete: true} : gates[gate];
       return <PlexGate key={gate} side={gate} count={count} connected={stat.hasAny} highlighted={active === gate}
-        readTooltip={/** Read only the saved gate that owns the delayed hint. */ () =>
-          formatGateAnalytics(readAnalytics(page, role, stat.countUnavailable ? undefined : stat.visibleCount), role, translate)}
+        ref={gateTooltipRef(/** Read only the saved gate that owns the delayed hint. */ () =>
+          formatGateAnalytics(readAnalytics(page, role, stat.countUnavailable ? undefined : stat.visibleCount), role, translate))}
         {...gateTooltipAttributes(gate, role, stat, {translate, kind, requireModifier, retained: labels[gate].retained})}
         onPointerDown={/** Give the exact gate and event to the canvas's existing connection owner. */ event => onPointerDown(gate, event)}
         onClick={/** A click on a gate never activates its saved node. */ event => event.stopPropagation()} />;

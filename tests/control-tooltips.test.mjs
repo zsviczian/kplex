@@ -12,6 +12,7 @@ const result=await build({stdin:{resolveDir:process.cwd(),contents:`export {inst
 export {HoverPreview,bindHoverPreview} from './src/ui/components/hoverPreview';
 import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';import {TooltipButton} from './src/ui/components/TooltipButton';
 import {PlexGate} from './src/ui/features/PlexPaint';import {formatGateAnalytics} from './src/ui/gateTooltipPresentation';
+import {gateTooltipRef} from './src/ui/features/gateTooltipContent';
 import {createTranslator} from './src/lang';
 let root;export function renderOwnedButton(label){root??=createRoot(document.querySelector('main').appendChild(document.createElement('div')));flushSync(()=>root.render(React.createElement(TooltipButton,{id:'owned',label,style:{position:'fixed',top:100,left:300}},React.createElement('span',{'aria-hidden':true},'Icon'))));}
 export function renderAnalyticsGate(){
@@ -20,8 +21,8 @@ export function renderAnalyticsGate(){
  flushSync(()=>root.render(React.createElement(PlexGate,{id:'analytics',side:'right',connected:true,count:'3',
   'data-kplex-control-tooltip':true,'data-kplex-gate-tooltip':'1 Next\\n2 Challengers','data-kplex-tooltip-alt-detail':'More details',
   style:{position:'fixed',top:140,left:240,width:10,height:10},
-  readTooltip:()=>{analyticsReads++;return formatGateAnalytics({inferred:1,outgoing:3,incoming:0,yaml:2,body:0,folder:0,tag:1,
-   roles:{right:2},ontologies:[{field:'Related',count:2},{field:'Challenges',count:1}],partial:false},'right',createTranslator('en'))},
+  ref:gateTooltipRef(()=>{analyticsReads++;return formatGateAnalytics({inferred:1,outgoing:3,incoming:0,yaml:2,body:0,folder:0,tag:1,
+   roles:{right:2},ontologies:[{field:'Related',count:2},{field:'Challenges',count:1}],partial:false},'right',createTranslator('en'))}),
  })));
 }
 `},write:false,bundle:true,format:'iife',globalName:'sourceModules',platform:'browser'});
