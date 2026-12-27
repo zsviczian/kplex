@@ -1953,6 +1953,24 @@ try {
  finishNodeLinkDrag(plugin.app,folderDrag);
  finishFolderDrop({...event(90,90),type:"drop",dataTransfer:folderTransfer});
  check(moves.length===2&&navigated.length===priorFolderNavigation+1,"Retired canvas folder was accepted again");
+
+ // Connector gestures pass the source gate role through to the same structural owner.
+ const connectors=[],creations=[];
+ plugin.openStructuralNodeDrop=(origin,target,options)=>{connectors.push({origin,target,...options});return true;};
+ plugin.openCreateInFolderModal=folder=>creations.push(folder);
+ other.dataset.kplexPath=sourcePage.path;
+ const releaseConnector=(origin,semanticRole,x,y,altKey=false)=>{
+  connectDrag={originPath:origin.path,semanticRole,gate:semanticRole==="child"?"bottom":"top",pointerId:45,moved:true};
+  up({...event(x,y),pointerId:45,pointerType:"mouse",altKey});
+ };
+ releaseConnector(folderPage,"child",330,110);
+ releaseConnector(sourcePage,"parent",90,90,true);
+ check(connectors.length===2&&connectors[0].origin===folderPage&&connectors[0].target===sourcePage&&connectors[0].semanticRole==="child"
+  &&connectors[1].origin===sourcePage&&connectors[1].target===folderPage&&connectors[1].semanticRole==="parent"&&connectors[1].immediateMove,
+  "Folder connector did not preserve the source gate and modifier");
+ releaseConnector(folderPage,"parent",700,500);
+ releaseConnector(folderPage,"child",700,500);
+ check(creations.length===1&&creations[0]===folderPage,"Empty canvas creation must belong only to the folder child gate");
  result.dataset.status="passed";result.textContent="External and pinned drop behavior passed";
 }catch(error){result.dataset.status="failed";result.textContent=String(error.stack||error)}
 `;

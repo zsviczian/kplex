@@ -296,8 +296,8 @@ test('inactive/cancelled structural actions never start index work and unload re
 test('production drop routing preserves explicit structural targets and empty folder-child creation',()=>{
  const graph=readFileSync(new URL('../src/ui/PlexGraph.tsx',import.meta.url),'utf8');
  assert.match(graph,/if \(structuralDropKind\(origin, target\)\) return \{ button, target \}/);
- assert.match(graph,/if \(plugin\.openStructuralNodeDrop\(origin, target, \{immediateMove\}\)\) return true/);
- assert.match(graph,/if \(origin\?\.isFolder\) \{\s*if \(drag\.moved && !target\) plugin\.openCreateInFolderModal/);
+ assert.match(graph,/if \(plugin\.openStructuralNodeDrop\(origin, target, \{immediateMove, semanticRole\}\)\) return true/);
+ assert.match(graph,/if \(origin\?\.isFolder\) \{\s*if \(drag\.moved && !target && semanticRole === "child"\) plugin\.openCreateInFolderModal/);
  assert.match(graph,/openHistoryRelationshipMenu[\s\S]*\|\| relationshipChip/);
 });
 
@@ -383,6 +383,35 @@ test('modifier moves use the same native validation, reverse a central folder/fi
  const changed=fixture();changed.file('B/Note.md',changed.b);let moved=0;changed.app.fileManager.renameFile=async()=>moved++;
  const plan={source:changed.source,sourcePath:changed.source.path,folder:changed.b,folderPath:changed.b.path,destination:'B/Note.md'};
  assert.deepEqual(await api.commitPhysicalMove(changed.app,plan),{ok:false,reason:'conflict'});assert.equal(moved,0);
+});
+
+test('folder connector direction supports promotion, reparenting, and root destinations',()=>{
+ const f=fixture(),books=f.folder('A/Child/Books',f.child);
+ f.folder('A/Child/Books/Archive',books);
+ const folderPage=folder=>page({path:`folder:${folder.path}`,isFolder:true});
+ const owner=new api.StructuralNodeDropActions(f.app,translate,async()=>{assert.fail('Folder moves do not write note metadata')},()=> 'Note type');
+ const ancestor=folderPage(f.a),source=folderPage(books),sibling=folderPage(f.b);
+ for(const [origin,target,role,destination] of [
+  [ancestor,source,'child','A/Books'],
+  [source,ancestor,'parent','A/Books'],
+  [sibling,source,'child','B/Books'],
+  [source,sibling,'parent','B/Books'],
+  [folderPage(f.root),source,'child','Books'],
+  [source,folderPage(f.root),'parent','Books'],
+ ]){
+  assert(owner.open(origin,target,{semanticRole:role}));
+  const [dialog]=owner.dialogs;
+  assert.equal(dialog.plan.source,books);
+  assert.equal(dialog.plan.destination,destination);
+  dialog.close();
+ }
+ assert(owner.open(source,ancestor,{semanticRole:'child'}));
+ assert.match(api.notices.at(-1),/moveNode.recursive/);
+ assert.equal(owner.dialogs.size,0);
+ assert(owner.open(folderPage(f.child),source,{semanticRole:'child'}));
+ assert.match(api.notices.at(-1),/moveNode.same/);
+ assert.equal(owner.dialogs.size,0);
+ owner.dispose();
 });
 
 

@@ -1,6 +1,6 @@
 /** Host composition for explicit tag membership and physical moves; semantic relationship policy stays unchanged. */
 import { Notice, type App, type TFile, type TFolder, type Modal, type TAbstractFile } from "obsidian";
-import type { GraphPage } from "../types";
+import type { GraphPage, RelationshipRole } from "../types";
 import type { Translator } from "../lang";
 import { graphTagValue, hasYamlTagMembership } from "../adapters/obsidian/tagMembership";
 import { preparePhysicalMove, prepareNativeMove, commitPhysicalMove, type PhysicalMovePreparation } from "../adapters/obsidian/physicalNodeMove";
@@ -12,6 +12,8 @@ import { MoveToFolderModal } from "./MoveToFolderModal";
 import { TagAssignmentModal } from "./TagAssignmentModal";
 import { tagMembershipPair } from "./structuralConnectionActions";
 import { normalizeFieldName } from "../core/contracts/fieldName";
+
+export type StructuralDropOptions = Readonly<{immediateMove?: boolean; semanticRole?: RelationshipRole}>;
 
 /** Cheap capability checks serve hover and dispatch without reading note bodies or source storage. */
 export function structuralDropKind(origin: GraphPage, target: GraphPage): "tag" | "move" | null {
@@ -41,12 +43,15 @@ export class StructuralNodeDropActions {
     private readonly moveConfirmation?: {needed: () => boolean; skip: () => Promise<void>}) {}
 
   /** Consume only supported structural targets; moves need native confirmation, tags need an explicit drop. */
-  open(origin: GraphPage, target: GraphPage, options: {immediateMove?: boolean} = {}): boolean {
+  open(origin: GraphPage, target: GraphPage, options: StructuralDropOptions = {}): boolean {
     if (this.disposed) return false;
     const kind = structuralDropKind(origin, target);
     if (kind === "move") {
-      const prepared = origin.isFolder && target.file ? preparePhysicalMove(this.app, target, origin) : preparePhysicalMove(this.app, origin, target);
-      return this.openMove(prepared, options.immediateMove);
+      // The source's child gate names the destination folder; its parent gate names the item to move.
+      // For a file/folder pair, the folder remains the destination regardless of drag direction.
+      const [source, folder] = origin.isFolder && (target.file || options.semanticRole === "child")
+        ? [target, origin] : [origin, target];
+      return this.openMove(preparePhysicalMove(this.app, source, folder), options.immediateMove);
     }
     const pair = kind === "tag" ? tagMembershipPair(origin, target) : null;
     return pair ? this.assign(pair.note, pair.tag) : false;

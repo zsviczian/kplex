@@ -4126,7 +4126,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const hit = historyRelationshipTarget(origin, clientX, clientY, ownerDocument, semanticRole);
     if (!hit) return false;
     const { target } = hit;
-    if (plugin.openStructuralNodeDrop(origin, target, {immediateMove})) return true;
+    if (plugin.openStructuralNodeDrop(origin, target, {immediateMove, semanticRole})) return true;
     const current = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId));
     const invocation = elastic ? {additiveOnly, current: () => current() && canEditElastic(elastic.documentKey)} : additiveOnly ? {additiveOnly: true} : undefined;
     if (semanticRole) {
@@ -4305,7 +4305,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           },
         });
       }
-    } else if (origin && payload && role && !plugin.openStructuralNodeDrop(origin, payload, {immediateMove: event.altKey})) {
+    } else if (origin && payload && role && !plugin.openStructuralNodeDrop(origin, payload, {immediateMove: event.altKey, semanticRole: role})) {
       const current = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId), {checkInteraction: false});
       plugin.openRelationModal({hostLeaf, mode: "create", origin, fixedTarget: payload, semanticRole: gateCreationRole(role, event, plugin.settings.lateralCreationRoles),
         invocation: {additiveOnly: true, current: () => current() && canEditElastic(documentKey)}});
@@ -4479,7 +4479,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (structuralHit === "center" && target) {event.preventDefault(); event.stopPropagation(); onActivate(target, "destination"); return;}
     if (target && structuralOrigin && structuralHit && structuralHit !== "center" && structuralHit !== "blocked" && structuralAreaDrop(structuralOrigin, target, structuralHit)) {
       event.preventDefault(); event.stopPropagation();
-      if (!source || isNodeLinkDragCurrent(source)) plugin.openStructuralNodeDrop(structuralOrigin, target, {immediateMove: event.altKey});
+      if (!source || isNodeLinkDragCurrent(source)) plugin.openStructuralNodeDrop(structuralOrigin, target, {immediateMove: event.altKey, semanticRole: structuralHit});
       return;
     }
     if (source?.owner === viewport.current && nativeNodeDrag.current === source && isNodeLinkDragCurrent(source)) {
@@ -4636,13 +4636,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       clearHoverIntent(true);
       suppressActivateUntil.current = Date.now() + 180;
       if (elastic && drag.moved && !point && !target) return;
-      if (origin && target && drag.moved && plugin.openStructuralNodeDrop(origin, target, {immediateMove: e.altKey})) return;
-      if (origin && target?.isFolder) {
-        if (drag.moved) plugin.openStructuralNodeDrop(origin, target);
-        return;
-      }
+      if (origin && target && drag.moved && plugin.openStructuralNodeDrop(origin, target, {immediateMove: e.altKey, semanticRole})) return;
+      if (target?.isFolder) return;
       if (origin?.isFolder) {
-        if (drag.moved && !target) plugin.openCreateInFolderModal(origin, hostLeaf, point && documentKey ? {
+        if (drag.moved && !target && semanticRole === "child") plugin.openCreateInFolderModal(origin, hostLeaf, point && documentKey ? {
           current: () => canEditElastic(documentKey),
           onCreated: page => {if (canEditElastic(documentKey)) currentElastic.current?.admit(page, point, drag.originOccurrenceId, semanticRole);},
         } : undefined);

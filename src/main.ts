@@ -103,7 +103,7 @@ import { tagMembershipPair } from "./ui/structuralConnectionActions";
 import {SettingsReconciliation, type SettingsSnapshot, type SettingsWriteIntent} from "./adapters/obsidian/settingsReconciliation";
 import {assertExternalSettingsRecord} from "./adapters/obsidian/settingsInput";
 import { graphTagValue } from "./adapters/obsidian/tagMembership";
-import { StructuralNodeDropActions } from "./ui/StructuralNodeDropActions";
+import { StructuralNodeDropActions, type StructuralDropOptions } from "./ui/StructuralNodeDropActions";
 import { mergeGraphLensDefinitions } from "./lens/GraphLens";
 import {facetLibrary} from "./core/plex/views/facets/configuration";
 import {applyPortableImport, PortableSharingCapacityError, type PreparedImport, type SharingState} from "./core/plex/sharing/transfer";
@@ -9535,7 +9535,7 @@ export default class KplexPlugin extends Plugin {
   undoCanvasPropertyAssignment(scope: HTMLElement): boolean {return !this.unloading && !!this.canvasPropertyAssignments?.undo(scope);}
 
   /** Handle explicit structural drops without changing ontology relationship semantics. */
-  openStructuralNodeDrop(origin: GraphPage, target: GraphPage, options: {immediateMove?: boolean} = {}): boolean {
+  openStructuralNodeDrop(origin: GraphPage, target: GraphPage, options: StructuralDropOptions = {}): boolean {
     return !this.unloading && this.structuralDropOwner().open(origin, target, options);
   }
 

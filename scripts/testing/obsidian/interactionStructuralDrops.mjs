@@ -21,7 +21,8 @@ export async function acceptStructuralDrops(context) {
   const operations=await folder(base),a=await folder(base+'/A'),b=await folder(base+'/B');
   const prefix='KplexDrop'+Date.now(),historyTag=prefix+'/History',pinTag=prefix+'/Pinned';
   const note=await file(base+'/Note.md','---\ncustom: keep\ntags: [preserved]\n---\nBody #'+pinTag+'\n'),attachment=await file(base+'/Attachment.txt','owned attachment');
-  const nested=await file(a.path+'/Nested.md','owned folder child');
+  const subfolder=await folder(a.path+'/Subfolder');
+  const nested=await file(subfolder.path+'/Nested.md','owned folder child');
   const seed=await file(base+'/Tag seed.md','---\ntags: ['+historyTag+', '+pinTag+']\n---\nhttps://example.com/kplex-structural\n[['+base+'/Missing]]\n');
   await until(()=>owned.every(file=>app.metadataCache.getFileCache(file)||file.extension!=='md'),'Structural fixture metadata absent');
   c.phase="structural-policy";
@@ -50,9 +51,9 @@ export async function acceptStructuralDrops(context) {
   for(const [owner,key,counter]of [[app.vault,'read','reads'],[app.vault,'cachedRead','reads'],[i,'rebuild','builds'],[i,'rebuildProgressively','builds'],[i.sourceAcquisition,'acquire','acquisitions'],[app.fileManager,'processFrontMatter','metadataWrites'],[app.fileManager,'renameFile','moves']])observe(owner,key,counter);
   c.restores.push(()=>{for(const undo of undos.reverse())undo()});
   /** Drive a real rendered gate with trusted Electron input, including history/pin targets. */
-  const gateDrop=async(source,target,modifiers=[])=>{
+  const gateDrop=async(source,target,modifiers=[],side='left')=>{
     const element=[...root().querySelectorAll('.kplex-thought[data-kplex-path]')].find(el=>el.dataset.kplexPath===source);
-    check(element,'Move source thought absent: '+source);const gate=element.querySelector('[data-kplex-gate="left"]');check(gate,'Move source gate absent');
+    check(element,'Move source thought absent: '+source);const gate=element.querySelector('[data-kplex-gate="'+side+'"]');check(gate,'Move source gate absent');
     await drag(center(gate),center(target),true,modifiers);await frames();
   };
   const tagDialog=()=>root().ownerDocument.querySelector('.kplex-tag-assignment-modal');
@@ -214,8 +215,26 @@ export async function acceptStructuralDrops(context) {
   c.cases.push({id:'central-folder-to-file-confirmation-and-alt-bypass',status:'passed',nativeValidation:true,modifierTip:true,attachment:true});
   await navigate('folder:'+operations.path);await until(()=>[...root().querySelectorAll('.kplex-thought')].some(el=>el.dataset.kplexPath==='folder:'+a.path)&&[...root().querySelectorAll('.kplex-thought')].some(el=>el.dataset.kplexPath==='folder:'+b.path),'Sibling folders absent');
   const target=[...root().querySelectorAll('.kplex-thought')].find(el=>el.dataset.kplexPath==='folder:'+b.path);
-  await confirm(a,target,b.path+'/A');check(nested.path===b.path+'/A/Nested.md','Folder move did not preserve contents');
+  await confirm(a,target,b.path+'/A');check(subfolder.parent===a&&nested.path===b.path+'/A/Subfolder/Nested.md','Folder move did not preserve contents');
   c.cases.push({id:'confirmed-file-attachment-and-folder-moves',status:'passed',nativeFileManager:true,trustedGateInput:true,folderContentsPreserved:true,work:{...work},noForcedBuild:work.builds===0});
+
+  /** Draw both orientations and verify the native plan identifies the same folder to move. */
+  const folderNode=folder=>[...root().querySelectorAll('.kplex-thought[data-kplex-path]')].find(el=>el.dataset.kplexPath==='folder:'+folder.path);
+  await navigate('folder:'+b.path);
+  await until(()=>folderNode(operations)&&folderNode(a),'Grandparent and child folders absent');
+  await gateDrop('folder:'+operations.path,folderNode(a),[],'bottom');
+  await until(()=>dialog(),'Grandparent child connector did not offer to promote the folder');
+  check(activeDialog?.plan.source===a&&activeDialog.plan.folder===operations,'Child connector reversed the folder move');
+  dialog().querySelector('.mod-cta').click();
+  await until(()=>a.parent===operations&&subfolder.parent===a&&nested.path===operations.path+'/A/Subfolder/Nested.md'&&!dialog(),'Child connector did not promote the folder and its contents');
+  await navigate('folder:'+operations.path);
+  await until(()=>folderNode(a)&&folderNode(b),'Sibling folders absent after promotion');
+  await gateDrop('folder:'+a.path,folderNode(b),[],'top');
+  await until(()=>dialog(),'Parent connector did not offer to move the originating folder');
+  check(activeDialog?.plan.source===a&&activeDialog.plan.folder===b,'Parent connector reversed the folder move');
+  dialog().querySelector('.mod-cta').click();
+  await until(()=>a.parent===b&&subfolder.parent===a&&nested.path===b.path+'/A/Subfolder/Nested.md'&&!dialog(),'Parent connector did not move the folder and its contents');
+  c.cases.push({id:'folder-connector-direction',status:'passed',trustedGateInput:true,promotedToGrandparent:true,reparentedByParentConnector:true,folderContentsPreserved:true});
   const viewport=root().querySelector('.kplex-plex'),rect=viewport.getBoundingClientRect(),doc=viewport.ownerDocument;
   let empty=null;
   for(let y=rect.top+35;y<rect.bottom-25&&!empty;y+=25)for(let x=rect.left+25;x<rect.right-25;x+=25){const hit=doc.elementFromPoint(x,y);if(hit&&viewport.contains(hit)&&!hit.closest('[data-kplex-path],button,input,select,.kplex-layout-controls,.kplex-area-frame,.kplex-zone-tools')){empty={x,y};break}}
