@@ -26,7 +26,13 @@ export function createPlexContextMenu(options: {
   views?: readonly CapturedCanvasViewMenuItem[];
   breadcrumbsAvailable?: boolean;
   publishAvailable?: boolean;
-  visibility?: {values: ContentVisibilityValues; fixedDocumentLayout?: boolean; toggle: (key: CanvasVisibilityKey) => void; setAll: (enabled: boolean) => void};
+  visibility?: {
+    values: ContentVisibilityValues;
+    fixedDocumentLayout?: boolean;
+    toggle: (key: CanvasVisibilityKey) => void;
+    setAll: (enabled: boolean) => void;
+    relationshipLabels?: {checked: boolean; disabled: boolean; toggle: () => void};
+  };
 }): Menu {
   const { translate, runAction } = options;
   const menu = new Menu();
@@ -45,6 +51,14 @@ export function createPlexContextMenu(options: {
       submenu.addItem(/** Checked state is the captured effective visibility. */ item => item
         .setTitle(translate(label)).setChecked(!disabled && Boolean(values[key])).setDisabled(disabled)
         .onClick(/** Apply a single flag through the invoking view. */ () => {if (!disabled) visibility.toggle(key);}));
+    }
+    const labels = visibility.relationshipLabels;
+    if (labels) {
+      // Bulk actions change which graph content is visible. Labels belong to the appearance theme.
+      submenu.addSeparator();
+      submenu.addItem(item => item.setTitle(translate("settings.ui.show.relationship.labels"))
+        .setChecked(labels.checked).setDisabled(labels.disabled)
+        .onClick(() => {if (!labels.disabled) labels.toggle();}));
     }
   });
   menu.addItem(/** Start/resume the same view session as commands and local shortcuts. */ item => item

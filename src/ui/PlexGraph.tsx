@@ -6976,7 +6976,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (target.closest("[data-kplex-path], .kplex-edge-hit, button, input, .kplex-central-editor-overlay") || Date.now() < suppressActivateUntil.current) return;
       /** Report a failed visibility write without leaving an unhandled native menu callback. */
       const visibilitySaveFailed = (): void => {new Notice(translate("visibility.saveFailed"));};
-      const menuRoot = event.currentTarget;
+      const menuRoot = event.currentTarget, menuDocument = menuRoot.ownerDocument;
+      const appearance = onToggleVisibility && plugin.captureAppearanceOwner();
+      const labelsVisible = appearance ? plugin.settings.baseLinkStyle.showLabel ?? false : false;
       const menu = createPlexContextMenu({ translate, zen: displayState.zen, fullscreen: displayState.fullscreen, fullscreenAvailable,
         readOnly: canvasEditMode && {active: canvasEditMode.getSnapshot(), toggle: () => {
           if (menuRoot.isConnected && viewport.current === menuRoot) plugin.setCanvasReadOnly(hostLeaf, !canvasEditMode.getSnapshot());
@@ -6988,6 +6990,17 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           toggle: /** Share individual writes with Views and lenses. */ key => {void onToggleVisibility(key).catch(visibilitySaveFailed);},
           setAll: /** Share the bulk settings transaction with Views and lenses. */ enabled => {
             void plugin.setContentVisibility(elastic ? "document" : "lenses", enabled).catch(visibilitySaveFailed);
+          },
+          relationshipLabels: appearance && {
+            checked: labelsVisible,
+            disabled: plugin.settings.appearanceThemesFuture !== undefined || plugin.settings.colorPreferencesFuture !== undefined,
+            toggle: () => {
+              if (!menuRoot.isConnected || viewport.current !== menuRoot || menuRoot.ownerDocument !== menuDocument
+                || !plugin.isAppearanceOwnerCurrent(appearance)) return;
+              void plugin.updateStyleSettings(draft => {draft.baseLinkStyle.showLabel = !labelsVisible;}, appearance).then(result => {
+                if (result.refreshPending) new Notice(translate("styles.operation.savedRefreshPending"));
+              }).catch(visibilitySaveFailed);
+            },
           },
         },
         breadcrumbsAvailable: hasBreadcrumbs?.() ?? false, publishAvailable: tipEnvironment.device === "desktop",

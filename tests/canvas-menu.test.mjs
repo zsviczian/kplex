@@ -67,6 +67,35 @@ test('Visibility groups the twelve current flags and the shared bulk actions', (
  } finally {Menu.nativeSubmenus=false;}
 });
 
+test('Visibility offers a theme label toggle independently of bulk visibility', () => {
+ for (const native of [true,false]) {
+  Menu.nativeSubmenus=native;
+  try {
+   const calls=[];
+   const make=(checked,disabled=false)=>createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
+    runAction(){},reportBug(){},
+    visibility:{values:{showPageNodes:true},toggle:key=>calls.push(key),setAll:enabled=>calls.push(enabled),
+     relationshipLabels:{checked,disabled,toggle:()=>calls.push("relationship labels")}}});
+   const items=menu=>native?menu.items.find(row=>row.title==='filter.visibility').submenu.items:menu.items;
+   const title='settings.ui.show.relationship.labels';
+   const enabled=items(make(true));
+   const labels=enabled.find(item=>item.title===title);
+   assert.equal(labels.checked,true);
+   assert.equal(labels.disabled,false);
+   enabled.find(item=>item.title==='visibility.disableAll').click();
+   assert.deepEqual(calls,[false]);
+   labels.click();
+   assert.deepEqual(calls,[false,"relationship labels"]);
+   assert.equal(items(make(false)).find(item=>item.title===title).checked,false);
+   const unavailable=items(make(true,true)).find(item=>item.title===title);
+   assert.equal(unavailable.checked,true);
+   assert.equal(unavailable.disabled,true);
+   unavailable.click();
+   assert.deepEqual(calls,[false,"relationship labels"]);
+  } finally {Menu.nativeSubmenus=false;}
+ }
+});
+
 test('document canvas visibility disables siblings and keeps bulk changes scoped', () => {
  Menu.nativeSubmenus=true;
  try {
