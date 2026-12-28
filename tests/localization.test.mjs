@@ -23,7 +23,7 @@ test("connection, ontology, and vault-policy translations retain authored Unicod
   const keys = [
     "notice.linkedNodeHidden", "actions.relationship.relink", "actions.relationship.relink.description",
     "relation.changeOntologyHelp", "relation.changeOntologyPairHelp",
-    "vaultPolicy.neverIndex", "vaultPolicy.neverIndexHelp", "vaultPolicy.applyPaths", "vaultPolicy.pathChangeFailed",
+    "vaultPolicy.neverIndex", "vaultPolicy.neverIndexHelp", "vaultPolicy.addPath", "vaultPolicy.removePath", "vaultPolicy.applyPaths", "vaultPolicy.pathChangeFailed",
     "vaultPolicy.readOnly", "vaultPolicy.writeBlocked",
   ];
   for (const locale of ["en", "de", "fr", "es", "nl", "ja", "ru", "zh-TW"]) {

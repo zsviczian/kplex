@@ -42,7 +42,7 @@ import {ATTACHMENT_VISIBILITY_KEYS} from "./core/plex/attachmentVisibility";
 import {FormSetting as Setting, formField, formSelect, formActions, formOptionGroup, labelIconButton} from "./adapters/obsidian/KplexModal";
 import {createElement} from "react";
 import {createRoot, type Root} from "react-dom/client";
-import {FolderPathInput} from "./ui/FolderPathInput";
+import {FolderPathInput, type FolderPathInputProps} from "./ui/FolderPathInput";
 import {STARTUP_INDEX_DEFAULTS, sanitizeStartupIndexPreferences, type IndexingMode, type StartupIndexPreferences} from './core/plex/startupIndexPreferences';
 import {PIN_PERIODS, isPeriodicPin, loadSavedPins, type PinPeriod, type SavedPin} from "./core/plex/savedPins";
 import {loadSavedNavigationHistory, type SavedNavigationDestination} from "./core/plex/savedCanvasDestination";
@@ -2947,22 +2947,7 @@ export class KplexSettingTab extends PluginSettingTab {
             items: [{
               name: translate("vaultPolicy.neverIndex"),
               desc: translate("vaultPolicy.neverIndexHelp"),
-              render: setting => {
-                let draft = this.kplexPlugin.settings.neverIndexPaths.join("\n"), active = true;
-                formField(setting);
-                setting.addTextArea(text => {
-                  text.setValue(draft).onChange(value => {draft = value;});
-                  text.inputEl.rows = 4;
-                  text.inputEl.setAttribute("aria-label", translate("vaultPolicy.neverIndex"));
-                });
-                setting.addButton(button => button.setButtonText(translate("vaultPolicy.applyPaths")).onClick(() => {
-                  button.setDisabled(true);
-                  void this.kplexPlugin.setNeverIndexPaths(normalizeNeverIndexPaths(draft)).finally(() => {
-                    if (active) button.setDisabled(false);
-                  });
-                }));
-                return () => {active = false;};
-              },
+              render: setting => this.renderNeverIndexPaths(setting, translate),
             }],
           },
           {
@@ -3114,8 +3099,82 @@ export class KplexSettingTab extends PluginSettingTab {
       }};
   }
 
-  /** Reuse the destination suggester for optional source folders. Each mounted native row owns
-   * one folder inventory, React root and cleanup; the existing received-key writer owns all saves. */
+  /** Edit a complete exclusion draft locally so one Apply submits one policy change. */
+  private renderNeverIndexPaths(setting: Setting, translate: Translator): () => void {
+    formField(setting);
+    const editor = setting.controlEl.createDiv({cls: "kplex-never-index-paths"});
+    const picker = editor.createDiv({cls: "kplex-never-index-picker"});
+    const host = picker.createDiv({cls: "kplex-never-index-input"});
+    const add = picker.createEl("button", {type: "button", cls: "clickable-icon"});
+    labelIconButton(add, translate("vaultPolicy.addPath"), "plus");
+    const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": translate("vaultPolicy.neverIndex")}});
+    const footer = formActions(editor);
+    const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
+    const saved = (): string[] => this.kplexPlugin.settings.neverIndexPaths;
+    let paths = [...saved()], value = "", busy = false, active = true;
+    const currentRow = (): boolean => active && setting.settingEl.isConnected;
+    const candidate = (): string | undefined => normalizeNeverIndexPaths([value])[0];
+    const changed = (): boolean => JSON.stringify(paths) !== JSON.stringify(saved());
+    const focusInput = (): void => {host.querySelector("input")?.focus({preventScroll: true});};
+    const updateButtons = (): void => {
+      const path = candidate();
+      add.disabled = busy || path === undefined || paths.includes(path);
+      apply.disabled = busy || !changed();
+    };
+    const syncRows = (): void => {
+      list.empty();
+      list.hidden = paths.length === 0;
+      for (const [index, path] of paths.entries()) {
+        const row = list.createEl("li");
+        row.createSpan({text: path === "/" ? translate("common.vaultRoot") : path});
+        const remove = row.createEl("button", {type: "button", cls: "clickable-icon"});
+        labelIconButton(remove, translate("vaultPolicy.removePath", {path}), "x");
+        remove.disabled = busy;
+        remove.onclick = () => {
+          if (!currentRow() || busy) return;
+          paths = paths.filter(candidate => candidate !== path);
+          syncRows();updateButtons();
+          const next = list.querySelectorAll("button")[Math.min(index, paths.length - 1)];
+          if (next) next.focus({preventScroll: true});
+          else focusInput();
+        };
+      }
+    };
+    const append = (): void => {
+      const path = candidate();
+      if (!currentRow() || busy || path === undefined || paths.includes(path)) return;
+      paths = normalizeNeverIndexPaths([...paths, path]);
+      value = "";
+      syncRows();updateButtons();input.render();
+      focusInput();
+    };
+    const folders = this.app.vault.getAllFolders(true).map(folder => folder.path || "/");
+    const input = this.mountFolderSetting(setting, host, (current, render) => ({
+      value, folders, translate, preserveEmpty: true, browse: true, openResultsOnFocus: false, ariaLabel: translate("vaultPolicy.neverIndex"), disabled: busy,
+      onChange: next => {if (current() && !busy) {value = next;updateButtons();render();}},
+    }));
+    add.onclick = append;
+    apply.onclick = async () => {
+      if (!currentRow() || busy || !changed()) return;
+      busy = true;
+      syncRows();updateButtons();input.render();
+      try {await this.kplexPlugin.setNeverIndexPaths(paths);}
+      catch (error) {
+        console.error("K-Plex could not apply the exclusion list", error);
+        if (currentRow()) new Notice(translate("vaultPolicy.pathChangeFailed"));
+      }
+      finally {
+        if (currentRow()) {
+          busy = false;
+          syncRows();updateButtons();input.render();
+        }
+      }
+    };
+    syncRows();updateButtons();
+    return () => {active = false;input.dispose();};
+  }
+
+  /** Reuse the destination suggester for optional folder sources and their existing writer. */
   private folderPathControl(item: SettingDefinition<DeclarativeSettingKey>, control: Extract<NonNullable<SettingDefinition<DeclarativeSettingKey>["control"]>, {type: "text"}>): SettingDefinition<DeclarativeSettingKey> {
     const key = this.receivedControlKey(control.key);
     return {name: item.name, desc: item.desc, aliases: item.aliases, searchable: item.searchable, visible: item.visible,
@@ -3123,60 +3182,65 @@ export class KplexSettingTab extends PluginSettingTab {
         formField(setting);
         const host = setting.controlEl.createDiv(), folders = this.app.vault.getAllFolders(true).map(folder => folder.path || "/");
         const initial = this.getControlValue(key) ?? control.defaultValue;
-        let value = typeof initial === "string" ? initial : "", active = true, generation = 0, root: Root | null = null;
-        let document = setting.settingEl.ownerDocument, releaseWindow = (): void => {}, releaseMigration: (() => void) | undefined, releaseInsertion: (() => void) | undefined;
-        /** Native page replacement, settings hide and window teardown share exactly one release. */
-        const dispose = (): void => {
-          if (!active) return;active = false;releaseInsertion?.();releaseInsertion = undefined;releaseWindow();releaseMigration?.();root?.unmount();root = null;this.folderSettingReleases.delete(dispose);
-        };
-        /** Controlled text stays editable while its accepted save settles independently. */
-        const render = (): void => {
-          const mount = generation, owner = document;
-          const current = (): boolean => active && mount === generation && setting.settingEl.isConnected && setting.settingEl.ownerDocument === owner && !owner.defaultView?.closed;
-          root?.render(createElement(FolderPathInput, {value, folders, translate: this.kplexPlugin.translator, preserveEmpty: !canvasViewControl(control.key), ariaLabel: item.name,
-            disabled: typeof control.disabled === "function" ? control.disabled() : control.disabled,
-            onChange: next => {
-              if (!current() || !this.receivedControlCurrent(key)) return;
-              value = next;render();
-              void this.setControlValue(key, next).catch(/** Retain editable text and report a failed durable save only to its current row. */ error => {
-                console.error("K-Plex folder setting was not saved", error);
-                if (current()) new Notice(this.kplexPlugin.translator("actions.saveFailed", {error: error instanceof Error ? error.message : String(error)}));
-              });
-            }}));
-        };
-        /** A native Settings adoption replaces the root and its document-bound suggestion handlers. */
-        const mount = (): void => {
-          releaseInsertion?.();releaseInsertion = undefined;
-          root?.unmount();releaseWindow();document = setting.settingEl.ownerDocument;generation++;
-          const boundDocument = document, owner = document.defaultView;
-          /** A late source-window close cannot retire a field already adopted by another window. */
-          const closed = (): void => {
-            if (!active) return;
-            if (setting.settingEl.ownerDocument !== boundDocument) {if (setting.settingEl.ownerDocument !== document) mount();return;}
-            dispose();
-          };
-          owner?.addEventListener("pagehide", closed, {once: true});releaseWindow = () => owner?.removeEventListener("pagehide", closed);
-          root = createRoot(host);render();
-        };
-        /** Native Settings may construct this row in the main document before adopting it into
-         * its own window. No input may exist until the row is actually connected and shown. */
-        const shown = (): boolean => setting.settingEl.isConnected && (typeof setting.settingEl.isShown !== "function" || setting.settingEl.isShown());
-        const firstMount = (): void => {if (active && !root && shown()) mount();};
-        this.folderSettingReleases.add(dispose);
-        releaseMigration = setting.settingEl.onWindowMigrated?.(/** Initial adoption shares the insertion fence; later real adoption replaces the existing root. */ () => {
-          if (!active) return;
-          if (!root) firstMount();else if (setting.settingEl.ownerDocument !== document) mount();
-        });
-        if (!root) {
-          if (shown() || typeof setting.settingEl.onNodeInserted !== "function") mount();
-          else {
-            releaseInsertion = setting.settingEl.onNodeInserted(firstMount);
-            // A host may deliver insertion while registering; release its returned listener too.
-            if (root) {releaseInsertion();releaseInsertion = undefined;}
-          }
-        }
-        return dispose;
+        let value = typeof initial === "string" ? initial : "";
+        return this.mountFolderSetting(setting, host, (current, render) => ({
+          value, folders, translate: this.kplexPlugin.translator, preserveEmpty: !canvasViewControl(control.key), ariaLabel: item.name,
+          disabled: typeof control.disabled === "function" ? control.disabled() : control.disabled,
+          onChange: next => {
+            if (!current() || !this.receivedControlCurrent(key)) return;
+            value = next;render();
+            void this.setControlValue(key, next).catch(/** Retain editable text and report a failed durable save only to its current row. */ error => {
+              console.error("K-Plex folder setting was not saved", error);
+              if (current()) new Notice(this.kplexPlugin.translator("actions.saveFailed", {error: error instanceof Error ? error.message : String(error)}));
+            });
+          },
+        })).dispose;
       }};
+  }
+
+  /** Mount a shared folder input in its visible Settings document and retire its root on adoption. */
+  private mountFolderSetting(setting: Setting, host: HTMLElement,
+    props: (current: () => boolean, render: () => void) => FolderPathInputProps): {render: () => void; dispose: () => void} {
+    let active = true, generation = 0, root: Root | null = null;
+    let document = setting.settingEl.ownerDocument, releaseWindow = (): void => {}, releaseMigration: (() => void) | undefined, releaseInsertion: (() => void) | undefined;
+    /** Native page replacement, settings hide and window teardown share exactly one release. */
+    const dispose = (): void => {
+      if (!active) return;active = false;releaseInsertion?.();releaseInsertion = undefined;releaseWindow();releaseMigration?.();root?.unmount();root = null;this.folderSettingReleases.delete(dispose);
+    };
+    const render = (): void => {
+      const mount = generation, owner = document;
+      const current = (): boolean => active && mount === generation && setting.settingEl.isConnected && setting.settingEl.ownerDocument === owner && !owner.defaultView?.closed;
+      root?.render(createElement(FolderPathInput, props(current, render)));
+    };
+    /** Adopt the native Settings window before installing document-bound suggestion handlers. */
+    const mount = (): void => {
+      releaseInsertion?.();releaseInsertion = undefined;
+      root?.unmount();releaseWindow();document = setting.settingEl.ownerDocument;generation++;
+      const boundDocument = document, owner = document.defaultView;
+      const closed = (): void => {
+        if (!active) return;
+        if (setting.settingEl.ownerDocument !== boundDocument) {if (setting.settingEl.ownerDocument !== document) mount();return;}
+        dispose();
+      };
+      owner?.addEventListener("pagehide", closed, {once: true});releaseWindow = () => owner?.removeEventListener("pagehide", closed);
+      root = createRoot(host);render();
+    };
+    const shown = (): boolean => setting.settingEl.isConnected && (typeof setting.settingEl.isShown !== "function" || setting.settingEl.isShown());
+    const firstMount = (): void => {if (active && !root && shown()) mount();};
+    this.folderSettingReleases.add(dispose);
+    releaseMigration = setting.settingEl.onWindowMigrated?.(() => {
+      if (!active) return;
+      if (!root) firstMount();else if (setting.settingEl.ownerDocument !== document) mount();
+    });
+    if (!root) {
+      if (shown() || typeof setting.settingEl.onNodeInserted !== "function") mount();
+      else {
+        releaseInsertion = setting.settingEl.onNodeInserted(firstMount);
+        // A host may deliver insertion while registering; release its returned listener too.
+        if (root) {releaseInsertion();releaseInsertion = undefined;}
+      }
+    }
+    return {render, dispose};
   }
 
   /** Stack the finite long-text settings below their labels, including native global-search rows.

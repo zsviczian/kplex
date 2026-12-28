@@ -26,11 +26,12 @@ async function scenario(app, c) {
   windowOwner.restore(); windowOwner.show(); windowOwner.focus();
   const base = "KplexPolicyProbe-" + Date.now();
   const origin = base + "/Origin.md", privateFolder = base + "/Never", secret = privateFolder + "/Secret.md";
+  const legacy = base + "/Legacy exclusion.md";
   const privateUrl = "https://excluded.example/policy-probe", goodUrl = "https://visible.example/policy-probe";
   const database = "k-plex-index-v1-" + [...new TextEncoder().encode(app.vault.getName())].map(byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 96);
   const originalLayout = app.workspace.getLayout();
   const writeData = bytes => app.vault.adapter.write(c.dataPath, bytes);
-  let stored, disabled = false, folder;
+  let stored, disabled = false, folder, ownsSettings = false;
   const restores = [], ownedLeaves = [], bytes = {};
   const disable = async () => {await app.plugins.disablePlugin("k-plex"); disabled = true;};
   const enable = async () => {
@@ -81,7 +82,7 @@ async function scenario(app, c) {
     bytes[secret] = "---\naliases: [Policy private name]\n---\n[Secret](" + privateUrl + ")\n[[" + origin + "]]";
     for (const [path, content] of Object.entries(bytes)) await app.vault.create(path, content);
     const settings = JSON.parse(c.originalData);
-    Object.assign(settings, {neverIndexPaths: [], navigateOnly: true, lastActivePath: origin,
+    Object.assign(settings, {neverIndexPaths: [legacy], navigateOnly: true, lastActivePath: origin,
       embedCentralNode: false, backgroundIndexingEffort: 100, indexBeforeViewDesktop: true, indexingModeDesktop: "eager", urlIndexingMode: "eager"});
     settings.hierarchy = {...settings.hierarchy, children: ["Policy child"]};
     await writeData(JSON.stringify(settings));
@@ -153,8 +154,139 @@ async function scenario(app, c) {
       };
       restores.push(() => {app.vault[name] = original;});
     }
-    await p.setNeverIndexPaths([privateFolder]);
-    assert(!p.index.get(secret), "Excluded page survived synchronous publication retirement");
+    c.progress = {phase: "exclusion-settings", baseline, nativeCalls};
+    assert(!app.setting.isOpen, "Close Settings in the disposable Small vault before running this probe");
+    const findEditor = () => app.setting.getCurrentPageEl()?.querySelector(".kplex-never-index-paths");
+    const openEditor = async () => {
+      p.openSettings();ownsSettings = true;
+      await until(() => app.setting.isOpen && app.setting.isInPopoutWindow() === popout
+        && app.setting.getCurrentPageEl()?.isConnected, "Native Settings did not open in the expected window");
+      await app.setting.openPagePath("k-plex", [p.translator("indexing.pageTitle")]);
+      await until(() => findEditor()?.querySelector('input[role="combobox"]'), "Folder suggester did not mount in Settings");
+      const owner = findEditor().ownerDocument.defaultView.require("@electron/remote").getCurrentWindow();
+      owner.show();owner.focus();owner.webContents.focus();
+      await until(() => !app.setting.getCurrentPageEl()?.classList.contains("is-sliding")
+        && findEditor()?.getBoundingClientRect().width > 0, "The native Settings page transition did not finish");
+      return findEditor();
+    };
+    const closeEditor = async () => {
+      if (!ownsSettings) return;
+      const popout = app.setting.isInPopoutWindow() ? app.setting.getPopoutWindow() : null;
+      app.setting.close();ownsSettings = false;
+      await until(() => !app.setting.isOpen && (!popout || popout.closed), "Owned Settings window did not close");
+    };
+    const button = (editor, key, params) => [...editor.querySelectorAll("button")]
+      .find(el => (el.getAttribute("aria-label") ?? el.textContent) === p.translator(key, params));
+    const setInput = (editor, value) => {
+      const field = editor.querySelector('input[role="combobox"]'), owner = field.ownerDocument.defaultView;
+      const setter = Object.getOwnPropertyDescriptor(owner.HTMLInputElement.prototype, "value").set;
+      field.focus();
+      setter.call(field, value);
+      field.dispatchEvent(new owner.Event("input", {bubbles: true}));
+      return field;
+    };
+    const rowCount = editor => editor.querySelectorAll(".kplex-never-index-list > li").length;
+    const indexBeforeEdit = p.index;
+    const settingsWindow = Object.getOwnPropertyDescriptor(app.setting, "shouldUsePopout");
+    let popout = true;
+    app.setting.shouldUsePopout = () => popout;
+    restores.push(() => {
+      if (settingsWindow) Object.defineProperty(app.setting, "shouldUsePopout", settingsWindow);
+      else delete app.setting.shouldUsePopout;
+    });
+    let editor = await openEditor();
+    assert(app.setting.isInPopoutWindow() && editor.ownerDocument !== document, "Folder settings did not mount in the native popout document");
+    assert(rowCount(editor) === 1 && editor.textContent.includes(legacy), "Saved file path was not displayed");
+    const settingsOwner = editor.ownerDocument.defaultView.require("@electron/remote").getCurrentWindow();
+    const [openingWidth, openingHeight] = settingsOwner.getSize();
+    const theme = editor.ownerDocument.body.classList;
+    const themes = ["theme-light", "theme-dark"].filter(name => theme.contains(name));
+    try {
+      settingsOwner.setSize(480, openingHeight);
+      await until(() => {
+        const width = editor.getBoundingClientRect().width;
+        return width >= 160 && width <= 460;
+      }, "The Settings popout did not reach a usable narrow width");
+      editor.scrollIntoView({block: "center"});
+      for (const name of ["theme-light", "theme-dark"]) {
+        theme.remove("theme-light", "theme-dark");theme.add(name);
+        await delay(50);
+        const box = editor.getBoundingClientRect();
+        const fieldBox = editor.querySelector("input").getBoundingClientRect();
+        const addBox = button(editor, "vaultPolicy.addPath").getBoundingClientRect();
+        const removeBox = button(editor, "vaultPolicy.removePath", {path: legacy}).getBoundingClientRect();
+        const applyBox = button(editor, "vaultPolicy.applyPaths").getBoundingClientRect();
+        const browseBox = button(editor, "folderPicker.browse").getBoundingClientRect();
+        const screenshot = await settingsOwner.webContents.capturePage();
+        require("node:fs").writeFileSync(require("node:path").join(require("node:path").dirname(c.backupPath),
+          "exclusions-" + name + ".png"), screenshot.toPNG());
+        assert(browseBox.width <= 36 && browseBox.right <= fieldBox.right + 1
+          && applyBox.top - removeBox.bottom <= 40, "Folder disclosure or Apply is stretched in " + name);
+        assert(fieldBox.width >= box.width - addBox.width - 30 && addBox.width >= 24
+          && removeBox.width >= 24 && Math.max(addBox.right, removeBox.right) <= box.right + 1
+          && editor.scrollWidth <= editor.clientWidth + 1, "Exclusion controls at " + name + " " + JSON.stringify({
+            editor: [box.width, box.right, editor.scrollWidth, editor.clientWidth], field: [fieldBox.width, fieldBox.right],
+            add: [addBox.width, addBox.right], remove: [removeBox.width, removeBox.right],
+          }));
+      }
+    } finally {
+      settingsOwner.setSize(openingWidth, openingHeight);
+      theme.remove("theme-light", "theme-dark");theme.add(...themes);
+    }
+    const discard = button(editor, "vaultPolicy.removePath", {path: legacy});
+    assert(discard?.querySelector("svg") && !discard.hasAttribute("title"), "Remove must be an accessible single-tooltip SVG button");
+    discard.click();
+    assert(rowCount(editor) === 0, "Remove did not update the exclusion draft");
+    const manual = base + "/Future attachment.svg";
+    setInput(editor, manual);
+    const addManual = button(editor, "vaultPolicy.addPath");
+    await until(() => !addManual?.disabled, "A literal file path could not be added");
+    addManual.scrollIntoView({block: "nearest"});
+    editor.ownerDocument.defaultView.require("@electron/remote").app.focus({steal: true});
+    settingsOwner.focus();settingsOwner.webContents.focus();addManual.focus();
+    await until(() => editor.ownerDocument.hasFocus() && editor.ownerDocument.activeElement === addManual, "The Add button could not take keyboard focus");
+    settingsOwner.webContents.sendInputEvent({type: "keyDown", keyCode: "Space"});
+    settingsOwner.webContents.sendInputEvent({type: "char", keyCode: " "});
+    settingsOwner.webContents.sendInputEvent({type: "keyUp", keyCode: "Space"});
+    await until(() => rowCount(editor) === 1 && editor.textContent.includes(manual), "Keyboard Add did not append the typed path to the draft");
+    assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "Draft edits published a path policy");
+    await closeEditor();
+
+    popout = false;
+    editor = await openEditor();
+    assert(!app.setting.isInPopoutWindow() && editor.ownerDocument === document, "Folder settings did not return to the main document");
+    assert(rowCount(editor) === 1 && editor.textContent.includes(legacy), "Closing Settings changed the saved exclusions");
+    const apply = button(editor, "vaultPolicy.applyPaths"), add = button(editor, "vaultPolicy.addPath");
+    assert(apply?.disabled && add?.disabled && add.querySelector("svg") && !add.hasAttribute("title"), "Unchanged paths must disable Apply and rendered Add has an accessible SVG");
+    button(editor, "vaultPolicy.removePath", {path: legacy}).click();
+    const search = setInput(editor, privateFolder);
+    const option = () => [...editor.ownerDocument.querySelectorAll('.kplex-folder-path-results [role="option"]')]
+      .find(el => el.getAttribute("aria-label") === privateFolder);
+    await until(option, "Native Vault folder was not offered in the suggester");
+    option().click();
+    await until(() => !add.disabled, "Choosing a folder did not enable Add");
+    add.click();
+    assert(rowCount(editor) === 1 && editor.textContent.includes(privateFolder), "Add did not append the selected folder");
+    assert(search.ownerDocument.activeElement === search, "Add did not return focus to the folder field");
+    await until(() => search.value === "", "Add did not clear the folder field");
+    setInput(editor, privateFolder);
+    assert(add.disabled, "A duplicate rule could be added");
+    assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "Add/Remove changed the active index before Apply");
+
+    let submissions = 0, applied;
+    const setPaths = p.setNeverIndexPaths;
+    p.setNeverIndexPaths = function(paths) {submissions++;return (applied = setPaths.call(this, paths));};
+    try {
+      apply.click();
+      assert(applied && submissions === 1, "Apply did not submit the whole exclusion list once");
+      assert(!p.index.get(secret), "Excluded page survived synchronous publication retirement");
+      await applied;
+      await p.settingsWriteQueue;
+      assert(JSON.stringify((await p.loadData()).neverIndexPaths) === JSON.stringify([privateFolder]), "The applied folder was not saved in the path-list format");
+      assert(apply.disabled, "Applied draft should match committed paths");
+    } finally {p.setNeverIndexPaths = setPaths;}
+    await closeEditor();
+
     await p.ensureIndexReady("vault-policy-test");
     await until(() => checkActive(p) && p.index.get(origin) && !p.index.get(secret), "Filtered persisted index did not settle");
     assert(!p.index.search("Policy private name", 30, "vault").some(page => page.path === secret), "Excluded alias in search");
@@ -195,9 +327,10 @@ async function scenario(app, c) {
     c.progress.retirement = recordRetirement(p, second);
     await until(() => p.index !== second && !p.pathPolicyChanging && checkActive(p), "Move out of exclusion did not reconcile");
     assert(p.index.get(restored)?.file === movable && excludedReads.length === 0, "Reincluded file was not acquired normally");
-    return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, vaultGateDrags: "editable, cancelled on lock, blocked while locked", moves: 2};
+    return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, vaultGateDrags: "editable, cancelled on lock, blocked while locked", exclusionEditor: "suggest, add, remove, discard, apply once", moves: 2};
   } finally {
     c.progress = {...c.progress, phase: "cleanup"};
+    if (ownsSettings) app.setting.close();
     for (const leaf of ownedLeaves) leaf.detach();
     for (const restore of restores.reverse()) restore();
     if (!disabled) await disable();
@@ -273,7 +406,7 @@ try {
     backupPath: join(reportDir, "original-cache.v8"),
   };
   await runControlledProbe("vault-policies", scenario, "Object.assign(c," + JSON.stringify(setup) + ");",
-    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/application/CanvasEditMode.ts"], {maximumMs: 480_000});
+    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/application/CanvasEditMode.ts", "src/settings.ts", "src/ui/FolderPathInput.tsx", "styles.css"], {maximumMs: 480_000});
 } finally {
   try {
     if (staged) {

@@ -698,7 +698,7 @@ function folderSettingFixture(initial="",options={}){
   const context={app:{vault:{getAllFolders:includeRoot=>{inventory.push(includeRoot);return folders}}},kplexPlugin:plugin,
     folderSettingReleases:new Set(),colorSwatchOwners:new Set(),colorDialogs:new Set(),actionSettings:null,colorDialogGeneration:0,
     lateralArrangementKey:()=>undefined,typographyKey:()=>undefined,controlRevision:()=>revision};
-  for(const name of ["getControlValue","setControlValue","receivedControlKey","receivedControlCurrent","folderPathControl","bindThemeScalar","disposeActionSettings"])
+  for(const name of ["getControlValue","setControlValue","receivedControlKey","receivedControlCurrent","folderPathControl","mountFolderSetting","bindThemeScalar","disposeActionSettings"])
     context[name]=production(name,dependencies,"src/settings.ts");
   const item={name:"Template folder",desc:"Optional folder",aliases:["templates"],searchable:true,visible:()=>true,control:{type:"text",key:"markdownTemplateFolder"}};
   const bind=()=>context.bindThemeScalar(item),definition=bind(),release=definition.render(setting);

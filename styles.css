@@ -4520,6 +4520,43 @@ body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
 .kplex-form-field > .setting-item-control > select,
 .kplex-form-field > .setting-item-control > textarea,
 .kplex-form-field > .setting-item-control > div { width: 100%; min-width: 0; flex: 1 1 100%; }
+.kplex-never-index-paths { display: grid; gap: 8px; }
+.kplex-never-index-picker,
+.kplex-never-index-list > li { display: flex; align-items: center; gap: 8px; }
+.kplex-never-index-input,
+.kplex-never-index-list > li > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.kplex-never-index-list { list-style: none; margin: 0; padding: 0; max-block-size: 15rem; overflow: auto; }
+.kplex-never-index-paths button.kplex-icon-action {
+  flex: 0 0 auto;
+  width: var(--input-height, 32px);
+  min-width: var(--input-height, 32px);
+  height: var(--input-height, 32px);
+  font-size: 0;
+}
+.kplex-never-index-input .kplex-folder-path-input { width: 100%; min-width: 0; max-width: none; }
+.kplex-never-index-input .kplex-search { padding-inline-end: 36px; }
+/* Narrow Settings expands ordinary buttons, including disclosure controls. */
+.setting-item.kplex-form-field .kplex-never-index-paths .kplex-never-index-input button.kplex-fuzzy-disclosure {
+  inset-inline: auto 4px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  max-width: 28px;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.kplex-never-index-paths > .setting-item.kplex-form-actions {
+  flex-direction: row;
+  min-height: 0;
+  margin: 0;
+  padding: 8px 0 0;
+}
+.kplex-never-index-paths > .kplex-form-actions > .setting-item-info { display: none; }
+.setting-item.kplex-form-field .kplex-never-index-paths .kplex-form-actions > .setting-item-control { justify-content: flex-end; }
+.setting-item.kplex-form-field .kplex-never-index-paths .kplex-form-actions .setting-item-control > button { width: auto; }
 .kplex-form-field textarea { width: 100%; min-width: 0; resize: vertical; }
 .kplex-modal .kplex-form-field > .setting-item-control > select { max-width: none; }
 /* Source editors share field geometry while retaining readable code typography. */

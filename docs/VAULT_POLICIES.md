@@ -11,9 +11,11 @@ The checkmark belongs to the current canvas. Choose the menu item again to
 resume editing. Other canvases and notes opened directly in Obsidian remain
 editable. Closing the canvas or reloading K-Plex resets the mode.
 
-**Never index** is in **Indexing config**. Enter one case-sensitive
-vault-relative path per line. A rule matches the exact path and any
-descendant. Include the extension for a file. Forward and back slashes are
+Open **Indexing config ? Never index**. Pick a folder from the suggestions
+or enter a case-sensitive vault-relative path. Use **+** to add it and **?**
+to remove a path. Choose **Apply paths** to save the complete list and rebuild
+the graph. A rule matches the exact path and any descendant. Include the
+extension for a file. Forward and back slashes are
 accepted as separators. For example, `Private` covers `Private/Draft.md` and
 `Attachments/Scan.png` covers that attachment. `/` excludes all physical
 sources. Rules are literal and stay at their configured coordinates when a
