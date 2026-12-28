@@ -620,16 +620,19 @@ export default class KplexPlugin extends Plugin {
 
   /** Fence the prior runtime synchronously, then activate replacement storage through normal admission. */
   private async replaceIndexPathPolicy(paths: readonly string[], save: boolean, force = false): Promise<void> {
-    const signature = this.pathPolicySignature(paths);
-    if (this.pathPolicyChanging || !force && signature === this.indexPathSignature || this.unloading) return;
-    this.pathPolicyChanging = true;
+    if (this.unloading || !force && !this.pathPolicyChanging && this.pathPolicySignature(paths) === this.indexPathSignature) return;
     installIndexPathPolicy(this.app, paths);
+    // A settings-sync delivery can replace the rules while the old owner is still retiring.
+    // The existing transition will persist the newest fingerprint before admitting a new owner.
+    if (this.pathPolicyChanging) return;
+    this.pathPolicyChanging = true;
     this.retireVaultEditing();
     const previous = this.index;
     const pending = [this.indexPreparationTask, this.initialIndexTask, this.rebuildTask, this.initialSourceRecoveryTask]
       .filter(task => task !== null);
     const retirement = previous.retireIndexPathPolicy();
     this.rebindIndexViews();
+    let replacement: GraphIndex | null = null;
     try {
       const [retired] = await Promise.all([retirement, save ? this.saveSettings(false, false) : Promise.resolve()]);
       if (!retired) throw new Error("Index path policy cache retirement failed");
@@ -648,16 +651,21 @@ export default class KplexPlugin extends Plugin {
       this.indexDirtyRevision++;
       this.indexBacklogReasons.clear();
       this.dirtyMarkdownPaths.clear();
-      this.index = this.createVaultIndex();
-      await this.index.writeIndexPathPolicy(await this.cachePathPolicy(signature));
-      if (this.unloading) return;
+      replacement = this.createVaultIndex();
+      let signature: string;
+      do {
+        signature = this.pathPolicySignature(this.settings.neverIndexPaths);
+        await replacement.writeIndexPathPolicy(await this.cachePathPolicy(signature));
+        if (this.unloading) {replacement.destroy(); return;}
+      } while (signature !== this.pathPolicySignature(this.settings.neverIndexPaths));
+      this.index = replacement;
       this.indexPathSignature = signature;
       this.pathPolicyChanging = false;
       this.rebindIndexViews();
       this.prepareIndexIfRequested();
     } catch (error) {
       // Keep the retired owner unavailable. A failed deletion must never reopen unverified storage.
-      this.index.destroy();
+      replacement?.destroy();
       if (!this.unloading) new Notice(this.translator("vaultPolicy.pathChangeFailed"));
       console.error("K-Plex path policy transition failed", error);
     }
@@ -742,14 +750,22 @@ export default class KplexPlugin extends Plugin {
     installIndexPathPolicy(this.app, this.settings.neverIndexPaths);
     this.index = this.createVaultIndex();
     if (this.indexPathSignature) {
+      this.pathPolicyChanging = true;
       const current = this.index;
       const signature = await this.cachePathPolicy(this.indexPathSignature);
-      if (await current.readIndexPathPolicy() !== signature) {
+      const cached = await current.readIndexPathPolicy();
+      if (this.unloading) return;
+      if (cached !== signature || this.indexPathSignature !== this.pathPolicySignature(this.settings.neverIndexPaths)) {
         if (!await current.retireIndexPathPolicy()) throw new Error("Index path policy cache retirement failed");
         if (this.unloading) return;
         this.index = this.createVaultIndex();
-        await this.index.writeIndexPathPolicy(signature);
+        do {
+          this.indexPathSignature = this.pathPolicySignature(this.settings.neverIndexPaths);
+          await this.index.writeIndexPathPolicy(await this.cachePathPolicy(this.indexPathSignature));
+          if (this.unloading) return;
+        } while (this.indexPathSignature !== this.pathPolicySignature(this.settings.neverIndexPaths));
       }
+      this.pathPolicyChanging = false;
     }
     if (this.unloading) return;
     // Observe completed ownership and visibility changes through their existing subscriptions.
@@ -3100,7 +3116,7 @@ export default class KplexPlugin extends Plugin {
     const generation = ++this.externalSettingsRefresh;
     // Starting a promise here never holds the disk queue for graph/source or native view work.
     void Promise.resolve().then(/** Current views keep their center/editor/camera; subscriptions publish only effective settings. */ async () => {
-      if (this.unloading || generation !== this.externalSettingsRefresh || !this.index) return;
+      if (this.unloading || this.pathPolicyChanging || generation !== this.externalSettingsRefresh || !this.index) return;
       if (effects.render) await this.index.refreshPresentationSettings();
       if (this.unloading || generation !== this.externalSettingsRefresh) return;
       if (this.externalSettingsNeedsSemantic) {
