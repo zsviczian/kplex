@@ -39,6 +39,8 @@ import {normalizeFieldName} from './src/core/contracts/fieldName';
 import {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';
 import {reciprocalOntologyFields} from './src/adapters/obsidian/reciprocalRelationshipWrite';
 import {SavedRelationshipPendingError} from './src/adapters/obsidian/relationshipMetadataWrite';
+import {assertVaultContentWritable} from './src/adapters/obsidian/vaultContentPolicy';
+export {canIndexNodePath} from './src/adapters/obsidian/indexPathPolicy';
 export class Host {${methodBodies.join('\n')}}
 `},bundle:true,write:false,format:'cjs',platform:'node'});
 const module={exports:{}};Function('module','exports',output.outputFiles[0].text)(module,module.exports);const M=module.exports;
@@ -68,7 +70,7 @@ function fixture(surface='sidepanel'){
   plexView:{definition:{navigation:'attention'},editors:{bindings:[]},layoutRoot:()=>a.path}};
  host.documentSession=owner=>owner===leaf?documentSession:null;
  const activePathRef={current:a.path},activePageRef={current:a},activeFileRef={current:a.file};
- const dependencies={plugin:host,hostLeaf:leaf,documentSession,activePathRef,activePageRef,activeFileRef,deletedAliasRef:{current:null},ELASTIC_VIEW_ID:M.ELASTIC_VIEW_ID,elastic:undefined,
+ const dependencies={plugin:host,hostLeaf:leaf,documentSession,canIndexNodePath:M.canIndexNodePath,activePathRef,activePageRef,activeFileRef,deletedAliasRef:{current:null},ELASTIC_VIEW_ID:M.ELASTIC_VIEW_ID,elastic:undefined,
   pendingDocumentFollowRef:{current:null},pendingDocumentDemandRef:{current:null},pendingFileExplorerDropRef:{current:null},pendingEditorNavigation:{current:null},
   graphActionPorts:{current:{prepareNavigation(){}}},wander:{pause(){}},releasePendingDocumentDemand(){},
   setNavigationOrigin(){},setActivePath(){},setHistoryCursor(){},setHistoryCanvas(){},savedNodePath:M.savedNodePath,actionNodeRef:M.actionNodeRef,isObsidianUri:()=>false};

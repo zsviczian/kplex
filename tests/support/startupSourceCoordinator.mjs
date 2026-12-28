@@ -33,8 +33,8 @@ export function startupSourceCoordinatorSource({nativeEvents = false} = {}) {
   const onload = declaration.members.find(/** Locate the real native registration owner. */ member => member.name?.getText(module) === 'initializePlugin');
   const urlListeners = onload.body.statements.filter(/** Copy the four independent URL lifecycle registrations intact. */ statement => {
     const text = statement.getText(module);
-    return text.startsWith('this.registerEvent(this.app.vault.on(');
+    return text.startsWith('this.registerEvent(this.app.vault.on(') && !text.includes('this.replaceIndexPathPolicy(');
   });
   assert.equal(urlListeners.length, 4, 'Keep the independent native URL listener inventory explicit');
-  return `import {Platform,TFile,TFolder} from 'obsidian';\nimport {perfNow} from './util/perf';\nimport {INDEX_WORK_PRIORITY} from './index/ForegroundWorkScheduler';\nexport class StartupSourceCoordinator {\n${members.map(/** Preserve exact member implementation and initializers. */ member => member.getText(module)).join('\n')}\n/** Install the exact production onload statements without its unrelated UI shell. */\ninstallInitialUrlListeners(){${urlListeners.map(/** Keep native callback policy unchanged. */ statement => statement.getText(module)).join('\n')}}\n}`;
+  return `import {Platform,TFile,TFolder} from 'obsidian';\nimport {perfNow} from './util/perf';\nimport {canIndexPath} from './adapters/obsidian/indexPathPolicy';\nimport {INDEX_WORK_PRIORITY} from './index/ForegroundWorkScheduler';\nexport class StartupSourceCoordinator {\n${members.map(/** Preserve exact member implementation and initializers. */ member => member.getText(module)).join('\n')}\n/** Install the exact production onload statements without its unrelated UI shell. */\ninstallInitialUrlListeners(){${urlListeners.map(/** Keep native callback policy unchanged. */ statement => statement.getText(module)).join('\n')}}\n}`;
 }

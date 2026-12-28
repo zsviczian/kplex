@@ -11,6 +11,9 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {startupSourceCoordinatorSource} from './support/startupSourceCoordinator.mjs';
+import {loadPortableModules} from './support/portableTypeScript.mjs';
+
+const {canIndexPath} = loadPortableModules(['src/adapters/obsidian/indexPathPolicy.ts']).exports;
 
 const require = createRequire(import.meta.url), ts = require('typescript');
 const source = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
@@ -27,13 +30,14 @@ const interval = onload.body.statements.find(/** Preserve the exact interval pol
 assert(interval, 'Actual legacy interval registration exists');
 const base = startupSourceCoordinatorSource().replace("import {Platform,TFile,TFolder} from 'obsidian';", '')
   .replace("import {perfNow} from './util/perf';", '')
+  .replace("import {canIndexPath} from './adapters/obsidian/indexPathPolicy';", '')
   .replace("import {INDEX_WORK_PRIORITY} from './index/ForegroundWorkScheduler';", '')
   .replace('export class StartupSourceCoordinator', 'class StartupSourceCoordinator');
 const position = base.lastIndexOf('}');
 const body = base.slice(0, position) + methods.map(/** Retain production method bodies unchanged. */ member => member.getText(module)).join('\n')
   + '\n/** Test-owned wrapper installs the actual onload timer statement. */\ninstallInitialRebuildInterval(){' + interval.getText(module) + '}\n}';
 const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
-const load = new Function('Platform', 'TFile', 'TFolder', 'Notice', 'window', 'perfNow', 'INDEX_WORK_PRIORITY', 'MANAGED_CREATED_PATH_TTL_MS', js + '\nreturn StartupSourceCoordinator;');
+const load = new Function('Platform', 'TFile', 'TFolder', 'Notice', 'window', 'perfNow', 'INDEX_WORK_PRIORITY', 'MANAGED_CREATED_PATH_TTL_MS', 'canIndexPath', js + '\nreturn StartupSourceCoordinator;');
 
 /** Native notice presentation is outside this coordinator ownership fixture. */
 class Notice { /** Accept the real command's notification without emulating UI. */ constructor() {} }
@@ -128,7 +132,7 @@ function fixture({ reasons = ['startup:stale-snapshot'], dirty = [], sourceBacke
     clearTimeout(handle) { scheduled.delete(handle); },
     setTimeout(work, delay) { const handle = nextHandle++; scheduled.set(handle, {work, due: now + delay}); return handle; },
   };
-  const Coordinator = load({ isIosApp }, HostFile, HostFolder, Notice, timers, () => now, {background:4}, 4000), p = new Coordinator();
+  const Coordinator = load({ isIosApp }, HostFile, HostFolder, Notice, timers, () => now, {background:4}, 4000, canIndexPath), p = new Coordinator();
   const counts = { full: 0, local: 0 }, initial = new Promise(/** Hold source adoption independently of automatic graph rebuild. */ done => { release = done; });
   p.app = { vault: { /** Retain the genuine named dirty source. */ getFileByPath: path => path === 'A.md' ? { path, extension: 'md' } : null } };
   p.settings = { indexUpdateInterval: 120000 }; p.startupIndexPolicy = {device:'desktop',beforeView:false,mode:onDemand?'on-demand':'eager'}; p.layoutReady = true; p.indexPreparationAdmitted = true;

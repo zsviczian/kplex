@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import test from "node:test";
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
-const {exports: creationOwners}=loadPortableModules(["src/application/creationProperties.ts", "src/adapters/obsidian/creationProperties.ts", "src/adapters/obsidian/tagNoteType.ts", "src/core/plex/nodeProperties.ts", "src/core/contracts/fieldName.ts", "src/core/graph/relations.ts"],{
+const {exports: creationOwners}=loadPortableModules(["src/application/creationProperties.ts", "src/adapters/obsidian/creationProperties.ts", "src/adapters/obsidian/tagNoteType.ts", "src/core/plex/nodeProperties.ts", "src/core/contracts/fieldName.ts", "src/core/graph/relations.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/adapters/obsidian/vaultContentPolicy.ts"],{
   obsidian:'exports.parseFrontMatterTags=()=>{throw Error("Native tag parsing is outside this finite composer fixture")};',
 });
 

@@ -15,14 +15,14 @@ import ts from "typescript";
 // The real convergence adapter is exercised with host events, not replaced by an immediate success.
 const metadataTemp = mkdtempSync(join(tmpdir(), "kplex-created-metadata-"));
 process.on("exit", () => rmSync(metadataTemp, { recursive: true, force: true }));
-await build({ stdin: { contents: 'export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export {PartialRelatedFileError} from "./src/adapters/obsidian/relatedFileOutcome"; export {ReciprocalRelationshipWriteError} from "./src/adapters/obsidian/reciprocalRelationshipWrite"; export {gateCreationRole,gateGroupRole} from "./src/ui/features/gateRelationshipIntent"; export { normalizeFieldName } from "./src/core/contracts/fieldName"; export { relationLabel } from "./src/core/plex/directionalRelationCaption"; export { captureSurfaceContinuation } from "./src/ui/surfaceContinuation"; export { createTranslator } from "./src/lang/index";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+await build({ stdin: { contents: 'export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export {canIndexPath} from "./src/adapters/obsidian/indexPathPolicy"; export * from "./src/adapters/obsidian/vaultContentPolicy"; export {PartialRelatedFileError} from "./src/adapters/obsidian/relatedFileOutcome"; export {ReciprocalRelationshipWriteError} from "./src/adapters/obsidian/reciprocalRelationshipWrite"; export {gateCreationRole,gateGroupRole} from "./src/ui/features/gateRelationshipIntent"; export { normalizeFieldName } from "./src/core/contracts/fieldName"; export { relationLabel } from "./src/core/plex/directionalRelationCaption"; export { captureSurfaceContinuation } from "./src/ui/surfaceContinuation"; export { createTranslator } from "./src/lang/index";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   outfile: join(metadataTemp, "observer.mjs"), bundle: true, platform: "node", format: "esm" });
-const { gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelatedFileError, SavedRelationshipPendingError: ActualSavedPendingError, ReciprocalRelationshipWriteError, normalizeFieldName: actualNormalizeFieldName, relationLabel: label, captureSurfaceContinuation, createTranslator }
+const { canIndexPath,assertVaultContentWritable,captureVaultContentWrite,gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelatedFileError, SavedRelationshipPendingError: ActualSavedPendingError, ReciprocalRelationshipWriteError, normalizeFieldName: actualNormalizeFieldName, relationLabel: label, captureSurfaceContinuation, createTranslator }
   = await import(pathToFileURL(join(metadataTemp, "observer.mjs")));
 
 /** Compile a production callback/method; class-field arrows capture the supplied owning instance. */
 function productionFunction(path, name, dependencies) {
-  dependencies={plugin:{settings:{}},settings:{},gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",
+  dependencies={plugin:{settings:{}},settings:{},canIndexPath,assertVaultContentWritable,captureVaultContentWrite,gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",
     elastic:undefined,currentElastic:{current:undefined},spatialPointer:{current:null},updateSpatialPointer:()=>false,...dependencies};
   if(dependencies.plugin)dependencies.plugin.settings??={};
   const source = ts.createSourceFile(path, readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

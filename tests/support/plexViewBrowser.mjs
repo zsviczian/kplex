@@ -7,6 +7,7 @@ export async function plexViewBrowserModules({captureNotices=false,nativeControl
 const nativeBoundary=nativeControls?nativeColorControls:nativeMarkdownControls;
 const nativeNames=[...nativeBoundary.matchAll(/export (?:const|class) (\w+)/g)].map(match=>match[1]);
 const nativeStub=`
+  ${nativeNames.includes('parseLinktext') ? '' : "exports.parseLinktext=value=>{const hash=value.indexOf('#');return hash<0?{path:value,subpath:''}:{path:value.slice(0,hash),subpath:value.slice(hash)}};"}
   ${nativeDomHelpers}
   class NativeBase {constructor(){} register(){} registerEvent(){} addChild(){} removeChild(){}}
   exports.App=exports.Modal=exports.SuggestModal=exports.FuzzySuggestModal=exports.AbstractInputSuggest=exports.Component=exports.MarkdownRenderChild=

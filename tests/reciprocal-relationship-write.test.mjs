@@ -24,6 +24,7 @@ import {SavedRelationshipPendingError} from './src/adapters/obsidian/relationshi
 import {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';
 import {normalizeFieldName} from './src/core/contracts/fieldName';
 import {eligibleRelationshipOwner} from './src/adapters/obsidian/relationshipOwner';
+import {assertVaultContentWritable} from './src/adapters/obsidian/vaultContentPolicy';
 export const notices=[];class Notice{constructor(message){notices.push(message)}}
 ${endpointFunctions.join('\n')}
 export class AuthoringHost{${methods.join('\n')}}
