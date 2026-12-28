@@ -10,6 +10,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { minify } from "terser";
 import { compactLocalization } from "./scripts/compact-localization.mjs";
+import {poolBundleStrings} from "./scripts/pool-bundle-strings.mjs";
 import {readBuildRelease} from "./scripts/releaseMetadata.mjs";
 
 const mode = process.argv[2];
@@ -40,7 +41,7 @@ function publicBuildIdentity(version) {
 
 const buildId = release ? publicBuildIdentity(release.version) : null;
 
-/** Harden the generated React branches before minifying and retain dependency license notices. */
+/** Harden React, minify and deduplicate literals while retaining dependency license notices. */
 async function optimizeJavaScript(source) {
   // React DOM contains support for rendering/hoisting <script> resources. K-Plex never renders
   // script elements, and community-plugin review correctly rejects bundles that can create them.
@@ -55,10 +56,11 @@ async function optimizeJavaScript(source) {
     mangle: false,
     format: {ascii_only: false, comments: /^!|@license|@preserve|K-Plex - generated bundle/},
   });
-  if (!code || scriptElementPattern.test(code)) {
+  const optimized = code && poolBundleStrings(code, buildId);
+  if (!optimized || scriptElementPattern.test(optimized)) {
     throw new Error("Build hardening failed: runtime script-element creation remains in dist/main.js");
   }
-  return code;
+  return optimized;
 }
 
 /** Publish optimized output once it is ready, or copy the original CSS for the development watcher. */
