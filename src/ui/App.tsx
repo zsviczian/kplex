@@ -523,6 +523,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
    * Explicit destinations may reroot after the outgoing editor saves, before changing attention or history.
    */
   const activate = useCallback((target: GraphPage, record = true, syncDocuments = true, origin: "user" | "wander" | "follow" = "user", reroot = false, preparedElastic = false): boolean => {
+    if (!canIndexNodePath(plugin.app, target.path) || target.file && !canIndexNodePath(plugin.app, target.file.path)) return false;
     if (target.isFolder && !graphFolder(plugin.app, target)) return false;
     const alreadyCentral = target.path === activePathRef.current;
     if (reroot && target.file && plugin.app.vault.getFileByPath(target.file.path) !== target.file) return false;

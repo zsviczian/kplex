@@ -29,7 +29,9 @@ for (const mode of ["eager", "on-demand"]) {
       const visible = f.add("Home.md", "Child:: [[Private/Secret]]\nChild:: [[Peer]]\n[Public](https://visible.example/)\n[Local](obsidian://open?file=Private%2FSecret.md)");
       f.add("Peer.md", "");
       f.add("Private/Secret.md", "[Private](https://excluded.example/)", {aliases: ["Hidden alias"]});
-      f.metadata.get(visible.path).frontmatter = {Friend: "[[Private/Secret]]"};
+      f.metadata.get(visible.path).frontmatter = {Friend: "[[Private/Secret]]", Due: "2026-12-25"};
+      f.app.daily.folder = "Private";
+      f.app.dateFields.add("Due");
       f.app.metadataCache.resolvedLinks = {"Home.md": {"Private/Secret.md": 1, "Peer.md": 1}, "Private/Secret.md": {"Home.md": 1}};
       f.app.metadataCache.unresolvedLinks = {"Home.md": {"Private/Future": 1}};
       for (let i = 0; i < 1000; i++) f.add("Private/Inbox" + i + ".md", "Field:: undisclosed");
@@ -56,6 +58,8 @@ for (const mode of ["eager", "on-demand"]) {
           try {while (index.onDemandTasks.size) await Promise.all([...index.onDemandTasks.values()]);}
           finally {release();}
         }
+        index.insertCreatedFile(f.files.get("Private/Secret.md"));
+        ok(!index.state.pages.has("Private/Secret.md"), "Optimistic file insertion does not publish an excluded path");
         await index.primePhysicalSearchCatalog();
         await index.startBackgroundUrlIndex();
         await index.flushSourceRepository();

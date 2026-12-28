@@ -5409,6 +5409,7 @@ export class GraphIndex {
   /** Exact semantic IDs use the canonical selector and never resolve arbitrary link spelling. */
   publicApiNode(id:string):PublicNode|null {
     this.publicApiReadBudget([id],()=>false);
+    if (!canIndexNodePath(this.app, id)) return null;
     const page=this.semanticPage(id);return page?.path===id?this.publicApiNodeValue(page):null;
   }
 
@@ -5416,12 +5417,12 @@ export class GraphIndex {
    * policy, independent of display visibility, sorting, lenses or connector arrangements. */
   publicApiNeighbors(id:string,role:Exclude<Role,'sibling'>|undefined,limit:number,cancelled:()=>boolean):PublicPage<PublicRelationship> {
     this.publicApiReadBudget([id],cancelled);
-    const page=this.semanticPage(id);if(!page||page.path!==id)return{items:[],truncated:false,scanned:0};
+    const page=canIndexNodePath(this.app, id)?this.semanticPage(id):undefined;if(!page||page.path!==id)return{items:[],truncated:false,scanned:0};
     const source=this.semanticRelationSource(page),items:PublicRelationship[]=[];let scanned=0,truncated=false;
     const roles:readonly Exclude<Role,'sibling'>[]=role?[role]:['parent','child','left','right','previous','next'];
     for(const relation of source.page.neighbours.values()){
       if(cancelled())throw new PublicApiError('CANCELLED','Request was cancelled');scanned++;
-      if(relation.isHidden)continue;
+      if(relation.isHidden||!canIndexNodePath(this.app, relation.target.path))continue;
       for(const currentRole of roles){
         const relationType=classifyRelation(relation,currentRole,this.relationshipInference(id,relation.target.path,source.settings.inferAllLinksAsFriends));if(relationType===null)continue;
         if(items.length>=limit){truncated=true;break;}
@@ -5438,6 +5439,7 @@ export class GraphIndex {
    * for explicit evidence requests. Output truncation never changes the resolver's decision. */
   publicApiEvidence(sourceId:string,targetId:string,limit:number,cancelled:()=>boolean):PublicEvidence|null {
     this.publicApiReadBudget([sourceId,targetId],cancelled);
+    if (!canIndexNodePath(this.app, sourceId) || !canIndexNodePath(this.app, targetId)) return null;
     const explanation=this.explainRelationship(sourceId,targetId);if(!explanation)return null;
     return{sourceId,targetId,resolvedRoles:explanation.resolvedRoles.map(value=>({...value})),hidden:explanation.hidden,summary:explanation.summary,
       truncated:explanation.decisions.length>limit,decisions:explanation.decisions.slice(0,limit).map(({evidence,active,suppressionReason})=>{
@@ -5463,7 +5465,7 @@ export class GraphIndex {
     for(const entry of entries(this)){
       if(cancelled())throw new PublicApiError('CANCELLED','Request was cancelled');
       if(scanned++>=publicLimits.scan){truncated=true;break;}
-      const page=entry.page;if(seen.has(page.path))continue;
+      const page=entry.page;if(seen.has(page.path)||!canIndexNodePath(this.app, page.path))continue;
       if(this.retiredUrlTargets.has(page.path)||this.retiredHostTagPaths.has(page.path)||page.file&&(page.file.path!==page.path||indexedFile(this.app, page.path)!==page.file))continue;
       seen.add(page.path);
       if(entry.aliases.length>256||entry.name.length>publicLimits.text||entry.path.length>publicLimits.text||entry.aliases.some(value=>value.length>publicLimits.text)){truncated=true;continue;}
@@ -12074,11 +12076,12 @@ export class GraphIndex {
   insertCreatedFile(file: TFile, aliases: readonly string[] = [], materializedReads = false): GraphPage {
     // A prepared scope can already contain this file before the physical event is patched. The
     // canonical patch baseline must still own its endpoint; never promote only the private view.
-    const existing = this.state.pages.get(file.path);
+    const eligible = canIndexPath(this.app, file.path);
+    const existing = eligible ? this.state.pages.get(file.path) : undefined;
     // Reactive catch-up also calls this for existing dirty files. Their native availability has
     // not changed: retiring a newer preview here exposes older canonical links on every retry.
     if (existing?.file === file && aliases.length === 0 && !materializedReads) return existing;
-    if (!materializedReads) this.updateHostFileAvailability(file.path, file);
+    if (eligible && !materializedReads) this.updateHostFileAvailability(file.path, file);
     if (existing) {
       // A K-Plex-created note can materialize a previously unresolved/virtual graph page. Promote
       // that page immediately instead of waiting for the managed Obsidian create event (which is
@@ -12105,6 +12108,7 @@ export class GraphIndex {
       mtime: file.stat.mtime, neighbours: new Map(), aliases: aliases.map((alias) => alias.trim()).filter(Boolean), tags: [], noteType: null,
       primaryStyleTag: null, styleTags: [], maxLabelLength: 0,
     };
+    if (!eligible) return page;
     this.state.pages.set(page.path, page);
     this.state.lowercasePathMap.set(page.path.toLowerCase(), page.path);
     const touched = this.reconcileFileTreeMembership(file);

@@ -8,7 +8,7 @@ import ts from 'typescript';
 import {browserBundle,chromiumHarness} from './support/browserTypeScript.mjs';
 
 const runtime={performance};
-new Function('window',await browserBundle(['src/lang/index.ts','src/adapters/obsidian/startupDiagnostics.ts']))(runtime);
+new Function('window',await browserBundle(['src/lang/index.ts','src/adapters/obsidian/startupDiagnostics.ts','src/adapters/obsidian/indexPathPolicy.ts']))(runtime);
 const {createTranslator,StartupDiagnostics}=runtime.sourceModules;
 
 const source=ts.createSourceFile('App.tsx',readFileSync('src/ui/App.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
@@ -22,7 +22,7 @@ const plugin=main.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.
 const statusMethods=['computeIndexStatusFacts','getIndexStatus','notifyIndexStatus','notifyStartupProgress','isAutomaticBuildRetryBlocked'].map(name=>{
  const method=plugin.members.find(node=>ts.isMethodDeclaration(node)&&node.name?.getText(main)===name);assert(method,name);return method.getText(main);
 });
-const StatusProbe=new Function('window',ts.transpileModule('class StatusProbe {'+statusMethods.join('\n')+'}',{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText+';return StatusProbe;')({performance});
+const StatusProbe=new Function('window','filterIndexFiles',ts.transpileModule('class StatusProbe {'+statusMethods.join('\n')+'}',{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText+';return StatusProbe;')({performance},runtime.sourceModules.indexedFiles);
 const stylesheet=readFileSync('styles.css','utf8');
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React,{useRef,useState,useEffect,useId} from 'react';

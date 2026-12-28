@@ -1291,7 +1291,7 @@ export class GraphBuilder {
   /** Equal-stat host edits still invalidate an awaited private build; published state stays untouched. */
   private fileRevisionMatches(file: TFile, revision: FileRevision): boolean {
     return file.path === revision.path && file.stat.mtime === revision.mtime && file.stat.size === revision.size && file.stat.ctime === revision.ctime &&
-      indexedFile(this.app, revision.path) === file
+      canIndexPath(this.app, revision.path) && this.app.vault.getFileByPath(revision.path) === file
       && this.sourceAcquisition?.getFileRevision(file) === revision.sourceRevision;
   }
 

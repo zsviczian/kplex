@@ -15,16 +15,16 @@ const {ActionManager}=await import('data:text/javascript;base64,'+Buffer.from(ac
 const actionNodeRef = page => ({identity:page.path,path:page.path,kind:page.file?"file":"ghost"});
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
 const {exports: {DoubleTapGesture, isObsidianUri, deletedFileNavigationTarget, survivingHistoryTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
-  isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory}} =
+  isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory, canIndexPath, canIndexNodePath}} =
   loadPortableModules(["src/ui/components/DoubleTapGesture.ts", "src/adapters/obsidian/urlIdentity.ts", "src/core/graph/model.ts",
     "src/adapters/obsidian/deletedFileNavigation.ts", "src/adapters/obsidian/graphFolder.ts", "src/ui/features/urlEmbed.ts",
-    "src/ui/KplexYouTubePlayerView.ts", "src/core/plex/savedCanvasDestination.ts"], {obsidian: "exports.ItemView = class {}; exports.Platform = {};"});
+    "src/ui/KplexYouTubePlayerView.ts", "src/core/plex/savedCanvasDestination.ts", "src/adapters/obsidian/indexPathPolicy.ts"], {obsidian: "exports.ItemView = class {}; exports.Platform = {};"});
 
 /** Extract a real plugin method or App follow callback without invoking native plugin startup. */
 function production(name, dependencies = {}, filename = "src/main.ts") {
   dependencies = {isEmbeddedMarkdownLeaf: leaf => Boolean(leaf?.embedded), nativeLeafId: (_workspace, leaf) => leaf?.id ?? null,
     isObsidianUri, deletedFileNavigationTarget, survivingHistoryTarget, graphFolder, youtubeEmbed, KPLEX_YOUTUBE_VIEW_TYPE,
-    isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory, elastic: undefined, ELASTIC_VIEW_ID: "elastic", ...dependencies};
+    isSavedCanvasDestination, isSavedNodeDestination, savedNodePath, savedNodeHistory, canIndexPath, canIndexNodePath, elastic: undefined, ELASTIC_VIEW_ID: "elastic", ...dependencies};
   if(filename === "src/ui/App.tsx" && ["activatePendingDocumentFollow","activateDeletedFilePlaceholder","centerPublication","presentationPublication","reconcileDocumentFollowVisibility"].includes(name)) {
     dependencies.acquirePendingDocumentDemand ??= production("acquirePendingDocumentDemand", dependencies, filename);
   }

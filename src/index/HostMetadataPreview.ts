@@ -28,7 +28,7 @@
  * Per-subtree observations survive unrelated host waves, while exact selected metadata closes again
  * at publication. Removed tags retire their revision entries; monotonic tokens prevent resurrection ABA.
  */
-import {canIndexPath, indexedFile, canIndexReference, indexableMetadata} from "../adapters/obsidian/indexPathPolicy";
+import {canIndexPath, indexedFile, indexedFiles, canIndexReference, indexableMetadata} from "../adapters/obsidian/indexPathPolicy";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import { getAllTags, TFile, TFolder, type App } from "obsidian";
 import { NormalizedGraphCompiler, type GraphCompilerRuntime, type GraphCompilerSettings, type PortableGraphCompilation } from "../core/graph/compiler";
@@ -799,13 +799,14 @@ export class HostMetadataPreview {
     const policySignature = JSON.stringify({ compilerSettings, visibility, visibleLimit: includeCover ? visibleLimit : 0, limit });
     const folderPath = folder.path, folderName = folder.name, parent = folder.parent;
     const parentPath = parent?.path, parentName = parent?.name;
+    if (!canIndexPath(this.app, folderPath)) return null;
     const children = folder.children, childCount = children.length;
     const captured: FolderMemberCapture[] = [];
     const identities = new Set<TFolder | TFile>();
     const paths = new Set<string>();
     // Snapshot primitive host identities before the first await. This is O(direct members), not a
     // normalized graph/evidence mirror; later chunks and final validation must use this observation.
-    for (const member of children) {
+    for (const member of indexedFiles(this.app, children)) {
       if (!(member instanceof TFile) && !(member instanceof TFolder)) return null;
       if (identities.has(member) || paths.has(member.path) || member.parent !== folder) return null;
       identities.add(member); paths.add(member.path);
@@ -874,11 +875,11 @@ export class HostMetadataPreview {
     let selectedChildren: Array<Readonly<{ fact: SourceEntityFact; occurrence: NormalizedSourceRecord }>> = [];
     let sliceStarted = this.runtime.now();
     const bottom = { hasAny: false, visibleCount: 0 };
-    for (let start = 0; start < childCount; start += FOLDER_COUNT_CHUNK_SIZE) {
+    for (let start = 0; start < captured.length; start += FOLDER_COUNT_CHUNK_SIZE) {
       if (!current()) return null;
       const facts: NormalizedSourceRecord[] = [centerFact];
       const childFacts: Array<Readonly<{ fact: SourceEntityFact; occurrence: NormalizedSourceRecord }>> = [];
-      for (let index = start; index < Math.min(childCount, start + FOLDER_COUNT_CHUNK_SIZE); index++) {
+      for (let index = start; index < Math.min(captured.length, start + FOLDER_COUNT_CHUNK_SIZE); index++) {
         const member = captured[index].member;
         const fact = member instanceof TFile ? entityFactForFile(member)
           : entityFactForFolder(member, sourceRevision(`host-preview-child:${revision}:${member.path}`));
@@ -923,8 +924,10 @@ export class HostMetadataPreview {
     if (!compilation || !current()) return null;
     // This final synchronous primitive identity pass closes the observation after the last await.
     // It retains no full normalized topology/evidence and cannot recurse into child folders.
+    const currentChildren = indexedFiles(this.app, children);
+    if (currentChildren.length !== captured.length) return null;
     for (let index = 0; index < captured.length; index++) {
-      const item = captured[index], member = children[index];
+      const item = captured[index], member = currentChildren[index];
       if (member !== item.member || member.path !== item.path || member.name !== item.name || member.parent !== item.parent) return null;
       if (member instanceof TFile) {
         if (!item.file || indexedFile(this.app, item.path) !== member

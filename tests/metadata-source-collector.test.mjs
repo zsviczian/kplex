@@ -34,6 +34,8 @@ for (const file of [
   "src/adapters/obsidian/ontologySourceCollector.ts",
   "src/core/graph/source.ts",
   "src/index/fieldParser.ts",
+  "src/adapters/obsidian/indexPathPolicy.ts",
+  "src/core/graph/neverIndexPaths.ts",
   "src/adapters/obsidian/yieldToHostTask.ts",
   "src/adapters/obsidian/urlIdentity.ts",
   "src/adapters/obsidian/dailyNotes.ts",
