@@ -628,6 +628,10 @@ export default class KplexPlugin extends Plugin {
     this.pathPolicyChanging = true;
     this.retireVaultEditing();
     const previous = this.index;
+    this.initialIndexSourceRelease?.();
+    this.initialIndexSourceRelease = null;
+    if (this.rebuildTimer !== null) window.clearTimeout(this.rebuildTimer);
+    this.rebuildTimer = null;
     const pending = [this.indexPreparationTask, this.initialIndexTask, this.rebuildTask, this.initialSourceRecoveryTask]
       .filter(task => task !== null);
     const retirement = previous.retireIndexPathPolicy();
@@ -637,8 +641,6 @@ export default class KplexPlugin extends Plugin {
       if (!retired) throw new Error("Index path policy cache retirement failed");
       await Promise.allSettled(pending);
       if (this.unloading) return;
-      this.initialIndexSourceRelease?.();
-      this.initialIndexSourceRelease = null;
       this.indexPreparationTask = this.initialIndexTask = this.rebuildTask = this.initialSourceRecoveryTask = null;
       this.snapshotRestoreTask = null;
       this.initialIndexComplete = this.indexPreparationAdmitted = this.indexSearchPrimed = this.initialSourceIndexIncomplete = false;

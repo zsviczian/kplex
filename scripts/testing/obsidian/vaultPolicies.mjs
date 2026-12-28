@@ -41,6 +41,16 @@ async function scenario(app, c) {
   };
   const checkActive = plugin => plugin.initialIndexComplete && plugin.index.activeSnapshotGeneration
     && !plugin.index.isBuilding() && !plugin.index.getSnapshotPersistenceDiagnostics().active;
+  const recordRetirement = (plugin, index) => {
+    const retirement = {};
+    const tasks = {cache: index.indexedDb.purgePromise, preparation: plugin.indexPreparationTask,
+      initial: plugin.initialIndexTask, rebuild: plugin.rebuildTask, sourceRecovery: plugin.initialSourceRecoveryTask};
+    for (const [name, task] of Object.entries(tasks)) {
+      retirement[name] = task ? "pending" : "absent";
+      task?.then(value => {retirement[name] = value === false ? "refused" : "settled";}, () => {retirement[name] = "failed";});
+    }
+    return retirement;
+  };
   try {
     c.progress = {phase: "backup"};
     await get().settingsWriteQueue;
@@ -140,11 +150,13 @@ async function scenario(app, c) {
     const concealed = privateFolder + "/Movable.md", restored = base + "/Moved.md";
     const first = p.index;
     await app.vault.rename(movable, concealed);
+    c.progress.retirement = recordRetirement(p, first);
     await until(() => p.index !== first && !p.pathPolicyChanging && checkActive(p), "Move into exclusion did not reconcile");
     assert(!p.index.get(concealed), "Move into exclusion republished the file");
     c.progress = {...c.progress, phase: "reinclude"};
     const second = p.index;
     await app.vault.rename(movable, restored);
+    c.progress.retirement = recordRetirement(p, second);
     await until(() => p.index !== second && !p.pathPolicyChanging && checkActive(p), "Move out of exclusion did not reconcile");
     assert(p.index.get(restored)?.file === movable && excludedReads.length === 0, "Reincluded file was not acquired normally");
     return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, moves: 2};
