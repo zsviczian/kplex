@@ -2521,7 +2521,7 @@ const dutchTranslations = {
   "elastic.textEditorFailed": "Obsidian kon de editor voor de canvasnotitie niet openen.",
   "elastic.imageInsertFailed": "Kon geen afbeelding in de canvasnotitie invoegen.",
   "vaultPolicy.neverIndex": "Nooit indexeren",
-  "vaultPolicy.neverIndexHelp": "E?n kluispad per regel, met exacte hoofdletters. Mapregels gelden voor alle onderliggende paden. Bij het toepassen wist en herbouwt K-Plex de indexcache.",
+  "vaultPolicy.neverIndexHelp": "Voer één kluispad per regel in en let op hoofdletters en kleine letters. Een map sluit alle onderliggende paden uit. Bij wijziging van de lijst wordt de indexcache gewist en de graaf opnieuw opgebouwd. Een map naar of uit een uitgesloten pad verplaatsen leidt ook tot een volledige herindexering.",
   "vaultPolicy.applyPaths": "Paden toepassen",
   "vaultPolicy.pathChangeFailed": "K-Plex kon de cache niet aanpassen. Open Obsidian opnieuw om het nogmaals te proberen.",
   "vaultPolicy.navigateOnly": "Alleen navigeren (kluisinhoud)",

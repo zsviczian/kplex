@@ -1233,7 +1233,7 @@ export const englishCatalog = {
   "actions.useEscape": { message: "Use Escape as the shortcut", context: "Action management and keyboard workflow UI.", params: [] },
   "actions.closeManager": { message: "Close", context: "Action management and keyboard workflow UI.", params: [] },
   "vaultPolicy.neverIndex": { message: "Never index", context: "Vault-relative path exclusions for K-Plex source acquisition.", params: [] },
-  "vaultPolicy.neverIndexHelp": { message: "Enter one case-sensitive vault path per line. A folder excludes all descendants. Applying changes clears K-Plex?s index cache and rebuilds it with the new rules.", context: "Path editor help in Indexing config.", params: [] },
+  "vaultPolicy.neverIndexHelp": { message: "Enter one case-sensitive vault path per line. A folder excludes all descendants. Changing the exclusion list clears the index cache and rebuilds the graph. Moving a folder into or out of an excluded path also triggers a full reindex.", context: "Never index instructions and rebuild warning in Indexing config.", params: [] },
   "vaultPolicy.applyPaths": { message: "Apply paths", context: "Save and activate new Never index paths.", params: [] },
   "vaultPolicy.pathChangeFailed": { message: "K-Plex could not reconcile its cache with the new Never index paths. Reopen Obsidian to retry.", context: "Failure to activate a changed source path policy.", params: [] },
   "vaultPolicy.navigateOnly": { message: "Navigate-only (vault content)", context: "Settings toggle for K-Plex vault editing.", params: [] },

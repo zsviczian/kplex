@@ -19,8 +19,13 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-test("connection feedback and ontology translations retain authored Unicode instead of shell substitution marks", () => {
-  const keys = ["notice.linkedNodeHidden", "actions.relationship.relink", "actions.relationship.relink.description", "relation.changeOntologyHelp", "relation.changeOntologyPairHelp"];
+test("connection, ontology, and vault-policy translations retain authored Unicode instead of shell substitution marks", () => {
+  const keys = [
+    "notice.linkedNodeHidden", "actions.relationship.relink", "actions.relationship.relink.description",
+    "relation.changeOntologyHelp", "relation.changeOntologyPairHelp",
+    "vaultPolicy.neverIndex", "vaultPolicy.neverIndexHelp", "vaultPolicy.applyPaths", "vaultPolicy.pathChangeFailed",
+    "vaultPolicy.navigateOnly", "vaultPolicy.navigateOnlyHelp", "vaultPolicy.writeBlocked",
+  ];
   for (const locale of ["en", "de", "fr", "es", "nl", "ja", "ru", "zh-TW"]) {
     const source = readFileSync(join(root, "src/lang", locale + ".ts"), "utf8");
     for (const key of keys) {

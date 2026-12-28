@@ -2521,12 +2521,12 @@ const germanTranslations = {
   "elastic.textEditorFailed": "Obsidian konnte den Editor der Leinwandnotiz nicht öffnen.",
   "elastic.imageInsertFailed": "Das Bild konnte nicht in die Leinwandnotiz eingefügt werden.",
   "vaultPolicy.neverIndex": "Nie indizieren",
-  "vaultPolicy.neverIndexHelp": "Ein Pfad pro Zeile, mit genauer Gro?- und Kleinschreibung. Ordnerregeln gelten f?r alle Nachfolger. Beim Anwenden wird der K-Plex-Index-Cache geleert und neu aufgebaut.",
+  "vaultPolicy.neverIndexHelp": "Gib pro Zeile einen Tresorpfad an und beachte die Groß- und Kleinschreibung. Ein Ordner schließt alle enthaltenen Dateien und Unterordner aus. Änderungen an der Ausschlussliste leeren den Index-Cache und bauen den Graphen neu auf. Wird ein Ordner in einen ausgeschlossenen Pfad hinein- oder daraus verschoben, wird der gesamte Graph neu indiziert.",
   "vaultPolicy.applyPaths": "Pfade anwenden",
-  "vaultPolicy.pathChangeFailed": "K-Plex konnte den Cache nicht anpassen. Obsidian zum Wiederholen neu ?ffnen.",
+  "vaultPolicy.pathChangeFailed": "K-Plex konnte den Cache nicht anpassen. Öffne Obsidian erneut, um es noch einmal zu versuchen.",
   "vaultPolicy.navigateOnly": "Nur navigieren (Tresorinhalte)",
-  "vaultPolicy.navigateOnlyHelp": "Deaktiviert ?nderungen an Tresordateien und von K-Plex verwaltete Editoren. Navigation, Einstellungen, Verlauf, Pins und Cache bleiben verf?gbar. Obsidian und andere Plugins k?nnen unabh?ngig bearbeiten.",
-  "vaultPolicy.writeBlocked": "Nur navigieren ist aktiv. Zum Bearbeiten den Modus in den K-Plex-Einstellungen ?ndern.",
+  "vaultPolicy.navigateOnlyHelp": "Deaktiviert Änderungen an Tresordateien sowie von K-Plex verwaltete Editoren. Navigation, Einstellungen, Verlauf, Pins und Index-Cache bleiben verfügbar. Obsidian und andere Plugins können Dateien weiterhin unabhängig bearbeiten.",
+  "vaultPolicy.writeBlocked": "Der Modus „Nur navigieren“ ist aktiv. Ändere ihn in den K-Plex-Einstellungen, um Tresorinhalte zu bearbeiten.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(germanTranslations);
