@@ -89,7 +89,7 @@ const localization = require(join(portableTemp, "src/lang/index.js"));
 const shortcut = require(join(portableTemp, "src/core/plex/shortcutPresentation.js"));
 const searchPresentation = require(join(portableTemp, "src/ui/features/searchPresentation.js"));
 
-test("compact catalogs omit translator guidance and preserve every locale's formatted messages", async () => {
+test("compact catalogs preserve English metadata and lazily decode each translated locale", async () => {
   const {outputFiles} = await build({
     absWorkingDir: root,
     stdin: {
@@ -100,17 +100,31 @@ test("compact catalogs omit translator guidance and preserve every locale's form
     plugins: [compactLocalization(root)],
   });
   const module = {exports: {}};
-  runInNewContext(outputFiles[0].text, {module, exports: module.exports});
+  let decodedCatalogs = 0;
+  runInNewContext(outputFiles[0].text, {module, exports: module.exports, JSON: {
+    stringify: JSON.stringify,
+    parse(text) {
+      decodedCatalogs++;
+      return JSON.parse(text);
+    },
+  }}, {contextCodeGeneration: {strings: false, wasm: false}});
   const {englishCatalog} = require(join(portableTemp, "src/lang/en.js"));
   const keyNames = Object.keys(englishCatalog);
+  assert.equal(decodedCatalogs, 0, "Loading the bundle must leave translations compressed");
   assert.deepEqual(Object.keys(module.exports.englishCatalog), keyNames);
   for (const key of keyNames) {
-    assert(!Object.hasOwn(module.exports.englishCatalog[key], "context"), key);
+    const {context, ...expected} = englishCatalog[key];
+    assert.deepEqual(JSON.parse(JSON.stringify(module.exports.englishCatalog[key])), expected, key);
   }
 
+  let expectedCatalogs = 0;
   for (const language of ["en", "de", "es", "fr", "ja", "nl", "ru", "zh-TW", "de-AT", "zz-ZZ"]) {
     const sourceTranslator = localization.createTranslator(language);
     const compactTranslator = module.exports.createTranslator(language);
+    if (language !== "en" && language !== "de-AT" && language !== "zz-ZZ") expectedCatalogs++;
+    assert.equal(decodedCatalogs, expectedCatalogs, language);
+    module.exports.createTranslator(language);
+    assert.equal(decodedCatalogs, expectedCatalogs, "A prepared catalog is reused for " + language);
     for (const key of keyNames) {
       const {params, countParam} = englishCatalog[key];
       for (const count of countParam ? [0, 1, 2, 3, 5, 12, 21, 1.5, 1_000_000] : [0]) {

@@ -18,8 +18,11 @@ async function copyBuildConfiguration(root) {
   await Promise.all([
     copyFile(new URL("../esbuild.config.mjs", import.meta.url), join(root, "esbuild.config.mjs")),
     copyFile(new URL("../scripts/compact-localization.mjs", import.meta.url), join(root, "scripts/compact-localization.mjs")),
+    copyFile(new URL("../scripts/locale-decoder.mjs", import.meta.url), join(root, "scripts/locale-decoder.mjs")),
+    copyFile(new URL("../scripts/pool-bundle-strings.mjs", import.meta.url), join(root, "scripts/pool-bundle-strings.mjs")),
     copyFile(new URL("../scripts/releaseMetadata.mjs", import.meta.url), join(root, "scripts/releaseMetadata.mjs")),
     writeFile(join(root, "src/lang/en.ts"), catalogSource),
+    writeFile(join(root, "src/lang/de.ts"), 'export function createGermanCatalog(){const germanTranslations={"fixture.key":"Guten Tag, Grüße!"};return germanTranslations[0];}'),
   ]);
 }
 
@@ -41,7 +44,7 @@ test("production artifacts are identical with clean, dirty and absent Git metada
     const sourceCss = ".test { display: block; }\n";
     await writeFile(join(root, "styles.css"), sourceCss);
     await writeFile(join(root, ".gitignore"), "node_modules/\ndist/\n");
-    await writeFile(join(root, "src/main.ts"), 'import {Plugin} from "obsidian"; export {englishCatalog} from "./lang/en"; export default class FixturePlugin extends Plugin {marker(){return "visible-native-plugin";}} export const build = __KPLEX_BUILD_ID__; export const script = () => document.createElement("script");');
+    await writeFile(join(root, "src/main.ts"), 'import {Plugin} from "obsidian"; export {englishCatalog} from "./lang/en"; export {createGermanCatalog} from "./lang/de"; export default class FixturePlugin extends Plugin {marker(){return "visible-native-plugin";}} export const build = __KPLEX_BUILD_ID__; export const script = () => document.createElement("script");');
     await symlink(fileURLToPath(new URL("../node_modules", import.meta.url)), join(root, "node_modules"), process.platform === "win32" ? "junction" : "dir");
     run(root, "git", ["init", "--quiet"]);
     run(root, "git", ["add", "."]);
@@ -55,8 +58,9 @@ test("production artifacts are identical with clean, dirty and absent Git metada
     assert.match(clean.toString(), /visible-native-plugin/, "Plugin behavior stays visible in ordinary executable JavaScript");
     assert.match(clean.toString(), /你好, déjà!/, "The production build emits translation text as UTF-8");
     assert.doesNotMatch(clean.toString(), /Translator-only release fixture guidance/);
-    // Obsidian supplies the native CJS resolver. Loading the generated module must preserve
-    // that exact host class without a browser global, compressed payload or second evaluator.
+    const decoderLicense = (await readFile(new URL("../node_modules/fflate/LICENSE", import.meta.url), "utf8")).trim();
+    assert(clean.toString().includes(decoderLicense), "The generated bundle retains the full decoder license");
+    // Load through the host's CommonJS resolver and exercise the compressed data without browser globals.
     class NativePlugin {}
     const module = {exports: {}}, required = [];
     runInNewContext(clean.toString(), {module, exports: module.exports,
@@ -68,6 +72,7 @@ test("production artifacts are identical with clean, dirty and absent Git metada
     assert(instance instanceof NativePlugin);
     assert.equal(instance.marker(), "visible-native-plugin");
     assert.equal(module.exports.englishCatalog["fixture.key"].message, "你好, déjà!");
+    assert.equal(module.exports.createGermanCatalog(), "Guten Tag, Grüße!");
     assert.equal(Object.hasOwn(module.exports.englishCatalog["fixture.key"], "context"), false);
     assert.deepEqual(required, ["obsidian"]);
     run(root, process.execPath, ["esbuild.config.mjs", "production"]);
