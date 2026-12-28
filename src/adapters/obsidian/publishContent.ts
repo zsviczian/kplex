@@ -1,4 +1,5 @@
 /** Read-only publication content adapter. Markdown-it parses inert syntax and the Vault resolves local targets. */
+import {indexedFile, canIndexReference} from "./indexPathPolicy";
 import type {MarkdownIt, StateInline, Token} from "markdown-it";
 import {getFrontMatterInfo, parseLinktext, type App, type CachedMetadata, type TFile} from "obsidian";
 import type {PublicationDrawingFormat} from "../../application/publish/selection";
@@ -296,7 +297,7 @@ class ContentCapture {
     if (!this.input.current()) throw new PublicationContentError("stale", path);
     if (!path) return;
     const stamp = this.files.get(path);
-    if (stamp && (this.input.app.vault.getFileByPath(path) !== stamp.file || stamp.file.path !== path
+    if (stamp && (indexedFile(this.input.app, path) !== stamp.file || stamp.file.path !== path
       || stamp.file.stat.mtime !== stamp.mtime || stamp.file.stat.size !== stamp.size)) throw new PublicationContentError("stale", path);
   }
 
@@ -327,8 +328,9 @@ class ContentCapture {
       try { path = decodeURIComponent(path); } catch { this.warn(source.path, "unresolved"); return null; }
     }
     if (/^[a-z][a-z0-9+.-]*:/i.test(path) || /[\p{Cc}\\]/u.test(path)) return null;
+    if (path && !canIndexReference(this.input.app, source.path, path)) return null;
     const file = path ? this.input.app.metadataCache.getFirstLinkpathDest(path, source.path) : source;
-    if (!file || this.input.app.vault.getFileByPath(file.path) !== file) {
+    if (!file || indexedFile(this.input.app, file.path) !== file) {
       this.warn(source.path, "unresolved", ref.target); return null;
     }
     return {file, fragment: split.subpath};
@@ -339,7 +341,7 @@ class ContentCapture {
     this.current(path);
     const existing = this.readNotes.get(path);
     if (existing) return existing;
-    const file = this.input.app.vault.getFileByPath(path);
+    const file = indexedFile(this.input.app, path);
     if (!this.input.notes.has(path) || !file || file.extension !== "md") throw new PublicationContentError("stale", path);
     this.observe(file);
     if (file.stat.size > maximumSource) throw new PublicationContentError("limit", path);
@@ -386,7 +388,7 @@ class ContentCapture {
       const file = app.metadataCache.getFirstLinkpathDest(target, note.file.path);
       const extension = file && assetExtension(file);
       bytes += file?.stat.size ?? 0;
-      if (!file || app.vault.getFileByPath(file.path) !== file || !extension || !(extension === "svg" || raster.test(extension))
+      if (!file || indexedFile(app, file.path) !== file || !extension || !(extension === "svg" || raster.test(extension))
         || bytes > maximumDrawingMedia || (this.input.mediaAllowed && !this.input.mediaAllowed(file))) {
         return {diagnostic: {phase: "review", stage: "dependency-unavailable"}, target: file?.path ?? target};
       }
@@ -484,6 +486,7 @@ class ContentCapture {
     this.current(note.file.path);
     const external = this.external(note, ref);
     if (external) return {inner: escape(ref.label || external.href || ""), href: external.href};
+    if (!canIndexReference(this.input.app, note.file.path, ref.target)) return {inner: ""};
     const hit = this.resolve(note.file, ref);
     if (!hit) return {inner: escape(ref.label)};
     const path = hit.file.path, id = this.input.notes.get(path);
@@ -874,7 +877,7 @@ export async function capturePublicationContent(input: CaptureInput): Promise<Ca
   work.finish();
   const stamps = Array.from(work.files), {app, signal, current} = input;
   return {notes, canvasText, assets: [...assets.values()], drawingAssets, warnings: work.warnings, isCurrent: () => {
-    return !signal?.aborted && current() && stamps.every(([path, stamp]) => app.vault.getFileByPath(path) === stamp.file
+    return !signal?.aborted && current() && stamps.every(([path, stamp]) => indexedFile(app, path) === stamp.file
       && stamp.file.path === path && stamp.file.stat.mtime === stamp.mtime && stamp.file.stat.size === stamp.size);
   }};
 }

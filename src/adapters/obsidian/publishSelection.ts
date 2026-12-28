@@ -1,4 +1,5 @@
 /** User-triggered, native publication inventory and single-use UUID consent. It owns no graph work. */
+import {indexedFiles, indexedFile} from "./indexPathPolicy";
 import {getAllTags, getFrontMatterInfo, type App, type CachedMetadata, type TAbstractFile, type TFile} from "obsidian";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 import {nodeId, type GraphNodeView} from "../../core/graph/model";
@@ -66,7 +67,7 @@ function nativeMetadataPending(app: App): boolean {
 function nativeNoteCurrent(app: App, note: NativeNote): boolean {
   const {file, path, mtime, size, cache} = note;
   return file.path === path && file.stat.size === size && file.stat.mtime === mtime
-    && app.vault.getFileByPath(path) === file && app.metadataCache.getFileCache(file) === cache;
+    && indexedFile(app, path) === file && app.metadataCache.getFileCache(file) === cache;
 }
 
 /** Only note/file predicates use this native metadata snapshot. It confers no graph authority. */
@@ -180,7 +181,7 @@ export function createPublishSelection(app: App, options: PublishSelectionOption
     const isCurrent = (): boolean => observation === lifetime && !lifetime.stale && live() && current();
     try {
       if (nativeMetadataPending(app)) return blockedPreview(profile, "metadata-unavailable");
-      const markdown = app.vault.getMarkdownFiles();
+      const markdown = indexedFiles(app, app.vault.getMarkdownFiles());
       if (markdown.length > MAX_PUBLISH_INVENTORY) return blockedPreview(profile, "limit");
       const notes: PublishSelectionNote[] = [], observed = new Map<string, NativeNote>();
       for (let i = 0; i < markdown.length; i++) {
@@ -190,7 +191,7 @@ export function createPublishSelection(app: App, options: PublishSelectionOption
         }
         if (!isCurrent()) return blockedPreview(profile, "stale");
         const file = markdown[i], path = file.path, cache = app.metadataCache.getFileCache(file);
-        if (!cache || observed.has(path) || app.vault.getFileByPath(path) !== file)
+        if (!cache || observed.has(path) || indexedFile(app, path) !== file)
           return blockedPreview(profile, "metadata-unavailable", path);
         const note = {file, path, cache, mtime: file.stat.mtime, size: file.stat.size};
         observed.set(path, note);

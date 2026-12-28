@@ -21,6 +21,8 @@ import {
 export type HostLinkMap = Readonly<Record<string, Readonly<Record<string, number>>>>;
 
 export type HostLinkSourceCollectorHost = Readonly<{
+  includes?(path: string): boolean;
+  includesTarget?(source: string, target: string): boolean;
   vault: Readonly<{
     getFileByPath(path: string): TFile | null;
   }>;
@@ -163,9 +165,10 @@ export function hostLinkRecord(
 export function readHostLinkSignatureEntries(
   metadataCache: HostLinkSourceCollectorHost["metadataCache"],
   sourcePath: string,
+  includesTarget?: (target: string) => boolean,
 ): HostLinkSignatureEntries {
-  const resolved = Object.entries(metadataCache.resolvedLinks[sourcePath] ?? {}).sort(([left], [right]) => left.localeCompare(right));
-  const unresolved = Object.entries(metadataCache.unresolvedLinks[sourcePath] ?? {}).sort(([left], [right]) => left.localeCompare(right));
+  const resolved = Object.entries(metadataCache.resolvedLinks[sourcePath] ?? {}).filter(([path]) => includesTarget?.(path) ?? true).sort(([left], [right]) => left.localeCompare(right));
+  const unresolved = Object.entries(metadataCache.unresolvedLinks[sourcePath] ?? {}).filter(([path]) => includesTarget?.(path) ?? true).sort(([left], [right]) => left.localeCompare(right));
   return { resolved, unresolved };
 }
 
@@ -313,6 +316,7 @@ export class ObsidianHostLinkSourceCollector {
     for (const [kind, map] of families) {
       const phase = ownerOrder ? kind === "obsidian-link" ? ownerOrder.resolved : ownerOrder.unresolved : undefined;
       for (const [sourcePath, targets] of this.sourceEntries(map)) {
+        if (this.host.includes?.(sourcePath) === false) continue;
         if (phase) {
           capturedOwners += 1;
           capturedBytes += encodedBytes(JSON.stringify(sourcePath)) + (phase.length ? 1 : 0);
@@ -327,6 +331,7 @@ export class ObsidianHostLinkSourceCollector {
         const revision = emit ? sourceMapRevision(sourcePath, this.startingRevision) : null;
         for (const targetPath in targets) {
           if (!Object.prototype.hasOwnProperty.call(targets, targetPath)) continue;
+          if (this.host.includesTarget?.(sourcePath, targetPath) === false) continue;
           const occurrenceCount = targets[targetPath];
           if (typeof occurrenceCount !== "number" || !Number.isSafeInteger(occurrenceCount) || occurrenceCount < 0) return null;
           digest.update(targetPath);

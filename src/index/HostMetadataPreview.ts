@@ -28,6 +28,7 @@
  * Per-subtree observations survive unrelated host waves, while exact selected metadata closes again
  * at publication. Removed tags retire their revision entries; monotonic tokens prevent resurrection ABA.
  */
+import {canIndexPath, indexedFile, canIndexReference, indexableMetadata} from "../adapters/obsidian/indexPathPolicy";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import { getAllTags, TFile, TFolder, type App } from "obsidian";
 import { NormalizedGraphCompiler, type GraphCompilerRuntime, type GraphCompilerSettings, type PortableGraphCompilation } from "../core/graph/compiler";
@@ -169,7 +170,7 @@ export class HostMetadataPreview {
     /** Admit exact live Markdown files in priority order, never synthetic or attachment owners. */
     const add = (path: string): void => {
       if (seen.has(path)) return;
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       if (!file || file.extension !== "md") return;
       seen.add(path);
       paths.push(path);
@@ -196,10 +197,11 @@ export class HostMetadataPreview {
       const links = unresolved ? this.app.metadataCache.unresolvedLinks : this.app.metadataCache.resolvedLinks;
       const outgoing = unresolved ? this.unresolvedOutgoing : this.outgoing;
       for (const source in links) {
+        if (!canIndexPath(this.app, source)) continue;
         if (this.disposed || !this.runtime.isCurrent()) return;
         let targets: Set<string> | undefined;
         for (const target in links[source]) {
-          if (links[source]?.[target] > 0) (targets ??= new Set<string>()).add(target);
+          if (links[source]?.[target] > 0 && canIndexReference(this.app, source, target)) (targets ??= new Set<string>()).add(target);
           if ((++processed & 255) === 0 && this.runtime.now() - startedAt >= this.runtime.sliceBudgetMs) {
             await this.runtime.yield();
             startedAt = this.runtime.now();
@@ -289,11 +291,11 @@ export class HostMetadataPreview {
 
   /** Apply a post-resolve delta and return old/new targets so newly added backlinks refresh visible centers. */
   refreshSource(path: string): ReadonlySet<string> {
-    if (this.disposed) return new Set();
+    if (this.disposed || !canIndexPath(this.app, path)) return new Set();
     this.revision += 1;
-    const targets = new Set(Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}));
-    const unresolved = new Set(Object.keys(this.app.metadataCache.unresolvedLinks?.[path] ?? {}).filter(target => this.app.metadataCache.unresolvedLinks?.[path][target] > 0));
-    const file = this.app.vault.getFileByPath(path);
+    const targets = new Set(Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).filter(target => canIndexReference(this.app, path, target)));
+    const unresolved = new Set(Object.keys(this.app.metadataCache.unresolvedLinks?.[path] ?? {}).filter(target => this.app.metadataCache.unresolvedLinks?.[path][target] > 0 && canIndexReference(this.app, path, target)));
+    const file = indexedFile(this.app, path);
     const affected = new Set([...(this.outgoing.get(path) ?? []), ...targets,
       ...(file ? this.observeTagSource(file) : this.removeTagSource(path)),
       ...(this.unresolvedOutgoing.get(path) ?? []), ...unresolved]);
@@ -322,8 +324,8 @@ export class HostMetadataPreview {
    * conservative because their interpreted daily-note destinations are outside the host link map.
    */
   metadataImpactTargets(path: string, priorAliases?: readonly string[]): ReadonlySet<string> | null {
-    if (this.disposed || !this.runtime.isCurrent()) return null;
-    const file = this.app.vault.getFileByPath(path);
+    if (this.disposed || !this.runtime.isCurrent() || !canIndexPath(this.app, path)) return null;
+    const file = indexedFile(this.app, path);
     if (!(file instanceof TFile)) return null;
     const cache = this.app.metadataCache.getFileCache(file);
     if (!cache) return null;
@@ -373,7 +375,7 @@ export class HostMetadataPreview {
     let inspected = 0;
     for (const target in this.app.metadataCache.resolvedLinks[path] ?? {}) {
       if (++inspected > MAX_PREVIEW_TARGETS) return null;
-      if (this.app.metadataCache.resolvedLinks[path][target] > 0 && !add(target)) return null;
+      if (this.app.metadataCache.resolvedLinks[path][target] > 0 && canIndexReference(this.app, path, target) && !add(target)) return null;
     }
     for (const name in frontmatter) {
       if (!Object.prototype.hasOwnProperty.call(frontmatter, name) || !fields.has(normalizeFieldName(name))) continue;
@@ -459,7 +461,7 @@ export class HostMetadataPreview {
         options.selectFolderChildren, options.isCurrent, options.folderCandidateLimit) : null;
     }
     await this.initializeBacklinks();
-    const center = this.app.vault.getFileByPath(centerPath);
+    const center = indexedFile(this.app, centerPath);
     // An unresolved endpoint already observed in host links can become the center before
     // global authority is ready. Its bounded preview uses the same current contributor owners.
     if (!(center instanceof TFile) && !options.completeHostCover && !this.unresolvedIncoming.has(centerPath)) return null;
@@ -478,9 +480,9 @@ export class HostMetadataPreview {
       && options.isCurrent?.() !== false;
     /** Retain exact identity/stat fences even for a native mutation delivered without an event. */
     const ownersCurrent = (): boolean => current()
-      && (center instanceof TFile || this.app.vault.getFileByPath(centerPath) === null)
+      && (center instanceof TFile || indexedFile(this.app, centerPath) === null)
       && [...captured].every(([file, stat]) => file.path === stat.path && file.stat.mtime === stat.mtime
-        && file.stat.size === stat.size && this.app.vault.getFileByPath(stat.path) === file)
+        && file.stat.size === stat.size && indexedFile(this.app, stat.path) === file)
       && [...metadataCaptured].every(/** Earlier source metadata must survive later awaited collectors too. */
         ([file, cache]) => this.app.metadataCache.getFileCache(file) === cache);
     const settings = this.settings();
@@ -505,7 +507,7 @@ export class HostMetadataPreview {
     /** Seed only exact host materializations selected by the shared semantic policy. */
     const seed = async (ref: SourceEntityRef): Promise<boolean> => {
       if (!ref.physicalPath || seeded.has(ref.physicalPath)) return true;
-      const file = this.app.vault.getFileByPath(ref.physicalPath);
+      const file = indexedFile(this.app, ref.physicalPath);
       if (!(file instanceof TFile)) return false;
       capture(file);
       seeded.add(file.path);
@@ -531,7 +533,7 @@ export class HostMetadataPreview {
               || record.source.semanticPath && options.requiredMetadataPaths?.has(record.source.semanticPath)
               || record.target.entity.semanticPath && options.requiredMetadataPaths?.has(record.target.entity.semanticPath))) {
             for (const ref of [record.source, record.target.entity]) if (ref.physicalPath && !sources.has(ref.physicalPath)
-              && this.app.vault.getFileByPath(ref.physicalPath)) sources.add(ref.physicalPath);
+              && indexedFile(this.app, ref.physicalPath)) sources.add(ref.physicalPath);
             if (sources.size > MAX_PREVIEW_RECORDS) { options.onUnavailable?.(); return false; }
           }
           if (!(await seed(record.source))) return false;
@@ -568,9 +570,9 @@ export class HostMetadataPreview {
       if (sources.size > MAX_PREVIEW_RECORDS) { options.onUnavailable?.(); return null; }
     }
     if (options.completeHostCover) {
-      for (const path of this.metadataImpactTargets(centerPath) ?? []) if (this.app.vault.getFileByPath(path)) sources.add(path);
+      for (const path of this.metadataImpactTargets(centerPath) ?? []) if (indexedFile(this.app, path)) sources.add(path);
       for (const path of options.additionalPaths ?? []) {
-        if (this.app.vault.getFileByPath(path)) sources.add(path);
+        if (indexedFile(this.app, path)) sources.add(path);
         else {
           const known = options.entityForPath?.(path);
           if (known && known.entity.semanticPath === path && !(await compiler.seedEntityFact(known))) return null;
@@ -579,7 +581,7 @@ export class HostMetadataPreview {
       }
     }
     for (const path of sources) {
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       if (!(file instanceof TFile)) continue;
       capture(file);
       if (!(await compiler.seedEntityFact(entityFactForFile(file)))) return null;
@@ -612,10 +614,10 @@ export class HostMetadataPreview {
         const body = file.extension === "md" ? await options.bodyForPath?.(path) : undefined;
         // A selected Markdown body can await disk/IndexedDB. Its metadata identity must survive.
         if (!current() || file.extension === "md" && cache !== this.app.metadataCache.getFileCache(file)) return null;
-        const metadata = mergeFileMetadata(cache, body ?? { inlineFields: {}, inlineFieldOccurrences: [], urls: [] });
+        const metadata = mergeFileMetadata(indexableMetadata(this.app, path, cache), body ?? { inlineFields: {}, inlineFieldOccurrences: [], urls: [] });
         const host = metadataHost;
         if (!(await consume(new ObsidianMetadataSourceCollector(host, collectorRuntime, file, metadata, metadataSettings, "metadata")))) return null;
-        if (!(await consume(new ObsidianReferenceSourceCollector({ metadataCache: this.app.metadataCache,
+        if (!(await consume(new ObsidianReferenceSourceCollector({ metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target),
           resolvedLinkCount: host.resolvedLinkCount }, collectorRuntime, file, metadata)))) return null;
         if (options.completeHostCover && !(await consume(new ObsidianMetadataSourceCollector(host, collectorRuntime,
           file, metadata, metadataSettings, "relations")))) return null;
@@ -637,7 +639,7 @@ export class HostMetadataPreview {
           let inspectedTargets = 0;
           for (const target in links ?? {}) {
             if (!options.completeHostCover && ++inspectedTargets > MAX_PREVIEW_TARGETS) break;
-            if (path === centerPath && !sources.has(target) && this.app.vault.getFileByPath(target)?.extension === "md") continue;
+            if (path === centerPath && !sources.has(target) && indexedFile(this.app, target)?.extension === "md") continue;
             if (path !== centerPath && target !== centerPath) continue;
             resolved[target] = links[target];
           }
@@ -648,7 +650,8 @@ export class HostMetadataPreview {
           }
         }
       }
-      if (!(await consume(new ObsidianHostLinkSourceCollector({ vault: this.app.vault,
+      if (!(await consume(new ObsidianHostLinkSourceCollector({ vault: this.app.vault, includes: source => canIndexPath(this.app, source),
+        includesTarget: (source, target) => canIndexReference(this.app, source, target),
         metadataCache: { resolvedLinks: { [path]: resolved }, unresolvedLinks: { [path]: unresolved } } }, collectorRuntime, path)))) return null;
       if (options.completeHostCover && options.entityForPath?.(centerPath)?.entity.kind === "tag" && metadataAllowed) {
         const facts = structuralTagMembershipFacts(file, this.app.metadataCache);
@@ -724,14 +727,14 @@ export class HostMetadataPreview {
     const captured = new Map<TFile, Readonly<{ path: string; mtime: number; size: number; cache: ReturnType<App["metadataCache"]["getFileCache"]> }>>();
     const current = (): boolean => membershipCurrent()
       && [...captured].every(([file, value]) => file.path === value.path && file.stat.mtime === value.mtime
-        && file.stat.size === value.size && this.app.vault.getFileByPath(value.path) === file
+        && file.stat.size === value.size && indexedFile(this.app, value.path) === file
         && this.app.metadataCache.getFileCache(file) === value.cache);
     const compiler = new NormalizedGraphCompiler(compilerSettings, { ...this.runtime, isCurrent: current,
       yield: async () => { await this.runtime.yield(); await checkpoint?.(); } });
     let records = 0, bytes = 0;
     for (const path of selected) {
       if (!current()) return null;
-      const file = this.app.vault.getFileByPath(path); if (!(file instanceof TFile)) return null;
+      const file = indexedFile(this.app, path); if (!(file instanceof TFile)) return null;
       const cache = this.app.metadataCache.getFileCache(file); if (!cache) return null;
       captured.set(file, { path, mtime: file.stat.mtime, size: file.stat.size, cache });
       const tags = getAllTags(cache) ?? [];
@@ -924,7 +927,7 @@ export class HostMetadataPreview {
       const item = captured[index], member = children[index];
       if (member !== item.member || member.path !== item.path || member.name !== item.name || member.parent !== item.parent) return null;
       if (member instanceof TFile) {
-        if (!item.file || this.app.vault.getFileByPath(item.path) !== member
+        if (!item.file || indexedFile(this.app, item.path) !== member
           || member.stat.mtime !== item.file.mtime || member.stat.ctime !== item.file.ctime || member.stat.size !== item.file.size
           || member.basename !== item.file.basename || member.extension !== item.file.extension) return null;
       } else if (currentFolder(item.path) !== member) return null;
@@ -952,7 +955,7 @@ export class HostMetadataPreview {
       if (!node.semanticPath) return null;
       if (omitted.has(node.semanticPath)) continue;
       const page: GraphPage = { path: node.semanticPath, name: node.name,
-        file: node.file ? this.app.vault.getFileByPath(node.file.path) : null, url: node.url,
+        file: node.file ? indexedFile(this.app, node.file.path) : null, url: node.url,
         isFolder: node.kind === "container", isTag: node.kind === "tag", mtime: node.semanticMtime,
         aliases: [...node.aliases], tags: [...node.tags], noteType: node.noteType,
         primaryStyleTag: node.primaryStyleTag, styleTags: [...node.styleTags], maxLabelLength: node.maxLabelLength,

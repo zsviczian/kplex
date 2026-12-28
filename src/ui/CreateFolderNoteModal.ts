@@ -2,6 +2,7 @@
  * Native Obsidian dialog for creating a real note in a physical folder. The plugin owns vault
  * changes; this shell owns controls, validation, the shared completion selector's root and cleanup.
  */
+import {assertVaultContentWritable} from "../adapters/obsidian/vaultContentPolicy";
 import {FormSetting as Setting, KplexModal as Modal, formActions, labelIconButton} from "../adapters/obsidian/KplexModal";
 
 import type {DrawingTemplateChoices} from "./features/DrawingTemplateSelect";
@@ -228,7 +229,7 @@ export class CreateFolderNoteModal extends Modal {
     if (this.plugin.app.vault.getFolderByPath(folder.path) !== folder && folder !== this.plugin.app.vault.getRoot()) {new Notice(this.plugin.translator("addRelated.endpointChanged")); return;}
     if (this.plugin.app.vault.getAbstractFileByPath(path)) {new Notice(this.plugin.translator("moveNode.conflict")); return;}
     this.creationNavigation = this.plugin.settings.lastActivePath; this.creating = true; this.refreshButtons();
-    try {await this.plugin.app.vault.createFolder(path); if (this.canComplete()) this.close();}
+    try {assertVaultContentWritable(this.plugin.app); await this.plugin.app.vault.createFolder(path); if (this.canComplete()) this.close();}
     catch (error) {if (this.canComplete()) new Notice(error instanceof Error ? error.message : this.plugin.translator("folderActions.failed"));}
     finally {this.creating = false; if (this.opened) this.refreshButtons();}
   }

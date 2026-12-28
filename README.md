@@ -532,6 +532,8 @@ Right-click an empty area of the canvas and open **Visibility** to toggle conten
 
 ## Settings
 
+See [vault policies](docs/VAULT_POLICIES.md) for Navigate-only and Never index.
+
 K-Plex settings are organized into:
 
 Sibling relative size (30–85%) is under **Canvas behavior → Views → Compass → Arrangement and sizing**. Cross-link opacity and connector appearance are under **Visual styling → Link styling**. Note-tab synchronization is intentionally controlled from the live K-Plex toolbar rather than duplicated in Settings.

@@ -2520,6 +2520,13 @@ const germanTranslations = {
   "elastic.resizeText": "Leinwandnotiz skalieren. Ziehen oder Pfeiltasten verwenden.",
   "elastic.textEditorFailed": "Obsidian konnte den Editor der Leinwandnotiz nicht öffnen.",
   "elastic.imageInsertFailed": "Das Bild konnte nicht in die Leinwandnotiz eingefügt werden.",
+  "vaultPolicy.neverIndex": "Nie indizieren",
+  "vaultPolicy.neverIndexHelp": "Ein Pfad pro Zeile, mit genauer Gro?- und Kleinschreibung. Ordnerregeln gelten f?r alle Nachfolger. Beim Anwenden wird der K-Plex-Index-Cache geleert und neu aufgebaut.",
+  "vaultPolicy.applyPaths": "Pfade anwenden",
+  "vaultPolicy.pathChangeFailed": "K-Plex konnte den Cache nicht anpassen. Obsidian zum Wiederholen neu ?ffnen.",
+  "vaultPolicy.navigateOnly": "Nur navigieren (Tresorinhalte)",
+  "vaultPolicy.navigateOnlyHelp": "Deaktiviert ?nderungen an Tresordateien und von K-Plex verwaltete Editoren. Navigation, Einstellungen, Verlauf, Pins und Cache bleiben verf?gbar. Obsidian und andere Plugins k?nnen unabh?ngig bearbeiten.",
+  "vaultPolicy.writeBlocked": "Nur navigieren ist aktiv. Zum Bearbeiten den Modus in den K-Plex-Einstellungen ?ndern.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(germanTranslations);

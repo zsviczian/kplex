@@ -11,6 +11,7 @@
  * editors and native fullscreen follow the companion preference. Untouched reading-mode drawings
  * follow native viewport resizing; direct input or manual camera changes retire that fit lifetime.
  */
+import {vaultContentBlock} from "./vaultContentPolicy";
 import { FileView, TextFileView, parseLinktext, Platform, WorkspaceLeaf, WorkspaceSplit, type App, type Scope, type TFile, type Workspace } from "obsidian";
 import { focusEmbeddedMarkdownView, registerEmbeddedMarkdownFocus, registerEmbeddedMarkdownFocusTarget } from "./embeddedMarkdownFocus";
 import { EmbeddedDrawingFit } from "./EmbeddedDrawingFit";
@@ -928,7 +929,7 @@ export function mountEmbeddedMarkdownLeaf(
     mountEl.inert = true;
     const operation = (async (): Promise<void> => {
       try {
-        if (file && nativeView instanceof TextFileView && nativeView.file === file
+        if (!vaultContentBlock(app) && file && nativeView instanceof TextFileView && nativeView.file === file
           && app.vault.getFileByPath(file.path) === file) {
           await nativeView.save();
           if (!disposed && (leaf.view !== nativeView || currentFile !== file)) throw new Error("Embedded document changed during close");

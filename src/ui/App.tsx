@@ -27,6 +27,7 @@
  * Index status animates passive host effort through CSS; a paused background has a steady red dot.
  * The settings menu shares a vault-independent CLI handoff through its invoking window's clipboard.
  */
+import {indexedFiles, canIndexNodePath} from "../adapters/obsidian/indexPathPolicy";
 import { subscribeAppearanceSources } from "../adapters/obsidian/colorChanges";
 import {CanvasViewContributionController} from "./plexViews/CanvasViewContributionController";
 import {MarkdownHelpModal} from "./MarkdownHelpModal";
@@ -392,6 +393,9 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   }, [wander, displayModes]);
   const actionDialogs = useRef(new Set<{ close(): void }>());
   const dialogSerial = useRef(0);
+  useEffect(/** Policy activation retires work captured by open canvas dialogs. */ () => {
+    if (plugin.settings.navigateOnly) for (const dialog of actionDialogs.current) dialog.close();
+  }, [plugin.settings.navigateOnly]);
   useEffect(/** Retire captured modal actions before a migrated/unmounted surface can receive work. */ () => () => {
     for (const dialog of actionDialogs.current) dialog.close();
     actionDialogs.current.clear();
@@ -1467,7 +1471,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       const target = row.path && !row.canvas ? plugin.index.get(row.path) : undefined;
       const presentation = savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page?.path ?? "", activeCanvasPath);
       return {label: presentation.label, icon: presentation.icon, detail: presentation.detail, disabled: !(presentation.actionable ?? presentation.available), value: {pin: row.id}};
-    }) : [...plugin.settings.navigationHistory].reverse().map(/** Retain unavailable saved rows explicitly. */ entry => {
+    }) : plugin.settings.navigationHistory.filter(entry => canIndexNodePath(plugin.app, typeof entry === "string" ? entry : entry.path)).reverse().map(/** Retain unavailable saved rows explicitly. */ entry => {
       if (isSavedCanvasDestination(entry)) {
         const file = plugin.app.vault.getFileByPath(entry.path);
         return {label: savedCanvasLabel(entry.path), icon: SAVED_CANVAS_ICON, detail: entry.path, disabled: !file, value: file ? {canvas: file} : null};
@@ -1627,7 +1631,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     actionDialogs.current.delete(modal);
     if (!choice || !current()) return;
     if (choice.value === "attention") {await newElasticHere(seed); return;}
-    const files = plugin.app.vault.getMarkdownFiles();
+    const files = indexedFiles(plugin.app, plugin.app.vault.getMarkdownFiles());
     const picker: ActionTargetPicker<TFile> = new ActionTargetPicker(plugin.app, files.map(/** Keep exact captured files through the native picker lifetime. */ file =>
       ({label: file.basename, detail: file.path, value: file, icon: "file-text"})), translate("elastic.chooseSeed"),
       /** An obsolete picker cannot seed another canvas. */ file => {
@@ -1642,7 +1646,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   const pickElasticFile = (all = false): void => {
     if (!elastic) return;
     const folder = elastic.folder, current = documentSession.plexView.capture();
-    const files = plugin.app.vault.getFiles().filter(/** This inventory is requested only when explicitly choosing a saved document. */ file =>
+    const files = indexedFiles(plugin.app, plugin.app.vault.getFiles()).filter(/** This inventory is requested only when explicitly choosing a saved document. */ file =>
       file.extension.toLowerCase() === "canvas" && (all || folder === "/" && !file.path.includes("/") || file.path.startsWith(folder + "/")));
     const rows: ActionPickerItem<TFile | null>[] = files.map(file => ({label: file.basename, detail: file.path, value: file, icon: "waypoints"}));
     if (!all) rows.push({label: translate("elastic.allVaultsFiles"), value: null, icon: "folder-open"});
@@ -2152,7 +2156,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       {elasticActive && elastic?.hasDocument && !elastic.file && <button type="button" className="is-active" disabled aria-current="page">
         <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{translate("elastic.untitled")}</span>
       </button>}
-      {plugin.settings.navigationHistory.slice(-14).reverse().map((entry, indexValue) => {
+      {plugin.settings.navigationHistory.filter(entry => canIndexNodePath(plugin.app, typeof entry === "string" ? entry : entry.path)).slice(-14).reverse().map((entry, indexValue) => {
         if (isSavedCanvasDestination(entry)) {
           const file = plugin.app.vault.getFileByPath(entry.path), title = savedCanvasLabel(entry.path);
           const current = entry.path === activeCanvasPath && historyCanvas === file;

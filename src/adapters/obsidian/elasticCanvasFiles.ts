@@ -1,8 +1,9 @@
-﻿/**
+/**
  * Per-document Obsidian file binding, native-editor handoff and guarded writes
  * for Elastic Canvas. It compares exact bytes and native file identity before
  * replacing user data, and never opens or changes a native editor itself.
  */
+import {assertVaultContentWritable} from "./vaultContentPolicy";
 import {normalizePath, type App, type EventRef, type TFile, type TFolder, type Vault} from "obsidian";
 import {
   decodeElasticCanvas, encodeElasticCanvasWithPlacement,
@@ -239,7 +240,9 @@ export class ElasticCanvasFileSession {
         guard();
         if (current !== baseline.bytes) throw compareFailed;
       } else {
+        assertVaultContentWritable(this.app);
         const written = await this.app.vault.process(file, current => {
+          assertVaultContentWritable(this.app);
           guard();
           if (current !== baseline.bytes) throw compareFailed;
           return next;
@@ -439,6 +442,7 @@ export class ElasticCanvasFileSession {
         continue;
       }
       try {
+        assertVaultContentWritable(this.app);
         parent = await vault.createFolder(currentPath);
       } catch (error) {
         const createdConcurrently = vault.getFolderByPath(currentPath);
@@ -461,7 +465,8 @@ export class ElasticCanvasFileSession {
       const path = (folderPath === "/" ? "" : folderPath + "/") + basename + ".canvas";
       if (vault.getFileByPath(path) || vault.getFolderByPath(path)) continue;
       try {
-        const created = await vault.create(path, bytes);
+        assertVaultContentWritable(this.app);
+      const created = await vault.create(path, bytes);
         if (created.path !== path) throw invalidated;
         return created;
       } catch (error) {

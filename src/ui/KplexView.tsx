@@ -5,6 +5,7 @@
  * The view owns reversible session display leases and restores them before close/unload or cross-document adoption. React registers/unregisters scoped actions with its owning surface. View registration
  * IDs stay stable; display titles use the plugin translator.
  */
+import {indexedFile} from "../adapters/obsidian/indexPathPolicy";
 import { ItemView, Scope, WorkspaceLeaf, type ViewStateResult } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import type KplexPlugin from "../main";
@@ -79,11 +80,11 @@ abstract class BaseKplexView extends ItemView {
   /** Return the localized native-view title without changing the view registration ID. */
   getDisplayText(): string {
     const elastic = this.documentSession;
-    if (elastic?.plexView.definition.id === "elastic" && elastic.elastic?.file) return elastic.elastic.file.basename;
+    if (elastic?.plexView.definition.id === "elastic" && elastic.elastic?.file && indexedFile(this.app, elastic.elastic.file.path) === elastic.elastic.file) return elastic.elastic.file.basename;
     const pendingSession = this.pendingState?.plexSession;
     const pendingPath: unknown = pendingSession && typeof pendingSession === "object" ? Reflect.get(pendingSession, "centerPath") : null;
     const path = this.documentSession?.centerPath ?? (typeof pendingPath === "string" ? pendingPath : null);
-    const file = path ? this.app.vault.getFileByPath(path) : null;
+    const file = path ? indexedFile(this.app, path) : null;
     return file?.basename ?? (path ? this.plugin.index?.get(path)?.name : null) ?? this.plugin.translator("view.displayName");
   }
 
@@ -114,6 +115,11 @@ abstract class BaseKplexView extends ItemView {
     if (this.ready) return;
     this.ready = true;
     for (const resolve of this.readyResolvers.splice(0)) resolve();
+  }
+
+  /** Rebind subscriptions when the active index is retired or replaced by a path-policy change. */
+  rebindIndex(): void {
+    if (!this.closed && this.root) {this.renderReact(); this.refreshTitle();}
   }
 
   /** Replace the React root in this owning document, releasing any previous root and listeners. */

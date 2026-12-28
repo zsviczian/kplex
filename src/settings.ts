@@ -88,6 +88,7 @@ import type KplexPlugin from "./main";
 import {builtInCanvasViewSettings, canvasViewControl, type CanvasViewSettingsRegistry} from "./ui/plexViews/settingsContributions";
 import {readViewConfiguration, readViewConfigurationAt, viewConfigurationUpdateDomain} from "./core/plex/views/configuration";
 import { RelationType, type Arrowhead, type Hierarchy, type LinkStyle, type NodeStyle, type Role, type GraphPage } from "./types";
+import { normalizeNeverIndexPaths } from "./core/graph/neverIndexPaths";
 import { sanitizeGraphLensDefinitions, type GraphLensDefinition } from "./lens/GraphLens";
 import { collectionWindow } from "./ui/components/collectionWindow";
 import { createObsidianTranslator } from "./adapters/obsidian/localization";
@@ -284,6 +285,9 @@ export interface KplexSettings extends StartupIndexPreferences {
   minLinkLength: number;
   indexUpdateInterval: number;
   /** Retired global preference retained for older plugin versions; device fields own new sessions. */
+  /** Restrict K-Plex's vault-content operations and managed native editors. */
+  navigateOnly: boolean;
+  neverIndexPaths: string[];
   indexingMode: IndexingMode;
   /** Legacy persisted compatibility field; web links always scan independently in the background. */
   urlIndexingMode: UrlIndexingMode;
@@ -518,6 +522,8 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   minLinkLength: 18,
   indexUpdateInterval: 60000,
   ...STARTUP_INDEX_DEFAULTS,
+  navigateOnly: false,
+  neverIndexPaths: [],
   indexingMode: "on-demand",
   urlIndexingMode: "background",
   indexingThrottle: "responsive",
@@ -870,6 +876,8 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     colorPreferences: colors.preferences,
     ...(colors.future !== undefined ? { colorPreferencesFuture: colors.future } : {}),
     showCrossLinks: typeof old.showCrossLinks === "boolean" ? old.showCrossLinks : DEFAULT_SETTINGS.showCrossLinks,
+    navigateOnly: old.navigateOnly === true,
+    neverIndexPaths: normalizeNeverIndexPaths(old.neverIndexPaths),
     indexingMode: old.indexingMode === "eager" ? "eager" : "on-demand",
     ...sanitizeStartupIndexPreferences(old),
     urlIndexingMode: "background",
@@ -2619,6 +2627,7 @@ export class KplexSettingTab extends PluginSettingTab {
               {name: translate("settings.singleClickExternalNavigation"), desc: translate("settings.singleClickExternalNavigation.help"), control: {type: "toggle", key: "singleClickExternalNavigation"}},
               { name: translate("settings.ui.auto.fit.on.navigation"), control: { type: "toggle", key: "allowAutozoom" } },
               { name: translate("settings.ui.open.k.plex.in.a.pop.out.window"), desc: translate("settings.ui.when.k.plex.is.opened.and.no.k.plex.view.already.exists"), control: { type: "toggle", key: "startInPopout" } },
+              { name: translate("vaultPolicy.navigateOnly"), desc: translate("vaultPolicy.navigateOnlyHelp"), control: {type: "toggle", key: "navigateOnly"} },
               { name: translate("settings.ui.confirm.before.deleting.files"), desc: translate("settings.ui.ask.before.a.node.context.menu.action.deletes.a.note.usi"), control: { type: "toggle", key: "confirmFileDelete" } },
               { name: translate("settings.confirmFolderDelete"), control: { type: "toggle", key: "confirmFolderDelete" } },
               { name: translate("settings.confirmCanvasFolderMove"), control: { type: "toggle", key: "confirmCanvasFolderMove" } },
@@ -2935,6 +2944,29 @@ export class KplexSettingTab extends PluginSettingTab {
                 control: {type: "slider", key: "backgroundIndexingEffort", defaultValue: 10, min: 0, max: 100, step: 1},
               },
             ],
+          },
+          {
+            type: "group",
+            items: [{
+              name: translate("vaultPolicy.neverIndex"),
+              desc: translate("vaultPolicy.neverIndexHelp"),
+              render: setting => {
+                let draft = this.kplexPlugin.settings.neverIndexPaths.join("\n"), active = true;
+                formField(setting);
+                setting.addTextArea(text => {
+                  text.setValue(draft).onChange(value => {draft = value;});
+                  text.inputEl.rows = 4;
+                  text.inputEl.setAttribute("aria-label", translate("vaultPolicy.neverIndex"));
+                });
+                setting.addButton(button => button.setButtonText(translate("vaultPolicy.applyPaths")).onClick(() => {
+                  button.setDisabled(true);
+                  void this.kplexPlugin.setNeverIndexPaths(normalizeNeverIndexPaths(draft)).finally(() => {
+                    if (active) button.setDisabled(false);
+                  });
+                }));
+                return () => {active = false;};
+              },
+            }],
           },
           {
             type: "group",
@@ -3401,6 +3433,10 @@ export class KplexSettingTab extends PluginSettingTab {
       this.kplexPlugin.refreshIndexActivity(true);
       // The scheduler reads this preference live; saving must not invalidate semantic caches.
       await this.kplexPlugin.saveSettings(false, false);
+      return;
+    }
+    if (key === "navigateOnly") {
+      await this.kplexPlugin.setNavigateOnly(value === true);
       return;
     }
     if (key === "backgroundIndexingEffort") {

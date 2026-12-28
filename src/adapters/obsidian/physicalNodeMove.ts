@@ -1,4 +1,5 @@
 /** Capture and revalidate a native move; normal FileManager/Vault events own graph reconciliation. */
+import {assertVaultContentWritable} from "./vaultContentPolicy";
 import { TFolder, type App, type TAbstractFile } from "obsidian";
 import type { GraphPage } from "../../types";
 import { graphFolder } from "./graphFolder";
@@ -46,6 +47,7 @@ export function revalidatePhysicalMove(app: App, plan: PhysicalMovePlan): Physic
 export async function commitPhysicalMove(app: App, plan: PhysicalMovePlan): Promise<{ok: true; warning: boolean} | {ok: false; reason: PhysicalMoveFailure}> {
   const prepared = revalidatePhysicalMove(app, plan);
   if (!prepared.ok) return prepared;
+  assertVaultContentWritable(app);
   try { await app.fileManager.renameFile(plan.source, plan.destination); return {ok: true, warning: false}; }
   catch (error) {
     // A native rename can commit before its subsequent link update rejects. Never retry that move.

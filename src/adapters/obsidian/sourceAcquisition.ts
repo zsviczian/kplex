@@ -112,6 +112,7 @@
  * Every owner still authenticates its exact native capture, and changed owners close through the
  * existing local-maintenance lane before a final exact event-revision fence grants readiness.
  */
+import {canIndexPath, indexedFile, indexedFiles, canIndexReference, indexedLinkEntries, indexableMetadata, indexableBody} from "./indexPathPolicy";
 import { yieldToHostTask } from "./yieldToHostTask";
 import { canonicalTagPaths } from "../../core/graph/tagPaths";
 import type { SourceRetry, StartupDiagnostics } from "./startupDiagnostics";
@@ -721,11 +722,11 @@ export class ObsidianSourceAcquisition {
     // Exact live Markdown owners can enter the ordinary restart comparison and finite repair.
     // Unknown topology, non-Markdown inputs and old-path identities retain global uncertainty.
     this.preStartHostChanged ||= !file || file.extension !== "md" || oldPath !== undefined
-      || this.app.vault.getFileByPath(file.path) !== file;
+      || indexedFile(this.app, file.path) !== file;
     if (file) {
       // Deleted identities need only the existing global inventory fence. Do not retain every
       // create/delete cycle until a view eventually opens; native inventory retires cached heads.
-      if (this.app.vault.getFileByPath(file.path) !== file) {this.pendingKnownFiles.delete(file); return;}
+      if (indexedFile(this.app, file.path) !== file) {this.pendingKnownFiles.delete(file); return;}
       const state = this.state(file);
       state.revision++; state.dirty = true; state.bodyDirty ||= bodyChanged;
       if (oldPath) state.oldPath ??= oldPath;
@@ -733,7 +734,7 @@ export class ObsidianSourceAcquisition {
       else this.preStartHostChanged = true;
     } else for (const pending of this.pendingKnownFiles) {
       // Some hosts report a deleted folder without individual descendant delete events.
-      if (this.app.vault.getFileByPath(pending.path) !== pending) this.pendingKnownFiles.delete(pending);
+      if (indexedFile(this.app, pending.path) !== pending) this.pendingKnownFiles.delete(pending);
     }
   }
   /** Subscribe before asynchronous acquisition; pure graph no-ops never suppress this fence. */
@@ -742,7 +743,7 @@ export class ObsidianSourceAcquisition {
     this.started = true;
     this.epoch = this.repository.createIdentity();
     if (this.preStartHostChanged || [...this.pendingKnownFiles].some(file => file.extension !== "md"
-      || this.app.vault.getFileByPath(file.path) !== file || this.states.get(file)?.oldPath !== undefined)) {
+      || indexedFile(this.app, file.path) !== file || this.states.get(file)?.oldPath !== undefined)) {
       this.preStartHostChanged = false;
       this.markContributorHostChange("resolution", true);
     } else if (this.pendingKnownFiles.size) {
@@ -781,9 +782,9 @@ export class ObsidianSourceAcquisition {
       // and resolution dependents; keep that one native receipt until its first global close.
       // Folder events still require their separate complete membership proof below.
       if (file && effectiveKind === "topology"
-        && (this.app.vault.getFileByPath(file.path) === file || this.app.vault.getFileByPath(file.path) === null)) {
+        && (indexedFile(this.app, file.path) === file || indexedFile(this.app, file.path) === null)) {
         this.nativeTopologyWave = true;
-        if (file.extension !== "md" && this.app.vault.getFileByPath(file.path) === file) this.attachmentTopologyWave.set(file, file.path);
+        if (file.extension !== "md" && indexedFile(this.app, file.path) === file) this.attachmentTopologyWave.set(file, file.path);
       }
       const coveredFolder = createdFolder ? this.beginEmptyFolderCreateWave(createdFolder)
         : renamedFolder && oldPath ? this.beginEmptyFolderRenameWave(renamedFolder, oldPath) : false;
@@ -795,19 +796,24 @@ export class ObsidianSourceAcquisition {
         this.deferInventoryAdmission();
       }
       this.markContributorHostChange(effectiveKind, false, "unknown", effectiveKind === "source"
-        && file?.extension === "md" && this.app.vault.getFileByPath(file.path) === file,
-      file?.extension === "md" && (this.app.vault.getFileByPath(file.path) === file || this.app.vault.getFileByPath(file.path) === null));
+        && file?.extension === "md" && indexedFile(this.app, file.path) === file,
+      file?.extension === "md" && (indexedFile(this.app, file.path) === file || indexedFile(this.app, file.path) === null));
       if (file) {
         this.recordNativeFileChange(file, created, oldPath, bodyChanged, initialResolverProgress, dependenciesWereReady);
       }
       this.requestInventory();
     };
-    const create = this.app.vault.on("create", (file) => changed(file instanceof TFile ? file : undefined, true,
-      undefined, false, "source", file instanceof TFolder ? file : undefined));
-    const modify = this.app.vault.on("modify", (file) => changed(file instanceof TFile ? file : undefined, false, undefined, true));
+    const create = this.app.vault.on("create", file => {
+      if (canIndexPath(this.app, file.path)) changed(file instanceof TFile ? file : undefined, true,
+        undefined, false, "source", file instanceof TFolder ? file : undefined);
+    });
+    const modify = this.app.vault.on("modify", file => {
+      if (canIndexPath(this.app, file.path)) changed(file instanceof TFile ? file : undefined, false, undefined, true);
+    });
     const rename = this.app.vault.on("rename",
       /** Fence the new path immediately; retire old body/incidence after existing fan-out closes. */
       (file, oldPath) => {
+      if (!canIndexPath(this.app, file.path) && !canIndexPath(this.app, oldPath)) return;
       if ((file instanceof TFile || file instanceof TFolder)
         && (this.hasAppliedNativeFolderMove(file, oldPath) || this.isPendingHydratingChild(file, oldPath))) {
         this.nativeTopologyWave = true;
@@ -859,7 +865,7 @@ export class ObsidianSourceAcquisition {
       } else changed(undefined, false, undefined, false, "topology");
     });
     const metadata = this.app.metadataCache.on("changed", /** Obsolete MetadataCache events must not cancel a successor's source. */ file => {
-      if (!this.hasRetiredNativePath(file)) changed(file);
+      if (canIndexPath(this.app, file.path) && !this.hasRetiredNativePath(file)) changed(file);
     });
     const resolve = this.app.metadataCache.on("resolve", /** Native resolution also reports unchanged
      * attachments while rebuilding its startup link tables. Canonical owners in the admitted
@@ -872,12 +878,12 @@ export class ObsidianSourceAcquisition {
         return;
       }
       const initial = !this.restartInventoryChecked && (this.enabled || this.inventory !== null || this.initialResolverObservation);
-      if (file instanceof TFile && file.extension !== "md" && this.app.vault.getFileByPath(file.path) === file
+      if (file instanceof TFile && file.extension !== "md" && indexedFile(this.app, file.path) === file
         && (initial || this.attachmentTopologyWave.get(file) === file.path)) {
         this.nativeResolvedWave = true;
         return;
       }
-      if (file instanceof TFile && file.extension === "md" && this.app.vault.getFileByPath(file.path) === file) {
+      if (file instanceof TFile && file.extension === "md" && indexedFile(this.app, file.path) === file) {
         this.nativeResolvedWave = true;
         this.state(file).resolutionDirty = true;
         changed(file, false, undefined, false, "source", undefined, undefined,
@@ -885,7 +891,7 @@ export class ObsidianSourceAcquisition {
       } else {
         this.noteResolverWaveCause(false, !(file instanceof TFile) ? file == null ? "resolve-no-owner" : "resolve-non-file"
           : file.extension !== "md" ? "resolve-non-markdown"
-          : this.app.vault.getFileByPath(file.path) === null ? "resolve-missing-native-file" : "resolve-replaced-native-file");
+          : indexedFile(this.app, file.path) === null ? "resolve-missing-native-file" : "resolve-replaced-native-file");
         changed(undefined, false, undefined, false, "resolution");
       }
     });
@@ -967,12 +973,12 @@ export class ObsidianSourceAcquisition {
     const absent = (): boolean => {
       if (this.closed) return false;
       const owner = this.app.vault.getAbstractFileByPath(path);
-      const lookup = this.app.vault.getFileByPath(path);
+      const lookup = indexedFile(this.app, path);
       if (!owner && !lookup) return true;
       if (retainFamilies || owner && owner !== file || lookup && lookup !== file || file.path !== path || file.extension !== "md"
         || this.retiredNativePaths.get(file) !== path) return false;
       if (absentScope !== this.inventoryScopeRevision) {
-        if (this.app.vault.getMarkdownFiles().some(item => item.path === path)) return false;
+        if (indexedFiles(this.app, this.app.vault.getMarkdownFiles()).some(item => item.path === path)) return false;
         absentScope = this.inventoryScopeRevision;
       }
       return true;
@@ -1357,7 +1363,7 @@ export class ObsidianSourceAcquisition {
     const wave = this.emptyFolderCreateWave;
     if (!wave || !wave.members.has(file)) return;
     if (wave.members.get(file) === oldPath && file.parent && wave.folders.has(file.parent)
-      && this.app.vault.getFileByPath(file.path) === file && !this.app.vault.getAbstractFileByPath(oldPath)) {
+      && indexedFile(this.app, file.path) === file && !this.app.vault.getAbstractFileByPath(oldPath)) {
       wave.members.set(file, file.path);
     } else this.retireEmptyFolderCreateWave();
   }
@@ -1467,7 +1473,7 @@ export class ObsidianSourceAcquisition {
     const wave = this.emptyFolderCreateWave;
     if (!wave || !file.parent || !wave.folders.has(file.parent)) return;
     if (!this.emptyFolderWaveCurrent(wave) || wave.members.has(file)
-      || wave.members.size + wave.folders.size >= EMPTY_FOLDER_CREATE_MAX_MEMBERS || this.app.vault.getFileByPath(file.path) !== file) {
+      || wave.members.size + wave.folders.size >= EMPTY_FOLDER_CREATE_MAX_MEMBERS || indexedFile(this.app, file.path) !== file) {
       this.retireEmptyFolderCreateWave(); return;
     }
     wave.members.set(file, file.path);
@@ -1574,7 +1580,7 @@ export class ObsidianSourceAcquisition {
         if (wave.startup && child.path !== witness.path + "/" + child.name) return false;
         seen.add(child);
         if (child instanceof TFile) {
-          if (wave.members.get(child) !== child.path || this.app.vault.getFileByPath(child.path) !== child) return false;
+          if (wave.members.get(child) !== child.path || indexedFile(this.app, child.path) !== child) return false;
         } else if (!wave.folders.has(child)) return false;
       }
     }
@@ -1900,16 +1906,16 @@ export class ObsidianSourceAcquisition {
 
   /** Host-significant metadata available from MetadataCache without reading Markdown bodies. */
   private currentHostInventory(file: TFile, cache: CachedMetadata): StoredMetadataFact[] {
-    const metadata = mergeFileMetadata(cache, { inlineFields: {}, inlineFieldOccurrences: [], urls: [] });
-    return [...metadataSteps(file, metadata, cache)].filter((record): record is StoredMetadataFact =>
+    const metadata = mergeFileMetadata(indexableMetadata(this.app, file.path, cache), { inlineFields: {}, inlineFieldOccurrences: [], urls: [] });
+    return [...metadataSteps(file, metadata, indexableMetadata(this.app, file.path, cache) ?? cache)].filter((record): record is StoredMetadataFact =>
       record.kind === "alias" || record.kind === "tag" || record.kind === "file-parent" || record.kind === "host-literal");
   }
   /** Vault path lookup can retain a Markdown TFile after it leaves the canonical native catalog.
    * Only retirement checks enumerate here; ordinary per-file acquisition keeps its existing path. */
   private hasNativeMarkdownPath(path: string): boolean {
-    const file = this.app.vault.getFileByPath(path);
+    const file = indexedFile(this.app, path);
     return file instanceof TFile && file.extension === "md" && file.path === path
-      && this.app.vault.getMarkdownFiles().some(item => item.path === path);
+      && indexedFiles(this.app, this.app.vault.getMarkdownFiles()).some(item => item.path === path);
   }
   /** Account for overwritten entries too. Neither an interrupted audit nor a native replacement
    * can replenish the budget while the original comparison data is still retained. */
@@ -2000,7 +2006,8 @@ export class ObsidianSourceAcquisition {
     checkpoint: () => Promise<boolean>): Promise<{text: string; environment: string} | null> {
     const keys = Object.keys(cache.frontmatter ?? {}).filter(key => key !== "position").sort();
     const environment = this.environment(cache);
-    const links = readHostLinkSignatureEntries(this.app.metadataCache, file.path);
+    const links = readHostLinkSignatureEntries(this.app.metadataCache, file.path,
+      target => canIndexReference(this.app, file.path, target));
     const fingerprint = await sourceFingerprintCooperative({metadata: {frontmatter: cache.frontmatter ?? {}, inlineFields: {}, inlineFieldOccurrences: [], urls: []},
       tags: (cache.tags ?? []).map(row => row.tag).sort(), ...links,
       resolved: [...links.resolved,
@@ -2069,10 +2076,10 @@ export class ObsidianSourceAcquisition {
       timing.discard = this.environmentMaintenancePending ? "environment" : "resolver";
       return reject("input-changed");
     }
-    const markdown = this.app.vault.getMarkdownFiles(); if (!markdown.length) return reject("unavailable");
+    const markdown = indexedFiles(this.app, this.app.vault.getMarkdownFiles()); if (!markdown.length) return reject("unavailable");
     this.startupDiagnostics?.phase("source", "source-coordinates", markdown.length);
     const files = new Map(markdown.map(file => [file.path, file]));
-    const structural = structuralMarkdownSourceOrder(this.app.vault);
+    const structural = structuralMarkdownSourceOrder(this.app.vault, path => canIndexPath(this.app, path));
     const markdownOrders = new Map(markdown.map((file, ordinal) => [file.path, ordinal]));
     if (structural.size !== markdown.length) return reject("input-changed");
     const openingRevision = this.inventoryCaptureRevision ?? this.inventoryRevision;
@@ -2097,7 +2104,7 @@ export class ObsidianSourceAcquisition {
       /** Only pending native events in this exact startup scope can own unfinished count work. */
       const known = (path: string): boolean => {
         const file = files.get(path);
-        return !!file && this.pendingKnownFiles.has(file) && file.path === path && this.app.vault.getFileByPath(path) === file;
+        return !!file && this.pendingKnownFiles.has(file) && file.path === path && indexedFile(this.app, path) === file;
       };
       // There is no selected root to renew yet. A superseded opening can start from zero
       // once. Pending counts require positive evidence of a current local writer or repair.
@@ -2172,7 +2179,7 @@ export class ObsidianSourceAcquisition {
     /** Compare a paged or exact header under precisely the same native and cached-input fences. */
     const compare = async (file: TFile, head: SourceHead, observation: SourceHostObservation & SourceCoordinates): Promise<boolean> => {
       const cache = this.app.metadataCache.getFileCache(file);
-      if (!current() || !cache || this.app.vault.getFileByPath(file.path) !== file) return invalid();
+      if (!current() || !cache || indexedFile(this.app, file.path) !== file) return invalid();
       const ordinal = markdownOrders.get(file.path)!;
       if (observation.order !== structural.get(file.path) || observation.markdownOrder !== ordinal) coordinateChanges.add(file);
       else if (renewals || replacements.has(file)) coordinateChanges.delete(file);
@@ -2357,10 +2364,10 @@ export class ObsidianSourceAcquisition {
     /** Recheck the native identities, encounter order and interpretation across storage awaits. */
     const nativeCurrent = (): boolean => {
       if (!current() || daily !== JSON.stringify(this.metadataHost.dailyNotesSettings()) || this.environmentObservationChanged()) return false;
-      const observed = this.app.vault.getMarkdownFiles();
+      const observed = indexedFiles(this.app, this.app.vault.getMarkdownFiles());
       // The structural collector and Markdown enumerator have independent native encounter
       // orders. Re-prove both after a wave interruption before writing more ordinals or sealing.
-      const currentOrder = resumedCoordinates || requiredSequence || deferred.length ? structuralMarkdownSourceOrder(this.app.vault) : undefined;
+      const currentOrder = resumedCoordinates || requiredSequence || deferred.length ? structuralMarkdownSourceOrder(this.app.vault, path => canIndexPath(this.app, path)) : undefined;
       if (currentOrder && currentOrder.size !== structural.size) return false;
       // Quiet passes already checked cache identity at the last owner await. Only a proof
       // continuing across native events or coordinate changes repeats those host queries synchronously.
@@ -2682,7 +2689,7 @@ export class ObsidianSourceAcquisition {
     const keys = new Set<string>(), paths = new Set<string>();let bytes = 0;
     for (const input of inputs) {
       const facts: StoredMetadataFact[] = input.aliases.map(value => ({kind:"alias",value}));
-      const file = this.sourceCoordinates.has(input.path) ? this.app.vault.getFileByPath(input.path) : null;
+      const file = this.sourceCoordinates.has(input.path) ? indexedFile(this.app, input.path) : null;
       const cache = file instanceof TFile ? this.app.metadataCache.getFileCache(file) : null;
       if (file instanceof TFile && cache) facts.push(...this.currentHostInventory(file,cache));
       for (const key of this.resolutionImpactKeys(input.path,facts)) if (!keys.has(key)) {
@@ -2712,7 +2719,7 @@ export class ObsidianSourceAcquisition {
       for (const stamp of found.value.sources) {
         const sourceId = stamp.head.sourceId;
         if (excluded.has(sourceId)) continue;
-        const file = this.app.vault.getFileByPath(sourceId);
+        const file = indexedFile(this.app, sourceId);
         if (!(file instanceof TFile) || file.extension !== "md") continue;
         const state = this.state(file);
         if (!state.resolutionDirty) {
@@ -2861,7 +2868,7 @@ export class ObsidianSourceAcquisition {
       if (order === undefined) return "cancelled";
       const capture = this.capture(file);
       /** Retry an observed owner revision, but retain rejection of equal-stat raw-body edits. */
-      const retryKnownOwner = (): boolean => current() && this.app.vault.getFileByPath(file.path) === file
+      const retryKnownOwner = (): boolean => current() && indexedFile(this.app, file.path) === file
         && this.state(file).revision !== capture.revision && this.pendingKnownFiles.has(file)
         && (!this.state(file).bodyDirty || file.stat.mtime !== capture.physical.mtime
           || file.stat.size !== capture.physical.size || file.stat.ctime !== capture.physical.ctime);
@@ -3257,7 +3264,7 @@ export class ObsidianSourceAcquisition {
         // Delete before work: a concurrent event for this same TFile re-adds it and cannot be erased
         // by successful completion of the older observation. Unvisited snapshot entries stay queued.
         this.pendingKnownFiles.delete(file);
-        const currentFile = this.app.vault.getFileByPath(file.path);
+        const currentFile = indexedFile(this.app, file.path);
         if (currentFile !== file || file.extension !== "md") {
           if (currentFile?.extension !== "md") this.sourceCoordinates.delete(file.path);
           continue;
@@ -3268,7 +3275,7 @@ export class ObsidianSourceAcquisition {
         if (validatedCatalog ? !validatedCatalog.has(file.path) : this.retiredNativePaths.get(file) === file.path) {
           // A metadata-only observation can precede its create event without retiring the
           // broader scope. A live path missing from that scope requires a fresh projection.
-          const live = this.app.vault.getMarkdownFiles().find(owner => owner.path === file.path);
+          const live = indexedFiles(this.app, this.app.vault.getMarkdownFiles()).find(owner => owner.path === file.path);
           if (!live) {
             this.sourceCoordinates.delete(file.path);
             this.staleOwnersRetired++;
@@ -3314,11 +3321,11 @@ export class ObsidianSourceAcquisition {
           const state = this.state(file);
           if (state.oldPath) {
             const oldPath = state.oldPath;
-            const tombstone = await this.repository.tombstone(oldPath, () => current() && !this.app.vault.getFileByPath(oldPath), true);
+            const tombstone = await this.repository.tombstone(oldPath, () => current() && !indexedFile(this.app, oldPath), true);
             // A rapid create/fill/rename may never have persisted the old path. The repository's
             // exact missing-head transaction proves that absence without inventing a tombstone.
             // Neither successful outcome may clear a newer rename observed during this await.
-            const retired = current() && state.oldPath === oldPath && !this.app.vault.getFileByPath(oldPath)
+            const retired = current() && state.oldPath === oldPath && !indexedFile(this.app, oldPath)
               && (tombstone.outcome === "activated" || tombstone.outcome === "absent");
             complete &&= retired;
             if (retired) state.oldPath = undefined;
@@ -3444,7 +3451,7 @@ export class ObsidianSourceAcquisition {
   private currentFileInput(capture: Capture): boolean {
     const { file, physical, state } = capture;
     return !this.closed && state.revision === capture.revision
-      && this.app.vault.getFileByPath(physical.path) === file && file.path === physical.path
+      && indexedFile(this.app, physical.path) === file && file.path === physical.path
       && file.stat.mtime === physical.mtime && file.stat.size === physical.size && file.stat.ctime === physical.ctime;
   }
   /** Semantic/source consumers additionally retain their caller and host-resolution observation. */
@@ -3467,7 +3474,7 @@ export class ObsidianSourceAcquisition {
     pairLocal = false): Promise<
     Readonly<{ outcome: "ready"; request: CachedSourceRequest }> | Exclude<SelectedSourceResult<never>, { outcome: "ready" }>> {
     if (!runtime.isCurrent() || this.closed) return selectedSourceFailure("cancelled");
-    const file = this.app.vault.getFileByPath(sourceId);
+    const file = indexedFile(this.app, sourceId);
     if (!(file instanceof TFile) || file.extension !== "md") return selectedSourceFailure("missing");
     const capture = this.capture(file);
     const cache = this.app.metadataCache.getFileCache(file);
@@ -3527,7 +3534,7 @@ export class ObsidianSourceAcquisition {
         source, physical, observation, isCurrent: current,
         structure: (emit) => relay(new ObsidianStructuralPatchSourceCollector(this.app, collectorRuntime, file), emit),
         presentation: (body, emit) => relay(new ObsidianMetadataSourceCollector(this.metadataHost, collectorRuntime, file,
-          mergeFileMetadata(cache, body), presentation, "presentation"), emit),
+          mergeFileMetadata(indexableMetadata(this.app, file.path, cache), body), presentation, "presentation"), emit),
         hostLink: (record, revision) => hostLinkRecord(this.app, source, revision, record.target, record.count,
           record.state === "resolved" ? "obsidian-link" : "unresolved-link"),
         bodyUrl: (record, revision) => normalizedBodyUrl(source, revision, record),
@@ -3570,7 +3577,7 @@ export class ObsidianSourceAcquisition {
           const fact = entityFactForFolder(folder);
           return fact.entity.id === ref.id ? fact : undefined;
         }
-        const file = this.app.vault.getFileByPath(ref.physicalPath);
+        const file = indexedFile(this.app, ref.physicalPath);
         if (!(file instanceof TFile)) return undefined;
         const fact = entityFactForFile(file);
         return fact.entity.id === ref.id ? fact : undefined;
@@ -3614,7 +3621,7 @@ export class ObsidianSourceAcquisition {
       if (!page.available || page.invalid || !current()) return false;
       for (const head of page.heads) if (head.state === "complete") {
         const file = files.get(head.physical.path);
-        if (!file || file.extension !== "md" || this.app.vault.getFileByPath(file.path) !== file
+        if (!file || file.extension !== "md" || indexedFile(this.app, file.path) !== file
           || !physicalMatches(head.physical, {identity: head.physical.identity, path: file.path,
             mtime: file.stat.mtime, size: file.stat.size, ctime: file.stat.ctime})) return false;
         matched++;
@@ -3635,7 +3642,7 @@ export class ObsidianSourceAcquisition {
   }
   /** Identify only an initial resolver observation at its exact native revision, without reading input. */
   isInitialResolutionObservation(path: string): boolean {
-    const file = this.app.vault.getFileByPath(path), state = file && this.states.get(file);
+    const file = indexedFile(this.app, path), state = file && this.states.get(file);
     return !this.restartInventoryChecked && Boolean(file && state && state.initialResolutionRevision === state.revision
       && !state.bodyDirty && !state.created && !state.oldPath && !this.replayRepairRevisions.has(file));
   }
@@ -3703,7 +3710,7 @@ export class ObsidianSourceAcquisition {
     return !!cache && this.graphChanges?.get(path) === proof.sequence && state?.resolverGraphSequence === proof.sequence
       && state.revision === proof.revision && !state.graphResolution?.pending
       && !state.dirty && !state.bodyDirty && !state.resolutionDirty && !state.created && !state.oldPath
-      && !this.replayRepairRevisions.has(proof.file) && proof.file.path === path && this.app.vault.getFileByPath(path) === proof.file
+      && !this.replayRepairRevisions.has(proof.file) && proof.file.path === path && indexedFile(this.app, path) === proof.file
       && this.app.metadataCache.getFileCache(proof.file) === cache;
   }
 
@@ -3733,7 +3740,7 @@ export class ObsidianSourceAcquisition {
      * edits/topology, replacement, cache changes and environment drift still retire this input. */
     const nativeCurrent = (checkContributors = true): boolean => !this.closed && inputCurrent()
       && (!checkContributors || observation === this.contributorObservation)
-      && capture.hostRevision === this.hostRevision && this.app.vault.getFileByPath(capture.physical.path) === file
+      && capture.hostRevision === this.hostRevision && indexedFile(this.app, capture.physical.path) === file
       && file.path === capture.physical.path && file.stat.mtime === capture.physical.mtime
       && file.stat.size === capture.physical.size && file.stat.ctime === capture.physical.ctime
       && this.app.metadataCache.getFileCache(file) === metadata && (metadata ? this.environment(metadata) : null) === environment;
@@ -3763,7 +3770,7 @@ export class ObsidianSourceAcquisition {
 
   /** Deleted owners are acknowledged only after the graph removes their declarations. */
   acknowledgeGraphDeletion(path: string, sequence: number): void {
-    if (this.graphChanges?.get(path) === sequence && this.app.vault.getFileByPath(path) === null) this.graphChanges.delete(path);
+    if (this.graphChanges?.get(path) === sequence && indexedFile(this.app, path) === null) this.graphChanges.delete(path);
   }
 
   /** One entry per affected owner, including resolution dependents discovered after the event. */
@@ -3775,7 +3782,7 @@ export class ObsidianSourceAcquisition {
   private requestReplayRepair(result: Readonly<{ outcome: string; reason?: SourceReason; sourceId?: string }>): void {
     if (this.closed || result.outcome === "ready" || !result.sourceId || !result.reason
       || !["missing-chunk", "invalid-chunk", "invalid-frame", "missing-posting", "invalid-posting", "invalid-head", "format-version"].includes(result.reason)) return;
-    const file = this.app.vault.getFileByPath(result.sourceId);
+    const file = indexedFile(this.app, result.sourceId);
     if (!(file instanceof TFile) || file.extension !== "md") return;
     const state = this.state(file);
     if (state.dirty || this.replayRepairRevisions.get(file) === state.revision) return;
@@ -3818,7 +3825,7 @@ export class ObsidianSourceAcquisition {
   private async captureRetirementNodeImpacts(file: TFile, path: string,
     reader: SelectedSourceReader | null, reason: SourceReason): Promise<void> {
     if (!this.nodeImpactTracking || this.closed || !this.nodeImpactsComplete) return;
-    const current = (): boolean => !this.closed && !this.app.vault.getFileByPath(path);
+    const current = (): boolean => !this.closed && !indexedFile(this.app, path);
     if (!current()) return;
     if (!reader) { if (reason !== "missing") this.nodeImpactsComplete = false; return; }
     try {
@@ -3960,7 +3967,7 @@ export class ObsidianSourceAcquisition {
     const endpoints: Array<{ capture: Capture; cache: CachedMetadata | null }> = [];
     for (const endpoint of request.endpoints) {
       if (endpoint.physicalPath === undefined) continue;
-      const file = this.app.vault.getFileByPath(endpoint.physicalPath);
+      const file = indexedFile(this.app, endpoint.physicalPath);
       if (!(file instanceof TFile) || entityFactForFile(file).entity.id !== endpoint.id) return selectedSourceFailure("host-catalog-stale");
       endpoints.push({ capture: this.capture(file), cache: file.extension === "md" ? this.app.metadataCache.getFileCache(file) : null });
     }
@@ -3972,7 +3979,7 @@ export class ObsidianSourceAcquisition {
     for (const endpoint of request.endpoints) {
       if (endpoint.kind !== "document") continue;
       if (!current()) return selectedSourceFailure("cancelled");
-      const file = endpoint.physicalPath === undefined ? null : this.app.vault.getFileByPath(endpoint.physicalPath);
+      const file = endpoint.physicalPath === undefined ? null : indexedFile(this.app, endpoint.physicalPath);
       if (!(file instanceof TFile) || entityFactForFile(file).entity.id !== endpoint.id) return selectedSourceFailure("host-catalog-stale");
       const body = await this.loadBody(file, current);
       if (!body || !current()) return selectedSourceFailure(current() ? "pending-metadata" : "cancelled");
@@ -4027,7 +4034,7 @@ export class ObsidianSourceAcquisition {
         const folder = parent.physicalPath === "" || parent.physicalPath === "/" ? this.app.vault.getRoot()
           : this.app.vault.getFolderByPath(parent.physicalPath);
         if (!(folder instanceof TFolder) || folder.children.length > maxOwners) continue;
-        physicalChildren = folder.children.length;
+        physicalChildren = indexedFiles(this.app, folder.children).length;
         key = sourceLocalDependencyKey("node", parent.id);
       } else if (parent.kind !== "container") key = sourceLocalDependencyKey("node", parent.id);
       else continue;
@@ -4123,7 +4130,7 @@ export class ObsidianSourceAcquisition {
       await this.backgroundCheckpoint?.();
       if (beforeOwner) await beforeOwner();
       if (!current()) return "superseded";
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       if (!file) return "superseded";
       const capture = this.capture(file);
       const body = await this.loadBody(file, current, true, true);
@@ -4192,7 +4199,7 @@ export class ObsidianSourceAcquisition {
         && physicalMatches(head.physical, capture.physical) && resolverProof()) {
         const verified = await this.repository.verifiedInventoryBody(inspection, compareIntrinsic,
           /** Produce the same canonical host facts as ordinary acquisition from this decoded input. */
-          body => this.currentFamilies(mergeFileMetadata(cache, body), file, cache, inspection, body, resolverProof), resolverProof);
+          body => this.currentFamilies(mergeFileMetadata(indexableMetadata(this.app, file.path, cache), body), file, cache, inspection, body, resolverProof), resolverProof);
         if (!valid()) return null;
         if (verified && resolverProof()) {
           state.identity ??= head.physical.identity;
@@ -4235,7 +4242,7 @@ export class ObsidianSourceAcquisition {
     const text = Platform.isMobile ? await this.app.vault.read(file) : await this.app.vault.cachedRead(file);
     if (!valid()) return null;
     this.counters.parses += 1;
-    const body = await this.parse(text, background ? this.backgroundCheckpoint : undefined);
+    const body = indexableBody(this.app, file.path, await this.parse(text, background ? this.backgroundCheckpoint : undefined));
     if (!valid() || !bodyInput.accept()) return null;
     // Versioned parser body cache remains an optional accelerator, not neutral-source durability.
     if (!awaitBodyWrite) {
@@ -4256,7 +4263,7 @@ export class ObsidianSourceAcquisition {
   /** Resolve a lexical stream using exactly the established Obsidian reference resolver. */
   private resolution(metadata: ParsedFileMetadata, file: TFile, cache: CachedMetadata, inspection: SourceInspection,
     reuseValues: boolean, reuseMetadata: boolean, current: () => boolean): SourceFamilyProducer {
-    const referenceHost = { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataHost.resolvedLinkCount };
+    const referenceHost = { metadataCache: this.app.metadataCache, includesTarget: (source: string, target: string) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataHost.resolvedLinkCount };
     return async (emit) => {
       const resolve = async (record: StoredSourceFact | null): Promise<boolean> => {
         if (record?.kind === "reference-candidate") {
@@ -4277,9 +4284,9 @@ export class ObsidianSourceAcquisition {
       if (reuseValues && inspection.saved) { if (!(await replay("values"))) return false; }
       else for (const step of sourceValueSteps(metadata)) if (!(await resolve(step))) return false;
       if (reuseMetadata && inspection.saved) { if (!(await replay("metadata"))) return false; }
-      else for (const step of metadataSteps(file, metadata, cache)) if (!(await resolve(step))) return false;
+      else for (const step of metadataSteps(file, metadata, indexableMetadata(this.app, file.path, cache) ?? cache)) if (!(await resolve(step))) return false;
       for (const [state, links] of [["resolved", this.app.metadataCache.resolvedLinks], ["unresolved", this.app.metadataCache.unresolvedLinks]] as const) {
-        for (const [target, count] of Object.entries(links[file.path] ?? {})) {
+        for (const [target, count] of indexedLinkEntries(this.app, file.path, links[file.path])) {
           if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) throw new SourceFactError("invalid-frame", "resolution");
           if (!(await emit({ kind: "host-link", state, target, count }))) return false;
         }
@@ -4306,7 +4313,7 @@ export class ObsidianSourceAcquisition {
     body: ParsedBodyMetadata, current: () => boolean): Readonly<Record<SourceFamily, SourceFamilyProducer>> {
     return {
       values: producer(() => sourceValueSteps(metadata)),
-      metadata: producer(() => metadataSteps(file, metadata, cache)),
+      metadata: producer(() => metadataSteps(file, metadata, indexableMetadata(this.app, file.path, cache) ?? cache)),
       resolution: this.resolution(metadata, file, cache, inspection, false, false, current),
       "body-urls": producer(function* () { for (const url of body.urls) yield { kind: "body-url" as const, ...url }; }),
     };
@@ -4318,6 +4325,8 @@ export class ObsidianSourceAcquisition {
    * A selected body may defer resolution authentication only to the ensuing exact-head comparison;
    * changed selections still validate all families and concurrent host proof cannot bypass that read. */
   async acquire(file: TFile, body: ParsedBodyMetadata, caller: () => boolean = () => true, requireCurrentParser = false, optionalAliasesOnly = false): Promise<SourceAcquisitionResult> {
+    if (!canIndexPath(this.app, file.path)) return {current: false, saved: false, reason: "cancelled"};
+    body = indexableBody(this.app, file.path, body);
     this.start();
     const state = this.state(file);
     while (this.knownFanoutTasks.get(file)) {
@@ -4408,7 +4417,7 @@ export class ObsidianSourceAcquisition {
         capture.state.observation = { ...head.observation };
         return { current: current(), saved: inspection.saved, reason: "ready" };
       }
-      const metadata = mergeFileMetadata(cache, body);
+      const metadata = mergeFileMetadata(indexableMetadata(this.app, file.path, cache), body);
       const validFamily = (family: SourceFamily): boolean => intrinsic && inspection.saved && inspection.families[family] === "ready"
         && !(upgradeUrls && family === "body-urls");
       /** Canonical inputs of this selected source only; no inventory or second classifier. */
@@ -4514,7 +4523,7 @@ export class ObsidianSourceAcquisition {
         // No retained page or authority grant follows from the writer token alone.
         const writer = this.restartWriterWindow ?? this.restartPages?.writer;
         const urls = producer(function* () { for (const url of body.urls) yield { kind: "body-url" as const, ...url }; });
-        const names = producer(() => metadataSteps(file, metadata, cache));
+        const names = producer(() => metadataSteps(file, metadata, indexableMetadata(this.app, file.path, cache) ?? cache));
         // Retaining an older primary URL family also retains its declared grammar. Only actual
         // current-parser URL production may claim complete alias grammar on the new head.
         writtenParserVersion = !forceFresh && validFamily("body-urls") && head
@@ -4619,7 +4628,7 @@ export class ObsidianSourceAcquisition {
     const wait = this.metadataWait;
     return !!wait && wait.scope === this.inventoryScopeRevision
       && (!this.localDependencyAuthorityReady || wait.revision === this.inventoryRevision)
-      && wait.file.path === wait.path && this.app.vault.getFileByPath(wait.path) === wait.file
+      && wait.file.path === wait.path && indexedFile(this.app, wait.path) === wait.file
       && !this.app.metadataCache.getFileCache(wait.file);
   }
   /** Probe only the missing owner. A timer or caller alone cannot make the cached input usable. */
@@ -4990,9 +4999,9 @@ export class ObsidianSourceAcquisition {
         const movedPaths = new Set<string>();
         this.startupDiagnostics?.recordWork("sourceInventoryPasses");
         this.startupDiagnostics?.phase("source", "source-inventory");
-        const markdown = this.app.vault.getMarkdownFiles();
+        const markdown = indexedFiles(this.app, this.app.vault.getMarkdownFiles());
         recovery.phase = "coordinates"; recovery.total = markdown.length;
-        const structuralOrder = structuralMarkdownSourceOrder(this.app.vault);
+        const structuralOrder = structuralMarkdownSourceOrder(this.app.vault, path => canIndexPath(this.app, path));
         if (structuralOrder.size !== markdown.length) return false;
         this.sourceCoordinates.clear();
         this.pendingUrlAliasSources.clear(); this.urlAliasInventoryComplete = false;
@@ -5233,7 +5242,7 @@ export class ObsidianSourceAcquisition {
             const state = this.state(file);
             if (state.oldPath) {
               const oldPath = state.oldPath;
-              await this.repository.tombstone(oldPath, () => current() && !this.app.vault.getFileByPath(oldPath));
+              await this.repository.tombstone(oldPath, () => current() && !indexedFile(this.app, oldPath));
               state.oldPath = undefined;
             }
           }
@@ -5386,7 +5395,7 @@ export class ObsidianSourceAcquisition {
           // repeated immediate scans of the same inconsistent catalog.
           const {file, path} = this.metadataWait;
           this.metadataWait = null;
-          if (this.app.vault.getFileByPath(path) === file && this.app.metadataCache.getFileCache(file)) {
+          if (indexedFile(this.app, path) === file && this.app.metadataCache.getFileCache(file)) {
             this.failedInventory = null;
             this.requested = true;
           }

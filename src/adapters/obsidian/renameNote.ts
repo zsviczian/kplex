@@ -1,5 +1,6 @@
 /** Native file and folder rename and optional note display-name synchronization. FileManager retains link maintenance;
  * the same captured TFile/path owns the subsequent document-property write. Only an explicitly enabled existing name field is updated; all other metadata is preserved. This operation owns no listeners or persistent state. */
+import {assertVaultContentWritable} from "./vaultContentPolicy";
 import type {App, TFile, TFolder} from "obsidian";
 import {normalizeFieldName} from "../../core/contracts/fieldName";
 
@@ -34,6 +35,7 @@ export async function renameFolder(app: App, plan: FolderRename, newPath: string
   if (!isFolderRenameCurrent(app, plan) || parentPath !== plan.parentPath || !validFolderRenameName(newPath.slice(separator + 1))) throw unavailable();
   if (newPath !== plan.path) {
     if (app.vault.getAbstractFileByPath(newPath)) throw unavailable();
+    assertVaultContentWritable(app);
     await app.fileManager.renameFile(plan.folder, newPath);
   }
   if (!isFolderRenameCurrent(app, {...plan, path: newPath})) throw unavailable();
@@ -66,10 +68,13 @@ export async function renameNoteWithDisplayName(app: App, file: TFile, newPath: 
   unavailable: () => Error): Promise<void> {
   const originalPath = file.path;
   if (app.vault.getFileByPath(originalPath) !== file) throw unavailable();
+  assertVaultContentWritable(app);
   if (newPath !== originalPath) await app.fileManager.renameFile(file, newPath);
   if (file.path !== newPath || app.vault.getFileByPath(newPath) !== file) throw unavailable();
   if (!field || file.extension !== "md") return;
+  assertVaultContentWritable(app);
   await app.fileManager.processFrontMatter(file, /** Recheck after the host's awaited read; aliases and other fields stay intact. */ (frontmatter: Record<string, unknown>) => {
+    assertVaultContentWritable(app);
     if (file.path !== newPath || app.vault.getFileByPath(newPath) !== file) throw unavailable();
     const keys = Object.keys(frontmatter).filter(key => displayFieldKey(key) === displayFieldKey(field));
     if (keys.length !== 1) return;

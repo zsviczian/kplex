@@ -6,6 +6,7 @@
  * Cached physical link placements survive late target publication; each projection rebinds live
  * evidence/policy, with at most one native lookup per distinct lexical link and no body reads.
  */
+import {canIndexPath, canIndexReference} from "../adapters/obsidian/indexPathPolicy";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import type { App, CachedMetadata, TFile } from "obsidian";
 import type KplexPlugin from "../main";
@@ -184,6 +185,7 @@ function linkDestination(app: App, raw: string, hostPath: string): { path: strin
   try { candidate = decodeURIComponent(candidate); } catch { /* raw is still useful */ }
   const hash = candidate.indexOf("#");
   if (hash >= 0) candidate = candidate.slice(0, hash);
+  if (!canIndexReference(app, hostPath, candidate)) return {path: "", file: null};
   const file = app.metadataCache.getFirstLinkpathDest(candidate, hostPath);
   return { path: file?.path ?? candidate, file };
 }
@@ -263,6 +265,7 @@ export async function buildCentralSectionExpansion(
   const file = centerPage.file;
   if (!file || file.extension !== "md") return null;
   const sourceRevision = file.stat ? {file, path: file.path, mtime: file.stat.mtime, size: file.stat.size} : undefined;
+  if (!canIndexPath(plugin.app, file.path)) return null;
   const content = await plugin.app.vault.cachedRead(file);
   if (!shouldContinue()) return null;
   const headings = scanHeadings(content);

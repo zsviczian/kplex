@@ -2,6 +2,7 @@
  * projection; explicit pin/calendar confirmation may delegate creation to Obsidian's core Daily
  * Notes owner, preserving its template processing without opening a native editor. Calendar
  * selections pass an explicit local-day timestamp; symbolic day pins retain the current day. */
+import {assertVaultContentWritable} from "./vaultContentPolicy";
 import {TFile, type App} from "obsidian";
 import {periodicPinPath} from "../../core/plex/periodicPins";
 
@@ -50,6 +51,7 @@ export async function createConfiguredDailyNote(app: App, path: string, current:
   const date = factory(time).clone().startOf("day");
   if (!date.isValid() || periodicPinPath(settings.folder, date.format(settings.format).trim()) !== path) return null;
   const create = instance.getDailyNote as (date: DailyMoment) => Promise<unknown>;
+  assertVaultContentWritable(app);
   const file: unknown = await create.call(instance, date);
   if (!current() || dailyNotesInstance(app) !== instance || !(file instanceof TFile)
     || file.path !== path || app.vault.getFileByPath(path) !== file) return null;

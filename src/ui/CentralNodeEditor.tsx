@@ -88,7 +88,7 @@ export function CentralNodeEditor({
   useLayoutEffect(/** File close saves the native buffer. A URL guest closes with its owning React subtree. */ () => {
     if (useWebFrame) return closeReadyRef.current?.(/** Web guests have no unsaved native document buffer. */ () => Promise.resolve());
     const mount = mountRef.current;
-    if (!mount) return;
+    if (!mount || plugin.settings.navigateOnly) return;
     let controller: EmbeddedMarkdownLeafController;
     try {
       controller = mountEmbeddedMarkdownLeaf(plugin.app, hostLeaf, mount, (nextFile) => {
@@ -161,6 +161,7 @@ export function CentralNodeEditor({
 
   /** Switch only this embedded leaf between Obsidian source and reading modes. */
   const toggleMode = (): void => {
+    if (plugin.settings.navigateOnly) return;
     const nextMode: EmbeddedMarkdownMode = mode === "source" ? "preview" : "source";
     setMode(nextMode);
     const controller = controllerRef.current;

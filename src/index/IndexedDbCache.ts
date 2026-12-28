@@ -976,6 +976,28 @@ export class KplexIndexedDbCache {
     return this.purgePromise;
   }
 
+  /** Read the admission marker before any graph, source, body, or URL cache producer starts. */
+  async readIndexPathPolicy(): Promise<string | null> {
+    const db = await this.open();
+    if (!db) return null;
+    const tx = this.openTransaction(db, META_STORE, "readonly");
+    const done = transactionDone(tx);
+    const value: unknown = await requestResult(tx.objectStore(META_STORE).get("never-index-policy"));
+    await done;
+    const policy: unknown = value && typeof value === "object" ? Reflect.get(value, "policy") : undefined;
+    return typeof policy === "string" ? policy : "";
+  }
+
+  /** Declare a known-empty cache to be owned by this captured path policy. */
+  async writeIndexPathPolicy(policy: string): Promise<void> {
+    const db = await this.open();
+    if (!db) throw new Error("Index path policy storage is unavailable");
+    const tx = this.openTransaction(db, META_STORE, "readwrite");
+    const done = transactionDone(tx);
+    tx.objectStore(META_STORE).put({key: "never-index-policy", policy});
+    await done;
+  }
+
   /** Read an activated complete generation or a separately activated partial checkpoint. */
   async readSnapshotMeta(key: "active" | "checkpoint" = "active"): Promise<IndexedDbSnapshotMeta | null> {
     const db = await this.open();

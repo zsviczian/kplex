@@ -2524,6 +2524,13 @@ const spanishTranslations = {
   "elastic.resizeText": "Cambiar tamaño de la nota. Arrastra o usa las flechas.",
   "elastic.textEditorFailed": "Obsidian no pudo abrir el editor de la nota del lienzo.",
   "elastic.imageInsertFailed": "No se pudo insertar la imagen en la nota del lienzo.",
+  "vaultPolicy.neverIndex": "No indexar nunca",
+  "vaultPolicy.neverIndexHelp": "Una ruta por l?nea, respetando may?sculas y min?sculas. Las reglas de carpeta incluyen sus descendientes. Al aplicar los cambios, K-Plex borra y reconstruye su cach? del ?ndice.",
+  "vaultPolicy.applyPaths": "Aplicar rutas",
+  "vaultPolicy.pathChangeFailed": "K-Plex no pudo adaptar la cach?. Vuelve a abrir Obsidian para reintentarlo.",
+  "vaultPolicy.navigateOnly": "Solo navegaci?n (contenido de la b?veda)",
+  "vaultPolicy.navigateOnlyHelp": "Desactiva los cambios de archivos y editores de K-Plex. La navegaci?n, los ajustes, el historial, los elementos fijados y la cach? siguen disponibles. Obsidian y otros complementos pueden editar por su cuenta.",
+  "vaultPolicy.writeBlocked": "Solo navegaci?n est? activado. Cambia este ajuste en K-Plex para editar.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(spanishTranslations);

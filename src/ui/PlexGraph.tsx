@@ -1976,11 +1976,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   };
   useEffect(/** Authoritative removal safely closes once; a failed save stays open for explicit recovery. */ () => {
     if (!boundEditorBinding || boundEditorBinding.closing) return;
-    if (!boundEditorConcealed && !boundOccurrenceRemoved) {automaticEditorClose.current = null; return;}
+    if (!plugin.settings.navigateOnly && !boundEditorConcealed && !boundOccurrenceRemoved) {automaticEditorClose.current = null; return;}
     if (automaticEditorClose.current === boundEditorBinding.id) return;
     automaticEditorClose.current = boundEditorBinding.id;
     void closeBoundEditor(boundEditorBinding.id);
-  }, [boundEditorBinding, boundEditorConcealed, boundOccurrenceRemoved, renderRevision, semanticRevision]);
+  }, [boundEditorBinding, boundEditorConcealed, boundOccurrenceRemoved, plugin.settings.navigateOnly, renderRevision, semanticRevision]);
+
+  useEffect(/** Close the ordinary center editor through its native save boundary. */ () => {
+    if (plugin.settings.navigateOnly && !boundEditorBinding && centralEditorAvailable) void selectionPreflight.current();
+  }, [plugin.settings.navigateOnly, boundEditorBinding, centralEditorAvailable]);
 
   /** Save/close through the existing host transaction before the selector retires this view. */
   selectionPreflight.current = async () => {
@@ -7113,7 +7117,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       ref={centralEditorOverlayElement}
       data-kplex-editor-binding={boundEditorBinding?.id}
       data-kplex-editor-occurrence={boundEditorBinding?.occurrenceId}
-      inert={boundEditorConcealed || undefined}
+      inert={plugin.settings.navigateOnly || boundEditorConcealed || undefined}
       className={`kplex-central-editor-overlay${centralEditorMaximized ? " is-maximized" : ""}${editorClip ? " is-area-clipped" : ""}`}
       style={{
         ...editorOverlayFrame(displayedEditorNode, camera.current, viewportSize, centralEditorMaximized),

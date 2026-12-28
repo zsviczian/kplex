@@ -2520,6 +2520,13 @@ const dutchTranslations = {
   "elastic.resizeText": "Canvasnotitie schalen. Sleep of gebruik de pijltjestoetsen.",
   "elastic.textEditorFailed": "Obsidian kon de editor voor de canvasnotitie niet openen.",
   "elastic.imageInsertFailed": "Kon geen afbeelding in de canvasnotitie invoegen.",
+  "vaultPolicy.neverIndex": "Nooit indexeren",
+  "vaultPolicy.neverIndexHelp": "E?n kluispad per regel, met exacte hoofdletters. Mapregels gelden voor alle onderliggende paden. Bij het toepassen wist en herbouwt K-Plex de indexcache.",
+  "vaultPolicy.applyPaths": "Paden toepassen",
+  "vaultPolicy.pathChangeFailed": "K-Plex kon de cache niet aanpassen. Open Obsidian opnieuw om het nogmaals te proberen.",
+  "vaultPolicy.navigateOnly": "Alleen navigeren (kluisinhoud)",
+  "vaultPolicy.navigateOnlyHelp": "Schakelt bestandswijzigingen en editors van K-Plex uit. Navigatie, instellingen, geschiedenis, pins en cache blijven beschikbaar. Obsidian en andere plug-ins kunnen zelfstandig bewerken.",
+  "vaultPolicy.writeBlocked": "Alleen navigeren is ingeschakeld. Wijzig deze optie in K-Plex om te bewerken.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(dutchTranslations);

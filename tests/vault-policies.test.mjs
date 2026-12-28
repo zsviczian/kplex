@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {contributorBrowserBundle, contributorBrowserInitialize} from "./support/contributorBrowserFixture.mjs";
+import {chromiumHarness} from "./support/browserTypeScript.mjs";
+import {centerGateSettings} from "./support/requestedCenterGateFixture.mjs";
+
+const bundle = await contributorBrowserBundle([
+  "src/adapters/obsidian/indexPathPolicy.ts",
+  "src/adapters/obsidian/vaultContentPolicy.ts",
+  "src/adapters/obsidian/relationshipMetadataWrite.ts",
+  "src/application/ActionManager.ts",
+  "src/core/graph/neverIndexPaths.ts",
+  "src/index/GraphIndex.ts",
+]);
+
+/** Use real Chromium storage and production source/graph owners with a deterministic Vault double. */
+async function runScenario(scenario, ...args) {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert.equal(await browser.evaluate(contributorBrowserInitialize), true);
+    assert.equal(await browser.evaluate(`(${scenario.toString()})(...${JSON.stringify(args)})`), true);
+  } finally {await browser.cleanup();}
+}
+
+for (const mode of ["eager", "on-demand"]) {
+  test("Never index excludes native bodies, graph/search, links, URLs and stored source facts in " + mode, async () => {
+    await runScenario(async (mode, defaults) => {
+      const M = window.sourceModules, name = "never-index-" + mode, f = await fixture(name);
+      const visible = f.add("Home.md", "Child:: [[Private/Secret]]\nChild:: [[Peer]]\n[Public](https://visible.example/)\n[Local](obsidian://open?file=Private%2FSecret.md)");
+      f.add("Peer.md", "");
+      f.add("Private/Secret.md", "[Private](https://excluded.example/)", {aliases: ["Hidden alias"]});
+      f.metadata.get(visible.path).frontmatter = {Friend: "[[Private/Secret]]"};
+      f.app.metadataCache.resolvedLinks = {"Home.md": {"Private/Secret.md": 1, "Peer.md": 1}, "Private/Secret.md": {"Home.md": 1}};
+      f.app.metadataCache.unresolvedLinks = {"Home.md": {"Private/Future": 1}};
+      for (let i = 0; i < 1000; i++) f.add("Private/Inbox" + i + ".md", "Field:: undisclosed");
+      f.app.vault.getName = () => name;
+      f.app.vault.getAllLoadedFiles = () => [...f.files.values()];
+      const settings = {...defaults, hierarchy: {parents: ["Parent"], children: ["Child"], leftFriends: ["Friend"], rightFriends: [], previous: [], next: [], hidden: [], exclusions: []},
+        indexingMode: mode, urlIndexingMode: "eager", indexingThrottle: "faster", backgroundIndexingEffort: 100, pinnedNodes: [], tagStyleList: [], excludeFilepaths: []};
+      const makeIndex = () => new M.GraphIndex({app: f.app, settings, getIndexSourceRevision: () => 0, startupDiagnostics: {
+        mark() {}, count() {}, phase() {}, processed() {}, recordWork() {},
+      }}, f.app);
+      let index;
+      try {
+        const paths = M.normalizeNeverIndexPaths("Private/\nPrivate\n../bad\n");
+        equal(paths, ["Private"], "Canonical path list");
+        M.installIndexPathPolicy(f.app, paths);
+        ok(M.canIndexPath(f.app, "private/A.md") && M.canIndexPath(f.app, "Privateer.md"), "Case and segment boundaries");
+        equal(M.indexedFiles(f.app, f.app.vault.getMarkdownFiles()).length, 2, "Two owners admitted out of 1003");
+        index = makeIndex();
+        await index.writeIndexPathPolicy("fixture-policy");
+        if (mode === "eager") ok(await index.rebuild(), "Complete Eager graph");
+        else {
+          ok(await index.initializeOnDemandBaseline(), "On-demand baseline");
+          const release = index.acquireSemanticDemand(visible.path);
+          try {while (index.onDemandTasks.size) await Promise.all([...index.onDemandTasks.values()]);}
+          finally {release();}
+        }
+        await index.primePhysicalSearchCatalog();
+        await index.startBackgroundUrlIndex();
+        await index.flushSourceRepository();
+        ok(index.get("Home.md") && index.get("Peer.md"), "Included files remain discoverable");
+        equal(index.search("Secret", 20, "vault").map(page => page.path), [], "No private search hit");
+        ok(!JSON.stringify(index.allPages().map(page => page.path)).includes("Private"), "No private file, folder or ghost");
+        ok(!index.get("https://excluded.example/"), "Excluded source URL does not publish");
+        ok(!(index.get("Home.md").neighbours.has("Private/Secret.md")), "Excluded target has no relationship");
+        ok(index.get("Home.md").neighbours.has("Peer.md"), "Included relationship remains");
+        const cached = await index.sourceAcquisition.readBody(visible);
+        ok(cached && !JSON.stringify(cached).includes("Private"), "Included source has a reusable redacted body");
+        ok(!f.reads.some(path => path.startsWith("Private/")), "No excluded body read");
+        const db = await index.indexedDb.open();
+        for (const store of db.objectStoreNames) {
+          const values = await value(db.transaction(store).objectStore(store).getAll());
+          const serialized = JSON.stringify(values);
+          ok(!serialized.includes("Private/") && !serialized.includes("excluded.example") && !serialized.includes("Hidden alias"), "No excluded payload in " + store);
+        }
+        for (let pass = 0; pass < 2; pass++) {
+          index.destroy();
+          index = makeIndex();
+          equal(await index.readIndexPathPolicy(), "fixture-policy", "Policy ownership survives reload " + pass);
+        }
+        return true;
+      } finally {index?.destroy(); f.close();}
+    }, mode, centerGateSettings({showFolderNodes: true}));
+  });
+}
+
+test("Navigate-only blocks queued actions and awaits at the real FileManager callback", async () => {
+  await runScenario(async () => {
+    const M = window.sourceModules, f = await fixture("navigate-only");
+    const file = f.add("Origin.md", "");
+    let blocked = false, executions = 0, mutations = 0, calls = 0, resume;
+    const lease = M.registerVaultContentPolicy(f.app, () => blocked ? "blocked by policy" : null);
+    const manager = new M.ActionManager({
+      readCommandContext: () => ({sharedCenter: null}),
+      blocked: context => blocked && context.request.id === "node.delete" ? "vaultPolicy.writeBlocked" : null,
+      implementations: {"node.delete": {availability: () => ({state: "enabled"}), execute: () => {executions++; return {status: "completed"};}}},
+    });
+    try {
+      const action = {id: "node.delete", source: "internal", target: {kind: "explicit", node: {identity: file.path, path: file.path, kind: "file"}}};
+      const pending = manager.prepare(action);
+      equal(pending.state, "accepted", "Action captured before the switch");
+      f.app.fileManager = {async processFrontMatter(_file, mutate) {
+        calls++;
+        await new Promise(resolve => {resume = resolve;});
+        mutate({});
+      }};
+      const write = () => M.writeRelationshipMetadata(f.app, file, new Set(["child"]), () => {mutations++;},
+        {own: () => () => {}, pending() {}, savedPendingMessage: () => "saved"});
+      const result = write().then(() => "written", error => error.message);
+      ok(resume, "Native writer reached its awaited read");
+      blocked = true;
+      resume();
+      equal(await pending.run(), {status: "unavailable", reasonKey: "vaultPolicy.writeBlocked"}, "Queued action rechecks policy");
+      equal(await result, "blocked by policy", "Callback cannot mutate after the switch");
+      equal(await write().catch(error => error.message), "blocked by policy", "New writes fail before entering native FileManager");
+      equal([executions, mutations, calls], [0, 0, 1], "No write or optimistic action was issued");
+      blocked = false;
+      const again = write().then(() => "written", error => error.message);
+      M.advanceVaultContentPolicy(f.app);
+      M.advanceVaultContentPolicy(f.app);
+      resume();
+      equal(await again, "Vault write policy changed", "Disabling protection does not revive an earlier write");
+      equal(mutations, 0, "Expired writes remain uncommitted");
+      return true;
+    } finally {manager.dispose(); lease(); f.close();}
+  });
+});

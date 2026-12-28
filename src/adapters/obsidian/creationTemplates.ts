@@ -1,6 +1,7 @@
 /** Folder-scoped template discovery and explicit Markdown execution. Listing reads only native
  * file metadata; selecting a template acquires its content and an exact-file execution plan.
  * Explicit choices replace automatic creation templates for that file only, never vault-wide settings. */
+import {assertVaultContentWritable} from "./vaultContentPolicy";
 import {TFile, TFolder, type App} from "obsidian";
 
 export type CreationTemplateKind = "markdown" | "excalidraw";
@@ -68,6 +69,7 @@ export async function prepareMarkdownTemplate(app: App, template: TFile, title: 
     /** Native tp.file.rename/move may relocate this result while parsing; follow only the same
      * native file at its current path, never a replacement occupying either destination. */
     const targetCurrent = (): boolean => valid() && app.vault.getFileByPath(file.path) === file;
+    assertVaultContentWritable(app);
     if (!targetCurrent()) throw unavailable();
     let rendered = content;
     const executeTemplater = content.includes("<%") && engine;
@@ -79,7 +81,9 @@ export async function prepareMarkdownTemplate(app: App, template: TFile, title: 
         rendered = await engine.parse_template(engine.create_running_config(template, file, 0), content);
         if (typeof rendered !== "string" || !targetCurrent()) throw unavailable();
       }
+      assertVaultContentWritable(app);
       await app.vault.process(file, /** Never overwrite a concurrent user/foreign write while a template parser was awaiting. */ latest => {
+        assertVaultContentWritable(app);
         if (!targetCurrent() || latest !== "") throw unavailable();
         return rendered;
       });

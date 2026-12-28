@@ -30,6 +30,7 @@
  * root. Private patch forks preserve the full compactor's eight-patch maintenance/order cadence;
  * tombstones, activated metadata and larger retained payload use the unchanged standalone fallback.
  */
+import {canIndexPath, indexedFile, indexedFiles, canIndexReference, indexableMetadata, indexableBody} from "../adapters/obsidian/indexPathPolicy";
 import { yieldToHostTask } from "../adapters/obsidian/yieldToHostTask";
 import { Platform, TFile, type App } from "obsidian";
 import type KplexPlugin from "../main";
@@ -391,7 +392,8 @@ export class GraphBuilder {
   /** Borrow cached metadata and finite host summaries; do not mirror the complete frontmatter. */
   private sourceFingerprintInputs(file: TFile, body: ParsedBodyMetadata): SourceFingerprintInputs {
     const cache = this.app.metadataCache.getFileCache(file);
-    const { resolved, unresolved } = readHostLinkSignatureEntries(this.app.metadataCache, file.path);
+    const { resolved, unresolved } = readHostLinkSignatureEntries(this.app.metadataCache, file.path,
+      target => canIndexReference(this.app, file.path, target));
     return {
       metadata: { frontmatter: cache?.frontmatter ?? {}, ...body },
       tags: (cache?.tags ?? []).map((item: { tag: string }) => item.tag).sort(),
@@ -935,9 +937,9 @@ export class GraphBuilder {
       const cache = this.app.metadataCache.getFileCache(file) ?? (cachedFrontmatter ? { frontmatter: cachedFrontmatter } : null);
       if (this.mayHaveUrlProperties(cache?.frontmatter, body)) {
         const references = new ObsidianReferenceSourceCollector(
-          { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
+          { metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
           { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => 0 }, file,
-          mergeFileMetadata(cache, body), { externalOnly: true });
+          mergeFileMetadata(indexableMetadata(this.app, file.path, cache), body), { externalOnly: true });
         if (!(await this.collectPatchFinalSource(preparer, references))) return null;
       }
       const result = await preparer.finishForMerge();
@@ -1051,7 +1053,7 @@ export class GraphBuilder {
     const compiler = new NormalizedGraphCompiler(this.fullCompilerSettings(), runtime, "nodes");
     const structuralRead = await this.collectStructuralSources(compiler);
     if (!structuralRead || !current() || !(await this.collectHostLinkSources(compiler))) return null;
-    for (const file of this.app.vault.getMarkdownFiles()) {
+    for (const file of indexedFiles(this.app, this.app.vault.getMarkdownFiles())) {
       if (!current() || !(await acquisition.replayNodeMetadata(file.path,
         this.metadataSourceSettings, compiler, runtime)) || !current()) return null;
       onProgress?.();
@@ -1204,7 +1206,9 @@ export class GraphBuilder {
     sourcePath: string,
   ): Promise<boolean> {
     const collector = new ObsidianHostLinkSourceCollector(
-      { vault: this.app.vault, metadataCache: this.app.metadataCache },
+      { vault: this.app.vault, metadataCache: this.app.metadataCache,
+        includes: (path: string) => canIndexPath(this.app, path),
+        includesTarget: (source: string, target: string) => canIndexReference(this.app, source, target) },
       { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.compilerSourceRevision(sourcePath) },
       sourcePath,
     );
@@ -1245,7 +1249,7 @@ export class GraphBuilder {
     );
     if (!(await this.collectPatchFinalSource(preparer, metadata))) return { outcome: "cancelled" };
     const references = new ObsidianReferenceSourceCollector(
-      { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
+      { metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
     );
     if (!(await this.collectPatchFinalSource(preparer, references))) return { outcome: "cancelled" };
     const relations = new ObsidianMetadataSourceCollector(
@@ -1269,9 +1273,9 @@ export class GraphBuilder {
     return this.isCurrent();
   }
 
-  private async parseBody(content: string): Promise<ParsedBodyMetadata | null> {
+  private async parseBody(file: TFile, content: string): Promise<ParsedBodyMetadata | null> {
     try {
-      return await this.metadataParser.parse(content, this.backgroundCheckpoint);
+      return indexableBody(this.app, file.path, await this.metadataParser.parse(content, this.backgroundCheckpoint));
     } catch (error) {
       if (error instanceof MetadataParseCancelledError || !this.isCurrent()) return null;
       throw error;
@@ -1287,7 +1291,7 @@ export class GraphBuilder {
   /** Equal-stat host edits still invalidate an awaited private build; published state stays untouched. */
   private fileRevisionMatches(file: TFile, revision: FileRevision): boolean {
     return file.path === revision.path && file.stat.mtime === revision.mtime && file.stat.size === revision.size && file.stat.ctime === revision.ctime &&
-      this.app.vault.getFileByPath(revision.path) === file
+      indexedFile(this.app, revision.path) === file
       && this.sourceAcquisition?.getFileRevision(file) === revision.sourceRevision;
   }
 
@@ -1331,7 +1335,7 @@ export class GraphBuilder {
     read: GraphCompilerSourceRead;
   } | null> {
     const collector = new ObsidianStructuralSourceCollector(
-      { vault: this.app.vault, metadataCache: this.app.metadataCache },
+      { vault: this.app.vault, metadataCache: this.app.metadataCache, includes: path => canIndexPath(this.app, path) },
       { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.compilerSourceRevision() },
     );
     const read = compiler.beginRead(collector.boundary);
@@ -1353,7 +1357,9 @@ export class GraphBuilder {
   /** Verify the complete host-link digest before consuming the separate Markdown sources. */
   private async collectHostLinkSources(compiler: NormalizedGraphCompiler): Promise<boolean> {
     const collector = new ObsidianHostLinkSourceCollector(
-      { vault: this.app.vault, metadataCache: this.app.metadataCache },
+      { vault: this.app.vault, metadataCache: this.app.metadataCache,
+        includes: (path: string) => canIndexPath(this.app, path),
+        includesTarget: (source: string, target: string) => canIndexReference(this.app, source, target) },
       { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => this.compilerSourceRevision() },
     );
     const read = compiler.beginRead(collector.boundary);
@@ -1397,7 +1403,7 @@ export class GraphBuilder {
     if (!(await this.collectFinalCompilerSource(compiler, metadata))) return false;
 
     const references = new ObsidianReferenceSourceCollector(
-      { metadataCache: this.app.metadataCache, resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
+      { metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
     );
     if (!(await this.collectFinalCompilerSource(compiler, references))) return false;
 
@@ -1466,7 +1472,7 @@ export class GraphBuilder {
    * preceding miss can evict a later hit, particularly after an interrupted full build. */
   private async collectMarkdownSources(compiler: NormalizedGraphCompiler, acquireSources: boolean,
     onProgress?: (processed: number, total: number) => void): Promise<boolean> {
-    const files = this.app.vault.getMarkdownFiles();
+    const files = indexedFiles(this.app, this.app.vault.getMarkdownFiles());
     let processed = 0;
     onProgress?.(processed, files.length);
     const alive = new Set(files.map((file) => file.path));
@@ -1587,7 +1593,7 @@ export class GraphBuilder {
               continue;
             }
           }
-          const body = await this.parseBody(content);
+          const body = await this.parseBody(file, content);
           if (!body || !this.isCurrent()) return false;
           if (!this.fileRevisionMatches(file, revision) || bodyInput?.accept() === false) return this.abortBodyBatch();
           const entry = { mtime: revision.mtime, body, inputToken: bodyInput?.inputToken };
@@ -1635,7 +1641,7 @@ export class GraphBuilder {
         if (acquisition?.current === false || !this.isCurrent()) return false;
         if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
         const sourcePublication = this.sourceAcquisition?.captureGraphSource(file);
-        const meta = mergeFileMetadata(this.app.metadataCache.getFileCache(file), entry.body);
+        const meta = mergeFileMetadata(indexableMetadata(this.app, file.path, this.app.metadataCache.getFileCache(file)), entry.body);
         const signature = await this.semanticSourceSignatureCooperative(file, entry.body);
         if (!signature || !this.isCurrent()) return false;
         if (!this.fileRevisionMatches(file, revision)) return this.abortBodyBatch();
@@ -1850,7 +1856,7 @@ export class GraphBuilder {
           return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
         }
 
-        body = await this.parseBody(content);
+        body = await this.parseBody(file, content);
         if (!body || !this.isCurrent() || !this.fileRevisionMatches(file, revision) || bodyInput?.accept() === false) {
           return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
         }
@@ -1903,7 +1909,7 @@ export class GraphBuilder {
         // Only field discovery needs an overlay. The existing canonical page receives its scalar
         // mtime at commit; reading it through the staging map would clone all of its unchanged
         // adjacency/arrays. No shared page value is mutated during awaited source/field preparation.
-        const meta = mergeFileMetadata(this.app.metadataCache.getFileCache(file), body);
+        const meta = mergeFileMetadata(indexableMetadata(this.app, file.path, this.app.metadataCache.getFileCache(file)), body);
         if (!(await this.applyFieldNameSourceFacts(stagedState, file, meta))) {
           return { ok: false, cancelled: true, rebuildRequired: false, touchedPagePaths, semanticChanges, semanticNoops };
         }
@@ -1945,7 +1951,7 @@ export class GraphBuilder {
       }
       const desiredUrlOrigins = new Map<string, string>();
       touchedPagePaths.add(sourcePath);
-      const meta = mergeFileMetadata(this.app.metadataCache.getFileCache(file), body);
+      const meta = mergeFileMetadata(indexableMetadata(this.app, file.path, this.app.metadataCache.getFileCache(file)), body);
       const preparation = await this.prepareMarkdownSourcePatch(stagedState, file, meta);
       if (preparation.outcome === "rebuild-required") {
         return { ok: false, cancelled: false, rebuildRequired: true, touchedPagePaths, semanticChanges, semanticNoops };

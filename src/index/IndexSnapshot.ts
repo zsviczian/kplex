@@ -7,6 +7,7 @@
  * A startup observer may record folder identities during this same traversal. The observer
  * changes neither persisted fields nor the signature. Callers own storage and publication.
  */
+import {canIndexPath} from "../adapters/obsidian/indexPathPolicy";
 import { TFile, TFolder, type App } from "obsidian";
 import { encodeIndexSettingsSignature } from "../core/graph/settingsPolicy";
 import { RESOLVED_DIRECTION_POLICY_VERSION } from "../core/graph/relations";
@@ -144,6 +145,7 @@ function scanVault(app: App, retainInventory: boolean, previous?: PreviousStamp,
     count += 1;
     const children = [...folder.children].sort((a, b) => a.path.localeCompare(b.path));
     for (const child of children) {
+      if (!canIndexPath(app, child.path)) continue;
       if (child instanceof TFolder) {
         stack.push(child);
         continue;
