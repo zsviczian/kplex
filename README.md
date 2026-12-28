@@ -532,7 +532,7 @@ Right-click an empty area of the canvas and open **Visibility** to toggle conten
 
 ## Settings
 
-See [vault policies](docs/VAULT_POLICIES.md) for Navigate-only and Never index.
+See [vault policies](docs/VAULT_POLICIES.md) for canvas Read-only mode and Never index.
 
 K-Plex settings are organized into:
 

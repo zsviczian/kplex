@@ -1,6 +1,5 @@
 /** One confirmation for one external drop. Copy-only imports into folders proceed independently
  * of template work. Durable per-file receipts make partial imports resumable without copying twice. */
-import {assertVaultContentWritable} from "../adapters/obsidian/vaultContentPolicy";
 import {FormSetting as Setting, KplexModal as Modal, formActions, formField, labelIconButton} from "../adapters/obsidian/KplexModal";
 
 import {type TFile, type TFolder, type WorkspaceLeaf, type ButtonComponent} from "obsidian";
@@ -148,7 +147,6 @@ export class ExternalFileImportBatchModal extends Modal {
         if (!this.destinationCurrent(base, parentPath(relative))) throw new Error(this.plugin.translator("addRelated.endpointChanged"));
         const path = this.vaultPath(relative);
         this.feedback?.setText(this.plugin.translator("fileImport.creatingFolder", {path}));
-        assertVaultContentWritable(this.plugin.app);
         const folder = await this.plugin.app.vault.createFolder(path);
         if (!folder) throw new Error(this.plugin.translator("folderActions.failed"));
         this.createdDirectories.set(relative, folder);

@@ -178,7 +178,7 @@ import { createTranslator, type Translator } from "./lang";
 import { isGraphTabCommandAvailable, isGraphSplitCommandAvailable, isPopoutCommandAvailable, primaryOpenSurface } from "./core/plex/viewPresentation";
 import { createAdjacentFileLeaf } from "./adapters/obsidian/adjacentFileLeaf";
 import {canIndexPath, canIndexNodePath, indexedFiles as filterIndexFiles, installIndexPathPolicy} from "./adapters/obsidian/indexPathPolicy";
-import {assertVaultContentWritable, captureVaultContentWrite, advanceVaultContentPolicy, registerVaultContentPolicy} from "./adapters/obsidian/vaultContentPolicy";
+import {actionEditsCanvas} from "./application/CanvasEditMode";
 import { isEmbeddedMarkdownLeaf } from "./adapters/obsidian/embeddedMarkdownLeaf";
 import {CanvasPropertyAssignmentActions, type CanvasPropertyAssignmentRequest} from "./ui/CanvasPropertyAssignmentActions";
 import type {PlexPropertyAssignment} from "./core/plex/views/propertyAssignment";
@@ -363,7 +363,7 @@ export default class KplexPlugin extends Plugin {
   private actionWindowSequence = 0;
   private actionInvocationSequence = 0;
   private readonly actionEditors = new Map<string, Editor>();
-  private readonly actionDialogs = new Map<{ close(): void }, { surfaceId?: string; generation?: number }>();
+  private readonly actionDialogs = new Map<{ close(): void }, { surfaceId?: string; generation?: number; hostLeaf?: WorkspaceLeaf }>();
   private appearanceMigrationDialog: NotificationModal | null = null;
   /** The host owns Settings navigation; the tab owns rendered shortcut controls and cleanup. */
   private settingsTab: KplexSettingTab | null = null;
@@ -684,9 +684,6 @@ export default class KplexPlugin extends Plugin {
     this.startupDiagnostics.begin((window as Window & { kplexStartupDiagnosticsEnabled?: boolean }).kplexStartupDiagnosticsEnabled === true);
     this.startIndexingHistory();
     this.translator = createObsidianTranslator();
-    this.register(registerVaultContentPolicy(this.app,
-      () => this.settings.navigateOnly ? this.translator("vaultPolicy.writeBlocked") : null,
-      () => this.translator("actions.target-unavailable")));
     this.nodeLinkClipboard = new NodeLinkClipboard(this.app, /** Feedback belongs to this plugin's active catalog. */ key => {new Notice(this.translator(key));});
     this.registerEvent(this.app.workspace.on("editor-paste", /** The native receiver supplies destination context, including embedded and popout editors. */ (event, editor, info) => this.nodeLinkClipboard?.paste(event, editor, info)));
     this.registerObsidianProtocolHandler("kplex", params => this.openNodeDeepLink(params).catch(error => {
@@ -3086,10 +3083,6 @@ export default class KplexPlugin extends Plugin {
       || !appearanceThemes.themeValuesEqual(previous.appearanceThemesFuture, next.appearanceThemesFuture);
     const before = captureSettingsPolicy(previous), effects = classifySettingsChange(before, captureSettingsPolicy(next));
     this.settings = next;
-    if (next.navigateOnly !== previous.navigateOnly) {
-      advanceVaultContentPolicy(this.app);
-      if (next.navigateOnly) this.retireVaultEditing();
-    }
     if (this.index && changed.includes("neverIndexPaths")) void this.replaceIndexPathPolicy(next.neverIndexPaths, false);
     const localVideoPreferenceChanged = this.localVideoThumbnails?.syncPreference();
     this.refreshPeriodicPins();
@@ -3768,6 +3761,7 @@ export default class KplexPlugin extends Plugin {
         if (!origin) return { status: "unavailable", reasonKey: "actions.target-unavailable" };
         const sessionId = `composer-${++this.actionInvocationSequence}`;
         const hostLeaf = this.actionHostLeaf(context.surfaceId);
+        const canEdit = this.captureCanvasEdit(hostLeaf);
         const genericSelection = role === "all" ? this.initialGenericRelationshipSelection() : undefined;
         const invocation: RelatedNoteInvocation = {
           initialRoleFilter: role === "all" ? "all" : undefined,
@@ -3775,7 +3769,7 @@ export default class KplexPlugin extends Plugin {
           rememberGenericOntology: role === "all",
           continuation: context.request.args && "continuation" in context.request.args ? context.request.args.continuation : undefined,
           /** Closing/migrating a graph retires late navigation without changing committed disk work. */
-          current: () => !this.unloading && (!context.surfaceId || context.generation === undefined
+          current: () => !this.unloading && canEdit() && (!context.surfaceId || context.generation === undefined
             || this.isActionSurfaceCurrent(context.surfaceId, context.generation)),
           /** Explicit follow returns to the same graph rather than an arbitrary active leaf. */
           focusGraph: () => { if (context.surfaceId) void this.actionManager.dispatch({ id: "graph.focus", source: "internal", surfaceId: context.surfaceId }); },
@@ -3817,17 +3811,10 @@ export default class KplexPlugin extends Plugin {
     });
     this.actionManager = new ActionManager({
       implementations,
-      blocked: ({metadata, target}) => {
-        if (!this.settings.navigateOnly) return null;
-        const id = metadata.id;
-        const existingTarget = target.kind === "node" && target.node.kind !== "ghost";
-        const writesContent = metadata.effect === "vault-write" && (id !== "node.open" || !existingTarget);
-        return writesContent || id === "editor.expand" || id === "view.center-editor.toggle"
-          || id.startsWith("view.sidecar.") && id !== "view.sidecar.detach"
-          || id === "node.show-properties" || id === "note-type.review"
-          || id === "view.elastic.save" || id === "view.elastic.save-as" || id.startsWith("composer.") && id !== "composer.cancel"
-          ? "vaultPolicy.writeBlocked" : null;
-      },
+      blocked: context => actionEditsCanvas(context) && context.surfaceId
+        && this.isCanvasReadOnly(this.actionHostLeaf(context.surfaceId)) ? "vaultPolicy.writeBlocked" : null,
+      captureExecution: context => actionEditsCanvas(context) && context.surfaceId
+        ? this.captureCanvasEdit(this.actionHostLeaf(context.surfaceId)) : undefined,
       /** This recovery action has an explicit absence/ambiguity contract independent of generic surfaces. */
       resolveSidecarFold: request => this.resolvePlexFoldAction(request),
       /** Accepted pair identities expire on ownership, native generation or fold transitions. */
@@ -3996,20 +3983,25 @@ export default class KplexPlugin extends Plugin {
     return committed;
   }
 
-  /**
-   * Persist all caller mutations through the canonical immutable settings projection. The legacy
-   * boolean is a call-site compatibility facade only: managers/imports cannot bypass classification.
-   * Capture before awaiting storage so overlapping saves cannot lose a semantic invalidation.
-   * Image consent retires pending visuals and notifies every surface before storage; a consent-only
-   * change never acquires or recompiles semantic scopes.
-   */
-  async setNavigateOnly(value: boolean): Promise<void> {
-    if (this.settings.navigateOnly === value) return;
-    this.settings.navigateOnly = value;
-    advanceVaultContentPolicy(this.app);
-    if (value) this.retireVaultEditing();
-    this.index.notifyPresentation();
-    await this.saveSettings(false, false);
+  /** Read the temporary mode on the exact initiating canvas. */
+  isCanvasReadOnly(hostLeaf?: WorkspaceLeaf): boolean {
+    return this.documentSession(hostLeaf)?.editMode?.getSnapshot() ?? false;
+  }
+
+  /** Pin delayed writes to the initiating canvas, independently of focus. */
+  captureCanvasEdit(hostLeaf?: WorkspaceLeaf): () => boolean {
+    return this.documentSession(hostLeaf)?.editMode?.capture() ?? (() => true);
+  }
+
+  setCanvasReadOnly(hostLeaf: WorkspaceLeaf, value: boolean): void {
+    const mode = this.documentSession(hostLeaf)?.editMode;
+    if (!mode || mode.getSnapshot() === value) return;
+    mode.set(value);
+    if (!value) return;
+    for (const [dialog, owner] of this.actionDialogs) {
+      if (owner.hostLeaf === hostLeaf || owner.surfaceId && this.actionHostLeaf(owner.surfaceId) === hostLeaf) dialog.close();
+    }
+    if (this.sidecarLeaves.has(hostLeaf)) void this.releaseSidecar(hostLeaf, false, true);
   }
 
   /** Retire K-Plex managed native destinations and outstanding dialogs without touching the notes. */
@@ -4019,6 +4011,7 @@ export default class KplexPlugin extends Plugin {
     for (const host of [...this.sidecarLeaves.keys()]) void this.releaseSidecar(host);
   }
 
+  /** Persist caller changes through the existing immutable settings classification. */
   async saveSettings(_reindex = false, notifyIndex = true): Promise<void> {
     if (this.savedSettingsPolicy) {
       const previous: AttachmentVisibilitySettings = Object.fromEntries(["showAttachments", ...ATTACHMENT_VISIBILITY_KEYS].map(/** Decode only this finite boolean compatibility policy. */ key =>
@@ -5854,7 +5847,7 @@ export default class KplexPlugin extends Plugin {
    * the user's pane; overlapping attachment/move requests cannot acquire it twice.
    */
   async attachAdjacentSidecar(hostLeaf: WorkspaceLeaf, direction: "to-leaf" | "to-plex", page?: GraphPage): Promise<{ file: TFile | null; path: string } | null> {
-    if (this.settings.navigateOnly) return null;
+    if (this.isCanvasReadOnly(hostLeaf)) return null;
     const session = this.documentSession(hostLeaf); if (!session) return null;
     const leaf = this.getAdjacentSidecarCandidate(hostLeaf);
     if (!leaf) return null;
@@ -6028,7 +6021,7 @@ export default class KplexPlugin extends Plugin {
 
   /** Adopt an unchanged startup match only while its exact opening view and unclaimed ownership survive. */
   private async restorePersistedSidecar(hostLeaf: WorkspaceLeaf): Promise<void> {
-    if (this.settings.navigateOnly) return;
+    if (this.isCanvasReadOnly(hostLeaf)) return;
     const session = this.documentSession(hostLeaf); if (!session) return ;
     this.seedLegacyDocumentSession(hostLeaf, session);
     if (session.restored && !session.preferences.sidecarOpen && session.preferences.documentSyncMode !== "off" && session.targetId) {
@@ -6101,7 +6094,7 @@ export default class KplexPlugin extends Plugin {
   }
 
   private ensureSidecarLeaf(hostLeaf: WorkspaceLeaf): WorkspaceLeaf | null {
-    if (this.settings.navigateOnly) return null;
+    if (this.isCanvasReadOnly(hostLeaf)) return null;
     const session = this.documentSession(hostLeaf); if (!session) return null;
     if (hostLeaf.view.getViewType() === KPLEX_SIDEPANEL_VIEW_TYPE) return null;
     let leaf = this.validateSidecarLeaf(hostLeaf);
@@ -6135,7 +6128,7 @@ export default class KplexPlugin extends Plugin {
    */
   async openMarkdownInSidecar(hostLeaf: WorkspaceLeaf, file: TFile, line = 0, sourceMode = true): Promise<void> {
     if (!canIndexPath(this.app, file.path)) return;
-    if (this.settings.navigateOnly) {
+    if (this.isCanvasReadOnly(hostLeaf)) {
       const leaf = this.app.workspace.getLeaf("tab");
       await leaf.setViewState({type: "markdown", state: {file: file.path, mode: "preview"}, active: true}, {line});
       return;
@@ -6221,7 +6214,7 @@ export default class KplexPlugin extends Plugin {
   /** Open the managed companion through existing document/layout fences. Optional modifier intent
    * folds only this completed native pair, after its moving lease ends; superseded opens cannot fold a successor. */
   async openSidecar(hostLeaf: WorkspaceLeaf, page: GraphPage, maximize = false): Promise<void> {
-    if (this.settings.navigateOnly) return;
+    if (this.isCanvasReadOnly(hostLeaf)) return;
     if (page.url && isObsidianUri(page.url)) return;
     const session = this.documentSession(hostLeaf);if (!session) return;
     const hostView = hostLeaf.view;
@@ -6295,7 +6288,7 @@ export default class KplexPlugin extends Plugin {
     // document leaf owned by this sidecar is allowed to change synchronization state.
     if (session.linkedDocumentLeaf === leaf) {
       session.linkedDocumentLeaf = null;
-      session.preferences.documentSyncMode = "off";
+      if (!preserveOpenIntent) session.preferences.documentSyncMode = "off";
     }
     if (!preserveOpenIntent) session.preferences.sidecarOpen = false;
     session.lastDocumentLeaf = leaf;
@@ -6314,7 +6307,7 @@ export default class KplexPlugin extends Plugin {
   }
 
   async moveSidecar(hostLeaf: WorkspaceLeaf, position: SidecarPosition, page: GraphPage): Promise<void> {
-    if (this.settings.navigateOnly) return;
+    if (this.isCanvasReadOnly(hostLeaf)) return;
     const session = this.documentSession(hostLeaf); if (!session) return ;
     if (hostLeaf.view.getViewType() === KPLEX_SIDEPANEL_VIEW_TYPE || this.sidecarMovingHosts.has(hostLeaf)) return;
     this.sidecarMovingHosts.add(hostLeaf);
@@ -6662,7 +6655,7 @@ export default class KplexPlugin extends Plugin {
       /** Creation consent belongs to this connected native canvas and generation. */ () => !this.unloading && current() && owner.isConnected && owner.ownerDocument === doc
         && (generation === undefined || this.isActionSurfaceCurrent(surfaceId, generation)),
       /** Native close and unload retire the same prompt. */ () => this.actionDialogs.delete(dialog), undefined, this.dailyNoteCreationGapOffer(path, hostLeaf, surfaceId, current));
-    this.actionDialogs.set(dialog, {surfaceId, generation}); dialog.open();
+    this.actionDialogs.set(dialog, {surfaceId, generation, hostLeaf}); dialog.open();
   }
 
   /** Create only the currently resolved missing destination; rollover or replacement requires new consent. */
@@ -6873,7 +6866,7 @@ export default class KplexPlugin extends Plugin {
       new Notice(this.translator(page.isFolder ? "notice.folder" : "notice.tag", { name: page.isTag ? `#${page.name}` : page.name }), 1600);
       return;
     }
-    if (this.settings.navigateOnly) {new Notice(this.translator("vaultPolicy.writeBlocked")); return;}
+    if (this.isCanvasReadOnly(options.hostLeaf)) {new Notice(this.translator("vaultPolicy.writeBlocked")); return;}
     await this.createGhostNote(page, options.chooseFolder === true, options.preserveCenter === true, options.hostLeaf);
   }
 
@@ -7053,7 +7046,7 @@ export default class KplexPlugin extends Plugin {
   canShowNodeProperties(page: GraphPage): boolean {return !page.transient && page.file?.extension === "md" && canShowFileProperties(this.app);}
 
   /** Supply the clicked file directly to the same action used by Obsidian's Show file properties command. */
-  async showNodeProperties(page: GraphPage): Promise<void> {if (!this.settings.navigateOnly && this.canShowNodeProperties(page) && page.file) await showFileProperties(this.app, page.file);}
+  async showNodeProperties(page: GraphPage, hostLeaf?: WorkspaceLeaf): Promise<void> {if (!this.isCanvasReadOnly(hostLeaf) && this.canShowNodeProperties(page) && page.file) await showFileProperties(this.app, page.file);}
 
   /** Physical Markdown notes with configured type defaults can request an explicit initialization preview. */
   canInitializeNodeProperties(page: GraphPage): boolean {return !page.transient && page.file?.extension === "md" && nodePropertyRows(this.settings.noteTypeProperties, page.noteType ?? "").length > 0;}
@@ -7062,8 +7055,8 @@ export default class KplexPlugin extends Plugin {
   openNoteTypeSettings(value: string, sourceScope: HTMLElement, previewPath?: string): boolean {return !this.unloading && (this.settingsTab?.openNoteTypeEditor(value, sourceScope, previewPath) ?? false);}
 
   /** Native review shells remain plugin-owned even when launched from Settings or the Command Palette. */
-  openNoteTypeReview(file?: TFile, onClosed?: () => void): NoteTypeReviewModal | null {
-    if (this.settings.navigateOnly) {new Notice(this.translator("vaultPolicy.writeBlocked")); return null;}
+  openNoteTypeReview(file?: TFile, onClosed?: () => void, hostLeaf?: WorkspaceLeaf): NoteTypeReviewModal | null {
+    if (this.isCanvasReadOnly(hostLeaf)) {new Notice(this.translator("vaultPolicy.writeBlocked")); return null;}
     if (this.unloading || file && (file.extension !== "md" || this.app.vault.getFileByPath(file.path) !== file)) return null;
     const modal = new NoteTypeReviewModal(this, file, () => {this.actionDialogs.delete(modal);onClosed?.();});
     this.actionDialogs.set(modal, {});modal.open();return modal;
@@ -7303,12 +7296,26 @@ export default class KplexPlugin extends Plugin {
 
   /** All creation gestures share the React composer, including preselected gate/history endpoints. */
   openRelationModal(options: RelationModalOptions): NewRelatedNoteModal | RelationModal {
+    const hostLeaf = options.hostLeaf, canEdit = this.captureCanvasEdit(hostLeaf);
+    const track = (modal: NewRelatedNoteModal | RelationModal): void => {
+      if (!canEdit()) {
+        queueMicrotask(() => options.mode === "create" ? options.invocation?.onClosed?.() : options.onClosed?.());
+        return;
+      }
+      if (hostLeaf) this.actionDialogs.set(modal, {hostLeaf});
+      modal.open();
+    };
     if (options.mode === "create") {
-      const modal = new NewRelatedNoteModal(this, options.origin, options.semanticRole, options.onCommitted, options.hostLeaf, options.fixedTarget, options.invocation);
-      modal.open(); return modal;
+      const {invocation} = options;
+      const modal = new NewRelatedNoteModal(this, options.origin, options.semanticRole, options.onCommitted, hostLeaf, options.fixedTarget, {
+        ...invocation, current: () => canEdit() && invocation?.current?.() !== false,
+        onClosed: () => {this.actionDialogs.delete(modal); invocation?.onClosed?.();},
+      });
+      track(modal); return modal;
     }
-    const modal = new RelationModal(this, options);
-    modal.open(); return modal;
+    const modal = new RelationModal(this, {...options, current: () => canEdit() && options.current?.() !== false,
+      onClosed: () => {this.actionDialogs.delete(modal); options.onClosed?.();}});
+    track(modal); return modal;
   }
 
   /** Use the native heading subpath when previewing an expanded document section. */
@@ -7789,9 +7796,7 @@ export default class KplexPlugin extends Plugin {
         const renderedReference = reference ?? this.referenceForPage(referenced, write.file);
         this.pruneManagedMetadataWrites();
         this.managedMetadataWrites.set(write.file.path, Date.now() + 15000);
-        assertVaultContentWritable(this.app);
         await this.app.fileManager.processFrontMatter(write.file, /** Preserve template and concurrent values through an exact native additive mutation. */ (frontmatter: Record<string, unknown>) => {
-          assertVaultContentWritable(this.app);
           if (!valid()) throw new Error(this.translator("addRelated.endpointChanged"));
           this.appendRelationshipReference(frontmatter, write.file, referenced, write.field, renderedReference, true);
         });
@@ -7806,7 +7811,7 @@ export default class KplexPlugin extends Plugin {
 
   /** Persist under exact current pair authority. Native imports without removal authority reuse the existing append-only ontology owner; legacy callers retain automatic relink. */
   async createRelationToPage(origin: GraphPage, semanticRole: RelationshipRole, target: GraphPage, selectedField: string, referenceOverride?: string,
-    additiveOnly = false, storeOnTarget = false): Promise<RelationshipWriteResult> {
+    additiveOnly = false, storeOnTarget = false, canEdit: () => boolean = () => true): Promise<RelationshipWriteResult> {
     const reciprocal = this.settings?.alsoWriteInverseOntology === true;
     const approvedFields = reciprocal ? reciprocalOntologyFields(ontologyConfiguration(this.settings), selectedField, semanticRole) : null;
     return this.index.withForegroundPriority(async () => {
@@ -7815,9 +7820,9 @@ export default class KplexPlugin extends Plugin {
       if (originPath === targetPath) return { state: "unavailable" };
       [origin, target] = await this.prepareRelationshipMutation(originPath, targetPath, origin.file, target.file);
       if (storeOnTarget && !eligibleRelationshipOwner(this.app, target)) throw new Error(this.translator("error.relationshipRequiresMarkdownEndpoint"));
-      if (reciprocal !== (this.settings?.alsoWriteInverseOntology === true)) throw new Error(this.translator("addRelated.endpointChanged"));
+      if (!canEdit() || reciprocal !== (this.settings?.alsoWriteInverseOntology === true)) throw new Error(this.translator("addRelated.endpointChanged"));
       if (reciprocal) {
-        await this.writeReciprocalRelationship(origin, target, semanticRole, selectedField, storeOnTarget, referenceOverride, true, additiveOnly || storeOnTarget, approvedFields);
+        await this.writeReciprocalRelationship(origin, target, semanticRole, selectedField, storeOnTarget, referenceOverride, true, additiveOnly || storeOnTarget, approvedFields, canEdit);
         return {state: "saved-published", page: this.index.get(target.path) ?? target};
       }
       const gate = semanticRole === "parent" ? "top" : semanticRole === "child" ? "bottom" : semanticRole === "left" || semanticRole === "previous" ? "left" : "right";
@@ -7832,14 +7837,14 @@ export default class KplexPlugin extends Plugin {
         const evidence = this.index.evidenceBetween(origin.path, target.path);
         // Inferred-only pairs get their first definition on the same owner as a new relationship.
         if (!evidence.length || evidence.some((item) => item.relationType === RelationType.DEFINED)) {
-          return this.relinkCentralNeighbour(origin, target, semanticRole, selectedField, origin.neighbours.get(target.path)?.direction ?? null);
+          return this.relinkCentralNeighbour(origin, target, semanticRole, selectedField, origin.neighbours.get(target.path)?.direction ?? null, null, canEdit);
         }
       }
 
       if (storeOnTarget) {
         const field = this.inverseOntologyField(selectedField, semanticRole);
         /** Explicit opposite-owner consent cannot cross native replacement, rename or pairing changes. */
-        const current = (): boolean => !this.unloading && origin.path === originPath && target.path === targetPath
+        const current = (): boolean => canEdit() && !this.unloading && origin.path === originPath && target.path === targetPath
           && (!origin.file || origin.file.path === originPath && this.app.vault.getFileByPath(originPath) === origin.file)
           && target.file?.path === targetPath && this.app.vault.getFileByPath(targetPath) === target.file
           && this.inverseOntologyField(selectedField, semanticRole) === field;
@@ -7847,13 +7852,13 @@ export default class KplexPlugin extends Plugin {
         if (!current()) throw new SavedRelationshipPendingError(this.translator("relation.savedUpdatePending"));
         await this.publishSavedRelationship(origin.path, target.path);
       } else if (origin.file?.extension === "md") {
-        if (additiveOnly) await this.addRelationshipOntology(origin.file, target, selectedField, referenceOverride);
-        else await this.writeRelationship(origin.file, target, selectedField, referenceOverride);
+        if (additiveOnly) await this.addRelationshipOntology(origin.file, target, selectedField, referenceOverride, canEdit);
+        else await this.writeRelationship(origin.file, target, selectedField, referenceOverride, canEdit);
         await this.publishSavedRelationship(origin.path, target.path);
       } else if (target.file?.extension === "md") {
         const inverseField = this.inverseOntologyField(selectedField, semanticRole);
-        if (additiveOnly) await this.addRelationshipOntology(target.file, origin, inverseField);
-        else await this.writeRelationship(target.file, origin, inverseField);
+        if (additiveOnly) await this.addRelationshipOntology(target.file, origin, inverseField, undefined, canEdit);
+        else await this.writeRelationship(target.file, origin, inverseField, undefined, canEdit);
         await this.publishSavedRelationship(target.path, origin.path);
       } else {
         new Notice(this.translator("notice.dragOriginRequiresMarkdownTarget"), 2800);
@@ -8081,9 +8086,11 @@ export default class KplexPlugin extends Plugin {
     selectedField: string,
     existingDirection: LinkDirection | null = null,
     storagePathOverride: string | null = null,
+    canEdit: () => boolean = () => true,
   ): Promise<RelationshipWriteResult> {
     return this.index.withForegroundPriority(async () => {
       [center, neighbour] = await this.prepareRelationshipMutation(center.path, neighbour.path, center.file, neighbour.file);
+      if (!canEdit()) throw new Error(this.translator("addRelated.endpointChanged"));
       const centerFile = center.file?.extension === "md" ? center.file : null;
       const neighbourFile = neighbour.file?.extension === "md" ? neighbour.file : null;
       if (!centerFile && !neighbourFile) {
@@ -8710,7 +8717,8 @@ export default class KplexPlugin extends Plugin {
       return {status: "unavailable", reasonKey: "actions.target-unavailable"};
     if (this.folderTrashInFlight.has(folder)) return {status: "cancelled"};
     const path = folder.path, hostView = hostLeaf?.view, document = hostView?.containerEl.ownerDocument;
-    const current = (): boolean => !this.unloading && folder.path === path && page.path === `folder:${path}`
+    const canEdit = this.captureCanvasEdit(hostLeaf);
+    const current = (): boolean => !this.unloading && canEdit() && folder.path === path && page.path === `folder:${path}`
       && this.app.vault.getFolderByPath(path) === folder
       && (!hostLeaf || hostLeaf.view === hostView && hostView.containerEl.isConnected && hostView.containerEl.ownerDocument === document);
     this.folderTrashInFlight.add(folder);
@@ -8731,7 +8739,6 @@ export default class KplexPlugin extends Plugin {
         skip = choice;
       }
       if (!current()) {new Notice(this.translator("addRelated.endpointChanged"));return {status: "cancelled"};}
-      assertVaultContentWritable(this.app);
       await this.app.fileManager.trashFile(folder);
       if (skip && this.app.vault.getFolderByPath(path) !== folder) await this.skipFolderConfirmation("confirmFolderDelete");
       return {status: "completed"};
@@ -8793,7 +8800,8 @@ export default class KplexPlugin extends Plugin {
 
   /** Confirm finite property scope before trash; navigation and earlier successful source commits survive later failures. */
   async deleteNode(page: GraphPage, hostLeaf?: WorkspaceLeaf, wasCenter = false): Promise<ActionOutcome> {
-    if (this.settings.navigateOnly) return {status: "unavailable", reasonKey: "vaultPolicy.writeBlocked"};
+    const canEdit = this.captureCanvasEdit(hostLeaf);
+    if (!canEdit()) return {status: "unavailable", reasonKey: "vaultPolicy.writeBlocked"};
     const hostView = hostLeaf?.view;
     const target = this.index.get(page.path);
     if (target?.isFolder && page.isFolder) return this.trashCanvasFolder(target, hostLeaf);
@@ -8804,7 +8812,7 @@ export default class KplexPlugin extends Plugin {
     /** Read facades may refresh during preview; only a changed canonical/native endpoint retires consent. */
     const currentBeforeTrash = (): boolean => {
       const current = resolveActionPage(this.index, captured);
-      return !this.unloading && current?.path === captured.path && current.file === capturedFile
+      return !this.unloading && canEdit() && current?.path === captured.path && current.file === capturedFile
         && target.path === captured.path && target.file === capturedFile
         && (!canonicalTarget || this.index.pages.get(captured.path) === canonicalTarget)
         && this.app.vault.getFileByPath(captured.path) === capturedFile;
@@ -8841,7 +8849,6 @@ export default class KplexPlugin extends Plugin {
     const path = target.path;
     if (target.file) {
       const file = target.file;
-      assertVaultContentWritable(this.app);
       await this.app.fileManager.trashFile(file);
       // Vault.delete normally dematerializes synchronously. Keep this idempotent fallback so the
       // workflow is correct even if an Obsidian version delivers the event on a later turn.
@@ -9379,14 +9386,14 @@ export default class KplexPlugin extends Plugin {
     }
   }
 
-  private async ensureFolderPath(folderPath: string): Promise<void> {
+  private async ensureFolderPath(folderPath: string, canEdit: () => boolean = () => true): Promise<void> {
     const normalized = normalizePath(folderPath);
     if (!normalized || normalized === "/") return;
     let current = "";
     for (const part of normalized.split("/").filter(Boolean)) {
       current = current ? `${current}/${part}` : part;
       if (!this.app.vault.getAbstractFileByPath(current)) {
-        assertVaultContentWritable(this.app);
+        if (!canEdit()) throw new Error(this.translator("addRelated.endpointChanged"));
         try { await this.app.vault.createFolder(current); } catch { /* concurrent creation */ }
       }
     }
@@ -9418,11 +9425,7 @@ export default class KplexPlugin extends Plugin {
   async createFileWithAutomation(create: () => Promise<TFile>, explicit?: ExplicitCreationTemplate): Promise<TFile>;
   async createFileWithAutomation(create: () => Promise<TFile | null>, explicit?: ExplicitCreationTemplate): Promise<TFile | null>;
   async createFileWithAutomation(create: () => Promise<TFile | null>, explicit?: ExplicitCreationTemplate): Promise<TFile | null> {
-    const permit = captureVaultContentWrite(this.app);
-    const file = await this.fileCreationAutomation.create(() => {
-      permit();
-      return create();
-    }, explicit);
+    const file = await this.fileCreationAutomation.create(create, explicit);
     if (file?.extension === "md") this.createdNotesAwaitingMetadata.add(file);
     return file;
   }
@@ -9437,8 +9440,7 @@ export default class KplexPlugin extends Plugin {
   private async createNativeFileInFolder(leafName: string, kind: GhostMaterializationKind, configuredFolder: string, parentCurrent?: () => boolean, templatePath?: string, markdown = ""): Promise<TFile | null> {
     const normalizedFolder = configuredFolder ? normalizePath(configuredFolder) : "";
     if (parentCurrent && !parentCurrent()) throw new Error(this.translator("addRelated.endpointChanged"));
-    await this.ensureFolderPath(normalizedFolder);
-    assertVaultContentWritable(this.app);
+    await this.ensureFolderPath(normalizedFolder, parentCurrent);
     if (parentCurrent && !parentCurrent()) throw new Error(this.translator("addRelated.endpointChanged"));
 
     const proposedName = `${leafName}.md`;
@@ -9643,22 +9645,25 @@ export default class KplexPlugin extends Plugin {
 
   /** Context menus expose native moves for real files/folders without granting ontology writes. */
   openMoveNodeModal(page: GraphPage, hostLeaf: WorkspaceLeaf, surfaceId: string, current: () => boolean): void {
+    const canEdit = this.captureCanvasEdit(hostLeaf);
+    if (!canEdit()) return;
     const source = page.isFolder ? graphFolder(this.app, page) : page.file;
     if (this.unloading || !current() || page.transient || page.isTag || page.url || !source || source === this.app.vault.getRoot()) return;
     const owner = hostLeaf.view.containerEl, doc = owner.ownerDocument, generation = this.actionSurfaceHosts.get(surfaceId)?.generation;
     const dialog = new MoveNodeModal(this.app, source, this.translator,
-      /** A stale menu or migrated view cannot accept a new native move. */ () => !this.unloading && current() && owner.isConnected && owner.ownerDocument === doc,
+      /** A stale menu or migrated view cannot accept a new native move. */ () => !this.unloading && canEdit() && current() && owner.isConnected && owner.ownerDocument === doc,
       /** Unload and close release only this dialog. */ () => this.actionDialogs.delete(dialog), owner);
-    this.actionDialogs.set(dialog, {surfaceId, generation}); dialog.open();
+    this.actionDialogs.set(dialog, {surfaceId, generation, hostLeaf}); dialog.open();
   }
 
   /** Optionally hand a committed shared folder creation back to the captured exploration. */
   openCreateInFolderModal(folder: GraphPage, hostLeaf?: WorkspaceLeaf, receipt?: {current?: () => boolean; onCreated?: (page: GraphPage) => void}): void {
-    if (!folder.isFolder || this.unloading) return;
+    const canEdit = this.captureCanvasEdit(hostLeaf);
+    if (!folder.isFolder || this.unloading || !canEdit()) return;
     const container = hostLeaf?.view.containerEl, doc = container?.ownerDocument;
     const entry = [...this.actionSurfaceHosts].find(/** Match the invoking native canvas, never an unrelated most-recent one. */ ([, host]) => host.leaf === hostLeaf);
     const dialog = new CreateFolderNoteModal(this, folder, hostLeaf, {
-      current: /** Native close/migration/unload revokes all unaccepted folder creation. */ () => !this.unloading && (!container || container.isConnected && container.ownerDocument === doc)
+      current: /** Native close/migration/unload revokes all unaccepted folder creation. */ () => !this.unloading && canEdit() && (!container || container.isConnected && container.ownerDocument === doc)
         && (!entry || this.isActionSurfaceCurrent(entry[0], entry[1].generation)) && receipt?.current?.() !== false,
       onClosed: /** Release this exact creation shell from plugin lifetime ownership. */ () => this.actionDialogs.delete(dialog),
     }, true, receipt?.onCreated);
@@ -9669,7 +9674,8 @@ export default class KplexPlugin extends Plugin {
    * a physical folder parent; oversized inventories are rejected before copying any entry. */
   openExternalFileImports(origin: GraphPage, payload: ExternalImportPayload, role: RelationshipRole,
     hostLeaf: WorkspaceLeaf, surfaceId: string, receipt?: {current?: () => boolean; onCopied?: (page: GraphPage) => void}): void {
-    if (this.unloading) return;
+    const canEdit = this.captureCanvasEdit(hostLeaf);
+    if (this.unloading || !canEdit()) return;
     if (payload.directory && !origin.isFolder) {new Notice(this.translator("fileImport.folderTargetRequired")); return;}
     const {files} = payload;
     if (!files.length && !payload.entries?.length) return;
@@ -9681,10 +9687,10 @@ export default class KplexPlugin extends Plugin {
     const container = hostLeaf.view.containerEl, doc = container.ownerDocument;
     const generation = this.actionSurfaceHosts.get(surfaceId)?.generation;
     const dialog = new ExternalFileImportBatchModal(this, origin, payload, "child", hostLeaf,
-      /** The originating canvas and native document, not the active editor, authorize later import acceptance. */ () => !this.unloading && container.isConnected && container.ownerDocument === doc
+      /** The originating canvas and native document, not the active editor, authorize later import acceptance. */ () => !this.unloading && canEdit() && container.isConnected && container.ownerDocument === doc
         && (generation === undefined || this.isActionSurfaceCurrent(surfaceId, generation)) && receipt?.current?.() !== false,
       /** Unload/migration releases the exact batch and all of its per-file child composers. */ () => this.actionDialogs.delete(dialog), receipt?.onCopied);
-    this.actionDialogs.set(dialog, {surfaceId, generation}); dialog.open();
+    this.actionDialogs.set(dialog, {surfaceId, generation, hostLeaf}); dialog.open();
   }
 
   /** Reuse one plugin-owned metadata queue for assignment and unlink, including actions from other windows. */
@@ -9730,8 +9736,8 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Move an explicitly dropped native folder using the existing structural confirmation. */
-  openCanvasFolderDrop(source: TFolder, target: TFolder, immediateMove: boolean): boolean {
-    return !this.unloading && this.structuralDropOwner().openFolderMove(source, target, immediateMove);
+  openCanvasFolderDrop(source: TFolder, target: TFolder, immediateMove: boolean, current?: () => boolean): boolean {
+    return !this.unloading && this.structuralDropOwner().openFolderMove(source, target, immediateMove, current);
   }
 
   /** Reuse the structural assignment dialog for an explicit connector conversion. */
@@ -9754,7 +9760,7 @@ export default class KplexPlugin extends Plugin {
    * FileManager completion alone does not mean its changed event has arrived. The established
    * metadata/body observer owns cancellation; no timer grants write authority.
    */
-  private async mutateCreatedNodeMetadata(file: TFile, fields: ReadonlySet<string>, mutate: (frontmatter: Record<string, unknown>) => void): Promise<void> {
+  private async mutateCreatedNodeMetadata(file: TFile, fields: ReadonlySet<string>, mutate: (frontmatter: Record<string, unknown>) => void, canEdit: () => boolean = () => true): Promise<void> {
     const path = file.path;
     await writeRelationshipMetadata(this.app, file, fields, mutate, {
       /** Keep this observer alive through creation while allowing plugin unload to cancel it. */
@@ -9763,7 +9769,7 @@ export default class KplexPlugin extends Plugin {
       pending: () => { new Notice(this.translator("note.savedMetadataPending"), 4000); },
       savedPendingMessage: () => this.translator("note.savedMetadataPending"),
       /** Creation needs the exact physical file, rather than pair authority that does not exist yet. */
-      current: () => !this.unloading && file.path === path && this.app.vault.getFileByPath(path) === file,
+      current: () => !this.unloading && canEdit() && file.path === path && this.app.vault.getFileByPath(path) === file,
     });
   }
 
@@ -9785,7 +9791,7 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Persist the display title and await its current body/cache before a relationship selects this file. */
-  private async writeCreatedNodeDisplayName(file: TFile, rawDisplayName: string): Promise<string> {
+  private async writeCreatedNodeDisplayName(file: TFile, rawDisplayName: string, canEdit?: () => boolean): Promise<string> {
     const displayName = rawDisplayName;
     const configuredField = this.configuredDisplayNameField();
     if (!displayName.trim() || !configuredField || file.extension !== "md") return "";
@@ -9803,12 +9809,12 @@ export default class KplexPlugin extends Plugin {
       } else {
         frontmatter[key] = displayName;
       }
-    });
+    }, canEdit);
     return displayName;
   }
 
   /** Persist an additional alias under either accepted alias field spelling and await its observation. */
-  private async writeCreatedNodeAlias(file: TFile, rawAlias: string): Promise<string> {
+  private async writeCreatedNodeAlias(file: TFile, rawAlias: string, canEdit?: () => boolean): Promise<string> {
     const alias = rawAlias.trim();
     if (file.extension !== "md") return "";
     if (!alias) return "";
@@ -9824,18 +9830,18 @@ export default class KplexPlugin extends Plugin {
         ? current.filter((value): value is string => typeof value === "string")
         : typeof current === "string" && current.trim() ? [current] : [];
       if (!aliases.includes(alias)) frontmatter[key] = [...aliases, alias];
-    });
+    }, canEdit);
     return alias;
   }
 
   /** Complete display-name/alias observation before explicit creation properties. The composer
    * disables filename synthesis so untouched template fields survive; other callers retain their default.
    * A retained partial file uses this same owner once; later relationship retries must not replay it. */
-  async finalizeCreatedNoteMetadata(file: TFile, rawName: string, rawAlias: string, synthesizeDisplayName = true): Promise<void> {
-    const displayName = synthesizeDisplayName ? await this.writeCreatedNodeDisplayName(file, rawName) : "";
-    const alias = await this.writeCreatedNodeAlias(file, rawAlias);
+  async finalizeCreatedNoteMetadata(file: TFile, rawName: string, rawAlias: string, synthesizeDisplayName = true, canEdit?: () => boolean): Promise<void> {
+    const displayName = synthesizeDisplayName ? await this.writeCreatedNodeDisplayName(file, rawName, canEdit) : "";
+    const alias = await this.writeCreatedNodeAlias(file, rawAlias, canEdit);
     if (file.extension === "md" && !displayName && !alias) await this.mutateCreatedNodeMetadata(file, new Set(),
-      /** A blank new note still needs its actual cache observation before relationship authority. */ () => {});
+      /** A blank new note still needs its actual cache observation before relationship authority. */ () => {}, canEdit);
   }
 
   private normalizedWebUrl(raw: string): string | null {
@@ -9851,7 +9857,7 @@ export default class KplexPlugin extends Plugin {
 
   /** Create a related file with validated folder/name and localized feedback. Existing callers
    * retain display-name synthesis; the explicit-property composer keeps filename and metadata independent. */
-  async createNewRelatedFileForOrigin(origin: GraphPage, rawName: string, kind: GhostMaterializationKind, rawAlias = "", selectedFolder?: string, templatePath?: string, synthesizeDisplayName = true): Promise<TFile | null> {
+  async createNewRelatedFileForOrigin(origin: GraphPage, rawName: string, kind: GhostMaterializationKind, rawAlias = "", selectedFolder?: string, templatePath?: string, synthesizeDisplayName = true, canEdit?: () => boolean): Promise<TFile | null> {
     const destination = this.validateNoteFolderPath(selectedFolder ?? this.newRelatedNoteFolder(origin, rawName, kind));
     if (destination.error) throw new Error(destination.error);
     const validation = this.validateRelatedNoteName(rawName, destination.folderPath);
@@ -9864,12 +9870,12 @@ export default class KplexPlugin extends Plugin {
       return null;
     }
 
-    const file = await this.createNewFileInFolder(validation.stem, kind, destination.folderPath, undefined, templatePath);
+    const file = await this.createNewFileInFolder(validation.stem, kind, destination.folderPath, canEdit, templatePath);
     if (!file) return null;
     // Foreign template execution must not hold P0 and preempt navigation or indexing.
     return this.index.withForegroundPriority(async () => {
       try {
-        await this.finalizeCreatedNoteMetadata(file, rawName, rawAlias, synthesizeDisplayName);
+        await this.finalizeCreatedNoteMetadata(file, rawName, rawAlias, synthesizeDisplayName, canEdit);
         return file;
       } catch (error) {
         // The file is already durable. Retain its identity for recovery instead of suggesting
@@ -9884,18 +9890,18 @@ export default class KplexPlugin extends Plugin {
    * protect the mutation; existing properties and template relationships survive. The committed
    * file may be opened immediately while the ordinary metadata/source lane reconciles the graph.
    */
-  async linkNewRelatedFile(origin: GraphPage, semanticRole: RelationshipRole, file: TFile, selectedField: string, rawAlias = "", rawDisplayName = "", recoverMetadata = false, storeOnTarget = false): Promise<{ state: "saved-pending"; page: GraphPage }> {
+  async linkNewRelatedFile(origin: GraphPage, semanticRole: RelationshipRole, file: TFile, selectedField: string, rawAlias = "", rawDisplayName = "", recoverMetadata = false, storeOnTarget = false, canEdit: () => boolean = () => true): Promise<{ state: "saved-pending"; page: GraphPage }> {
     const reciprocal = this.settings?.alsoWriteInverseOntology === true;
     const approvedFields = reciprocal ? reciprocalOntologyFields(ontologyConfiguration(this.settings), selectedField, semanticRole) : null;
     await this.fileCreationAutomation.wait(file);
-    if (reciprocal !== (this.settings?.alsoWriteInverseOntology === true)) throw new Error(this.translator("addRelated.endpointChanged"));
+    if (!canEdit() || reciprocal !== (this.settings?.alsoWriteInverseOntology === true)) throw new Error(this.translator("addRelated.endpointChanged"));
     return this.index.withForegroundPriority(async () => {
-      if (this.app.vault.getFileByPath(file.path) !== file) throw new Error(this.translator("addRelated.endpointChanged"));
+      if (!canEdit() || this.app.vault.getFileByPath(file.path) !== file) throw new Error(this.translator("addRelated.endpointChanged"));
       // Recovery reuses this exact durable file, completing idempotent presentation writes that
       // may have failed after creation. It never repeats physical file creation.
       if (recoverMetadata) {
-        await this.writeCreatedNodeDisplayName(file, rawDisplayName);
-        await this.writeCreatedNodeAlias(file, rawAlias);
+        await this.writeCreatedNodeDisplayName(file, rawDisplayName, canEdit);
+        await this.writeCreatedNodeAlias(file, rawAlias, canEdit);
       }
       // File creation already supplies the target identity. A semantic pair proof is unnecessary
       // for appending a property, and may be unavailable while unrelated indexing is refreshing.
@@ -9909,12 +9915,12 @@ export default class KplexPlugin extends Plugin {
       const target = this.index.insertCreatedFile(file, aliases);
       const originFile = origin.file, originPath = originFile?.path ?? origin.path, targetPath = file.path;
       /** Refuse rename/replacement during FileManager's queued read; unrelated indexing is irrelevant. */
-      const current = (): boolean => !this.unloading && file.path === targetPath
+      const current = (): boolean => !this.unloading && canEdit() && file.path === targetPath
         && this.app.vault.getFileByPath(targetPath) === file
         && (!originFile || originFile.path === originPath && this.app.vault.getFileByPath(originPath) === originFile);
       if (!current()) throw new Error(this.translator("addRelated.endpointChanged"));
       if (reciprocal) {
-        await this.writeReciprocalRelationship(origin, target, semanticRole, selectedField, storeOnTarget, undefined, false, true, approvedFields);
+        await this.writeReciprocalRelationship(origin, target, semanticRole, selectedField, storeOnTarget, undefined, false, true, approvedFields, current);
         return {state: "saved-pending", page: this.index.get(targetPath) ?? target};
       }
       const storageFile = storeOnTarget ? eligibleRelationshipOwner(this.app, target)
@@ -9927,7 +9933,6 @@ export default class KplexPlugin extends Plugin {
       const reference = this.referenceForPage(referenced, storageFile);
       this.pruneManagedMetadataWrites();
       this.managedMetadataWrites.set(storageFile.path, Date.now() + 15000);
-      assertVaultContentWritable(this.app);
       await this.app.fileManager.processFrontMatter(storageFile,
         /** Native frontmatter is authoritative for this additive write; no index or body proof is needed. */
         (frontmatter: Record<string, unknown>) => {
@@ -9955,6 +9960,7 @@ export default class KplexPlugin extends Plugin {
     rawUrl: string,
     rawAlias: string,
     selectedField: string,
+    canEdit?: () => boolean,
   ): Promise<GraphPage | null> {
     return this.index.withForegroundPriority(async () => {
       if (origin.file?.extension !== "md") {
@@ -9975,8 +9981,8 @@ export default class KplexPlugin extends Plugin {
       const reference = alias ? `[${escapedAlias}](${url})` : url;
       if (!(await this.index.prepareRelationshipPair(origin.path, provisional.path, provisional))) throw new Error(this.translator("relation.preparingRelationship"));
       const currentOrigin = this.index.get(origin.path);
-      if (currentOrigin?.file !== origin.file) throw new Error(this.translator("relation.preparingRelationship"));
-      await this.writeRelationship(origin.file, provisional, selectedField, reference);
+      if (canEdit?.() === false || currentOrigin?.file !== origin.file) throw new Error(this.translator("relation.preparingRelationship"));
+      await this.writeRelationship(origin.file, provisional, selectedField, reference, canEdit);
       const target = this.index.insertUrlPage(url, alias);
       await this.publishSavedRelationship(origin.path, target.path);
       return this.index.get(target.path) ?? target;
@@ -9997,6 +10003,7 @@ export default class KplexPlugin extends Plugin {
     selectedField: string,
     selectedFolder?: string,
     rawAlias = "",
+    canEdit?: () => boolean,
   ): Promise<GraphPage | null> {
     return this.index.withForegroundPriority(async () => {
       const destination = selectedFolder === undefined ? null : this.validateNoteFolderPath(selectedFolder);
@@ -10020,7 +10027,7 @@ export default class KplexPlugin extends Plugin {
       const reference = placeholderReference(this.app, origin.file, path, alias, this.translator("folderPicker.placeholderUnsupported"));
       const existing = this.index.get(path);
       if (existing) {
-        const result = await this.createRelationToPage(origin, semanticRole, existing, selectedField, reference);
+        const result = await this.createRelationToPage(origin, semanticRole, existing, selectedField, reference, false, false, canEdit);
         return result.state === "saved-published" ? result.page : null;
       }
 
@@ -10033,8 +10040,8 @@ export default class KplexPlugin extends Plugin {
       };
       if (!(await this.index.prepareRelationshipPair(origin.path, provisional.path, provisional))) throw new Error(this.translator("relation.preparingRelationship"));
       const currentOrigin = this.index.get(origin.path);
-      if (currentOrigin?.file !== origin.file) throw new Error(this.translator("relation.preparingRelationship"));
-      await this.writeRelationship(origin.file, provisional, selectedField, reference);
+      if (canEdit?.() === false || currentOrigin?.file !== origin.file) throw new Error(this.translator("relation.preparingRelationship"));
+      await this.writeRelationship(origin.file, provisional, selectedField, reference, canEdit);
       const target = this.index.insertVirtualPage(path);
       await this.publishSavedRelationship(origin.path, target.path);
       return this.index.get(target.path) ?? target;
@@ -10292,14 +10299,14 @@ export default class KplexPlugin extends Plugin {
     if (retainedFile && (retainedFile.parent?.path === "/" ? "" : retainedFile.parent?.path) !== destination.folderPath) throw new Error(changed);
     const day = dailyDate ? calendarDay(dailyDate) : null;
     const file = retainedFile ?? (day ? await this.createDailyNoteFile(`${destination.folderPath ? destination.folderPath + "/" : ""}${stem}.md`, current, day.getTime())
-      : await this.createNewFileInFolder(stem, kind, destination.folderPath, undefined, templatePath));
+      : await this.createNewFileInFolder(stem, kind, destination.folderPath, current, templatePath));
     if (!file) return false;
     try {
       await this.waitForCreatedFileAutomation(file);
       if ((file.parent?.path === "/" ? "" : file.parent?.path) !== destination.folderPath) throw new Error(changed);
       if (relocation) await applyPlaceholderRelocation(this.app, relocation, file, /** Native replacement identities never inherit a dismissed placeholder's write authority. */ () => !this.unloading
         && !this.app.metadataCache.getFirstLinkpathDest(oldPath, sources[0]?.path ?? ""), changed);
-      await this.writeCreatedNodeDisplayName(file, rawDisplayName);
+      await this.writeCreatedNodeDisplayName(file, rawDisplayName, current);
       if (!dailyDate) await this.rememberNewNodeDefaultType(kind);
       const target = relocation?.target;
       if (target && (target.file !== file || file.path !== target.path || this.app.vault.getFileByPath(target.path) !== file)) throw new Error(changed);
@@ -10319,11 +10326,12 @@ export default class KplexPlugin extends Plugin {
 
   /** Materialize the requested ghost note through the existing vault/index workflow and localize user-visible validation and failures. */
   async createGhostNote(page: GraphPage, chooseFolder = false, preserveCenter = false, hostLeaf?: WorkspaceLeaf): Promise<void> {
-    if (this.settings.navigateOnly) {new Notice(this.translator("vaultPolicy.writeBlocked")); return;}
+    if (this.isCanvasReadOnly(hostLeaf)) {new Notice(this.translator("vaultPolicy.writeBlocked")); return;}
     const session = this.documentSession(hostLeaf), hostView = hostLeaf?.view;
+    const canEdit = this.captureCanvasEdit(hostLeaf);
     if (hostLeaf && !session) return;
     /** Accepted native writes may finish, but a retired surface cannot navigate a replacement view. */
-    const ownerCurrent = (): boolean => !this.unloading && (!hostLeaf || this.documentSession(hostLeaf) === session && hostLeaf.view === hostView);
+    const ownerCurrent = (): boolean => !this.unloading && canEdit() && (!hostLeaf || this.documentSession(hostLeaf) === session && hostLeaf.view === hostView);
     if (page.file) {
       await this.openInDocumentLeaf(page.file, hostLeaf);
       return;

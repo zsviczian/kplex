@@ -3,7 +3,6 @@
  * current metadata and changed-event body agree with all affected properties and the current file
  * revision. Timers report pending work; they never authorize a stale cache or complete a commit.
  */
-import {captureVaultContentWrite} from "./vaultContentPolicy";
 import type { App, CachedMetadata, EventRef, TFile } from "obsidian";
 import { normalizeFieldName } from "../../core/parser/metadata";
 import { iterateReferencePayloadChunks } from "../../core/parser/referenceValues";
@@ -46,7 +45,6 @@ export type RelationshipWriteLifetime = Readonly<{
  */
 export async function writeRelationshipMetadata(app: App, file: TFile, fields: ReadonlySet<string>,
   mutate: (frontmatter: Record<string, unknown>) => void, lifetime: RelationshipWriteLifetime): Promise<void> {
-  const permit = captureVaultContentWrite(app);
   const path = file.path, before = { mtime: file.stat.mtime, size: file.stat.size };
   const beforeCache = app.metadataCache.getFileCache(file);
   // Reject an already oversized observation before allowing any vault mutation.
@@ -122,9 +120,8 @@ export async function writeRelationshipMetadata(app: App, file: TFile, fields: R
   refs.push(["vault", app.vault.on("delete", deleted => { if (deleted === file) cancel(); })]);
   refs.push(["vault", app.vault.on("rename", renamed => { if (renamed === file) cancel(); })]);
   try {
-    permit();
+    if (lifetime.current?.() === false) throw new Error(lifetime.preparingMessage?.() ?? "cancelled");
     await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-      permit();
       if (settled || file.path !== path || app.vault.getFileByPath(path) !== file || lifetime.current?.() === false) {
         throw new Error(lifetime.preparingMessage?.() ?? "cancelled");
       }

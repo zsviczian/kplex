@@ -31,7 +31,7 @@ async function scenario(app, c) {
   const originalLayout = app.workspace.getLayout();
   const writeData = bytes => app.vault.adapter.write(c.dataPath, bytes);
   let stored, disabled = false, folder;
-  const restores = [], bytes = {};
+  const restores = [], ownedLeaves = [], bytes = {};
   const disable = async () => {await app.plugins.disablePlugin("k-plex"); disabled = true;};
   const enable = async () => {
     await app.plugins.enablePlugin("k-plex"); disabled = false;
@@ -81,7 +81,7 @@ async function scenario(app, c) {
     bytes[secret] = "---\naliases: [Policy private name]\n---\n[Secret](" + privateUrl + ")\n[[" + origin + "]]";
     for (const [path, content] of Object.entries(bytes)) await app.vault.create(path, content);
     const settings = JSON.parse(c.originalData);
-    Object.assign(settings, {neverIndexPaths: [], navigateOnly: false, lastActivePath: origin,
+    Object.assign(settings, {neverIndexPaths: [], navigateOnly: true, lastActivePath: origin,
       embedCentralNode: false, backgroundIndexingEffort: 100, indexBeforeViewDesktop: true, indexingModeDesktop: "eager", urlIndexingMode: "eager"});
     settings.hierarchy = {...settings.hierarchy, children: ["Policy child"]};
     await writeData(JSON.stringify(settings));
@@ -92,21 +92,56 @@ async function scenario(app, c) {
     await until(() => checkActive(p) && p.index.get(origin) && p.index.get(secret), "Unfiltered persisted baseline");
     const baseline = {pages: p.index.size, generation: p.index.activeSnapshotGeneration};
 
-    c.progress = {phase: "navigate-only", baseline};
+    c.progress = {phase: "canvas-read-only", baseline};
     let nativeCalls = 0;
     for (const [host, name] of [[app.vault, "create"], [app.fileManager, "trashFile"], [app.fileManager, "processFrontMatter"]]) {
       const original = host[name];
       host[name] = function(...args) {nativeCalls++; return original.apply(this, args);};
       restores.push(() => {host[name] = original;});
     }
-    await p.setNavigateOnly(true);
-    const opening = p.index.get(origin);
-    const deleted = await p.deleteNode(opening);
-    assert(deleted.reasonKey === "vaultPolicy.writeBlocked", "Direct deletion didn't honor policy");
-    let refused = false;
-    try {await p.createFileWithAutomation(() => app.vault.create(base + "/Refused.md", ""));} catch {refused = true;}
-    assert(refused && nativeCalls === 0, "A navigate-only operation entered a vault writer");
-    assert(p.index.get(origin) && p.index.search("Origin", 30, "vault").some(page => page.path === origin), "Navigate-only disabled search");
+    const addCanvas = async () => {
+      const leaf = app.workspace.getLeaf("tab");
+      ownedLeaves.push(leaf);
+      await leaf.setViewState({type: "k-plex-react-view", active: true});
+      await app.workspace.revealLeaf(leaf);
+      await leaf.view.waitUntilReady();
+      p.notifyNavigation("folder:" + base, leaf);
+      return leaf;
+    };
+    const peer = await addCanvas(), canvas = await addCanvas();
+    assert(!p.isCanvasReadOnly(canvas) && !Object.hasOwn(p.settings, "navigateOnly"), "Legacy setting carried into a fresh canvas");
+    const viewport = () => canvas.view.contentEl.querySelector(".kplex-plex");
+    const gate = () => {
+      const nodes = [...(viewport()?.querySelectorAll(".kplex-thought[data-kplex-path]") ?? [])];
+      return nodes.find(node => node.dataset.kplexPath === "folder:" + base)?.querySelector(".kplex-gate.has-connections");
+    };
+    const input = windowOwner.webContents;
+    const mouse = (type, x, y) => input.sendInputEvent({type, x, y, ...(type === "mouseMove" ? {} : {button: "left", clickCount: 1})});
+    const preview = () => viewport()?.querySelector(".kplex-drag-connector");
+    await until(() => gate()?.getBoundingClientRect().width, "Vault folder gate was not rendered");
+    windowOwner.focus(); input.focus();
+    const drag = () => {
+      const box = gate().getBoundingClientRect();
+      const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+      assert(gate().contains(document.elementFromPoint(x, y)), "Vault folder gate is outside the visible viewport");
+      mouse("mouseDown", x, y);
+      mouse("mouseMove", x + 24, y + 24);
+      return () => mouse("mouseUp", x + 24, y + 24);
+    };
+    let release = drag();
+    try {
+      await until(preview, "Editable Vault gate did not start a connection drag");
+      p.setCanvasReadOnly(canvas, true);
+      await until(() => viewport()?.dataset.kplexReadOnly && !preview(), "Read-only did not cancel the active drag");
+    } finally {release();}
+    release = drag();
+    try {await delay(200); assert(!preview(), "Read-only Vault gate started a connection drag");} finally {release();}
+    assert(!p.isCanvasReadOnly(peer), "Read-only state leaked to another canvas");
+    const deleted = await p.deleteNode(p.index.get(origin), canvas);
+    assert(deleted.reasonKey === "vaultPolicy.writeBlocked" && nativeCalls === 0, "A read-only canvas entered a vault writer");
+    assert(p.index.search("Origin", 30, "vault").some(page => page.path === origin), "Read-only disabled search");
+    p.notifyNavigation(origin, canvas);
+    await until(() => canvas.view.documentSession?.centerPath === origin, "Read-only disabled navigation");
 
     c.progress = {phase: "exclude", baseline, nativeCalls};
     const excludedReads = [];
@@ -139,7 +174,8 @@ async function scenario(app, c) {
       await p.settingsWriteQueue; await disable(); p = await enable();
       await p.ensureIndexReady("vault-policy-test");
       await until(() => checkActive(p) && p.index.get(origin), "Filtered warm index did not settle");
-      assert(!p.index.get(secret) && excludedReads.length === 0 && p.settings.navigateOnly, "Policy lost on reload");
+      assert(!p.index.get(secret) && excludedReads.length === 0, "Never index lost on reload");
+      assert(!app.workspace.getLeavesOfType("k-plex-react-view").some(leaf => p.isCanvasReadOnly(leaf)), "Read-only persisted on reload");
       const build = {generation: p.index.activeSnapshotGeneration, builds: p.index.getSemanticPreparationDiagnostics().fullBuilds,
         reads: p.index.getSourceAcquisitionCounters().vaultReads};
       assert(build.generation === candidate.generation && build.builds === 0 && build.reads === 0, "Warm restart replaced or reacquired the unchanged index");
@@ -159,9 +195,10 @@ async function scenario(app, c) {
     c.progress.retirement = recordRetirement(p, second);
     await until(() => p.index !== second && !p.pathPolicyChanging && checkActive(p), "Move out of exclusion did not reconcile");
     assert(p.index.get(restored)?.file === movable && excludedReads.length === 0, "Reincluded file was not acquired normally");
-    return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, moves: 2};
+    return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, vaultGateDrags: "editable, cancelled on lock, blocked while locked", moves: 2};
   } finally {
     c.progress = {...c.progress, phase: "cleanup"};
+    for (const leaf of ownedLeaves) leaf.detach();
     for (const restore of restores.reverse()) restore();
     if (!disabled) await disable();
     if (folder && app.vault.getAbstractFileByPath(base) === folder) await app.vault.delete(folder, true);
@@ -236,7 +273,7 @@ try {
     backupPath: join(reportDir, "original-cache.v8"),
   };
   await runControlledProbe("vault-policies", scenario, "Object.assign(c," + JSON.stringify(setup) + ");",
-    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/adapters/obsidian/vaultContentPolicy.ts"], {maximumMs: 480_000});
+    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/application/CanvasEditMode.ts"], {maximumMs: 480_000});
 } finally {
   try {
     if (staged) {

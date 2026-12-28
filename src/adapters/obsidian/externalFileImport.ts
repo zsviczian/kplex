@@ -1,6 +1,5 @@
 /** Browser File imports use supported in-memory File and Vault APIs, never external filesystem
  * writes or private Electron paths. Directory discovery is bounded and read-only; copies retain exact bytes. */
-import {assertVaultContentWritable} from "./vaultContentPolicy";
 import {normalizePath, type App, type TFile, type TFolder} from "obsidian";
 import type {Translator} from "../../lang";
 
@@ -136,7 +135,7 @@ export async function copyExternalFile(app: App, source: File, name: string, fol
   const final = validateExternalImportName(app, source, name, folderPath, t);
   if (!final.valid) throw new Error(final.error ?? t("fileImport.invalidName"));
   if (bytes.byteLength !== source.size || bytes.byteLength > EXTERNAL_IMPORT_LIMITS.fileBytes) throw new Error(t("fileImport.failed"));
-  assertVaultContentWritable(app);
+
   const file = await app.vault.createBinary(folderPath ? `${folderPath}/${final.stem}` : final.stem, bytes);
   if (!file) throw new Error(t("fileImport.failed"));
   return file;

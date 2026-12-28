@@ -2524,9 +2524,8 @@ const dutchTranslations = {
   "vaultPolicy.neverIndexHelp": "Voer één kluispad per regel in en let op hoofdletters en kleine letters. Een map sluit alle onderliggende paden uit. Bij wijziging van de lijst wordt de indexcache gewist en de graaf opnieuw opgebouwd. Een map naar of uit een uitgesloten pad verplaatsen leidt ook tot een volledige herindexering.",
   "vaultPolicy.applyPaths": "Paden toepassen",
   "vaultPolicy.pathChangeFailed": "K-Plex kon de cache niet aanpassen. Open Obsidian opnieuw om het nogmaals te proberen.",
-  "vaultPolicy.navigateOnly": "Alleen navigeren (kluisinhoud)",
-  "vaultPolicy.navigateOnlyHelp": "Schakelt bestandswijzigingen en editors van K-Plex uit. Navigatie, instellingen, geschiedenis, pins en cache blijven beschikbaar. Obsidian en andere plug-ins kunnen zelfstandig bewerken.",
-  "vaultPolicy.writeBlocked": "Alleen navigeren is ingeschakeld. Wijzig deze optie in K-Plex om te bewerken.",
+  "vaultPolicy.readOnly": "Alleen-lezenmodus",
+  "vaultPolicy.writeBlocked": "Dit canvas is alleen-lezen. Schakel deze modus uit in het contextmenu van het canvas om te bewerken.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(dutchTranslations);

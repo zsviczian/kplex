@@ -32,6 +32,19 @@ test('unavailable fullscreen is omitted without hiding other canvas actions',/**
  assert.equal(menu.items.some(item=>item.title==='publish.command'),false);
 });
 
+test('Read-only is checked and toggled through its owning canvas menu', () => {
+ const checked = {first: false, second: false};
+ const build = id => createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
+   runAction(){},reportBug(){},readOnly:{active:checked[id],toggle:()=>{checked[id]=!checked[id];}}})
+   .items.find(item=>item.title==='vaultPolicy.readOnly');
+ assert.equal(build('first').checked,false);
+ build('first').click();
+ assert.equal(build('first').checked,true);
+ assert.equal(build('second').checked,false);
+ build('first').click();
+ assert.equal(build('first').checked,false);
+});
+
 test('Visibility groups the twelve current flags and the shared bulk actions', () => {
  Menu.nativeSubmenus=true;
  try {

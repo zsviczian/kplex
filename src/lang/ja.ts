@@ -2520,9 +2520,8 @@ const japaneseTranslations = {
   "vaultPolicy.neverIndexHelp": "保管庫内のパスを1行に1つずつ入力します。大文字と小文字は区別されます。フォルダーを指定すると、その配下もすべて除外されます。除外リストを変更すると、インデックスのキャッシュが消去され、グラフが再構築されます。フォルダーを除外対象のパスに移動した場合や、そこから移動した場合も、グラフ全体が再インデックスされます。",
   "vaultPolicy.applyPaths": "パスを適用",
   "vaultPolicy.pathChangeFailed": "K-Plex のキャッシュに除外パスを反映できませんでした。Obsidian を開き直して再試行してください。",
-  "vaultPolicy.navigateOnly": "ナビゲーション専用（保管庫の内容）",
-  "vaultPolicy.navigateOnlyHelp": "K-Plex による保管庫内のファイル変更と管理対象のエディターを無効にします。ナビゲーション、設定、履歴、ピン、インデックスのキャッシュは引き続き利用できます。Obsidian や他のプラグインは引き続きファイルを編集できます。",
-  "vaultPolicy.writeBlocked": "ナビゲーション専用モードが有効です。保管庫の内容を編集するには、K-Plex の設定でモードを変更してください。",
+  "vaultPolicy.readOnly": "読み取り専用モード",
+  "vaultPolicy.writeBlocked": "このキャンバスは読み取り専用です。編集するには、キャンバスのコンテキストメニューで読み取り専用モードを解除してください。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(japaneseTranslations);

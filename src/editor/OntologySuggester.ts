@@ -4,7 +4,6 @@
  * value. Literal linear-time trigger matching keeps native editor updates responsive even when
  * K-Plex is hidden; no parser/index work, timers or retained editor text cross this boundary.
  */
-import {vaultContentBlock} from "../adapters/obsidian/vaultContentPolicy";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import {normalizeFieldName} from '../core/contracts/fieldName';
 import {ontologyFieldViews,ontologyFieldDetail} from '../ui/features/ontologyPresentation';
@@ -65,7 +64,7 @@ export class OntologySuggester extends EditorSuggest<string> {
     if (!context || !info) return;
     const bold = this.plugin.settings.boldFields;
     const field = bold ? `**${suggestion}**` : suggestion;
-    if (vaultContentBlock(this.app)) return;
+
     context.editor.replaceRange(`${field}:: `, info.start, info.end);
   }
 }

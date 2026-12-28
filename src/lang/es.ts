@@ -2528,9 +2528,8 @@ const spanishTranslations = {
   "vaultPolicy.neverIndexHelp": "Introduce una ruta de la bóveda por línea y respeta las mayúsculas y minúsculas. Una carpeta excluye todo su contenido. Cambiar la lista de exclusiones borra la caché del índice y reconstruye el grafo. Mover una carpeta a una ruta excluida o sacarla de ella también vuelve a indexar todo el grafo.",
   "vaultPolicy.applyPaths": "Aplicar rutas",
   "vaultPolicy.pathChangeFailed": "K-Plex no pudo adaptar la caché. Vuelve a abrir Obsidian para intentarlo de nuevo.",
-  "vaultPolicy.navigateOnly": "Solo navegación (contenido de la bóveda)",
-  "vaultPolicy.navigateOnlyHelp": "Desactiva los cambios en los archivos de la bóveda y los editores gestionados por K-Plex. La navegación, los ajustes, el historial, los elementos fijados y la caché del índice siguen disponibles. Obsidian y otros complementos pueden editar los archivos por su cuenta.",
-  "vaultPolicy.writeBlocked": "El modo Solo navegación está activado. Cambia este ajuste en K-Plex para editar el contenido de la bóveda.",
+  "vaultPolicy.readOnly": "Modo de solo lectura",
+  "vaultPolicy.writeBlocked": "Este lienzo es de solo lectura. Desactiva el modo en el menú contextual del lienzo para editar.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(spanishTranslations);

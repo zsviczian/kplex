@@ -24,7 +24,7 @@ test("connection, ontology, and vault-policy translations retain authored Unicod
     "notice.linkedNodeHidden", "actions.relationship.relink", "actions.relationship.relink.description",
     "relation.changeOntologyHelp", "relation.changeOntologyPairHelp",
     "vaultPolicy.neverIndex", "vaultPolicy.neverIndexHelp", "vaultPolicy.applyPaths", "vaultPolicy.pathChangeFailed",
-    "vaultPolicy.navigateOnly", "vaultPolicy.navigateOnlyHelp", "vaultPolicy.writeBlocked",
+    "vaultPolicy.readOnly", "vaultPolicy.writeBlocked",
   ];
   for (const locale of ["en", "de", "fr", "es", "nl", "ja", "ru", "zh-TW"]) {
     const source = readFileSync(join(root, "src/lang", locale + ".ts"), "utf8");

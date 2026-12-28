@@ -4,7 +4,7 @@ import test from "node:test";
 import {readFileSync} from "node:fs";
 import ts from "typescript";
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
-const {exports: vaultPolicies} = loadPortableModules(["src/adapters/obsidian/vaultContentPolicy.ts", "src/adapters/obsidian/indexPathPolicy.ts"]);
+const {exports: vaultPolicies} = loadPortableModules(["src/adapters/obsidian/indexPathPolicy.ts"]);
 /** Stable native folder identity for source-extracted menu/opening tests. */
 class NativeFolder {}
 

@@ -20,6 +20,7 @@ export type CommandContext = Readonly<{sharedCenter: NodeRef | null; windowId?: 
 export type ActionManagerOptions = Readonly<{readCommandContext: (request: ActionRequest) => CommandContext; implementations?: ActionImplementations; validateNode?: (node: NodeRef) => boolean;
   resolveSidecarFold?: (request: ActionRequest) => SidecarFoldRoute; validateSidecarFold?: (target: SidecarFoldTarget) => boolean;
   blocked?: (context: ActionContext) => string | null;
+  captureExecution?: (context: ActionContext) => (() => boolean) | undefined;
   onError?: (error: unknown, context: ActionContext) => void}>;
 export type PreparedAction = Readonly<{state: "rejected"; reasonKey: string} | {state: "accepted"; run: () => Promise<ActionOutcome>; cancel: () => void}>;
 type Registered = {registration: SurfaceRegistration; order: number; interactionOrder: number};
@@ -105,6 +106,7 @@ export class ActionManager {
     if (resolved.availability.state === "disabled") return {state: "rejected", reasonKey: resolved.availability.reasonKey};
     const {context, registration, implementation} = resolved, guard = this.guardKey(context);
     if (guard && this.guards.has(guard)) return {state: "rejected", reasonKey: "actions.busy"};
+    const executionCurrent = this.options.captureExecution?.(context);
     const guardToken = {surfaceId: context.surfaceId, generation: context.generation};
     if (guard) this.guards.set(guard, guardToken);
     let promise: Promise<ActionOutcome> | null = null, cancelled = false;
@@ -119,6 +121,7 @@ export class ActionManager {
           const executionContext: ActionContext = {...context, snapshot: context.surfaceId ? this.readSnapshot(context.surfaceId) ?? undefined : context.snapshot};
           const blocked = this.options.blocked?.(executionContext);
           if (blocked) return {status: "unavailable", reasonKey: blocked};
+          if (executionCurrent?.() === false) return {status: "cancelled"};
           const availability = implementation.availability(executionContext);
           if (availability.state === "disabled") return {status: "unavailable", reasonKey: availability.reasonKey};
           const outcome = await implementation.execute(executionContext);

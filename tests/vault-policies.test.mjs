@@ -6,7 +6,7 @@ import {centerGateSettings} from "./support/requestedCenterGateFixture.mjs";
 
 const bundle = await contributorBrowserBundle([
   "src/adapters/obsidian/indexPathPolicy.ts",
-  "src/adapters/obsidian/vaultContentPolicy.ts",
+  "src/application/CanvasEditMode.ts",
   "src/adapters/obsidian/relationshipMetadataWrite.ts",
   "src/application/ActionManager.ts",
   "src/core/graph/neverIndexPaths.ts",
@@ -90,19 +90,22 @@ for (const mode of ["eager", "on-demand"]) {
   });
 }
 
-test("Navigate-only blocks queued actions and awaits at the real FileManager callback", async () => {
+test("Read-only is scoped to one canvas and revokes queued native writes", async () => {
   await runScenario(async () => {
-    const M = window.sourceModules, f = await fixture("navigate-only");
+    const M = window.sourceModules, f = await fixture("canvas-read-only");
     const file = f.add("Origin.md", "");
-    let blocked = false, executions = 0, mutations = 0, calls = 0, resume;
-    const lease = M.registerVaultContentPolicy(f.app, () => blocked ? "blocked by policy" : null);
+    const first = new M.CanvasEditMode(), second = new M.CanvasEditMode();
+    const modes = new Map([["first", first], ["second", second]]);
+    let executions = 0, mutations = 0, calls = 0, resume;
     const manager = new M.ActionManager({
       readCommandContext: () => ({sharedCenter: null}),
-      blocked: context => blocked && context.request.id === "node.delete" ? "vaultPolicy.writeBlocked" : null,
+      blocked: context => M.actionEditsCanvas(context) && modes.get(context.surfaceId)?.getSnapshot() ? "vaultPolicy.writeBlocked" : null,
+      captureExecution: context => M.actionEditsCanvas(context) ? modes.get(context.surfaceId)?.capture() : undefined,
       implementations: {"node.delete": {availability: () => ({state: "enabled"}), execute: () => {executions++; return {status: "completed"};}}},
     });
     try {
-      const action = {id: "node.delete", source: "internal", target: {kind: "explicit", node: {identity: file.path, path: file.path, kind: "file"}}};
+      for (const id of modes.keys()) manager.registerSurface({id, generation: 1, readSnapshot: () => ({mounted: true, visible: true, center: null, selected: null, focusRegion: "canvas", interactionRevision: 0})});
+      const action = {id: "node.delete", source: "internal", surfaceId: "first", target: {kind: "explicit", node: {identity: file.path, path: file.path, kind: "file"}}};
       const pending = manager.prepare(action);
       equal(pending.state, "accepted", "Action captured before the switch");
       f.app.fileManager = {async processFrontMatter(_file, mutate) {
@@ -110,24 +113,28 @@ test("Navigate-only blocks queued actions and awaits at the real FileManager cal
         await new Promise(resolve => {resume = resolve;});
         mutate({});
       }};
-      const write = () => M.writeRelationshipMetadata(f.app, file, new Set(["child"]), () => {mutations++;},
-        {own: () => () => {}, pending() {}, savedPendingMessage: () => "saved"});
-      const result = write().then(() => "written", error => error.message);
+      const write = mode => M.writeRelationshipMetadata(f.app, file, new Set(["child"]), () => {mutations++;},
+        {current: mode.capture(), own: () => () => {}, pending() {}, savedPendingMessage: () => "saved"});
+      const result = write(first).catch(error => error.message);
       ok(resume, "Native writer reached its awaited read");
-      blocked = true;
+      first.set(true);
       resume();
-      equal(await pending.run(), {status: "unavailable", reasonKey: "vaultPolicy.writeBlocked"}, "Queued action rechecks policy");
-      equal(await result, "blocked by policy", "Callback cannot mutate after the switch");
-      equal(await write().catch(error => error.message), "blocked by policy", "New writes fail before entering native FileManager");
-      equal([executions, mutations, calls], [0, 0, 1], "No write or optimistic action was issued");
-      blocked = false;
-      const again = write().then(() => "written", error => error.message);
-      M.advanceVaultContentPolicy(f.app);
-      M.advanceVaultContentPolicy(f.app);
+      equal(await pending.run(), {status: "unavailable", reasonKey: "vaultPolicy.writeBlocked"}, "Queued action rechecks the initiating canvas");
+      equal(await result, "cancelled", "Callback cannot mutate after the switch");
+      equal(await write(first).catch(error => error.message), "cancelled", "New writes fail before entering native FileManager");
+      equal(await manager.dispatch({...action, surfaceId: "second"}), {status: "completed"}, "Other canvas retains its edit authority");
+      const again = write(second);
       resume();
-      equal(await again, "Vault write policy changed", "Disabling protection does not revive an earlier write");
-      equal(mutations, 0, "Expired writes remain uncommitted");
+      await again;
+      equal([executions, mutations, calls], [1, 1, 2], "Only the other canvas ran an edit");
+      first.set(false);
+      const old = first.capture();
+      first.set(true);
+      first.set(false);
+      equal(old(), false, "Unlocking cannot revive previously captured edits");
+      equal(first.capture()(), true, "New edits may start after unlocking");
+      equal(new M.CanvasEditMode().getSnapshot(), false, "A fresh canvas starts editable");
       return true;
-    } finally {manager.dispose(); lease(); f.close();}
+    } finally {manager.dispose(); first.dispose(); second.dispose(); f.close();}
   });
 });

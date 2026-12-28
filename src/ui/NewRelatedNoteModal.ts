@@ -408,8 +408,8 @@ function RelatedNoteComposer({
       const reference = effectiveAlias.trim() && currentTarget.file && !storeOnTarget
         ? plugin.app.fileManager.generateMarkdownLink(currentTarget.file, currentOrigin.file?.path ?? currentOrigin.path, undefined, effectiveAlias.trim()) : undefined;
       const result = session.additiveOnly
-        ? await plugin.createRelationToPage(currentOrigin, role, currentTarget, field, reference, true, storeOnTarget)
-        : await plugin.createRelationToPage(currentOrigin, role, currentTarget, field, reference, false, storeOnTarget);
+        ? await plugin.createRelationToPage(currentOrigin, role, currentTarget, field, reference, true, storeOnTarget, () => session.isSessionOpen())
+        : await plugin.createRelationToPage(currentOrigin, role, currentTarget, field, reference, false, storeOnTarget, () => session.isSessionOpen());
       if (result.state === "unavailable") return;
       await complete(result.page, intent, false);
     } catch (error) { reportFailure(error, target, undefined, intent); }
@@ -442,7 +442,7 @@ function RelatedNoteComposer({
       }
       const creationAlias = targetCanOwnProperties ? creationAliasDraft : "";
       if (!file) {
-        file = await plugin.createNewRelatedFileForOrigin(currentOrigin, query, kind, creationAlias, folderPath, templateChoices ? templatePath : undefined, false);
+        file = await plugin.createNewRelatedFileForOrigin(currentOrigin, query, kind, creationAlias, folderPath, templateChoices ? templatePath : undefined, false, () => session.isSessionOpen());
         if (file) legacyMetadataApplied.current = file;
       }
       if (!file) return;
@@ -468,7 +468,7 @@ function RelatedNoteComposer({
       }
       // Retain recovery state only after a failure. A durable file is normal progress while linking.
       if (!partialFile && !session.importSource) { setDefaultCreateType(kind); void plugin.rememberNewNodeDefaultType(kind); }
-      const result = await plugin.linkNewRelatedFile(refreshCapturedPage(plugin, origin), role, file, field, session.importSource ? "" : creationAlias, session.importSource ? "" : query, false, storeOnTarget);
+      const result = await plugin.linkNewRelatedFile(refreshCapturedPage(plugin, origin), role, file, field, session.importSource ? "" : creationAlias, session.importSource ? "" : query, false, storeOnTarget, () => session.isSessionOpen());
       await complete(result.page, intent, true, result.state);
     } catch (error) { reportFailure(error, undefined, file ?? undefined, intent); }
     finally { busyRef.current = false; session.setWriting(false); if (session.isSessionOpen()) setBusy(false); }
@@ -481,7 +481,7 @@ function RelatedNoteComposer({
       if (plugin.settings.alsoWriteInverseOntology) throw new Error(plugin.translator("reciprocal.requiresMarkdown"));
       const field = await prepareField();
       if (!field || !session.isSessionOpen()) return;
-      const page = await plugin.createPlaceholderRelatedPage(refreshCapturedPage(plugin, origin), role, nameValidation.stem, field, folderPath, effectiveAlias);
+      const page = await plugin.createPlaceholderRelatedPage(refreshCapturedPage(plugin, origin), role, nameValidation.stem, field, folderPath, effectiveAlias, () => session.isSessionOpen());
       if (page) await complete(page, intent === "edit" ? "return" : intent, false);
     } catch (error) { reportFailure(error); }
     finally { busyRef.current = false; session.setWriting(false); if (session.isSessionOpen()) setBusy(false); }
@@ -494,7 +494,7 @@ function RelatedNoteComposer({
       if (plugin.settings.alsoWriteInverseOntology) throw new Error(plugin.translator("reciprocal.requiresMarkdown"));
       const field = await prepareField();
       if (!field || !session.isSessionOpen()) return;
-      const page = await plugin.createWebLinkRelatedPage(refreshCapturedPage(plugin, origin), role, webUrl, effectiveAlias, field);
+      const page = await plugin.createWebLinkRelatedPage(refreshCapturedPage(plugin, origin), role, webUrl, effectiveAlias, field, () => session.isSessionOpen());
       if (page) await complete(page, intent === "edit" ? "return" : intent, false);
     } catch (error) { reportFailure(error); }
     finally { busyRef.current = false; session.setWriting(false); if (session.isSessionOpen()) setBusy(false); }

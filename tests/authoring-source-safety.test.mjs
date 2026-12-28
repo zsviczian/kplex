@@ -22,6 +22,7 @@ const app=ts.createSourceFile('App.tsx',source('src/ui/App.tsx'),ts.ScriptTarget
 /** Compile original function bodies, preserving all native identity, await and dispatch branches. */
 function extracted(tree,predicate){let found;const visit=node=>{if(predicate(node))found=node;ts.forEachChild(node,visit);};visit(tree);assert(found,'Production owner exists');return found;}
 const methods=['commandCentralPage','linkNewRelatedFile','appendRelationshipReference','finishNewRelatedNode'];
+if (!baseline) methods.push('captureCanvasEdit');
 const methodBodies=methods.map(name=>extracted(main,node=>ts.isMethodDeclaration(node)&&node.name.getText(main)===name).getText(main));
 const activateNode=extracted(app,node=>ts.isVariableDeclaration(node)&&node.name.getText(app)==='activate');
 const activateSource=activateNode.initializer.arguments[0].getText(app);
@@ -39,7 +40,6 @@ import {normalizeFieldName} from './src/core/contracts/fieldName';
 import {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';
 import {reciprocalOntologyFields} from './src/adapters/obsidian/reciprocalRelationshipWrite';
 import {SavedRelationshipPendingError} from './src/adapters/obsidian/relationshipMetadataWrite';
-import {assertVaultContentWritable} from './src/adapters/obsidian/vaultContentPolicy';
 export {canIndexNodePath} from './src/adapters/obsidian/indexPathPolicy';
 export class Host {${methodBodies.join('\n')}}
 `},bundle:true,write:false,format:'cjs',platform:'node'});

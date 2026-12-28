@@ -13,7 +13,7 @@ globalThis.window={moment,setTimeout,clearTimeout};
 const directory=mkdtempSync(join(tmpdir(),'kplex-template-execution-'));
 test.after(()=>{rmSync(directory,{recursive:true,force:true});globalThis.window=previousWindow;});
 const native=`export class TFile{constructor(path,body=''){this.path=path;this.extension=path.split('.').at(-1);this.body=body;this.stat={mtime:1,size:body.length};}}export class TFolder{constructor(path,children=[]){this.path=path;this.children=children;}}`;
-await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/adapters/obsidian/creationTemplates';export * from './src/adapters/obsidian/vaultContentPolicy';export {FileCreationAutomation} from './src/adapters/obsidian/fileCreationAutomation';export {TFile,TFolder} from 'obsidian';`},bundle:true,platform:'node',format:'esm',outfile:join(directory,'adapter.mjs'),plugins:[{name:'native',setup(b){b.onResolve({filter:/^obsidian$/},()=>({path:'obsidian',namespace:'native'}));b.onLoad({filter:/.*/,namespace:'native'},()=>({contents:native,resolveDir:process.cwd()}));}}]});
+await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/adapters/obsidian/creationTemplates';export {FileCreationAutomation} from './src/adapters/obsidian/fileCreationAutomation';export {TFile,TFolder} from 'obsidian';`},bundle:true,platform:'node',format:'esm',outfile:join(directory,'adapter.mjs'),plugins:[{name:'native',setup(b){b.onResolve({filter:/^obsidian$/},()=>({path:'obsidian',namespace:'native'}));b.onLoad({filter:/.*/,namespace:'native'},()=>({contents:native,resolveDir:process.cwd()}));}}]});
 const api=await import(pathToFileURL(join(directory,'adapter.mjs')));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}};
 
@@ -48,7 +48,7 @@ function nativeCreationFixture(){
  const owner={app:f.app,settings:{markdownTemplateFolder:'Templates'},unloading:false,translator:key=>key,drawingTemplateOptions:()=>null,
   managedCreatedPaths:new Map(),createdNotesAwaitingMetadata:new WeakSet(),rememberManagedCreatedFile:file=>file,ensureFolderPath:async()=>{}};
  owner.fileCreationAutomation=new api.FileCreationAutomation(f.app,{waiting:()=>{},unavailable:()=> 'unsupported',cancelled:()=> 'retired'});
- const dependencies={assertVaultContentWritable:api.assertVaultContentWritable,captureVaultContentWrite:api.captureVaultContentWrite,prepareMarkdownTemplate:api.prepareMarkdownTemplate,markdownTemplateFiles:api.markdownTemplateFiles,normalizePath:path=>path,drawingAutomation:()=>null,MANAGED_CREATED_PATH_TTL_MS:1000,Notice:class{}};
+ const dependencies={prepareMarkdownTemplate:api.prepareMarkdownTemplate,markdownTemplateFiles:api.markdownTemplateFiles,normalizePath:path=>path,drawingAutomation:()=>null,MANAGED_CREATED_PATH_TTL_MS:1000,Notice:class{}};
  owner.createNewFileInFolder=nativeCreationMethod('createNewFileInFolder',dependencies);owner.createNativeFileInFolder=nativeCreationMethod('createNativeFileInFolder',dependencies);
  owner.createFileWithAutomation=nativeCreationMethod('createFileWithAutomation',dependencies);
  return {...f,owner,creates:()=>creates,close:()=>owner.fileCreationAutomation.dispose()};

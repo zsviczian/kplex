@@ -2528,9 +2528,8 @@ const frenchTranslations = {
   "vaultPolicy.neverIndexHelp": "Saisissez un chemin du coffre par ligne, en respectant la casse. Un dossier exclut tout son contenu. Modifier la liste des exclusions efface le cache de l’index et reconstruit le graphe. Déplacer un dossier vers ou hors d’un chemin exclu déclenche aussi une réindexation complète.",
   "vaultPolicy.applyPaths": "Appliquer les chemins",
   "vaultPolicy.pathChangeFailed": "K-Plex n’a pas pu adapter son cache. Rouvrez Obsidian pour réessayer.",
-  "vaultPolicy.navigateOnly": "Navigation seule (contenu du coffre)",
-  "vaultPolicy.navigateOnlyHelp": "Désactive les modifications de fichiers et les éditeurs gérés par K-Plex. La navigation, les réglages, l’historique, les épingles et le cache de l’index restent disponibles. Obsidian et les autres extensions peuvent modifier les fichiers de leur côté.",
-  "vaultPolicy.writeBlocked": "La navigation seule est activée. Modifiez ce réglage dans K-Plex pour modifier le contenu du coffre.",
+  "vaultPolicy.readOnly": "Mode lecture seule",
+  "vaultPolicy.writeBlocked": "Ce canevas est en lecture seule. Désactivez ce mode dans son menu contextuel pour faire des modifications.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(frenchTranslations);

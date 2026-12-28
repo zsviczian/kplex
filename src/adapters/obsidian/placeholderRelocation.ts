@@ -4,7 +4,6 @@
  * exact-text persistence. Plans are byte/source bounded and ephemeral; no index policy, automatic
  * link-update preference, broad note scan or background scheduling is introduced here.
  */
-import {assertVaultContentWritable} from "./vaultContentPolicy";
 import { normalizePath, type App, type Reference, type ReferenceCache, type TFile } from "obsidian";
 import { iterateInternalLinkTokens, type InternalLinkToken } from "../../core/parser/metadata";
 import { extractLinksFromValue } from "../../index/fieldParser";
@@ -183,9 +182,7 @@ export async function applyPlaceholderRelocation(app: App, plan: PlaceholderRelo
     // This source's disk operation was already accepted. Skipping it preserves both our committed
     // reference and any later user edits; stale source evidence cannot authorize a second write.
     if (plan.completed.has(source.file)) continue;
-    assertVaultContentWritable(app);
     await app.vault.process(source.file, /** Only the captured old coordinate may change; aliases, subpaths and all surrounding text remain exact. */ text => {
-      assertVaultContentWritable(app);
       if (!current() || targetPath === plan.oldPath || created.path !== targetPath || app.vault.getFileByPath(targetPath) !== created
         || source.file.path !== source.path || app.vault.getFileByPath(source.path) !== source.file
         || source.file.stat.mtime !== source.mtime || source.file.stat.size !== source.size || text !== source.text) throw new Error(changed);

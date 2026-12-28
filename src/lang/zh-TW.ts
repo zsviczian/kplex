@@ -2520,9 +2520,8 @@ const traditionalChineseTranslations = {
   "vaultPolicy.neverIndexHelp": "每行輸入一個相對於保管庫的路徑，區分大小寫。排除資料夾時，其下所有路徑也會一併排除。變更排除清單會清除索引快取並重建圖譜。將資料夾移入或移出排除路徑，也會重新索引整個圖譜。",
   "vaultPolicy.applyPaths": "套用路徑",
   "vaultPolicy.pathChangeFailed": "K-Plex 無法依照新的排除路徑更新索引快取。請重新開啟 Obsidian 再試一次。",
-  "vaultPolicy.navigateOnly": "僅供瀏覽（保管庫內容）",
-  "vaultPolicy.navigateOnlyHelp": "停用 K-Plex 對保管庫檔案的變更及其管理的編輯器。仍可使用導覽、設定、歷史記錄、釘選項目和索引快取。Obsidian 和其他外掛程式仍可各自編輯檔案。",
-  "vaultPolicy.writeBlocked": "已啟用僅供瀏覽模式。若要編輯保管庫內容，請變更 K-Plex 設定。",
+  "vaultPolicy.readOnly": "唯讀模式",
+  "vaultPolicy.writeBlocked": "此畫布為唯讀。若要編輯，請在畫布的右鍵選單中關閉唯讀模式。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(traditionalChineseTranslations);

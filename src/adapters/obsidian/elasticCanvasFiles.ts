@@ -3,7 +3,6 @@
  * for Elastic Canvas. It compares exact bytes and native file identity before
  * replacing user data, and never opens or changes a native editor itself.
  */
-import {assertVaultContentWritable} from "./vaultContentPolicy";
 import {normalizePath, type App, type EventRef, type TFile, type TFolder, type Vault} from "obsidian";
 import {
   decodeElasticCanvas, encodeElasticCanvasWithPlacement,
@@ -206,11 +205,11 @@ export class ElasticCanvasFileSession {
   }
 
   /** Save a captured revision by exact-byte compare-and-swap without overwriting a detected conflict. */
-  async save(document: ElasticCanvasDocument, allowParallelNative = false, tightenTextLinks = false): Promise<ElasticCanvasSave> {
+  async save(document: ElasticCanvasDocument, allowParallelNative = false, tightenTextLinks = false, canEdit: () => boolean = () => true): Promise<ElasticCanvasSave> {
     const file = this.bound;
     const baseline = this.baseline;
     if (!file || !baseline || !this.isCurrent(file)) return {kind: "missing"};
-    if (this.readOnly) return {kind: "read-only"};
+    if (this.readOnly || !canEdit()) return {kind: "read-only"};
     if (this.nativeOpen && !allowParallelNative) return {kind: "locked"};
     if (this.busy) return {kind: "failed", error: new Error("Elastic Canvas file operation is active")};
     const path = file.path;
@@ -228,7 +227,7 @@ export class ElasticCanvasFileSession {
 
       /** Revalidate after file-lock acquisition immediately before returning bytes to the writer. */
       const guard = (): void => {
-        if (!this.isCurrent(file, path) || this.bound !== file || this.baseline !== baseline || !this.activeWriter) {
+        if (!canEdit() || !this.isCurrent(file, path) || this.bound !== file || this.baseline !== baseline || !this.activeWriter) {
           throw invalidated;
         }
         if (!allowParallelNative && this.nativeOpen) throw nativeLocked;
@@ -240,9 +239,7 @@ export class ElasticCanvasFileSession {
         guard();
         if (current !== baseline.bytes) throw compareFailed;
       } else {
-        assertVaultContentWritable(this.app);
         const written = await this.app.vault.process(file, current => {
-          assertVaultContentWritable(this.app);
           guard();
           if (current !== baseline.bytes) throw compareFailed;
           return next;
@@ -272,7 +269,8 @@ export class ElasticCanvasFileSession {
   }
 
   /** Make a distinct writable copy even if the original native tab is still open. */
-  async saveAs(document: ElasticCanvasDocument, folderPath: string, requestedName: string, base = this.baseline): Promise<ElasticCanvasSave> {
+  async saveAs(document: ElasticCanvasDocument, folderPath: string, requestedName: string, base = this.baseline, canEdit: () => boolean = () => true): Promise<ElasticCanvasSave> {
+    if (!canEdit()) return {kind: "read-only"};
     if (this.ended || this.busy) return {kind: "failed", error: invalidated};
     this.begin();
     try {
@@ -283,8 +281,8 @@ export class ElasticCanvasFileSession {
       const next = {...document, id: window.crypto.randomUUID()};
       const encoded = encodeElasticCanvasWithPlacement(next, base);
       const loaded = decodeElasticCanvas(encoded.bytes);
-      const parent = await this.ensureFolder(folder);
-      const path = await this.createUnique(parent, name, encoded.bytes);
+      const parent = await this.ensureFolder(folder, canEdit);
+      const path = await this.createUnique(parent, name, encoded.bytes, canEdit);
       if (!this.isCurrent(path)) throw invalidated;
       this.bind(path, loaded);
       return {
@@ -427,13 +425,13 @@ export class ElasticCanvasFileSession {
   }
 
   /** Create missing selected paths on explicit Save As with exact native identities. */
-  private async ensureFolder(path: string): Promise<TFolder> {
+  private async ensureFolder(path: string, canEdit: () => boolean): Promise<TFolder> {
     const {vault} = this.app;
     let parent = vault.getRoot();
     if (path === "/") return parent;
     let currentPath = "";
     for (const segment of path.split("/")) {
-      if (this.ended || (parent.path !== "/" && vault.getFolderByPath(parent.path) !== parent)) throw invalidated;
+      if (!canEdit() || this.ended || (parent.path !== "/" && vault.getFolderByPath(parent.path) !== parent)) throw invalidated;
       currentPath = currentPath ? currentPath + "/" + segment : segment;
       if (vault.getFileByPath(currentPath)) throw new Error("Elastic Canvas folder path is occupied");
       const existing = vault.getFolderByPath(currentPath);
@@ -442,7 +440,6 @@ export class ElasticCanvasFileSession {
         continue;
       }
       try {
-        assertVaultContentWritable(this.app);
         parent = await vault.createFolder(currentPath);
       } catch (error) {
         const createdConcurrently = vault.getFolderByPath(currentPath);
@@ -455,18 +452,17 @@ export class ElasticCanvasFileSession {
   }
 
   /** Try unique names without overwriting an existing file or folder, including creation races. */
-  private async createUnique(folder: TFolder, name: string, bytes: string): Promise<TFile> {
+  private async createUnique(folder: TFolder, name: string, bytes: string, canEdit: () => boolean): Promise<TFile> {
     const {vault} = this.app;
     const folderPath = folder.path;
     for (let suffix = 1; suffix <= 1024; suffix++) {
-      if (this.ended || folder.path !== folderPath
+      if (!canEdit() || this.ended || folder.path !== folderPath
         || (folderPath !== "/" && vault.getFolderByPath(folderPath) !== folder)) throw invalidated;
       const basename = suffix === 1 ? name : name + " " + suffix;
       const path = (folderPath === "/" ? "" : folderPath + "/") + basename + ".canvas";
       if (vault.getFileByPath(path) || vault.getFolderByPath(path)) continue;
       try {
-        assertVaultContentWritable(this.app);
-      const created = await vault.create(path, bytes);
+        const created = await vault.create(path, bytes);
         if (created.path !== path) throw invalidated;
         return created;
       } catch (error) {

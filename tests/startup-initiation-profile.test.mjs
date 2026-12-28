@@ -7,7 +7,7 @@ import {webcrypto} from 'node:crypto';
 import ts from 'typescript';
 import {loadPortableModules} from './support/portableTypeScript.mjs';
 import {instrumentInitiationSources,initiationBanner,initiationFooter,replaceProfileAnchor} from '../scripts/testing/obsidian/buildStartupProfile.mjs';
-const vaultPolicies=loadPortableModules(['src/adapters/obsidian/vaultContentPolicy.ts','src/adapters/obsidian/indexPathPolicy.ts']).exports;
+const vaultPolicies=loadPortableModules(['src/adapters/obsidian/indexPathPolicy.ts']).exports;
 const pinContracts=loadPortableModules(['src/core/plex/periodicPins.ts','src/core/plex/savedPins.ts','src/core/plex/appearanceThemes.ts','src/core/contracts/appearance.ts']).exports;
 const {savedNodeHistory,elasticWorkspaceIntent}=loadPortableModules(
  ['src/core/plex/savedCanvasDestination.ts','src/core/plex/views/elastic/workspaceIntent.ts']).exports;

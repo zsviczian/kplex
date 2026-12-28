@@ -9,6 +9,7 @@ import {PlexViewSession} from "../application/PlexViewSession";
 import {builtInPlexViews} from "./plexViews/builtins";
 import type {PlexViewRegistry} from "../core/plex/views/registry";
 import { PlexFootprints } from "../application/PlexFootprints";
+import { CanvasEditMode } from "../application/CanvasEditMode";
 import {nodeId} from "../core/graph/model";
 import type {ElasticWorkspaceSession} from "./plexViews/elastic/session";
 import {elasticWorkspaceIntent, type ElasticWorkspaceIntent} from "../core/plex/views/elastic/workspaceIntent";
@@ -25,6 +26,7 @@ export function nativeLeafId(workspace: {getLeafById(id: string): WorkspaceLeaf 
 
 export class KplexDocumentSession {
   readonly footprints = new PlexFootprints();
+  readonly editMode = new CanvasEditMode();
   readonly plexView: PlexViewSession;
   elastic: ElasticWorkspaceSession | null = null;
   elasticIntent: ElasticWorkspaceIntent = {};
@@ -110,5 +112,5 @@ export class KplexDocumentSession {
   retire(): void { this.revision++; this.pendingFollow = null; this.pendingUrl = null; }
 
   /** Actual view close ends this incarnation; same-view React/window remounts do not call this. */
-  dispose(): void { this.disposed = true; this.retire(); this.linkedDocumentLeaf = null; this.lastDocumentLeaf = null; this.footprints.dispose(); this.plexView.dispose(); this.elastic?.dispose(); this.openElasticFile = undefined; this.restoreListeners.clear(); }
+  dispose(): void { this.disposed = true; this.retire(); this.linkedDocumentLeaf = null; this.lastDocumentLeaf = null; this.editMode.dispose(); this.footprints.dispose(); this.plexView.dispose(); this.elastic?.dispose(); this.openElasticFile = undefined; this.restoreListeners.clear(); }
 }

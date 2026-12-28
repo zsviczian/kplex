@@ -2524,9 +2524,8 @@ const germanTranslations = {
   "vaultPolicy.neverIndexHelp": "Gib pro Zeile einen Tresorpfad an und beachte die Groß- und Kleinschreibung. Ein Ordner schließt alle enthaltenen Dateien und Unterordner aus. Änderungen an der Ausschlussliste leeren den Index-Cache und bauen den Graphen neu auf. Wird ein Ordner in einen ausgeschlossenen Pfad hinein- oder daraus verschoben, wird der gesamte Graph neu indiziert.",
   "vaultPolicy.applyPaths": "Pfade anwenden",
   "vaultPolicy.pathChangeFailed": "K-Plex konnte den Cache nicht anpassen. Öffne Obsidian erneut, um es noch einmal zu versuchen.",
-  "vaultPolicy.navigateOnly": "Nur navigieren (Tresorinhalte)",
-  "vaultPolicy.navigateOnlyHelp": "Deaktiviert Änderungen an Tresordateien sowie von K-Plex verwaltete Editoren. Navigation, Einstellungen, Verlauf, Pins und Index-Cache bleiben verfügbar. Obsidian und andere Plugins können Dateien weiterhin unabhängig bearbeiten.",
-  "vaultPolicy.writeBlocked": "Der Modus „Nur navigieren“ ist aktiv. Ändere ihn in den K-Plex-Einstellungen, um Tresorinhalte zu bearbeiten.",
+  "vaultPolicy.readOnly": "Schreibgeschützter Modus",
+  "vaultPolicy.writeBlocked": "Dieser Canvas ist schreibgeschützt. Deaktiviere den Modus im Kontextmenü des Canvas, um Änderungen vorzunehmen.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(germanTranslations);

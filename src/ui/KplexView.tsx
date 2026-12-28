@@ -50,7 +50,7 @@ abstract class BaseKplexView extends ItemView {
       this.refreshTitle();
     });
     const owner = this.documentSession;
-    owner.bindElastic(new ElasticWorkspaceSession(this.plugin, this.leaf, () => owner.persist()));
+    owner.bindElastic(new ElasticWorkspaceSession(this.plugin, this.leaf, () => owner.persist(), owner.editMode));
     this.centerPresentation = new KplexCenterPresentation(this.plugin.settings, () => {this.app.workspace.requestSaveLayout();});
     if (this.pendingState) {this.restorePresentation(this.pendingState);this.pendingState = null;}
   }

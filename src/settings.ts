@@ -286,7 +286,6 @@ export interface KplexSettings extends StartupIndexPreferences {
   indexUpdateInterval: number;
   /** Retired global preference retained for older plugin versions; device fields own new sessions. */
   /** Restrict K-Plex's vault-content operations and managed native editors. */
-  navigateOnly: boolean;
   neverIndexPaths: string[];
   indexingMode: IndexingMode;
   /** Legacy persisted compatibility field; web links always scan independently in the background. */
@@ -522,7 +521,6 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   minLinkLength: 18,
   indexUpdateInterval: 60000,
   ...STARTUP_INDEX_DEFAULTS,
-  navigateOnly: false,
   neverIndexPaths: [],
   indexingMode: "on-demand",
   urlIndexingMode: "background",
@@ -777,11 +775,12 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     maxZoom?: unknown;
     excalibrainFilepath?: unknown;
     noteTypeStyles?: unknown;
+    navigateOnly?: unknown;
   };
   // Both values belonged to retired render surfaces and carry no K-Plex state.
   const { maxZoom: _legacyMaxZoom, excalibrainFilepath: _legacyDrawingPath, actionPreferencesFuture: _runtimeFuture,
     colorPreferencesFuture: _runtimeColorFuture, graphLensesColorFuture: _runtimeLensColorFuture,
-    appearanceThemesFuture: _runtimeThemesFuture, noteTypeStyles: legacyTypeStyles, ...old } = rawSettings;
+    appearanceThemesFuture: _runtimeThemesFuture, noteTypeStyles: legacyTypeStyles, navigateOnly: _retiredNavigateOnly, ...old } = rawSettings;
   const actionPreferences = migrateActionPreferences(raw);
   const colors = migrateColorPreferences(old.colorPreferences);
   const defaults = old.standardStyleDefaults === "native" || Object.keys(old).length === 0 ? DEFAULT_SETTINGS : LEGACY_DEFAULT_SETTINGS;
@@ -876,7 +875,6 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     colorPreferences: colors.preferences,
     ...(colors.future !== undefined ? { colorPreferencesFuture: colors.future } : {}),
     showCrossLinks: typeof old.showCrossLinks === "boolean" ? old.showCrossLinks : DEFAULT_SETTINGS.showCrossLinks,
-    navigateOnly: old.navigateOnly === true,
     neverIndexPaths: normalizeNeverIndexPaths(old.neverIndexPaths),
     indexingMode: old.indexingMode === "eager" ? "eager" : "on-demand",
     ...sanitizeStartupIndexPreferences(old),
@@ -2627,7 +2625,6 @@ export class KplexSettingTab extends PluginSettingTab {
               {name: translate("settings.singleClickExternalNavigation"), desc: translate("settings.singleClickExternalNavigation.help"), control: {type: "toggle", key: "singleClickExternalNavigation"}},
               { name: translate("settings.ui.auto.fit.on.navigation"), control: { type: "toggle", key: "allowAutozoom" } },
               { name: translate("settings.ui.open.k.plex.in.a.pop.out.window"), desc: translate("settings.ui.when.k.plex.is.opened.and.no.k.plex.view.already.exists"), control: { type: "toggle", key: "startInPopout" } },
-              { name: translate("vaultPolicy.navigateOnly"), desc: translate("vaultPolicy.navigateOnlyHelp"), control: {type: "toggle", key: "navigateOnly"} },
               { name: translate("settings.ui.confirm.before.deleting.files"), desc: translate("settings.ui.ask.before.a.node.context.menu.action.deletes.a.note.usi"), control: { type: "toggle", key: "confirmFileDelete" } },
               { name: translate("settings.confirmFolderDelete"), control: { type: "toggle", key: "confirmFolderDelete" } },
               { name: translate("settings.confirmCanvasFolderMove"), control: { type: "toggle", key: "confirmCanvasFolderMove" } },
@@ -3433,10 +3430,6 @@ export class KplexSettingTab extends PluginSettingTab {
       this.kplexPlugin.refreshIndexActivity(true);
       // The scheduler reads this preference live; saving must not invalidate semantic caches.
       await this.kplexPlugin.saveSettings(false, false);
-      return;
-    }
-    if (key === "navigateOnly") {
-      await this.kplexPlugin.setNavigateOnly(value === true);
       return;
     }
     if (key === "backgroundIndexingEffort") {

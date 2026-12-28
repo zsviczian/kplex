@@ -80,7 +80,8 @@ export class ElasticWorkspaceSession {
   private textUndoStarted = false;
 
   /** The session retains its state across selection changes and React popout remounts. */
-  constructor(private readonly plugin: KplexPlugin, readonly leaf: WorkspaceLeaf, private readonly persist: () => void) {
+  constructor(private readonly plugin: KplexPlugin, readonly leaf: WorkspaceLeaf, private readonly persist: () => void,
+    private readonly editMode?: import("../../../application/CanvasEditMode").CanvasEditMode) {
     this.drafts = new ElasticCanvasDraftStore(plugin.app);
     this.files = new ElasticCanvasFileSession(plugin.app, change => this.fileChanged(change));
     this.sourceDemand = new PlexHierarchyDemand(path => plugin.index.acquireSemanticDemand(path), 16);
@@ -172,7 +173,7 @@ export class ElasticWorkspaceSession {
   private canWrite(): boolean {return !this.inFlight && this.hasWriteAccess();}
 
   /** Keep native writer and overlap checks independent of snapshot write progress. */
-  private hasWriteAccess(): boolean {return !this.disposed && !this.readOnly && !this.locked;}
+  private hasWriteAccess(): boolean {return !this.disposed && !this.editMode?.getSnapshot() && !this.readOnly && !this.locked;}
 
   /** Reflect only the native file/draft key in Obsidian workspace state. */
   getIntent(): ElasticWorkspaceIntent {return {path: this.file?.path ?? this.missingPath, draft: this.recoveryKey};}
@@ -784,7 +785,8 @@ export class ElasticWorkspaceSession {
 
   /** Save As remains available for a separate copy during a lock or conflict. */
   async save(copy = false, tightenTextLinks = false): Promise<boolean> {
-    if (this.inFlight || this.disposed || !this.hasDocument) return false;
+    const canEdit = this.editMode?.capture() ?? (() => true);
+    if (!canEdit() || this.inFlight || this.disposed || !this.hasDocument) return false;
     const as = copy || !this.file || this.baseline?.source !== "elastic";
     if (!as && this.conflict) {await this.promptConflict(); return false;}
     if (!as && (this.locked || this.readOnly)) return false;
@@ -797,7 +799,7 @@ export class ElasticWorkspaceSession {
       const title = this.file?.basename ?? (seed ? this.page(seed)?.name : undefined) ?? this.plugin.translator("elastic.untitled");
       destination = await this.ask(new ElasticFilenameModal(this.plugin.app, this.plugin.translator, title,
         configuredFolder ?? ELASTIC_DEFAULT_FOLDER, configuredFolder === undefined));
-      if (!destination || this.disposed || before !== this.model || this.inFlight) return false;
+      if (!destination || !canEdit() || this.disposed || before !== this.model || this.inFlight) return false;
     }
     this.inFlight = true;
     this.savingInPlace = !as;
@@ -805,12 +807,12 @@ export class ElasticWorkspaceSession {
     let saved = false;
     try {
       const document = this.serialize();
-      const result = destination ? await this.files.saveAs(document, destination.folder, destination.name, this.baseline)
-        : await this.files.save(document, tightenTextLinks ? false : this.allowsParallel, tightenTextLinks);
+      const result = destination ? await this.files.saveAs(document, destination.folder, destination.name, this.baseline, canEdit)
+        : await this.files.save(document, tightenTextLinks ? false : this.allowsParallel, tightenTextLinks, canEdit);
       saved = this.finishSave(result, before);
       if (saved && destination && configuredFolder === undefined) await this.rememberFolder(destination.folder);
       return saved;
-    } catch (error) {this.report("elastic.saveFailed", error); return false;}
+    } catch (error) {if (canEdit()) this.report("elastic.saveFailed", error); return false;}
     finally {
       this.inFlight = false;
       this.savingInPlace = false;

@@ -1,13 +1,15 @@
 # Vault policies
 
-**Navigate-only (vault content)** disables K-Plex operations that create, edit,
-rename, move or delete vault files. It also disables K-Plex managed editors and
-Sidecar editing. Opening a document for inspection can still hand it off to
-Obsidian. Obsidian and other plugins continue to own their normal editing
-behavior. K-Plex may still save its own settings, including ontology
-configuration, history and pins, and maintain its index and caches. Edits
-already accepted by Obsidian or an automated template can finish. K-Plex
-can migrate its own settings while this mode is active.
+Right-click the canvas background and choose **Read-only mode** to explore one
+canvas without editing from it. You can search, follow connections, and open
+existing notes in Obsidian. K-Plex blocks connection drags, managed editors,
+and actions that create, change, move, or delete files or relationships from
+that canvas. It also blocks editing the layout of an Elastic Canvas document.
+Edits already accepted by Obsidian or an automated template can finish.
+
+The checkmark belongs to the current canvas. Choose the menu item again to
+resume editing. Other canvases and notes opened directly in Obsidian remain
+editable. Closing the canvas or reloading K-Plex resets the mode.
 
 **Never index** is in **Indexing config**. Enter one case-sensitive
 vault-relative path per line. A rule matches the exact path and any
