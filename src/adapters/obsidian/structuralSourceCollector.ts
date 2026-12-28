@@ -22,6 +22,7 @@ import {
 } from "../../core/graph/source";
 
 export type StructuralSourceCollectorHost = Readonly<{
+  includes?(path: string): boolean;
   vault: Pick<Vault, "getRoot" | "getMarkdownFiles" | "getFileByPath">;
   metadataCache: Pick<MetadataCache, "getFileCache">;
 }>;
@@ -180,7 +181,7 @@ export function entityFactForFolder(folder: TFolder, revision = folderSourceRevi
  * reconciliation uses this only to preserve the established replay order in a source-local owner;
  * it does not create a dependency catalog and never reads Markdown or MetadataCache.
  */
-export function structuralMarkdownSourceOrder(vault: Pick<Vault, "getRoot">): ReadonlyMap<string, number> {
+export function structuralMarkdownSourceOrder(vault: Pick<Vault, "getRoot">, includes?: (path: string) => boolean): ReadonlyMap<string, number> {
   const root = vault.getRoot();
   if (!(root instanceof TFolder)) return new Map();
   const order = new Map<string, number>();
@@ -189,6 +190,7 @@ export function structuralMarkdownSourceOrder(vault: Pick<Vault, "getRoot">): Re
   while (stack.length) {
     const folder = stack.pop()!;
     for (const item of folder.children) {
+      if (includes?.(item.path) === false) continue;
       if (item instanceof TFolder) stack.push(item);
       else if (item instanceof TFile && item.extension === "md") order.set(item.path, next++);
     }
@@ -404,6 +406,7 @@ export class ObsidianStructuralSourceCollector {
       if (!this.isCurrent()) return null;
       const { folder, revision } = stack.pop()!;
       for (const item of folder.children) {
+        if (this.host.includes?.(item.path) === false) continue;
         if (item instanceof TFolder) {
           if (!(await touch("folder", folder.path, item.path, item.name))) return null;
           // Emit the relationship before the materialized target fact on purpose. C11 permits

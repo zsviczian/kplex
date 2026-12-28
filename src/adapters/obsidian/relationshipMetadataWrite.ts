@@ -120,6 +120,7 @@ export async function writeRelationshipMetadata(app: App, file: TFile, fields: R
   refs.push(["vault", app.vault.on("delete", deleted => { if (deleted === file) cancel(); })]);
   refs.push(["vault", app.vault.on("rename", renamed => { if (renamed === file) cancel(); })]);
   try {
+    if (lifetime.current?.() === false) throw new Error(lifetime.preparingMessage?.() ?? "cancelled");
     await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
       if (settled || file.path !== path || app.vault.getFileByPath(path) !== file || lifetime.current?.() === false) {
         throw new Error(lifetime.preparingMessage?.() ?? "cancelled");

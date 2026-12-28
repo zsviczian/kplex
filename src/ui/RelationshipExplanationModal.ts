@@ -190,13 +190,14 @@ export class RelationshipExplanationModal extends Modal {
       targetTitle?: string;
       hostLeaf?: WorkspaceLeaf;
       initialFocus?: "why" | "sources";
+      canEdit?: () => boolean;
       onStyle?: (invoker: HTMLButtonElement) => void;
     },
     private onClosed: () => void = () => {},
   ) {
     super(plugin.app);
     const doc = this.modalEl.ownerDocument;
-    this.ontologyEditor = new SelectedOntologyEditor(plugin, /** Retire selected-field callbacks when the pair inspection closes or migrates. */ () => !this.closed && this.modalEl.isConnected && this.modalEl.ownerDocument === doc);
+    this.ontologyEditor = new SelectedOntologyEditor(plugin, /** Retire selected-field callbacks when the pair inspection closes or migrates. */ () => this.displayContext?.canEdit?.() !== false && !this.closed && this.modalEl.isConnected && this.modalEl.ownerDocument === doc);
   }
 
   /** Project active field names for additive ontology display without rewriting declaration provenance. */
@@ -220,7 +221,7 @@ export class RelationshipExplanationModal extends Modal {
     if (!this.isCurrent(generation) || this.operation !== "idle" || this.ontologyEditor.active) return;
     this.setOperation("confirming");
     const dialog = this.plugin.openRelationModal({...options,
-      current: /** Closing, migration or refresh retires unaccepted child work. */ () => this.isCurrent(generation),
+      current: /** Closing, migration or refresh retires unaccepted child work. */ () => this.isCurrent(generation) && this.displayContext?.canEdit?.() !== false,
       onClosed: /** Cancel and successful Save both return to the current canonical inspector. */ () => {
         if (this.confirmation !== dialog) return;
         this.confirmation = null;
@@ -443,6 +444,7 @@ export class RelationshipExplanationModal extends Modal {
       row.createDiv({ cls: "kplex-edge-source-removal-coordinate", text: this.plugin.translator("explain.removeCoordinate", {
         note: expected.storagePath, field: expected.fieldKey, target: expected.targetPath,
       }) });
+      if (this.displayContext?.canEdit?.() === false) continue;
       const actions = row.createDiv({cls: "kplex-edge-declaration-actions"});
       const button = iconButton(actions, "unlink", this.plugin.translator("explain.removeRelationship"), /** Capture one still-current physical declaration before showing native confirmation. */ () =>
         this.confirmDeclarationRemoval(evidence, expected, generation));
@@ -515,7 +517,7 @@ export class RelationshipExplanationModal extends Modal {
     if (!this.isCurrent(generation) || this.operation !== "confirming") return;
     this.setOperation("removing");
     try {
-      const changed = await this.plugin.unlinkFrontmatterEvidence(evidence, expected, /** Pre-persistence disposal fences native callback continuation. */ () => this.isCurrent(generation));
+      const changed = await this.plugin.unlinkFrontmatterEvidence(evidence, expected, /** Pre-persistence disposal fences native callback continuation. */ () => this.isCurrent(generation) && this.displayContext?.canEdit?.() !== false);
       if (!this.isCurrent(generation)) return;
       this.setOperation("idle");
       this.refreshDetails(changed ? this.removalOutcome() : this.plugin.translator("explain.removeSourceChanged"));
@@ -653,8 +655,10 @@ export class RelationshipExplanationModal extends Modal {
     }
 
     const actions = this.contentEl.createDiv({cls: "kplex-edge-connection-actions", attr: {"aria-label": this.plugin.translator("explain.connectionActions"), role: "group"}});
-    this.addOntologyEditor(this.contentEl, actions);
-    this.addHiddenAction(actions);
+    if (this.displayContext?.canEdit?.() !== false) {
+      this.addOntologyEditor(this.contentEl, actions);
+      this.addHiddenAction(actions);
+    }
     if (this.displayContext?.onStyle) {
       const style = iconButton(actions, "paintbrush", this.plugin.translator("styleSources.menu"), /** Appearance navigation belongs to the caller's captured style sources. */ () => {
         if (this.isCurrent(generation) && this.operation === "idle") this.displayContext?.onStyle?.(style);

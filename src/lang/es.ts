@@ -2524,6 +2524,14 @@ const spanishTranslations = {
   "elastic.resizeText": "Cambiar tamaño de la nota. Arrastra o usa las flechas.",
   "elastic.textEditorFailed": "Obsidian no pudo abrir el editor de la nota del lienzo.",
   "elastic.imageInsertFailed": "No se pudo insertar la imagen en la nota del lienzo.",
+  "vaultPolicy.neverIndex": "No indexar nunca",
+  "vaultPolicy.neverIndexHelp": "Elige una carpeta o introduce una ruta de la bóveda respetando las mayúsculas y minúsculas. Una carpeta excluye todo su contenido. Cambiar la lista de exclusiones borra la caché del índice y reconstruye el grafo. Mover una carpeta a una ruta excluida o sacarla de ella también vuelve a indexar todo el grafo.",
+  "vaultPolicy.addPath": "Añadir exclusión",
+  "vaultPolicy.removePath": "Quitar la exclusión {path}",
+  "vaultPolicy.applyPaths": "Aplicar rutas",
+  "vaultPolicy.pathChangeFailed": "K-Plex no pudo adaptar la caché. Vuelve a abrir Obsidian para intentarlo de nuevo.",
+  "vaultPolicy.readOnly": "Modo de solo lectura",
+  "vaultPolicy.writeBlocked": "Este lienzo es de solo lectura. Desactiva el modo en el menú contextual del lienzo para editar.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(spanishTranslations);

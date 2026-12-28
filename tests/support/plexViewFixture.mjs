@@ -16,6 +16,7 @@ export async function plexViewModules(entries = []) {
       export class ExtraButtonComponent {} export class Scope {} export class SearchComponent {} export class PluginSettingTab {}
       export class TFile {} export class TFolder {} export const normalizePath=p=>p;
       export const setIcon=()=>{}; export const setTooltip=()=>{}; export const getIcon=()=>null; export const getIconIds=()=>[];
+      export const parseLinktext=value=>{const hash=value.indexOf('#');return hash<0?{path:value,subpath:''}:{path:value.slice(0,hash),subpath:value.slice(hash)}};
       export const getAllTags=()=>[]; export const getLanguage=()=> 'en'; export const Platform={};
     `}));
   }}]});

@@ -2516,6 +2516,14 @@ const japaneseTranslations = {
   "elastic.resizeText": "キャンバスノートのサイズを変更。ドラッグまたは矢印キーを使用します。",
   "elastic.textEditorFailed": "Obsidian でキャンバスノートのエディタを開けませんでした。",
   "elastic.imageInsertFailed": "キャンバスノートに画像を挿入できませんでした。",
+  "vaultPolicy.neverIndex": "インデックス対象外",
+  "vaultPolicy.neverIndexHelp": "フォルダーを選ぶか、保管庫内のパスを入力します。大文字と小文字は区別されます。フォルダーを指定すると、その配下もすべて除外されます。除外リストを変更すると、インデックスのキャッシュが消去され、グラフが再構築されます。フォルダーを除外対象のパスに移動した場合や、そこから移動した場合も、グラフ全体が再インデックスされます。",
+  "vaultPolicy.addPath": "除外パスを追加",
+  "vaultPolicy.removePath": "除外パス {path} を削除",
+  "vaultPolicy.applyPaths": "パスを適用",
+  "vaultPolicy.pathChangeFailed": "K-Plex のキャッシュに除外パスを反映できませんでした。Obsidian を開き直して再試行してください。",
+  "vaultPolicy.readOnly": "読み取り専用モード",
+  "vaultPolicy.writeBlocked": "このキャンバスは読み取り専用です。編集するには、キャンバスのコンテキストメニューで読み取り専用モードを解除してください。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(japaneseTranslations);

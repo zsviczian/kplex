@@ -11,7 +11,7 @@ import { centerGateSettings } from "./support/requestedCenterGateFixture.mjs";
 /** Extract actual host mutation methods; only their native Plugin shell is replaced in the browser. */
 function productionMethods() {
   const source=ts.createSourceFile("main.ts",readFileSync(new URL("../src/main.ts",import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
-  const names=new Set(["captureConnectionOntologyChange","changeConnectionOntology","prepareRelationshipMutation","publishSavedRelationship","mutateRelationshipMetadata","writeRelationship","writeReciprocalRelationship",
+  const names=new Set(["captureCanvasEdit","captureConnectionOntologyChange","changeConnectionOntology","prepareRelationshipMutation","publishSavedRelationship","mutateRelationshipMetadata","writeRelationship","writeReciprocalRelationship",
     "addRelationshipOntology","appendRelationshipReference","clearFrontmatterRelationship","createRelationToPage","addOntologyToConnection","relinkCentralNeighbour",
     "unlinkFrontmatterEvidence","captureFrontmatterUnlinkExpectation","referenceForPage","referenceMatchesTarget","nonTargetReferenceCounts","valueContainsTarget","removeTargetFromValue","stripTargetFromScalar",
     "normalizedNoteReferenceMatches","inverseOntologyField","inverseRelationshipRole","allOntologyFields","ontologyRoleForField","defaultOntologyField","ontologyFieldsForRole","linkNewRelatedFile","createWebLinkRelatedPage","createPlaceholderRelatedPage","normalizedWebUrl","placeholderPath","configuredDisplayNameField"]), methods=[];
@@ -91,7 +91,7 @@ window.makeRelationshipFixture=async (name,inferredParent,includeBodyLink=true)=
  index.state=await builder.bindCompiledGraph(compilation,{materializedFile:facet=>f.files.get(facet.path)??null});
  ok(await index.sourceAcquisition.reconcile(),'Actual index reuses authenticated sources');
  f.acquisition=index.sourceAcquisition;
- const context={...relationshipMethods,app:f.app,index,settings:plugin.settings,translator:key=>key,
+ const context={...relationshipMethods,app:f.app,index,settings:plugin.settings,translator:key=>key,documentSession:()=>null,
   fileCreationAutomation:new M.FileCreationAutomation(f.app,{waiting:()=>{},unavailable:()=>"unavailable",cancelled:()=>"cancelled"}),
   relationshipWriteCancels:new Set(),managedMetadataWrites:new Map(),pruneManagedMetadataWrites:()=>{}};
  f.app.fileManager={generateMarkdownLink:file=>'[['+file.path+']]',processFrontMatter:async(file,update)=>{

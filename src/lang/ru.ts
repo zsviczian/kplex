@@ -2528,6 +2528,14 @@ const russianTranslations = {
   "elastic.resizeText": "Изменить размер заметки. Перетащите угол или используйте стрелки.",
   "elastic.textEditorFailed": "Obsidian не удалось открыть редактор заметки холста.",
   "elastic.imageInsertFailed": "Не удалось вставить изображение в заметку холста.",
+  "vaultPolicy.neverIndex": "Не индексировать",
+  "vaultPolicy.neverIndexHelp": "Выберите папку или введите путь хранилища с учётом регистра. Исключение папки распространяется на всё её содержимое. При изменении списка исключений кэш индекса очищается, а граф строится заново. Перемещение папки в исключённый путь или из него также запускает полную переиндексацию.",
+  "vaultPolicy.addPath": "Добавить исключение",
+  "vaultPolicy.removePath": "Удалить исключение {path}",
+  "vaultPolicy.applyPaths": "Применить пути",
+  "vaultPolicy.pathChangeFailed": "Не удалось обновить кэш K-Plex с учётом исключённых путей. Перезапустите Obsidian и повторите попытку.",
+  "vaultPolicy.readOnly": "Режим только для чтения",
+  "vaultPolicy.writeBlocked": "Этот холст доступен только для чтения. Чтобы внести изменения, отключите режим в контекстном меню холста.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(russianTranslations);

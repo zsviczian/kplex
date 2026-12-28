@@ -68,6 +68,7 @@ export async function prepareMarkdownTemplate(app: App, template: TFile, title: 
     /** Native tp.file.rename/move may relocate this result while parsing; follow only the same
      * native file at its current path, never a replacement occupying either destination. */
     const targetCurrent = (): boolean => valid() && app.vault.getFileByPath(file.path) === file;
+
     if (!targetCurrent()) throw unavailable();
     let rendered = content;
     const executeTemplater = content.includes("<%") && engine;
@@ -80,6 +81,7 @@ export async function prepareMarkdownTemplate(app: App, template: TFile, title: 
         if (typeof rendered !== "string" || !targetCurrent()) throw unavailable();
       }
       await app.vault.process(file, /** Never overwrite a concurrent user/foreign write while a template parser was awaiting. */ latest => {
+
         if (!targetCurrent() || latest !== "") throw unavailable();
         return rendered;
       });

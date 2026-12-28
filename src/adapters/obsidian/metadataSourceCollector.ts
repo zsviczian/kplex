@@ -6,6 +6,7 @@
  * Supplemental frontmatter URL labels reuse current native metadata during live and cached reads;
  * the neutral source format and its strict persisted lexical facts remain unchanged.
  */
+import {canIndexPath, indexedFile} from "./indexPathPolicy";
 import { TFile, type App } from "obsidian";
 import { canonicalWebUrl, webUrlOrigin } from "./urlIdentity";
 import {readDailyNotesSettings} from "./dailyNotes";
@@ -52,6 +53,7 @@ export type DailyNotesSourceSettings = Readonly<{
 }>;
 
 export type ObsidianMetadataSourceHost = Readonly<{
+  includesPath?(path: string): boolean;
   getFileByPath(path: string): TFile | null;
   resolveLinkpath(linkpath: string, sourcePath: string): TFile | null;
   resolvedLinkCount(sourcePath: string, targetPath: string): number;
@@ -110,7 +112,8 @@ export function createObsidianMetadataSourceHost(app: App): ObsidianMetadataSour
     return widget === "date";
   };
   return {
-    getFileByPath: (path) => app.vault.getFileByPath(path),
+    includesPath: path => canIndexPath(app, path),
+    getFileByPath: path => indexedFile(app, path),
     resolveLinkpath: (linkpath, sourcePath) => app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath),
     resolvedLinkCount: (sourcePath, targetPath) => app.metadataCache.resolvedLinks[sourcePath]?.[targetPath] ?? 0,
     datePropertyAssignment,
@@ -466,6 +469,10 @@ export class ObsidianMetadataSourceCollector {
           }
           const relative = normalizePath([daily.folder, rendered].filter(Boolean).join("/"));
           const targetPath = relative.toLowerCase().endsWith(".md") ? relative : `${relative}.md`;
+          if (this.host.includesPath?.(targetPath) === false) {
+            if (!(await touch())) return false;
+            continue;
+          }
           const materialized = this.host.getFileByPath(targetPath);
           const entity = materialized instanceof TFile ? fileRef(materialized) : unresolvedRef(targetPath);
           const record: DatePropertyOccurrence = {

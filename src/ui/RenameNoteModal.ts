@@ -84,8 +84,8 @@ export class RenameNoteModal extends Modal {
 
       this.busy = true;
       try {
-        if (file) await renameNoteWithDisplayName(app, file, newPath, stem, updateDisplayName ? displayField : null, unavailable);
-        else if (folder) await renameFolder(app, folder, newPath, unavailable);
+        if (file) await renameNoteWithDisplayName(app, file, newPath, stem, updateDisplayName ? displayField : null, unavailable, () => this.opened && this.invocation.current?.() !== false);
+        else if (folder) await renameFolder(app, folder, newPath, unavailable, () => this.opened && this.invocation.current?.() !== false);
         this.close();
       } catch (error) {
         new Notice(t(file ? "rename.failed" : "rename.folderFailed", { error: error instanceof Error ? error.message : String(error) }), 5000);

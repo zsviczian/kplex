@@ -9,6 +9,7 @@
  * Mutation checks may retain occurrence multiplicity through the same resolver stream; legacy
  * extraction still deduplicates targets and never creates a competing reference grammar.
  */
+import {canIndexReference} from "../adapters/obsidian/indexPathPolicy";
 import { yieldToHostTask } from "../adapters/obsidian/yieldToHostTask";
 import { canonicalWebUrl } from "../adapters/obsidian/urlIdentity";
 import type { App, CachedMetadata, TFile } from "obsidian";
@@ -168,6 +169,7 @@ export function extractLinksFromValue(app: App, value: unknown, file: TFile): st
 /** Resolve each occurrence through the shared grammar without deduplication, for mutation preservation checks. */
 export function* iterateResolvedLinksFromValue(app: App, value: unknown, file: TFile): IterableIterator<string> {
   for (const reference of iterateLinkReferencesFromValue(value)) {
+    if (!reference.external && !canIndexReference(app, file.path, reference.rawTarget)) continue;
     const target = reference.external ? canonicalWebUrl(reference.rawTarget) : resolveLink(app, reference.rawTarget, file.path);
     if (target) yield target;
   }

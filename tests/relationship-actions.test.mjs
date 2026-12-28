@@ -15,15 +15,15 @@ import ts from "typescript";
 // The real convergence adapter is exercised with host events, not replaced by an immediate success.
 const metadataTemp = mkdtempSync(join(tmpdir(), "kplex-created-metadata-"));
 process.on("exit", () => rmSync(metadataTemp, { recursive: true, force: true }));
-await build({ stdin: { contents: 'export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export {PartialRelatedFileError} from "./src/adapters/obsidian/relatedFileOutcome"; export {ReciprocalRelationshipWriteError} from "./src/adapters/obsidian/reciprocalRelationshipWrite"; export {gateCreationRole,gateGroupRole} from "./src/ui/features/gateRelationshipIntent"; export { normalizeFieldName } from "./src/core/contracts/fieldName"; export { relationLabel } from "./src/core/plex/directionalRelationCaption"; export { captureSurfaceContinuation } from "./src/ui/surfaceContinuation"; export { createTranslator } from "./src/lang/index";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+await build({ stdin: { contents: 'export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export {canIndexPath} from "./src/adapters/obsidian/indexPathPolicy"; export {PartialRelatedFileError} from "./src/adapters/obsidian/relatedFileOutcome"; export {ReciprocalRelationshipWriteError} from "./src/adapters/obsidian/reciprocalRelationshipWrite"; export {gateCreationRole,gateGroupRole} from "./src/ui/features/gateRelationshipIntent"; export { normalizeFieldName } from "./src/core/contracts/fieldName"; export { relationLabel } from "./src/core/plex/directionalRelationCaption"; export { captureSurfaceContinuation } from "./src/ui/surfaceContinuation"; export { createTranslator } from "./src/lang/index";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   outfile: join(metadataTemp, "observer.mjs"), bundle: true, platform: "node", format: "esm" });
-const { gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelatedFileError, SavedRelationshipPendingError: ActualSavedPendingError, ReciprocalRelationshipWriteError, normalizeFieldName: actualNormalizeFieldName, relationLabel: label, captureSurfaceContinuation, createTranslator }
+const { canIndexPath,gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelatedFileError, SavedRelationshipPendingError: ActualSavedPendingError, ReciprocalRelationshipWriteError, normalizeFieldName: actualNormalizeFieldName, relationLabel: label, captureSurfaceContinuation, createTranslator }
   = await import(pathToFileURL(join(metadataTemp, "observer.mjs")));
 
 /** Compile a production callback/method; class-field arrows capture the supplied owning instance. */
 function productionFunction(path, name, dependencies) {
-  dependencies={plugin:{settings:{}},settings:{},gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",
-    elastic:undefined,currentElastic:{current:undefined},spatialPointer:{current:null},updateSpatialPointer:()=>false,...dependencies};
+  dependencies={plugin:{settings:{}},settings:{},canIndexPath,gateCreationRole,gateGroupRole,PartialRelatedFileError,ReciprocalRelationshipWriteError,continuation:"return",
+    canEditCanvas:()=>true,captureCanvasMutation:()=>()=>true,elastic:undefined,currentElastic:{current:undefined},spatialPointer:{current:null},updateSpatialPointer:()=>false,...dependencies};
   if(dependencies.plugin)dependencies.plugin.settings??={};
   const source = ts.createSourceFile(path, readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let expression;
@@ -922,7 +922,7 @@ test('additive-only existing-target commit preserves other ontology declarations
 test('legacy existing-target creation retains automatic relink when pair evidence is unavailable',async()=>{
  const origin=page('R.md'),target=page('B.md'),calls=[];origin.neighbours=new Map([[target.path,{direction:1}]]);
  const context={translator:key=>key,index:{withForegroundPriority:async work=>work(),gateNeighbourPaths:()=>new Set(),isConnected:()=>true,evidenceBetween:()=>[]},prepareRelationshipMutation:async()=>[origin,target],relinkCentralNeighbour:async(...args)=>{calls.push(args);return{state:'saved-published',page:target}},addRelationshipOntology:()=>assert.fail('Legacy caller unexpectedly became additive'),writeRelationship:()=>assert.fail('Connected legacy pair must use its canonical relink owner')};
- const result=await productionFunction('src/main.ts','createRelationToPage',{Notice:class{}}).call(context,origin,'parent',target,'parents');assert.equal(result.state,'saved-published');assert.deepEqual(calls,[[origin,target,'parent','parents',1]]);
+ const result=await productionFunction('src/main.ts','createRelationToPage',{Notice:class{}}).call(context,origin,'parent',target,'parents');assert.equal(result.state,'saved-published');assert.deepEqual(calls.map(args=>args.slice(0,6)),[[origin,target,'parent','parents',1,null]]);assert.equal(calls[0][6](),true);
 });
 
 /** Non-Markdown origins use the existing inverse-storage owner without clearing the Markdown target's other declarations. */

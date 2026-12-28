@@ -300,6 +300,7 @@ export function mountEmbeddedMarkdownLeaf(
   activateHostLeafOnInteraction: () => boolean = () => false,
   preferEmbeddedDrawingFit?: () => boolean,
   onBoundLinkNavigate?: (file: TFile, subpath: string) => void,
+  canEdit: () => boolean = () => true,
 ): EmbeddedMarkdownLeafController {
   const embedded = mountEmbeddedWorkspaceLeaf(app, hostLeaf, mountEl);
   const {leaf, split} = embedded;
@@ -928,7 +929,7 @@ export function mountEmbeddedMarkdownLeaf(
     mountEl.inert = true;
     const operation = (async (): Promise<void> => {
       try {
-        if (file && nativeView instanceof TextFileView && nativeView.file === file
+        if (canEdit() && file && nativeView instanceof TextFileView && nativeView.file === file
           && app.vault.getFileByPath(file.path) === file) {
           await nativeView.save();
           if (!disposed && (leaf.view !== nativeView || currentFile !== file)) throw new Error("Embedded document changed during close");

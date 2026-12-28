@@ -21,6 +21,7 @@ export function createPlexContextMenu(options: {
   fullscreenAvailable: boolean;
   runAction: (id: ActionId) => void;
   reportBug: () => void;
+  readOnly?: {active: boolean; toggle: () => void};
   contributions?: readonly CapturedCanvasViewMenuItem[];
   views?: readonly CapturedCanvasViewMenuItem[];
   breadcrumbsAvailable?: boolean;
@@ -66,6 +67,9 @@ export function createPlexContextMenu(options: {
   menu.addSeparator();
   menu.addItem(/** Native settings owns its existing page and lifetime. */ item => item
     .setTitle(translate("actions.canvasSettings")).setIcon("settings").onClick(() => runAction("view.settings.open")));
+  const readOnly = options.readOnly;
+  if (readOnly) menu.addItem(item => item
+    .setTitle(translate("vaultPolicy.readOnly")).setIcon("lock").setChecked(readOnly.active).onClick(readOnly.toggle));
   menu.addItem(/** Report current Zen state without acquiring or persisting display modes. */ item => item
     .setTitle(translate("actions.canvasZen")).setIcon("scan-eye").setChecked(options.zen)
     .onClick(/** Delegate the exact existing toggle. */ () => runAction("view.zen.toggle")));

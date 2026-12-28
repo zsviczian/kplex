@@ -2516,6 +2516,14 @@ const traditionalChineseTranslations = {
   "elastic.resizeText": "調整畫布筆記大小。拖曳或使用方向鍵。",
   "elastic.textEditorFailed": "Obsidian 無法開啟畫布筆記編輯器。",
   "elastic.imageInsertFailed": "無法在畫布筆記中插入圖片。",
+  "vaultPolicy.neverIndex": "永不索引",
+  "vaultPolicy.neverIndexHelp": "選擇資料夾，或輸入區分大小寫的保管庫相對路徑。排除資料夾時，其下所有路徑也會一併排除。變更排除清單會清除索引快取並重建圖譜。將資料夾移入或移出排除路徑，也會重新索引整個圖譜。",
+  "vaultPolicy.addPath": "新增排除路徑",
+  "vaultPolicy.removePath": "移除排除路徑 {path}",
+  "vaultPolicy.applyPaths": "套用路徑",
+  "vaultPolicy.pathChangeFailed": "K-Plex 無法依照新的排除路徑更新索引快取。請重新開啟 Obsidian 再試一次。",
+  "vaultPolicy.readOnly": "唯讀模式",
+  "vaultPolicy.writeBlocked": "此畫布為唯讀。若要編輯，請在畫布的右鍵選單中關閉唯讀模式。",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(traditionalChineseTranslations);

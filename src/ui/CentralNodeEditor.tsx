@@ -25,6 +25,7 @@ import { TooltipButton } from "./components/TooltipButton";
 export function CentralNodeEditor({
   plugin,
   hostLeaf,
+  canEdit,
   bindingId,
   onCloseReady,
   page,
@@ -44,6 +45,7 @@ export function CentralNodeEditor({
   bindingId?: string;
   onCloseReady?: (close: () => Promise<void>) => (() => void);
   hostLeaf: WorkspaceLeaf;
+  canEdit?: () => boolean;
   page: GraphPage;
   defaultMode: EmbeddedMarkdownMode;
   maximized: boolean;
@@ -64,6 +66,7 @@ export function CentralNodeEditor({
   const controllerRef = useRef<EmbeddedMarkdownLeafController | null>(null);
   const closeReadyRef = useRef(onCloseReady);
   const layoutRef = useRef(onLayout);layoutRef.current = onLayout;
+  const canEditRef = useRef(canEdit);canEditRef.current = canEdit;
   closeReadyRef.current = onCloseReady;
   const fileRef = useRef(page.file);
   const defaultModeRef = useRef(defaultMode);
@@ -88,7 +91,7 @@ export function CentralNodeEditor({
   useLayoutEffect(/** File close saves the native buffer. A URL guest closes with its owning React subtree. */ () => {
     if (useWebFrame) return closeReadyRef.current?.(/** Web guests have no unsaved native document buffer. */ () => Promise.resolve());
     const mount = mountRef.current;
-    if (!mount) return;
+    if (!mount || canEditRef.current?.() === false) return;
     let controller: EmbeddedMarkdownLeafController;
     try {
       controller = mountEmbeddedMarkdownLeaf(plugin.app, hostLeaf, mount, (nextFile) => {
@@ -102,7 +105,7 @@ export function CentralNodeEditor({
       }, /** Sidecar can change focus routing while the same native editor owns unsaved text. */ () => activateHostRef.current,
       /** Read current normal-node policy for opening and untouched reading-mode resizing. */ () =>
         plugin.settings.excalidrawFitOnNodeOpen && !maximizedRef.current,
-      bindingId ? nextFile => onNavigateRef.current(nextFile) : undefined);
+      bindingId ? nextFile => onNavigateRef.current(nextFile) : undefined, () => canEditRef.current?.() !== false);
     } catch (error) {
       console.error("K-Plex failed to create the embedded central leaf.", error);
       setStatus("error");
@@ -161,6 +164,7 @@ export function CentralNodeEditor({
 
   /** Switch only this embedded leaf between Obsidian source and reading modes. */
   const toggleMode = (): void => {
+    if (canEditRef.current?.() === false) return;
     const nextMode: EmbeddedMarkdownMode = mode === "source" ? "preview" : "source";
     setMode(nextMode);
     const controller = controllerRef.current;

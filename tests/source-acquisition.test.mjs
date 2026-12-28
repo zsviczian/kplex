@@ -9,7 +9,7 @@ import { browserBundle } from "./support/browserTypeScript.mjs";
 
 const bundle = await browserBundle([
   "src/adapters/obsidian/sourceAcquisition.ts", "src/index/SourceRepository.ts", "src/index/SourceLocalDependencies.ts", "src/core/parser/metadata.ts", "src/index/GraphBuilder.ts", "src/index/GraphIndex.ts", "src/index/fieldParser.ts", "src/index/ForegroundWorkScheduler.ts",
-  "src/adapters/obsidian/metadataSourceCollector.ts",
+  "src/adapters/obsidian/metadataSourceCollector.ts", "src/adapters/obsidian/indexPathPolicy.ts",
 ], { obsidian: `exports.Platform={isMobile:false}; exports.TFile=class TFile {
   constructor(path){this.path=path;this.name=path.split('/').pop();this.extension=path.split('.').pop();this.basename=path.split('/').pop().replace(/\\.[^.]+$/,'');this.stat={mtime:1,size:100,ctime:1};this.parent={path:''};}
 }; exports.TFolder=class TFolder {constructor(){this.path='';this.name='';this.children=[];this.parent=null;}};
@@ -597,7 +597,7 @@ test('pending-settings replay reaches the canonical dormant source owner and rej
     const owner=file.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='GraphIndex');
     const method=owner.members.find(node=>node.name?.getText(file)==='observeDeferredHostChange').getText(file);
     const code=ts.transpileModule(`class DormantIndex {${method}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-    const Type=Function('TFile',code+';return DormantIndex;')(TFile),index=Object.assign(new Type(),{preparationDeferred:true,diagnosticsClosed:false,sourceAcquisition:dormant});
+    const Type=Function('TFile','canIndexPath',code+';return DormantIndex;')(TFile,window.sourceModules.canIndexPath),index=Object.assign(new Type(),{app:f.app,preparationDeferred:true,diagnosticsClosed:false,sourceAcquisition:dormant});
     f.text.set(source.path,'Status:: after!');assert.deepEqual(source.stat,stats);
     index.observeDeferredHostChange(source,true);
     assert.deepEqual(f.reads,[],'Replaying an observed edit must not read source bodies before admission');assert.deepEqual(f.parses,[]);

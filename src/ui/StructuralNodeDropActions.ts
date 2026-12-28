@@ -13,7 +13,7 @@ import { TagAssignmentModal } from "./TagAssignmentModal";
 import { tagMembershipPair } from "./structuralConnectionActions";
 import { normalizeFieldName } from "../core/contracts/fieldName";
 
-export type StructuralDropOptions = Readonly<{immediateMove?: boolean; semanticRole?: RelationshipRole}>;
+export type StructuralDropOptions = Readonly<{immediateMove?: boolean; semanticRole?: RelationshipRole; current?: () => boolean}>;
 
 /** Cheap capability checks serve hover and dispatch without reading note bodies or source storage. */
 export function structuralDropKind(origin: GraphPage, target: GraphPage): "tag" | "move" | null {
@@ -44,26 +44,27 @@ export class StructuralNodeDropActions {
 
   /** Consume only supported structural targets; moves need native confirmation, tags need an explicit drop. */
   open(origin: GraphPage, target: GraphPage, options: StructuralDropOptions = {}): boolean {
-    if (this.disposed) return false;
+    if (this.disposed || options.current?.() === false) return false;
     const kind = structuralDropKind(origin, target);
     if (kind === "move") {
       // The source's child gate names the destination folder; its parent gate names the item to move.
       // For a file/folder pair, the folder remains the destination regardless of drag direction.
       const [source, folder] = origin.isFolder && (target.file || options.semanticRole === "child")
         ? [target, origin] : [origin, target];
-      return this.openMove(preparePhysicalMove(this.app, source, folder), options.immediateMove);
+      return this.openMove(preparePhysicalMove(this.app, source, folder), options.immediateMove, options.current);
     }
     const pair = kind === "tag" ? tagMembershipPair(origin, target) : null;
-    return pair ? this.assign(pair.note, pair.tag) : false;
+    return pair ? this.assign(pair.note, pair.tag, "tag", false, options.current) : false;
   }
 
   /** Files and canvas folder drags carry native endpoints even while the source graph is cold. */
-  openFolderMove(source: TFolder, target: TFolder, immediateMove: boolean): boolean {
-    return !this.disposed && this.openMove(prepareNativeMove(this.app, source, target), immediateMove);
+  openFolderMove(source: TFolder, target: TFolder, immediateMove: boolean, current?: () => boolean): boolean {
+    return !this.disposed && this.openMove(prepareNativeMove(this.app, source, target), immediateMove, current);
   }
 
   /** Share confirmation, preference handling and guarded native rename across all physical drops. */
-  private openMove(prepared: PhysicalMovePreparation, immediateMove = false): boolean {
+  private openMove(prepared: PhysicalMovePreparation, immediateMove = false, current: () => boolean = () => true): boolean {
+    if (!current()) return false;
     if (!prepared.ok) { new Notice(this.translate(`moveNode.${prepared.reason}`)); return true; }
     if (immediateMove || this.moveConfirmation?.needed() === false) {
       const {plan} = prepared;
@@ -71,7 +72,7 @@ export class StructuralNodeDropActions {
       this.moving.add(plan.source);
       void (async () => {
         try {
-          if (this.disposed) return;
+          if (this.disposed || !current()) return;
           const result = await commitPhysicalMove(this.app, plan);
           if (!this.disposed && (!result.ok || result.warning)) new Notice(this.translate(!result.ok ? `moveNode.${result.reason}` : "moveNode.movedWarning"));
         } catch (error) {if (!this.disposed) new Notice(this.translate("moveNode.failed", {error: error instanceof Error ? error.message : String(error)}));}
@@ -80,7 +81,7 @@ export class StructuralNodeDropActions {
       return true;
     }
     const modal = new MoveToFolderModal(this.app, prepared.plan, this.translate,
-      /** Plugin unload fences unsubmitted operations and late notices. */ () => !this.disposed,
+      /** Plugin unload fences unsubmitted operations and late notices. */ () => !this.disposed && current(),
       /** Remove exactly the shell that retired. */ () => { this.dialogs.delete(modal); }, this.moveConfirmation?.skip);
     this.dialogs.add(modal); modal.open(); return true;
   }
@@ -88,7 +89,7 @@ export class StructuralNodeDropActions {
   /** Drag and conversion share a native draft, one per-file queue and fresh conflict decisions. */
   assign(note: GraphPage, target: GraphPage, initial: TagAssignment = "tag", convert = false, current: () => boolean = () => true): boolean {
     const tag = graphTagValue(target), file = note.file, field = this.noteTypeField();
-    if (this.disposed || !tag || !file || file.extension !== "md") return false;
+    if (this.disposed || !current() || !tag || !file || file.extension !== "md") return false;
     const path = file.path;
     const selection = noteTypeSelection(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}, field);
     const dialog = new TagAssignmentModal(this.app, {tag, name: file.basename, field, selection, initial, convert,

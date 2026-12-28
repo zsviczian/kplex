@@ -15,7 +15,7 @@ import type {Translator} from "../../lang";
 
 type CopyTarget = Readonly<{file: TFile; path: string; subpath?: string}>;
 type CopyReceipt = {readonly token: string; readonly text: string; capture: Readonly<{target: CopyTarget; current: () => boolean; owner: object}> | null};
-type CopyNotice = "copyLink.failed" | "copyLink.fallback" | "copyLink.targetUnavailable" | "copyLink.pathCopied";
+type CopyNotice = "vaultPolicy.writeBlocked" | "copyLink.failed" | "copyLink.fallback" | "copyLink.targetUnavailable" | "copyLink.pathCopied";
 type PathCopy = Readonly<{key: "copyLink.kplexUrl" | "copyLink.obsidianUrl" | "copyLink.vaultPath" | "copyLink.systemPath"; icon: string; copy: () => void}>;
 
 /** Populate the same destination-aware copy formats on notes, saved rows and open canvases. */
@@ -164,6 +164,7 @@ export class NodeLinkClipboard {
     const html = event.clipboardData.getData("text/html");
     const tokens = [...html.matchAll(/data-kplex-node-link="([a-f0-9-]{36})"/g)];
     if (tokens.length !== 1 || tokens[0][1] !== receipt.token || event.clipboardData.getData("text/plain") !== receipt.text) return;
+
     const destination = info.file;
     if (!destination || this.app.vault.getFileByPath(destination.path) !== destination) return;
     const capture = receipt.capture;

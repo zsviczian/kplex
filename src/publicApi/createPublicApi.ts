@@ -107,12 +107,12 @@ export function createPublicApi(plugin:KplexPlugin,current:()=>boolean,status:()
     },
     pins:/** Keep stable occurrence IDs while resolving only the requested page. */ (pins,offset,limit)=>{
       const ids=savedPinEntries(pins).slice(offset,offset+limit);
-      return plugin.readSavedPins(ids.map(row=>row.entry)).map((row,index)=>{
+      return ids.flatMap(({id,entry})=>plugin.readSavedPins([entry]).map(row=>{
         const page=row.path&&!row.canvas?plugin.index.get(row.path):undefined;
         const label=savedPinPresentation(row,page,page?plugin.index.titleFor(page):undefined,plugin.settings,plugin.translator,'').label;
-        return {id:ids[index].id,path:row.path,label,state:row.state,period:row.period,
+        return {id,path:row.path,label,state:row.state,period:row.period,
           kind:row.canvas?'canvas':row.period?'periodic':typeof row.entry==='string'?'fixed':'unsupported'};
-      });
+      }));
     },
     facts:{
       fork:()=>plugin.publicConfigurationThemeFork(),
@@ -133,7 +133,7 @@ export function createPublicApi(plugin:KplexPlugin,current:()=>boolean,status:()
     },
     save:(plan,current)=>plugin.applyPublicConfiguration(plan,current),
   });
-  const service=new PublicApi({configuration,settingsConfiguration,canvas:canvases.port(),graph:createPublicGraphRead(plugin.index),now:()=>window.performance.now(),
+  const service=new PublicApi({configuration,settingsConfiguration,canvas:canvases.port(),graph:createPublicGraphRead(()=>plugin.index),now:()=>window.performance.now(),
     revisions,
     status:/** Reuse the existing passive status path with its cached Markdown total. */ ()=>plugin.index.publicApiStatus(status()),
     completeOntology:/** Live configuration is sufficient; retirement rejects even before disposal. */ (text,cursor,limit)=>{

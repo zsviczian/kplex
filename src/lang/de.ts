@@ -2520,6 +2520,14 @@ const germanTranslations = {
   "elastic.resizeText": "Leinwandnotiz skalieren. Ziehen oder Pfeiltasten verwenden.",
   "elastic.textEditorFailed": "Obsidian konnte den Editor der Leinwandnotiz nicht öffnen.",
   "elastic.imageInsertFailed": "Das Bild konnte nicht in die Leinwandnotiz eingefügt werden.",
+  "vaultPolicy.neverIndex": "Nie indizieren",
+  "vaultPolicy.neverIndexHelp": "Wähle einen Ordner oder gib einen Tresorpfad mit korrekter Groß- und Kleinschreibung ein. Ein Ordner schließt alle enthaltenen Dateien und Unterordner aus. Änderungen an der Ausschlussliste leeren den Index-Cache und bauen den Graphen neu auf. Wird ein Ordner in einen ausgeschlossenen Pfad hinein- oder daraus verschoben, wird der gesamte Graph neu indiziert.",
+  "vaultPolicy.addPath": "Ausschluss hinzufügen",
+  "vaultPolicy.removePath": "Ausschluss {path} entfernen",
+  "vaultPolicy.applyPaths": "Pfade anwenden",
+  "vaultPolicy.pathChangeFailed": "K-Plex konnte den Cache nicht anpassen. Öffne Obsidian erneut, um es noch einmal zu versuchen.",
+  "vaultPolicy.readOnly": "Schreibgeschützter Modus",
+  "vaultPolicy.writeBlocked": "Dieser Canvas ist schreibgeschützt. Deaktiviere den Modus im Kontextmenü des Canvas, um Änderungen vorzunehmen.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(germanTranslations);

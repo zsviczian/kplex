@@ -64,6 +64,7 @@ export class OntologySuggester extends EditorSuggest<string> {
     if (!context || !info) return;
     const bold = this.plugin.settings.boldFields;
     const field = bold ? `**${suggestion}**` : suggestion;
+
     context.editor.replaceRange(`${field}:: `, info.start, info.end);
   }
 }

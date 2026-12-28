@@ -2524,6 +2524,14 @@ const frenchTranslations = {
   "elastic.resizeText": "Redimensionner la note. Faites glisser ou utilisez les flèches.",
   "elastic.textEditorFailed": "Obsidian n’a pas pu ouvrir l’éditeur de la note du canevas.",
   "elastic.imageInsertFailed": "Impossible d’insérer l’image dans la note du canevas.",
+  "vaultPolicy.neverIndex": "Ne jamais indexer",
+  "vaultPolicy.neverIndexHelp": "Choisissez un dossier ou saisissez un chemin du coffre en respectant la casse. Un dossier exclut tout son contenu. Modifier la liste des exclusions efface le cache de l’index et reconstruit le graphe. Déplacer un dossier vers ou hors d’un chemin exclu déclenche aussi une réindexation complète.",
+  "vaultPolicy.addPath": "Ajouter une exclusion",
+  "vaultPolicy.removePath": "Supprimer l’exclusion {path}",
+  "vaultPolicy.applyPaths": "Appliquer les chemins",
+  "vaultPolicy.pathChangeFailed": "K-Plex n’a pas pu adapter son cache. Rouvrez Obsidian pour réessayer.",
+  "vaultPolicy.readOnly": "Mode lecture seule",
+  "vaultPolicy.writeBlocked": "Ce canevas est en lecture seule. Désactivez ce mode dans son menu contextuel pour faire des modifications.",
 } as const satisfies LocaleTranslationMap;
 
 return buildLocaleCatalog(frenchTranslations);

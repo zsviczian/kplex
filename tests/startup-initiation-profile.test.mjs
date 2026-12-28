@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
 import ts from 'typescript';
 import {loadPortableModules} from './support/portableTypeScript.mjs';
 import {instrumentInitiationSources,initiationBanner,initiationFooter,replaceProfileAnchor} from '../scripts/testing/obsidian/buildStartupProfile.mjs';
+const vaultPolicies=loadPortableModules(['src/adapters/obsidian/indexPathPolicy.ts']).exports;
+const {CanvasEditMode}=loadPortableModules(['src/application/CanvasEditMode.ts']).exports;
 const pinContracts=loadPortableModules(['src/core/plex/periodicPins.ts','src/core/plex/savedPins.ts','src/core/plex/appearanceThemes.ts','src/core/contracts/appearance.ts']).exports;
 const {savedNodeHistory,elasticWorkspaceIntent}=loadPortableModules(
  ['src/core/plex/savedCanvasDestination.ts','src/core/plex/views/elastic/workspaceIntent.ts']).exports;
@@ -95,10 +98,10 @@ for(const route of ['openActionSettings','openSettings'])test('explicit Settings
 });
 
 /** Compile the actual initialization/fence/unload owners against finite native ports and a controllable data promise. */
-function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
+function asyncInitializationFixture({layoutReady=true,nativeCss=false,pathCache}={}){
  const source=ts.createSourceFile('main.ts',readFileSync(new URL('../src/main.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true),plugin=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='KplexPlugin');
  const methods=new Set(['onload','initializePlugin','whenInitialized','finishInitialization','installPreRestoreChangeFence','onunload','scheduleSettingsTabRegistration','registerSettingsTab','onExternalSettingsChange','register','activateView','installExternalSettings','refreshPeriodicPins','stopPeriodicPinTimer','readSavedPins',
-  'subscribeSidecar','subscribeKplexVisibility','notifySidecar']);
+  'subscribeSidecar','subscribeKplexVisibility','notifySidecar','pathPolicySignature','cachePathPolicy','createVaultIndex','replaceIndexPathPolicy']);
  const fields=plugin.members.filter(node=>ts.isPropertyDeclaration(node)&&node.initializer&&(node.initializer.kind===ts.SyntaxKind.NullKeyword||node.initializer.kind===ts.SyntaxKind.TrueKeyword||node.initializer.kind===ts.SyntaxKind.FalseKeyword||ts.isNumericLiteral(node.initializer)||ts.isNewExpression(node.initializer)&&['Map','Set','WeakMap','WeakSet','Promise','PublicationSitePreview'].includes(node.initializer.expression.getText(source))));
  const text='class InitializingPlugin extends NativePlugin {'+fields.map(node=>node.getText(source)).join('\n')+'\n'+plugin.members.filter(node=>ts.isMethodDeclaration(node)&&methods.has(node.name.getText(source))).map(node=>node.getText(source)).join('\n')+'\n}';
  let resolveData,rejectData;const data=new Promise((resolve,reject)=>{resolveData=resolve;rejectData=reject;}),calls=[],notices=[],errors=[],views=new Map(),jobs=new Map();let timer=0;
@@ -106,7 +109,7 @@ function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
  class File{constructor(path){this.path=path;this.extension='md';this.stat={mtime:1,ctime:1,size:1};}}class Folder{constructor(path){this.path=path;}}
  const readyCallbacks=new Set();let nativeReady=layoutReady;
  const files=new Map(),workspace={...events(),containerEl:{ownerDocument:{}},onLayoutReady(callback){calls.push('layout-registered');if(nativeReady)callback();else readyCallbacks.add(callback);},getLeavesOfType:()=>[]},vault={...events(),getFileByPath:path=>files.get(path)??null};
- const app={workspace,vault,metadataCache:events()},mainWindow={performance:{now:()=>0},setTimeout(callback,delay){const id=++timer;jobs.set(id,{callback,delay});return id;},clearTimeout(id){jobs.delete(id);}};
+ const app={workspace,vault,metadataCache:events()},mainWindow={crypto:webcrypto,performance:{now:()=>0},setTimeout(callback,delay){const id=++timer;jobs.set(id,{callback,delay});return id;},clearTimeout(id){jobs.delete(id);}};
  class NativePlugin{constructor(){this.app=app;this.releases=[];this._loaded=true;this.settings={lastActivePath:'DEFAULT'};this.translator=key=>key;}register(release){this.releases.push(release);}registerEvent(ref){this.register(()=>ref.release?.());}registerView(id,create){views.set(id,create);this.register(()=>views.delete(id));}registerDomEvent(){}registerHoverLinkSource(){}registerEditorSuggest(){calls.push('suggest');}addRibbonIcon(_id,_label,run){this.ribbon=run;}registerInterval(){}loadData(){calls.push('load');return data;}unload(){if(!this._loaded)return;this._loaded=false;for(const release of this.releases.splice(0))release();this.onunload();}
   /** Model the host URI registration without dispatching a URL during startup. */
   registerObsidianProtocolHandler(action,handler){assert.equal(action,'kplex');assert.equal(typeof handler,'function');}
@@ -114,17 +117,61 @@ function asyncInitializationFixture({layoutReady=true,nativeCss=false}={}){
  let resolveCss,rejectCss,enteredCss,cssAttached=false;
  const css=new Promise((resolve,reject)=>{resolveCss=resolve;rejectCss=reject;}),cssEntered=new Promise(resolve=>{enteredCss=resolve;});
  if(nativeCss)Object.defineProperty(NativePlugin.prototype,'loadCSS',{configurable:true,writable:true,value:function(...args){calls.push(['css',this,args]);enteredCss();return css.then(value=>{cssAttached=true;this.register(()=>{cssAttached=false;});return value;});}});
- class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}observeSnapshotMarkdownEdit(file){calls.push(['snapshot-edit',file]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}}
+ class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}observeSnapshotMarkdownEdit(file){calls.push(['snapshot-edit',file]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}readIndexPathPolicy(){return pathCache.read();}writeIndexPathPolicy(signature){return pathCache.write(signature);}async retireIndexPathPolicy(){calls.push('retire-path-cache');return true;}}
  class Tab{disposeOntologySettings(){}disposeActionSettings(){}}
- const dependencies={NativePlugin,window:mainWindow,installNativeStartupGate:nativeStartupGateFor(mainWindow),NodeLinkClipboard:class{dispose(){}},LocalVideoThumbnails,PublicationSitePreview,createObsidianTranslator:()=>key=>key,TFile:File,TFolder:Folder,savedNodeHistory,
-  migrateAndMergeSettings:raw=>structuredClone(raw),startupIndexPolicy:settings=>({device:'desktop',mode:settings.indexingMode,beforeView:false}),readObsidianPresentationEnvironment:()=>({device:'desktop',keyConvention:'windows'}),migrateActionPreferences:raw=>({preferences:raw.actionPreferences,migrated:false,issues:[],skippedDefaults:[]}),captureSettingsPolicy:()=>({}),classifySettingsChange:()=>({render:false,nodeVisuals:false,semanticInvalidation:false}),appearanceThemes:pinContracts,STYLE_SETTINGS_KEYS:pinContracts.STYLE_SETTINGS_KEYS,isPeriodicPin:pinContracts.isPeriodicPin,resolveSavedPins:pinContracts.resolveSavedPins,GraphIndex:Index,
+ const dependencies={...vaultPolicies,NativePlugin,window:mainWindow,installNativeStartupGate:nativeStartupGateFor(mainWindow),NodeLinkClipboard:class{dispose(){}},LocalVideoThumbnails,PublicationSitePreview,createObsidianTranslator:()=>key=>key,TFile:File,TFolder:Folder,savedNodeHistory,
+  migrateAndMergeSettings:raw=>({neverIndexPaths:[],...structuredClone(raw)}),startupIndexPolicy:settings=>({device:'desktop',mode:settings.indexingMode,beforeView:false}),readObsidianPresentationEnvironment:()=>({device:'desktop',keyConvention:'windows'}),migrateActionPreferences:raw=>({preferences:raw.actionPreferences,migrated:false,issues:[],skippedDefaults:[]}),captureSettingsPolicy:()=>({}),classifySettingsChange:()=>({render:false,nodeVisuals:false,semanticInvalidation:false}),appearanceThemes:pinContracts,STYLE_SETTINGS_KEYS:pinContracts.STYLE_SETTINGS_KEYS,isPeriodicPin:pinContracts.isPeriodicPin,resolveSavedPins:pinContracts.resolveSavedPins,GraphIndex:Index,
   createPublicApi:owner=>{calls.push('api');return{api:{v1:{configuration:{list:()=>owner.settings.lastActivePath}}},canvases:{},dispose(){calls.push('api-dispose');}};},publishPublicApiWindows:(_workspace,api)=>{mainWindow.kplexApi=api;return()=>{delete mainWindow.kplexApi;};},fixedPinPaths:()=>[],KPLEX_VIEW_TYPE:'plex',KPLEX_SIDEPANEL_VIEW_TYPE:'sidebar',KplexSettingTab:Tab,KplexView:class{},KplexSidepanelView:class{},OntologySuggester:class{},Notice:class{constructor(message){notices.push(message);}},console:{error:(...args)=>errors.push(args)},registerFileMenus(){}};
  Object.assign(dependencies,{KPLEX_YOUTUBE_VIEW_TYPE:'kplex-youtube-player',KplexYouTubePlayerView:class{}});
  const js=ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,Type=Function(...Object.keys(dependencies),js+';return InitializingPlugin;')(...Object.values(dependencies)),owner=new Type();
- Object.assign(owner,{supportEvents:{record(){},dispose(){}},startupDiagnostics:{begin(){},mark(){},observeActivityBoundary(){},dispose(){}},fileCreationAutomation:{dispose(){}},startIndexingHistory(){},initializeSettingsReconciliation(){calls.push('reconciliation');},registerSavedPathListeners(){},refreshPeriodicPins(){},stopPeriodicPinTimer(){},initializeActions(){calls.push('actions');this.actionManager={dispose(){}};},dismissKplexMenu(){},restoreCollapsedPlex(){},registerOntologyContextMenu(){},updateStyleSettings:async()=>{},captureAppearanceOwner:()=>({}),prepareIndexIfRequested(){},addSettingTab(){calls.push('settings-tab');}});
+ Object.assign(owner,{supportEvents:{record(){},dispose(){}},startupDiagnostics:{begin(){},mark(){},observeActivityBoundary(){},dispose(){}},fileCreationAutomation:{dispose(){}},startIndexingHistory(){},initializeSettingsReconciliation(){calls.push('reconciliation');},registerSavedPathListeners(){},refreshPeriodicPins(){},stopPeriodicPinTimer(){},initializeActions(){calls.push('actions');this.actionManager={dispose(){}};},dismissKplexMenu(){},restoreCollapsedPlex(){},registerOntologyContextMenu(){},updateStyleSettings:async()=>{},captureAppearanceOwner:()=>({}),retireVaultEditing(){},rebindIndexViews(){},prepareIndexIfRequested(replacedPathPolicy){if(replacedPathPolicy)calls.push('prepare-replacement');},addSettingTab(){calls.push('settings-tab');}});
  const saved={kplexInitialized:true,lastActivePath:'Saved.md',navigationHistory:[],pinnedNodes:[],actionPreferences:{},indexUpdateInterval:0,indexingMode:'on-demand',futureSetting:{keep:true}};
  const runStartup=()=>{const entry=[...jobs].find(([,job])=>job.delay===0);if(entry){jobs.delete(entry[0]);entry[1].callback();}};
  return{owner,workspace,vault,files,File,mainWindow,calls,notices,errors,views,jobs,runStartup,cssEntered,resolveCss,rejectCss,get cssAttached(){return cssAttached;},ready(){nativeReady=true;for(const callback of [...readyCallbacks]){readyCallbacks.delete(callback);callback();}},resolve:raw=>resolveData(raw??saved),reject:rejectData,saved};
+}
+
+for (const phase of ['startup marker read', 'replacement marker write']) {
+ test('a synced exclusion becomes authoritative during '+phase, async () => {
+  const {promise:markerEntered,resolve:enterMarker} = Promise.withResolvers();
+  const {promise:markerRelease,resolve:releaseMarker} = Promise.withResolvers();
+  const writes=[];
+  const pathCache = {
+   async read(){enterMarker();return markerRelease;},
+   async write(signature){writes.push(signature);if(phase==='replacement marker write'&&writes.length===1){enterMarker();await markerRelease;}},
+  };
+  const f=asyncInitializationFixture({pathCache}), owner=f.owner;
+  const first=['Initial'], latest=['Private'];
+  const firstMarker=await owner.cachePathPolicy(owner.pathPolicySignature(first));
+  const latestMarker=await owner.cachePathPolicy(owner.pathPolicySignature(latest));
+  try {
+   await owner.onload();
+   f.runStartup();
+   f.resolve({...f.saved,neverIndexPaths:phase==='startup marker read'?first:[]});
+   let completion=owner.whenInitialized();
+   let retiredOwner;
+   if(phase==='replacement marker write'){
+    assert.equal(await completion,true);
+    retiredOwner=owner.index;
+    owner.settings.neverIndexPaths=first;
+    completion=owner.replaceIndexPathPolicy(first,false);
+   }
+   await markerEntered;
+   retiredOwner??=owner.index;
+   owner.installExternalSettings({...owner.settings,neverIndexPaths:latest});
+   assert.equal(vaultPolicies.canIndexPath(owner.app,'Private/Note.md'),false);
+   assert.equal(vaultPolicies.canIndexPath(owner.app,'Initial/Note.md'),true);
+   assert.equal(owner.pathPolicyChanging,true,'Index preparation stays fenced during marker I/O');
+   releaseMarker(firstMarker);
+   await completion;
+   assert.equal(owner.pathPolicyChanging,false);
+   assert.notEqual(owner.index,retiredOwner);
+   assert.equal(owner.indexPathSignature,owner.pathPolicySignature(latest));
+   assert.deepEqual(writes,phase==='startup marker read'?[latestMarker]:[firstMarker,latestMarker]);
+   assert.equal(f.calls.filter(call=>call==='retire-path-cache').length,1);
+   assert.equal(f.calls.includes('prepare-replacement'),phase==='replacement marker write');
+   assert.deepEqual(f.errors,[]);
+  } finally {releaseMarker(firstMarker);owner.unload();f.jobs.clear();}
+ });
 }
 
 test('already-ready startup waits for native CSS and yields past the host clock continuation before reading saved settings',async()=>{
@@ -336,7 +383,7 @@ function pendingViewFixture({initialization}={}){
  const dependencies={ItemView,Scope:class{},KplexDocumentSession:null,KplexCenterPresentation:null,PlexViewSession:class{restore(value){this.value=value;}getState(){return this.value??{};}dispose(){}},PlexFootprints:class{dispose(){}},builtInPlexViews:{},nodeId:value=>value,nativeLeafId:(workspace,owner)=>workspace.getLeafById(owner.id)===owner?owner.id:null,KplexDisplayModes:Display,readObsidianPresentationEnvironment:()=>({device:'desktop'}),registerDisplayModeUnload:()=>()=>{},createRoot:()=>({render:node=>{calls.push('render');node.props.onReady();},unmount(){}}),KplexApp:()=>{},exports:{},require:()=>({jsx:(type,props)=>({type,props})}),console};
  const code=ts.transpileModule(docText+'\n'+centerText+'\n'+viewText,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  delete dependencies.KplexDocumentSession;delete dependencies.KplexCenterPresentation;
- Object.assign(dependencies,{ElasticWorkspaceSession:ElasticSession,elasticWorkspaceIntent});
+ Object.assign(dependencies,{CanvasEditMode,ElasticWorkspaceSession:ElasticSession,elasticWorkspaceIntent});
  const Type=Function(...Object.keys(dependencies),code+';return BaseKplexView;')(...Object.values(dependencies)),view=new Type(leaf,plugin);view.getSurface=()=> 'leaf';leaf.view=view;
  return{view,leaf,content,attrs,calls,settings,resolve:value=>{authoritative=value;resolveReady(value);}};
 }

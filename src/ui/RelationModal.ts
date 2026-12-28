@@ -3,6 +3,7 @@
  * shared selector owns all six direction choices. Exact replacement approval and partial-write
  * receipts stay plugin-owned; this shell owns localized feedback, frozen retry intent and cleanup.
  */
+import {indexedFiles} from "../adapters/obsidian/indexPathPolicy";
 import {KplexModal as Modal, FormSetting as Setting, formField, formActions, labelIconButton} from "../adapters/obsidian/KplexModal";
 import {createElement} from "react";
 import {createRoot, type Root} from "react-dom/client";
@@ -123,7 +124,7 @@ export class RelationModal extends Modal {
     if (this.options.fixedTarget) return [];
     const q = this.query.trim().toLowerCase();
     const blocked = this.plugin.index.gateNeighbourPaths(this.options.origin, gateForRole(this.semanticRole));
-    return this.plugin.app.vault.getMarkdownFiles()
+    return indexedFiles(this.plugin.app, this.plugin.app.vault.getMarkdownFiles())
       .filter((file) => file.path !== this.options.origin.path)
       .filter((file) => !blocked.has(file.path))
       .filter((file) => !q || file.basename.toLowerCase().includes(q) || file.path.toLowerCase().includes(q))

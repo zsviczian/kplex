@@ -19,6 +19,8 @@ export type SurfaceRegistration = Readonly<{id: string; generation: number; read
 export type CommandContext = Readonly<{sharedCenter: NodeRef | null; windowId?: string; preferredSurfaceId?: string; editorInvocationId?: string; focusRegion?: FocusRegion}>;
 export type ActionManagerOptions = Readonly<{readCommandContext: (request: ActionRequest) => CommandContext; implementations?: ActionImplementations; validateNode?: (node: NodeRef) => boolean;
   resolveSidecarFold?: (request: ActionRequest) => SidecarFoldRoute; validateSidecarFold?: (target: SidecarFoldTarget) => boolean;
+  blocked?: (context: ActionContext) => string | null;
+  captureExecution?: (context: ActionContext) => (() => boolean) | undefined;
   onError?: (error: unknown, context: ActionContext) => void}>;
 export type PreparedAction = Readonly<{state: "rejected"; reasonKey: string} | {state: "accepted"; run: () => Promise<ActionOutcome>; cancel: () => void}>;
 type Registered = {registration: SurfaceRegistration; order: number; interactionOrder: number};
@@ -104,6 +106,7 @@ export class ActionManager {
     if (resolved.availability.state === "disabled") return {state: "rejected", reasonKey: resolved.availability.reasonKey};
     const {context, registration, implementation} = resolved, guard = this.guardKey(context);
     if (guard && this.guards.has(guard)) return {state: "rejected", reasonKey: "actions.busy"};
+    const executionCurrent = this.options.captureExecution?.(context);
     const guardToken = {surfaceId: context.surfaceId, generation: context.generation};
     if (guard) this.guards.set(guard, guardToken);
     let promise: Promise<ActionOutcome> | null = null, cancelled = false;
@@ -116,6 +119,9 @@ export class ActionManager {
         try {
           if (cancelled || !this.contextLive(context, registration)) return {status: "cancelled"};
           const executionContext: ActionContext = {...context, snapshot: context.surfaceId ? this.readSnapshot(context.surfaceId) ?? undefined : context.snapshot};
+          const blocked = this.options.blocked?.(executionContext);
+          if (blocked) return {status: "unavailable", reasonKey: blocked};
+          if (executionCurrent?.() === false) return {status: "cancelled"};
           const availability = implementation.availability(executionContext);
           if (availability.state === "disabled") return {status: "unavailable", reasonKey: availability.reasonKey};
           const outcome = await implementation.execute(executionContext);
@@ -192,6 +198,8 @@ export class ActionManager {
     if (typeof sidecarFold === "string") return sidecarFold;
     const context: ActionContext = {request: captureRequest(request), metadata, surfaceId: registration?.id, generation: registration?.generation, snapshot, invocationSnapshot: snapshot, target,
       ...(sidecarFold ? {sidecarFold} : {})};
+    const blocked = this.options.blocked?.(context);
+    if (blocked) return blocked;
     if (!this.contextLive(context)) return "actions.target-unavailable";
     const implementation = sidecarFoldAction ? this.options.implementations?.[request.id]
       : registration?.implementations?.[request.id] ?? this.options.implementations?.[request.id];

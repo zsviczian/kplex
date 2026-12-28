@@ -27,6 +27,7 @@
  * Index status animates passive host effort through CSS; a paused background has a steady red dot.
  * The settings menu shares a vault-independent CLI handoff through its invoking window's clipboard.
  */
+import {indexedFiles, canIndexNodePath} from "../adapters/obsidian/indexPathPolicy";
 import { subscribeAppearanceSources } from "../adapters/obsidian/colorChanges";
 import {CanvasViewContributionController} from "./plexViews/CanvasViewContributionController";
 import {MarkdownHelpModal} from "./MarkdownHelpModal";
@@ -392,6 +393,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   }, [wander, displayModes]);
   const actionDialogs = useRef(new Set<{ close(): void }>());
   const dialogSerial = useRef(0);
+  const readOnly = useSyncExternalStore(documentSession.editMode.subscribe, documentSession.editMode.getSnapshot);
+  useEffect(/** Policy activation retires work captured by open canvas dialogs. */ () => {
+    if (readOnly) for (const dialog of actionDialogs.current) dialog.close();
+  }, [readOnly]);
   useEffect(/** Retire captured modal actions before a migrated/unmounted surface can receive work. */ () => () => {
     for (const dialog of actionDialogs.current) dialog.close();
     actionDialogs.current.clear();
@@ -519,6 +524,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
    * Explicit destinations may reroot after the outgoing editor saves, before changing attention or history.
    */
   const activate = useCallback((target: GraphPage, record = true, syncDocuments = true, origin: "user" | "wander" | "follow" = "user", reroot = false, preparedElastic = false): boolean => {
+    if (!canIndexNodePath(plugin.app, target.path) || target.file && !canIndexNodePath(plugin.app, target.file.path)) return false;
     if (target.isFolder && !graphFolder(plugin.app, target)) return false;
     const alreadyCentral = target.path === activePathRef.current;
     if (reroot && target.file && plugin.app.vault.getFileByPath(target.file.path) !== target.file) return false;
@@ -1134,6 +1140,10 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   /** Open the target through the host while preserving this surface's document for external-link routing. */
   /** Center the accepted existing note and ensure its managed sidecar is open without toggling it. */
   const centerAndOpenSidecar = useCallback(async (target: GraphPage) => {
+    if (documentSession.editMode.getSnapshot()) {
+      await plugin.openPage(target, hostLeaf.view.containerEl.ownerDocument, {hostLeaf});
+      return;
+    }
     if (elasticActive && target.path !== activePathRef.current) {
       const current = documentSession.plexView.capture(), prepare = graphActionPorts.current?.prepareEditorTransition;
       if (prepare && (!await prepare() || !current())) return;
@@ -1400,7 +1410,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !nodeLinkDragSource(plugin.app)) {
       event.preventDefault(); event.stopPropagation();
       const origin = plugin.index.get(activePathRef.current);
-      if (origin) plugin.openExternalFileImports(origin, externalFilesPayload(event.dataTransfer), "child", hostLeaf, actions.surfaceId);
+      if (origin && !documentSession.editMode.getSnapshot()) plugin.openExternalFileImports(origin, externalFilesPayload(event.dataTransfer), "child", hostLeaf, actions.surfaceId);
       return;
     }
     let target = draggedGraphPage(plugin.app, plugin.index, event);
@@ -1467,7 +1477,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       const target = row.path && !row.canvas ? plugin.index.get(row.path) : undefined;
       const presentation = savedPinPresentation(row, target, target ? plugin.index.titleFor(target) : undefined, paintSettings, translate, page?.path ?? "", activeCanvasPath);
       return {label: presentation.label, icon: presentation.icon, detail: presentation.detail, disabled: !(presentation.actionable ?? presentation.available), value: {pin: row.id}};
-    }) : [...plugin.settings.navigationHistory].reverse().map(/** Retain unavailable saved rows explicitly. */ entry => {
+    }) : plugin.settings.navigationHistory.filter(entry => canIndexNodePath(plugin.app, typeof entry === "string" ? entry : entry.path)).reverse().map(/** Retain unavailable saved rows explicitly. */ entry => {
       if (isSavedCanvasDestination(entry)) {
         const file = plugin.app.vault.getFileByPath(entry.path);
         return {label: savedCanvasLabel(entry.path), icon: SAVED_CANVAS_ICON, detail: entry.path, disabled: !file, value: file ? {canvas: file} : null};
@@ -1627,7 +1637,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     actionDialogs.current.delete(modal);
     if (!choice || !current()) return;
     if (choice.value === "attention") {await newElasticHere(seed); return;}
-    const files = plugin.app.vault.getMarkdownFiles();
+    const files = indexedFiles(plugin.app, plugin.app.vault.getMarkdownFiles());
     const picker: ActionTargetPicker<TFile> = new ActionTargetPicker(plugin.app, files.map(/** Keep exact captured files through the native picker lifetime. */ file =>
       ({label: file.basename, detail: file.path, value: file, icon: "file-text"})), translate("elastic.chooseSeed"),
       /** An obsolete picker cannot seed another canvas. */ file => {
@@ -1642,7 +1652,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   const pickElasticFile = (all = false): void => {
     if (!elastic) return;
     const folder = elastic.folder, current = documentSession.plexView.capture();
-    const files = plugin.app.vault.getFiles().filter(/** This inventory is requested only when explicitly choosing a saved document. */ file =>
+    const files = indexedFiles(plugin.app, plugin.app.vault.getFiles()).filter(/** This inventory is requested only when explicitly choosing a saved document. */ file =>
       file.extension.toLowerCase() === "canvas" && (all || folder === "/" && !file.path.includes("/") || file.path.startsWith(folder + "/")));
     const rows: ActionPickerItem<TFile | null>[] = files.map(file => ({label: file.basename, detail: file.path, value: file, icon: "waypoints"}));
     if (!all) rows.push({label: translate("elastic.allVaultsFiles"), value: null, icon: "folder-open"});
@@ -1750,7 +1760,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   const elasticPort: ElasticGraphPort | undefined = elasticActive && elastic ? {
     documentKey: elastic.key, projection: elastic.projection, page: elastic.page, contentBounds: elastic.contentBounds,
     isAnchored: id => elastic.member(id)?.anchored === true,
-    startMove: elastic.startMove, setMovementPending: elastic.setMovementPending, readOnly: !elastic.isEditable(), isEditable: elastic.isEditable,
+    startMove: elastic.startMove, setMovementPending: elastic.setMovementPending, readOnly: readOnly || !elastic.isEditable(),
+    isEditable: () => !documentSession.editMode.getSnapshot() && elastic.isEditable(),
     alwaysShowGates: elastic.alwaysShowGates, admit: elastic.admit, admitUrl: elastic.admitUrl, measurements: rows => elastic.setMeasurements(rows), labels: {
       exportHandle: translate("elastic.exportHandle"), expand: translate("elastic.expand"), collapse: translate("elastic.collapse"),
       expandRole: translate("elastic.expandRole"),
@@ -1758,7 +1769,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     toggle: (id, role, options) => {void elastic.toggle(id, role,
       path => activateElasticSurvivor(path, options?.prepareAttentionRemoval), options?.loadMore, options?.accepts);},
     canvasMenu: appendElasticFileMenu,
-    editingTextCard: elastic.editingTextCard, textEditorWritable: elastic.textEditorWritable, textSourcePath: elastic.file?.path,
+    editingTextCard: readOnly ? undefined : elastic.editingTextCard, textEditorWritable: !readOnly && elastic.textEditorWritable, textSourcePath: elastic.file?.path,
     editTextCard: id => elastic.editTextCard(id), changeTextCard: (id, value) => elastic.changeTextCard(id, value),
     foldTextCard: (id, folded) => elastic.foldTextCard(id, folded), resizeTextCard: (id, bounds) => elastic.resizeTextCard(id, bounds),
     textCardMaximumSize: elastic.textCardMaximumSize,
@@ -1817,7 +1828,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     edgeMenu: appendElasticEdgeMenu,
   } : undefined;
   /** Save is shared by the canvas menu and configurable shortcuts. */
-  const canSaveElastic = (): boolean => Boolean(elasticActive && elastic?.hasDocument && !elastic.busy && !elastic.locked && !elastic.readOnly);
+  const canSaveElastic = (): boolean => Boolean(!documentSession.editMode.getSnapshot() && elasticActive && elastic?.hasDocument && !elastic.busy && !elastic.locked && !elastic.readOnly);
   const appImplementations: SurfaceActionImplementations = {
     "node.activate": savedDestinationAction,
     "node.open-exploration": uiAction(/** Open the selected native Canvas through the existing desktop/phone destination owner. */ async context => {
@@ -2152,7 +2163,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       {elasticActive && elastic?.hasDocument && !elastic.file && <button type="button" className="is-active" disabled aria-current="page">
         <ObsidianIcon name={SAVED_CANVAS_ICON} size={12} /><span className="kplex-history-text">{translate("elastic.untitled")}</span>
       </button>}
-      {plugin.settings.navigationHistory.slice(-14).reverse().map((entry, indexValue) => {
+      {plugin.settings.navigationHistory.filter(entry => canIndexNodePath(plugin.app, typeof entry === "string" ? entry : entry.path)).slice(-14).reverse().map((entry, indexValue) => {
         if (isSavedCanvasDestination(entry)) {
           const file = plugin.app.vault.getFileByPath(entry.path), title = savedCanvasLabel(entry.path);
           const current = entry.path === activeCanvasPath && historyCanvas === file;
@@ -2454,7 +2465,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       <main className="kplex-workspace">
         <section className="kplex-graph-area" data-kplex-tooltip-boundary>
           {ViewLabels && <ViewLabels translate={translate} configuration={readViewConfiguration(plexViewDefinition, plugin.settings.canvasViewSettings)} />}
-          <PlexGraph publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={reflowFilteredScene && !elasticActive ? "reflow" : "keep"} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest} elastic={elasticPort}
+          <PlexGraph canvasEditMode={documentSession.editMode} readOnly={readOnly} publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={reflowFilteredScene && !elasticActive ? "reflow" : "keep"} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest} elastic={elasticPort}
           onToggleVisibility={/** Match the Views and lenses controls without changing the active filter. */ key =>
             key === "renderSiblings" ? setSiblingVisibility(!plugin.settings.renderSiblings) : toggleToolbarSetting(key)}
             onEditStyleLens={/** A canvas source menu opens only this canvas's existing lens editor. */ id => setStyleLensRequest(previous => ({id, sequence: (previous?.sequence ?? 0) + 1}))}
@@ -2482,7 +2493,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
       </main>
 
       {sidecarAvailable && <div className={`kplex-sidecar-controls is-${sidecarEdgePosition}${sidecarOpen ? " is-open" : " is-closed"}`} aria-label={translate("app.sidecarControls")}>
-        <button type="button" className="kplex-sidecar-primary" disabled={uriCenter && !sidecarOpen} aria-pressed={sidecarOpen} aria-label={sidecarOpen ? translate("app.closeSidecar") : translate("app.openSidecarAt", { position: physicalPositionLabel(sidecarEdgePosition, translate) })} onClick={/** Capture any modifier without changing ordinary toolbar/command toggle defaults. */ event => actions.dispatch({ id: "view.sidecar.toggle", source: "toolbar", args: { maximize: hasClickModifier(event) } })}><ObsidianIcon name={sidecarOpen ? closeSidecarIcon : openSidecarIcon} size={16} /></button>
+        <button type="button" className="kplex-sidecar-primary" disabled={readOnly || uriCenter && !sidecarOpen} aria-pressed={sidecarOpen} aria-label={sidecarOpen ? translate("app.closeSidecar") : translate("app.openSidecarAt", { position: physicalPositionLabel(sidecarEdgePosition, translate) })} onClick={/** Capture any modifier without changing ordinary toolbar/command toggle defaults. */ event => actions.dispatch({ id: "view.sidecar.toggle", source: "toolbar", args: { maximize: hasClickModifier(event) } })}><ObsidianIcon name={sidecarOpen ? closeSidecarIcon : openSidecarIcon} size={16} /></button>
         {adjacentSidecar && <SidecarAttachControls position={sidecarEdgePosition}
           toLeaf={Boolean(!uriCenter && (page?.file || page?.url))} toPlex={plugin.getAdjacentSidecarTarget(hostLeaf) !== null}
           toLeafLabel={translate("actions.view.sidecar.attach-from-center")} toPlexLabel={translate("actions.view.sidecar.attach-from-pane")}

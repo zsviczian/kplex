@@ -12,7 +12,7 @@ import { build } from 'esbuild';
 
 const temporary = mkdtempSync(join(tmpdir(), 'kplex-action-host-'));
 process.on('exit', () => rmSync(temporary, { recursive: true, force: true }));
-await build({ stdin: { contents: 'export * from "./src/core/plex/viewPresentation"; export * from "./src/core/contracts/ontologyConfiguration"; export * from "./src/ui/KplexDocumentSession"; export * from "./src/core/plex/actionPreferences"; export * from "./src/adapters/obsidian/actionNode"; export * from "./src/application/ActionManager"; export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export * from "./src/core/parser/metadata"; export * from "./src/index/ForegroundWorkScheduler"; export * from "./src/adapters/obsidian/settingsNavigation";', resolveDir: fileURLToPath(new URL('..', import.meta.url)) }, outfile: join(temporary, 'contracts.mjs'), bundle: true, platform: 'node', format: 'esm' });
+await build({ stdin: { contents: 'export * from "./src/core/plex/viewPresentation"; export * from "./src/core/contracts/ontologyConfiguration"; export * from "./src/ui/KplexDocumentSession"; export * from "./src/core/plex/actionPreferences"; export * from "./src/adapters/obsidian/actionNode"; export * from "./src/application/ActionManager"; export * from "./src/application/CanvasEditMode"; export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export * from "./src/core/parser/metadata"; export * from "./src/index/ForegroundWorkScheduler"; export * from "./src/adapters/obsidian/settingsNavigation";', resolveDir: fileURLToPath(new URL('..', import.meta.url)) }, outfile: join(temporary, 'contracts.mjs'), bundle: true, platform: 'node', format: 'esm' });
 await build({entryPoints:[fileURLToPath(new URL('../src/adapters/obsidian/hiddenPropertyName.ts',import.meta.url))],outfile:join(temporary,'hidden-property.mjs'),bundle:true,platform:'node',format:'esm'});
 const contracts = await import(pathToFileURL(join(temporary, 'contracts.mjs')));
 const {suggestHiddenProperty}=await import(pathToFileURL(join(temporary,'hidden-property.mjs')));
@@ -50,7 +50,8 @@ test('Hidden name proposal prefers current cached native property registry and f
 
 /** Extract the real callback with its sync/async contract intact, excluding native startup. */
 function method(name, dependencies = {}) {
-  dependencies={nativeLeafId:contracts.nativeLeafId,ontologyConfiguration:contracts.ontologyConfiguration,...dependencies};
+  dependencies={nativeLeafId:contracts.nativeLeafId,ontologyConfiguration:contracts.ontologyConfiguration,
+    actionEditsCanvas:contracts.actionEditsCanvas,...dependencies};
   const source = ts.createSourceFile('src/main.ts', readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
   let expression;
   function visit(node) {
@@ -63,7 +64,14 @@ function method(name, dependencies = {}) {
   }
   visit(source); assert(expression, name);
   const code = ts.transpileModule(`const selected = ${expression};`, { compilerOptions: { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.None } }).outputText;
-  return Function(...Object.keys(dependencies), `${code}; return selected;`)(...Object.values(dependencies));
+  const selected = Function(...Object.keys(dependencies), `${code}; return selected;`)(...Object.values(dependencies));
+  if (!/this\.(captureCanvasEdit|isCanvasReadOnly)\(/.test(expression)) return selected;
+  return function(...args) {
+    this.documentSession ??= () => null;
+    this.captureCanvasEdit ??= method("captureCanvasEdit");
+    this.isCanvasReadOnly ??= method("isCanvasReadOnly");
+    return selected.apply(this, args);
+  };
 }
 /** Supply real independent session values to the existing native structural ports. */
 function documentSessions(owner) {
@@ -130,7 +138,7 @@ test('explicit Open in tab overrides phone and desktop startup defaults without 
 test('Sidecar open protects its native split through pending layout and releases on failure', async () => {
   const open = method('openSidecar'), host = {}, leaf = {}, page = {};
   let releaseLayout, notified = false, layoutCalls = 0, repairedSize = false;
-  const owner = { sidecarMovingHosts: new Set(),sidecarLeaves:new Map(),
+  const owner = { settings: {}, isCanvasReadOnly: () => false, captureCanvasEdit: () => () => true, sidecarMovingHosts: new Set(),sidecarLeaves:new Map(),
     ensureSidecarLeaf() { assert(this.sidecarMovingHosts.has(host));this.sidecarLeaves.set(host,leaf); return leaf; },
     async openPageInSidecarLeaf(actualLeaf, actualPage) { assert.equal(actualLeaf, leaf); assert.equal(actualPage, page); assert(this.sidecarMovingHosts.has(host)); },
     waitForWorkspaceLayout() { return ++layoutCalls === 1 ? new Promise(resolve => { releaseLayout = resolve; }) : Promise.resolve(); },

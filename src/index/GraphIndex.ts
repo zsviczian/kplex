@@ -161,6 +161,7 @@
  * close subtree/native inputs independently of unrelated graph publications. Per-file commit
  * receipts retire coordinator backlog before subscriber notifications can deliver later edits.
  */
+import {canIndexPath, indexedFile, indexedFiles, canIndexNodePath, indexableBody, indexableFrontmatter} from "../adapters/obsidian/indexPathPolicy";
 import {captureAttachmentVisibility, isAttachmentVisible, attachmentVisibilitySignature} from "../core/plex/attachmentVisibility";
 import {GATE_ANALYTICS_ROLES, summarizeGateAnalytics, type GateAnalytics, type GateAnalyticsRole, type GateAnalyticsRow, type GateAnalyticsTarget} from "../core/plex/gateAnalytics";
 import {CLASSIC_NEIGHBOR_ROLES, classicSiblingCandidateLimit, projectClassicNeighborhood} from "../core/plex/views/classic/projection";
@@ -1182,7 +1183,7 @@ export class GraphIndex {
    * only the last save per owner. Neither kind of receipt grants freshness or write proof. */
   observeSnapshotMarkdownEdit(file: TFile): void {
     if (this.diagnosticsClosed || file.extension !== "md" || !this.semanticDemandCounts.size && !this.snapshotForegroundWindow?.edits
-      || this.app.vault.getFileByPath(file.path) !== file) return;
+      || indexedFile(this.app, file.path) !== file) return;
     // Source acquisition can finish before MetadataCache sends changed/resolve. Pin the
     // displayed Eager read at modify, while the relationship patch is still outstanding.
     // This is the existing read-only handover, retired at full graph acknowledgement.
@@ -1208,10 +1209,11 @@ export class GraphIndex {
 
   /** Lightweight dormant invalidation reuses the source owner's coalesced native observations. */
   observeDeferredHostChange(item: TAbstractFile, bodyChanged = true, oldPath?: string): void {
+    if (!canIndexPath(this.app, item.path)) return;
     if (this.preparationDeferred && !this.diagnosticsClosed) {
       this.sourceAcquisition.observeBeforeStart(item instanceof TFile ? item : undefined, bodyChanged, oldPath);
       if (!(item instanceof TFile)) for (const path of this.urlOwnerEvents.keys()) {
-        if (!this.app.vault.getFileByPath(path)) this.urlOwnerEvents.delete(path);
+        if (!indexedFile(this.app, path)) this.urlOwnerEvents.delete(path);
       }
     }
   }
@@ -1252,7 +1254,7 @@ export class GraphIndex {
   private canRecoverVisibleContributors(center: string): boolean {
     if (this.isOnDemandMode() || !(this.hasBlockingBackgroundBuild() || !this.onDemandBaselineReady
         && (this.sourceBackedStartup || this.hasRejectedStructuralPreview()))
-      || this.app.vault.getFileByPath(center)?.extension !== "md") return false;
+      || indexedFile(this.app, center)?.extension !== "md") return false;
     for (const lease of this.recoveryPresentationLeases.values()) {
       const selected = lease.get(center);
       if (selected && (selected.size > 1 || selected.size === 1 && !selected.has(center))) return true;
@@ -1305,7 +1307,7 @@ export class GraphIndex {
         /** Unnotified replacement/rename retires the selected attempt; it never authorizes a new incarnation. */
         const attemptOwnersCurrent = (owners: NonNullable<NonNullable<typeof proof>["attemptedOwners"]>): boolean =>
           [...owners].every(/** Keep physical observations independent of metadata availability changes. */
-            ([file, observed]) => file.path === observed.path && this.app.vault.getFileByPath(observed.path) === file
+            ([file, observed]) => file.path === observed.path && indexedFile(this.app, observed.path) === file
               && fileRevisionMatches(file, observed.revision) && this.sourceAcquisition.getFileRevision(file) === observed.event);
         /** An unchanged native owner's metadata can arrive before notification; that alone may re-admit it. */
         const attemptsCurrent = (owners: NonNullable<NonNullable<typeof proof>["attemptedOwners"]>): boolean =>
@@ -1315,7 +1317,7 @@ export class GraphIndex {
           || [...paths].every(/** Existing selected owners need no repeated body acquisition. */ path => proof.paths.has(path)))) return;
         const attemptedOwners = new Map<TFile, Readonly<{ path: string; revision: FileRevision; event: number; metadataAvailable: boolean }>>();
         for (const path of paths) {
-          const file = this.app.vault.getFileByPath(path);
+          const file = indexedFile(this.app, path);
           if (file) attemptedOwners.set(file, { path, revision: captureFileRevision(file),
             event: this.sourceAcquisition.getFileRevision(file), metadataAvailable: file.extension !== "md" || Boolean(this.app.metadataCache.getFileCache(file)) });
         }
@@ -1343,7 +1345,7 @@ export class GraphIndex {
         const ownerCurrent = (file: TFile): boolean => {
           const observed = attemptedOwners.get(file);
           return current() && Boolean(observed && file.path === observed.path
-            && this.app.vault.getFileByPath(observed.path) === file && fileRevisionMatches(file, observed.revision)
+            && indexedFile(this.app, observed.path) === file && fileRevisionMatches(file, observed.revision)
             && observed.event === this.sourceAcquisition.getFileRevision(file)
             && (file.extension !== "md" || metadata.get(file) === this.app.metadataCache.getFileCache(file)));
         };
@@ -1371,7 +1373,7 @@ export class GraphIndex {
           const preparation = new Set([...initialAccepted, ...cover]);
           let bytes = 0;
           for (const path of preparation) {
-            const file = this.app.vault.getFileByPath(path);
+            const file = indexedFile(this.app, path);
             if (!file || file.extension !== "md") continue;
             if (path === centerPath || cover.has(path)) bytes += file.stat.size;
             if (bytes > 64 * 1024 * 1024 || !ownerCurrent(file)) return;
@@ -1450,7 +1452,7 @@ export class GraphIndex {
       const endpoint = scope.pages.get(path)?.file;
       const owners = center === path ? proof.owners : endpoint && proof.owners.has(endpoint)
         ? [[endpoint, proof.owners.get(endpoint)!] as const] : [];
-      for (const [file, observed] of owners) if (file.path !== observed.path || this.app.vault.getFileByPath(observed.path) !== file
+      for (const [file, observed] of owners) if (file.path !== observed.path || indexedFile(this.app, observed.path) !== file
         || !fileRevisionMatches(file, observed.revision) || observed.event !== this.sourceAcquisition.getFileRevision(file)) { current = false; break; }
       if (current && scope.pages.has(path)) return scope;
     }
@@ -1522,6 +1524,29 @@ export class GraphIndex {
     if (!this.sourceAcquisition.isInventoryEnabled()) this.enableGlobalSourceInventoryIfConfigured();
   }
 
+  /** Compare storage ownership once, before the normal restore/admission path. */
+  readIndexPathPolicy(): Promise<string | null> {return this.indexedDb.readIndexPathPolicy();}
+
+  /** Assign validated empty storage to the new rule set. */
+  writeIndexPathPolicy(signature: string): Promise<void> {return this.indexedDb.writeIndexPathPolicy(signature);}
+
+  /** Remove retired graph/source caches and historically used vault-side snapshot files. */
+  async retireIndexPathPolicy(): Promise<boolean> {
+    const deletion = this.purgePersistentIndexCache(true);
+    this.destroy();
+    const dir = this.plugin.manifest?.dir;
+    if (dir && await this.app.vault.adapter.exists(dir)) {
+      const listing = await this.app.vault.adapter.list(dir);
+      for (const path of listing.files) {
+        if (path.slice(0, path.lastIndexOf("/")) === dir
+          && /^kplex-index-(?:snapshot-v[12]|.+-(?:pages|evidence)-[0-9]+)\.json$/.test(path.slice(dir.length + 1))) {
+          await this.app.vault.adapter.remove(path);
+        }
+      }
+    }
+    return deletion;
+  }
+
   /** Estimate only this plugin's persistent payload; invoked by the settings page, never startup. */
   estimatePersistentIndexBytes(): Promise<number | null> { return this.indexedDb.estimateStoredBytes(); }
 
@@ -1529,9 +1554,9 @@ export class GraphIndex {
    * Stop source, graph and cache work before deleting disposable index storage; restart is required.
    * Retire aggregate alias membership immediately so cancelled preparation cannot retain or rebuild it.
    */
-  async purgePersistentIndexCache(): Promise<boolean> {
+  async purgePersistentIndexCache(allowConnectionDrain = false): Promise<boolean> {
     this.retirePhysicalFolderInventory();
-    if (this.persistentCachePurged) return this.indexedDb.purgeAndClose();
+    if (this.persistentCachePurged) return this.indexedDb.purgeAndClose(allowConnectionDrain);
     this.persistentCachePurged = true;
     this.nativeFolderGateProofs = new WeakMap();
     this.folderGateInfo = new WeakMap();
@@ -1549,7 +1574,7 @@ export class GraphIndex {
     this.onDemandIndexed.clear();
     this.onDemandBuildWaiters.clear();
     this.urlAliasFacets.clear();
-    return this.indexedDb.purgeAndClose();
+    return this.indexedDb.purgeAndClose(allowConnectionDrain);
   }
 
   /**
@@ -1576,7 +1601,7 @@ export class GraphIndex {
       for (const path of window.paths) {
         const signature = this.semanticFingerprints.get(path), hot = this.fieldCache.get(path);
         if (!signature || signature !== hot?.semanticSignature || window.edits.has(path)) continue;
-        const file = this.app.vault.getFileByPath(path);
+        const file = indexedFile(this.app, path);
         if (!file || hot.mtime !== file.stat.mtime || this.sourceAcquisition.needsBodyRead(file)) continue;
         (window.retiredPeers ??= new Map()).set(path, {file, signature, baseline: window.baselines,
           event: this.sourceAcquisition.getFileRevision(file)});
@@ -1610,7 +1635,7 @@ export class GraphIndex {
       if (keepPinStyles) for (const path of fixedPinPaths(this.plugin.settings.pinnedNodes ?? [])) {
         const page = next.pages.get(path), previous = this.state.pages.get(path);
         if (page?.file?.extension !== "md" || previous?.file !== page.file || previous.mtime !== page.file.stat.mtime
-          || this.app.vault.getFileByPath(path) !== page.file) continue;
+          || indexedFile(this.app, path) !== page.file) continue;
         const status = this.presentationStatuses.get(page);
         if (status?.noteType === "pending") page.noteType = previous.noteType;
         if (status?.styleTags === "pending") {
@@ -1762,7 +1787,7 @@ export class GraphIndex {
         for (const path of candidates) {
           await this.workScheduler.checkpoint(2);
           if (!current()) return;
-          const file = this.app.vault.getFileByPath(path);
+          const file = indexedFile(this.app, path);
           if (!file || file.extension !== "md") continue;
           const token = this.onDemandIndexed.get(path);
           if (!token?.dirty && token?.file === file && token.mtime === file.stat.mtime && token.size === file.stat.size
@@ -1775,7 +1800,7 @@ export class GraphIndex {
           // A selected file may exist only in the just-published local scope. The ordinary patch
           // compiler needs physical canonical membership; existing admission adds no source proof.
           if (this.state.pages.get(path)?.file !== file) this.insertCreatedFile(file);
-          if (!current() || this.app.vault.getFileByPath(path) !== file || !fileRevisionMatches(file, revision)) return;
+          if (!current() || indexedFile(this.app, path) !== file || !fileRevisionMatches(file, revision)) return;
           const result = await this.patchMarkdownPaths([path], {
             // A completed Eager handover can drop the local admission token while its canonical
             // source fingerprint remains valid. Let the ordinary exact-input no-op check run only
@@ -1784,14 +1809,14 @@ export class GraphIndex {
               : this.fieldCache.get(path)?.semanticPolicyRevision !== policy, isCurrent: current,
           });
           if (!current() || result.outcome !== "patched" || !fileRevisionMatches(file, revision)
-            || this.app.vault.getFileByPath(path) !== file) return;
+            || indexedFile(this.app, path) !== file) return;
           this.onDemandIndexed.set(path, { file, mtime: revision.mtime, size: revision.size, policyRevision: policy });
           this.plugin.startupDiagnostics?.mark("on-demand-center-patched");
           if (path === centerPath) {
             // Newly parsed center-only declarations can discover physical targets absent from the
             // host aggregate map. They remain direct owners, never recursive neighbor expansion.
             const direct = [...(this.state.pages.get(centerPath)?.neighbours.keys() ?? [])]
-              .filter(target => this.app.vault.getFileByPath(target)?.extension === "md");
+              .filter(target => indexedFile(this.app, target)?.extension === "md");
             candidates.splice(1, candidates.length - 1, ...[...new Set([...direct, ...candidates.slice(1)])].slice(0, 63));
             if (candidates.length > 1) await this.publishOnDemandHostScope(centerPath, current);
           }
@@ -1827,7 +1852,7 @@ export class GraphIndex {
   private hasCurrentOnDemandCachedScope(centerPath: string): boolean {
     const cached = this.onDemandCachedScopes.get(centerPath);
     return Boolean(cached && this.onDemandCachedSourceRevision === this.plugin.getIndexSourceRevision()
-      && [...cached.pages.values()].every(page => !page.file || this.app.vault.getFileByPath(page.path) === page.file
+      && [...cached.pages.values()].every(page => !page.file || indexedFile(this.app, page.path) === page.file
         && Boolean(this.snapshotFileRevisions.get(page) && fileRevisionMatches(page.file, this.snapshotFileRevisions.get(page)!))));
   }
 
@@ -1837,11 +1862,11 @@ export class GraphIndex {
     if (!hint) return "endpoint-unverified";
     const file = page.file, physical = hint.physical;
     if (!file) {
-      if (physical || !page.isTag && !page.isFolder && !page.url && this.app.vault.getFileByPath(page.path)) return "endpoint-replaced";
+      if (physical || !page.isTag && !page.isFolder && !page.url && indexedFile(this.app, page.path)) return "endpoint-replaced";
       return;
     }
     if (!physical) return "endpoint-unverified";
-    if (physical.file !== file || file.path !== page.path || this.app.vault.getFileByPath(page.path) !== file) return "endpoint-replaced";
+    if (physical.file !== file || file.path !== page.path || indexedFile(this.app, page.path) !== file) return "endpoint-replaced";
     if (page.mtime !== physical.revision.mtime || physical.ctime !== file.stat.ctime
       || !fileRevisionMatches(file, physical.revision)) return "endpoint-changed";
     return undefined;
@@ -2045,7 +2070,7 @@ export class GraphIndex {
     const contributors = attempt?.contributors;
     let retryBodies: Map<string, ParsedBodyMetadata> | undefined;
     while (current() && !this.hasCurrentCanonicalCenter(centerPath)) {
-      const file = this.app.vault.getFileByPath(centerPath);
+      const file = indexedFile(this.app, centerPath);
       if (file && (file.extension !== "md" || !this.app.metadataCache.getFileCache(file))) return;
       if (!file && (centerPath.startsWith("folder:") || this.hostPreview.hasTag(centerPath) || /^(?:https?|obsidian):\/\//i.test(centerPath))) return;
       // A placeholder owns no Markdown. Its direct incoming host witnesses own the declarations;
@@ -2063,14 +2088,14 @@ export class GraphIndex {
       const source = this.plugin.getIndexSourceRevision(), host = this.hostPreview.observationRevision();
       const maintenance = this.sourceAcquisition.getMaintenanceRevision();
       const owners = new Map(candidates.flatMap(/** Capture native inputs once before reading any selected body. */ path => {
-        const owner = this.app.vault.getFileByPath(path), metadata = owner && this.app.metadataCache.getFileCache(owner);
+        const owner = indexedFile(this.app, path), metadata = owner && this.app.metadataCache.getFileCache(owner);
         return owner?.extension === "md" && metadata ? [[path, {file: owner, physical: captureFileRevision(owner), metadata,
           // A speculative contributor must keep its original creation stamp through publication.
           ctime: warm && owner.stat.ctime,
           event: this.sourceAcquisition.getFileRevision(owner)}] as const] : [];
       }));
       /** An unrelated native resolve can interrupt compilation without changing any lexical input. */
-      const inputsCurrent = (): boolean => current() && this.app.vault.getFileByPath(centerPath) === file
+      const inputsCurrent = (): boolean => current() && indexedFile(this.app, centerPath) === file
         && source === this.plugin.getIndexSourceRevision()
         && (!warm || warm === this.snapshotForegroundWindow && !warm.editCount
           && warm.publication === this.publicationRevision && warm.structure === this.hostStructuralRevision
@@ -2081,7 +2106,7 @@ export class GraphIndex {
       /** Check each native file, event and cache identity during reads and again before publication. */
       const ownersCurrent = (): boolean => {
         for (const [path, owner] of owners) {
-          if (owner.file.path !== path || this.app.vault.getFileByPath(path) !== owner.file || !fileRevisionMatches(owner.file, owner.physical)
+          if (owner.file.path !== path || indexedFile(this.app, path) !== owner.file || !fileRevisionMatches(owner.file, owner.physical)
             || warm && owner.file.stat.ctime !== owner.ctime
             || owner.event !== this.sourceAcquisition.getFileRevision(owner.file)
             || owner.metadata !== this.app.metadataCache.getFileCache(owner.file)) return false;
@@ -2183,7 +2208,7 @@ export class GraphIndex {
    * physical-center selection stays unchanged; deleted-center metadata does not expand body input. */
   private *existingReadNeighbourPaths(centerPath: string, selected?: Iterable<string>): Iterable<string> {
     yield* selected ?? this.state.pages.get(centerPath)?.neighbours.keys() ?? [];
-    if (!selected || !this.app.vault.getFileByPath(centerPath)) {
+    if (!selected || !indexedFile(this.app, centerPath)) {
       yield* this.hostPreviewScopes.get(centerPath)?.pages.get(centerPath)?.neighbours.keys() ?? [];
       const semantic = this.semanticScopes.get(centerPath);
       if (semantic && this.deletedSemanticReads.has(semantic) && this.semanticScopeReadAllowed(semantic)) {
@@ -2226,7 +2251,7 @@ export class GraphIndex {
         bodyForPath: async path => {
           const requested = await requestedBody?.(path);
           if (requested) return requested;
-          const file = this.app.vault.getFileByPath(path), hot = this.fieldCache.get(path);
+          const file = indexedFile(this.app, path), hot = this.fieldCache.get(path);
           if (file && hot?.mtime === file.stat.mtime && !this.sourceAcquisition.needsBodyRead(file)) return hot.body;
           const owner = this.urlOwners.get(path);
           const body = owner?.file === file && owner.mtime === file?.stat.mtime && owner.size === file?.stat.size
@@ -2324,7 +2349,7 @@ export class GraphIndex {
           // the peer's full host neighborhood with that same body, including off-screen links.
           const body = selected?.bodies.get(path);
           if (body && this.visibleRecoveryScope(path) === recovered) return body;
-          const file = this.app.vault.getFileByPath(path), hot = this.fieldCache.get(path);
+          const file = indexedFile(this.app, path), hot = this.fieldCache.get(path);
           if (file && hot?.mtime === file.stat.mtime && !this.sourceAcquisition.needsBodyRead(file)) return hot.body;
         const owner = this.urlOwners.get(path);
         return owner?.file === file && owner.mtime === file?.stat.mtime && owner.size === file?.stat.size
@@ -2441,7 +2466,7 @@ export class GraphIndex {
           || !this.sourceAcquisition.hasSemanticDependencies() || !this.sourceAcquisition.isInventoryEnabled()) return;
         const next = this.sourceAcquisition.pendingGraphSources()?.entries().next();
         if (!next || next.done) break;
-        const [path, sequence] = next.value, file = this.app.vault.getFileByPath(path);
+        const [path, sequence] = next.value, file = indexedFile(this.app, path);
         if (!file) {
           this.dematerializeFile(path);
           this.sourceAcquisition.acknowledgeGraphDeletion(path, sequence);
@@ -2513,7 +2538,7 @@ export class GraphIndex {
    * compilation. Its existing body entry supplies policy identity only; the ordinary patch still
    * acquires current input and checks its exact fingerprint, native incarnation and final revision. */
   private hasCompiledEagerSource(path: string): boolean {
-    const file = this.app.vault.getFileByPath(path);
+    const file = indexedFile(this.app, path);
     return !this.isOnDemandMode() && Boolean(file && this.state.pages.get(path)?.file === file
       && this.semanticFingerprints.has(path) && this.fieldCache.get(path)?.semanticPolicyRevision === this.semanticPolicyRevision);
   }
@@ -2523,7 +2548,7 @@ export class GraphIndex {
    * Only a direct canonical file commit invokes onCommitted, before notifying subscribers.
    * Return true only if its writer finished successfully after that publication. */
   refreshVisibleMarkdownPath(path: string, onCommitted?: (path: string) => void): Promise<boolean> {
-    const selected = this.app.vault.getFileByPath(path);
+    const selected = indexedFile(this.app, path);
     if (this.progressiveVisibleRefresh && selected?.extension === "md" && [...this.semanticDemandCounts.keys()]
       .some(center => center === path || this.hasReadableNeighbour(center, path))) this.progressiveVisibleRefresh?.(selected);
     if (this.usesLocalForeground() && !this.hasCompiledEagerSource(path)) {
@@ -2538,7 +2563,7 @@ export class GraphIndex {
     return this.withForegroundPriority(async () => {
       // Defer a newly scheduled visible patch while an actual mutation owns the higher lane.
       await this.workScheduler.checkpoint(2);
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       if (!file || file.extension !== "md" || this.diagnosticsClosed) return false;
       if (!this.building && this.state.pages.has(path)) {
         return (await this.patchMarkdownPaths([path], {onCommitted})).outcome === "patched";
@@ -2590,7 +2615,7 @@ export class GraphIndex {
     if (this.diagnosticsClosed) return;
     let changed = false;
     for (const path of new Set(paths)) {
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       const folder = !file && path.startsWith("folder:")
         ? path === "folder:/" ? this.app.vault.getRoot() : this.app.vault.getFolderByPath(path.slice("folder:".length)) : null;
       const previous = this.currentPhysicalSearchPage(path);
@@ -2610,7 +2635,7 @@ export class GraphIndex {
   /** Prime native files/folders and loaded tag metadata once after layout-ready, without durable/body work. */
   async primePhysicalSearchCatalog(): Promise<void> {
     if (this.preparationDeferred || this.diagnosticsClosed || this.persistentCachePurged) return;
-    const inventory = this.app.vault.getAllLoadedFiles?.() ?? this.app.vault.getFiles();
+    const inventory = indexedFiles(this.app, this.app.vault.getAllLoadedFiles?.() ?? this.app.vault.getFiles());
     const files = new Map<string, TFile>(), folders: TFolder[] = [];
     for (const entry of inventory) {
       if (entry instanceof TFile) files.set(entry.path, entry);
@@ -2696,7 +2721,7 @@ export class GraphIndex {
     for (const page of preview.state.pages.values()) this.hostPreviewSettings.set(page, preview.settings);
     for (const page of preview.state.pages.values()) if (page.isFolder) {
       const native = page.path === "folder:/" ? this.app.vault.getRoot() : this.app.vault.getFolderByPath(page.path.slice("folder:".length));
-      if (native) this.nativeFolderDegrees.set(page, { structuralRevision, degree: native.children.length + Number(Boolean(native.parent)) });
+      if (native) this.nativeFolderDegrees.set(page, { structuralRevision, degree: indexedFiles(this.app, native.children).length + Number(Boolean(native.parent)) });
     }
     for (const [path, gates] of preview.structuralGates ?? []) {
       const page = preview.state.pages.get(path);
@@ -2722,12 +2747,12 @@ export class GraphIndex {
     const nativeDegrees = new Map<GraphPage, number>();
     for (const path of paths) {
       const page = this.get(path);
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       const folder = !file && path.startsWith("folder:") ? this.app.vault.getFolderByPath(path.slice("folder:".length)) : null;
       const current = page && (file ? page.file === file : Boolean(folder && page.isFolder)) ? page
         : file ? this.hostFileSearchPage(file) : folder ? this.hostFolderSearchPage(folder) : undefined;
       if (current) candidates.push({ page: current, role: "child", relationType: RelationType.DEFINED, linkDirection: LinkDirection.FROM });
-      if (current && folder) nativeDegrees.set(current, folder.children.length + Number(Boolean(folder.parent)));
+      if (current && folder) nativeDegrees.set(current, indexedFiles(this.app, folder.children).length + Number(Boolean(folder.parent)));
     }
     return this.sortNeighbours(candidates, nativeDegrees).slice(0, limit).map(/** Only selected coordinates cross the private structural compiler boundary. */
       item => item.page.path);
@@ -2890,7 +2915,7 @@ export class GraphIndex {
     if (savedRelationship) {
       const {owner, target, field} = savedRelationship;
       if (owner !== target && owner.extension === "md"
-        && this.app.vault.getFileByPath(owner.path) === owner && this.app.vault.getFileByPath(target.path) === target) {
+        && indexedFile(this.app, owner.path) === owner && indexedFile(this.app, target.path) === target) {
         const otherRelationships = this.savedFileRelationships.filter(item => item.owner !== owner || item.target !== target
           || normalizeFieldName(item.field) !== normalizeFieldName(field));
         this.savedFileRelationships = [...otherRelationships.slice(1 - MAX_SAVED_FILE_RELATIONSHIP_PREVIEWS),
@@ -2901,14 +2926,14 @@ export class GraphIndex {
     // A local cover can already display body and incoming property relationships before a
     // single source fingerprint exists. Bridge an observed native save through replacement
     // without upgrading that cover's source, demand or write authority, even while paused.
-    const urlFile = this.app.vault.getFileByPath(changedPath);
+    const urlFile = indexedFile(this.app, changedPath);
     const localRefresh = this.usesLocalForeground() && !this.hasCompiledEagerSource(changedPath);
     const startupRead = this.snapshotHydrationTask && !this.onDemandBaselineReady && !this.fullSnapshotHydrated;
     if ((localRefresh || startupRead) && urlFile?.extension === "md" && this.semanticDemandCounts.size
       && this.sourceAcquisition.needsBodyRead(urlFile)) {
       for (const center of this.semanticDemandCounts.keys()) {
         const page = this.startupCenterRead(center, previousSourceRevision);
-        if (page?.file && this.app.vault.getFileByPath(center) === page.file
+        if (page?.file && indexedFile(this.app, center) === page.file
           && (center === changedPath ? page : page.neighbours.get(changedPath)?.target)?.file === urlFile) {
           this.retainPendingBodyRead(page, urlFile);
           this.pendingSavedCenters.set(center, page);
@@ -2932,7 +2957,7 @@ export class GraphIndex {
       const file = recovered.pages.get(changedPath)?.file;
       if (observed?.policyRevision === this.semanticPolicyRevision
         && observed.demandRevision === (this.semanticDemandRevision.get(changedPath) ?? 0)
-        && file?.path === changedPath && this.app.vault.getFileByPath(changedPath) === file
+        && file?.path === changedPath && indexedFile(this.app, changedPath) === file
         && this.sourceAcquisition.needsBodyRead(file)) this.retainPendingBodyRead(recovered, file);
     }
     if (this.workScheduler.diagnostics().paused) {
@@ -3048,7 +3073,7 @@ export class GraphIndex {
     // body fields/resolution outside MetadataCache's link map, so retain the conservative fallback.
     const sourceRevision = this.plugin.getIndexSourceRevision();
     const page = this.state.pages.get(changedPath);
-    const file = this.app.vault.getFileByPath(changedPath);
+    const file = indexedFile(this.app, changedPath);
     const physicalRevision = page && this.snapshotFileRevisions.get(page);
     if (this.navigableSnapshotSourceRevision !== null) {
       if (this.navigableSnapshotSourceRevision !== previousSourceRevision
@@ -3677,7 +3702,7 @@ export class GraphIndex {
       || this.fullSemanticPolicyRevision === this.semanticPolicyRevision || this.semanticDemandCounts.has(path)) return false;
     if (!/^[^:#?]+\.md$/i.test(path) || this.hasPendingStructuralMaintenance()
       || !this.sourceAcquisition.hasSemanticDependencies() || this.currentSemanticPreparationFailure(path) !== "missing-center"
-      || this.app.vault.getAbstractFileByPath(path) || this.app.vault.getFileByPath(path) || getGraphPage(this.state, path)) return false;
+      || this.app.vault.getAbstractFileByPath(path) || indexedFile(this.app, path) || getGraphPage(this.state, path)) return false;
     if (!this.completePhysicalFolderInventory && !(compiling && this.fullSnapshotHydrated
       && !this.hasIncrementalRestorePatch() && !this.semanticDemandCounts.has(path)
       && this.sourceAcquisition.hasVerifiedAbsentMarkdown(path))) return false;
@@ -3769,7 +3794,7 @@ export class GraphIndex {
     if (!file || file.extension !== "md") return true;
     const physical = captureFileRevision(file), source = this.plugin.getIndexSourceRevision(), policy = this.semanticPolicyRevision;
     const current = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged && ownsView()
-      && this.semanticDemandCounts.has(path) && file.path === path && this.app.vault.getFileByPath(path) === file
+      && this.semanticDemandCounts.has(path) && file.path === path && indexedFile(this.app, path) === file
       && fileRevisionMatches(file, physical) && source === this.plugin.getIndexSourceRevision() && policy === this.semanticPolicyRevision;
     const started = performance.now(), coverageBefore = this.centerRecoveryCoverage(path);
     const before = centerRelationCounts(this.getNeighborhood(path));
@@ -4065,7 +4090,7 @@ export class GraphIndex {
     const result = new Map<string, SelectedMetadataToken>();
     for (const node of nodes) {
       if (node.kind !== "document" || !node.physicalPath) continue;
-      const file = this.app.vault.getFileByPath(node.physicalPath);
+      const file = indexedFile(this.app, node.physicalPath);
       if (!(file instanceof TFile)) return null;
       if (file.extension !== "md") continue;
       const cache = this.app.metadataCache.getFileCache(file);
@@ -4078,7 +4103,7 @@ export class GraphIndex {
   /** Recheck every selected MetadataCache object and file revision after awaited preparation. */
   private selectedMetadataCurrent(tokens: ReadonlyMap<string, SelectedMetadataToken>): boolean {
     for (const [path, token] of tokens) {
-      if (this.app.vault.getFileByPath(path) !== token.file || !fileRevisionMatches(token.file, token.revision)
+      if (indexedFile(this.app, path) !== token.file || !fileRevisionMatches(token.file, token.revision)
         || this.app.metadataCache.getFileCache(token.file) !== token.cache) return false;
     }
     return true;
@@ -4125,7 +4150,7 @@ export class GraphIndex {
     if (!path) return null;
     let file: TFile | null = null;
     if ((node.kind === "document" || node.kind === "attachment") && node.physicalPath) {
-      const bound = this.app.vault.getFileByPath(node.physicalPath);
+      const bound = indexedFile(this.app, node.physicalPath);
       if (!(bound instanceof TFile)) return null;
       file = bound;
     }
@@ -4581,13 +4606,13 @@ export class GraphIndex {
         if (this.onDemandCachedScopes.get(path) !== retained.state) return undefined;
         const center = retained.state.pages.get(path), file = center?.file;
         const revision = center && this.snapshotFileRevisions.get(center);
-        if (file && (!revision || this.app.vault.getFileByPath(path) !== file || !fileRevisionMatches(file, revision))) return undefined;
+        if (file && (!revision || indexedFile(this.app, path) !== file || !fileRevisionMatches(file, revision))) return undefined;
         return retained.state;
       }
       if (this.onDemandHostScopes.get(path) !== retained.state) return undefined;
       const certificate = this.localScopeCertificates.get(retained.state);
       if (!certificate) return undefined;
-      for (const [file, revision] of certificate.files) if (this.app.vault.getFileByPath(file.path) !== file
+      for (const [file, revision] of certificate.files) if (indexedFile(this.app, file.path) !== file
         || !fileRevisionMatches(file, revision)) return undefined;
       if (retained.state.pages.has(path)) return retained.state;
     }
@@ -4596,7 +4621,7 @@ export class GraphIndex {
 
   /** Reuse a local cover only while each bound owner retains its captured identity and stat. */
   private scopeFilesCurrent(files: ReadonlyMap<TFile, FileRevision>): boolean {
-    for (const [file, revision] of files) if (this.app.vault.getFileByPath(file.path) !== file
+    for (const [file, revision] of files) if (indexedFile(this.app, file.path) !== file
       || !fileRevisionMatches(file, revision)) return false;
     return true;
   }
@@ -4613,7 +4638,7 @@ export class GraphIndex {
   private pendingBodyReadOwnerIsPresent(scope: object): boolean {
     const owners = this.pendingBodyReadOwners.get(scope);
     if (!owners?.files.size || owners.policyRevision !== this.semanticPolicyRevision) return false;
-    for (const [path, file] of owners.files) if (file.path !== path || this.app.vault.getFileByPath(path) !== file) {
+    for (const [path, file] of owners.files) if (file.path !== path || indexedFile(this.app, path) !== file) {
       this.pendingBodyReadOwners.delete(scope);
       return false;
     }
@@ -4631,7 +4656,7 @@ export class GraphIndex {
   private retainsFullEditRead(path: string): boolean {
     if (!this.canRetainFullEditRead() || !this.semanticDemandCounts.has(path)) return false;
     const pending = this.pendingBodyReadOwners.get(this.state), page = this.state.pages.get(path);
-    if (!pending || page?.file?.extension !== "md" || this.app.vault.getFileByPath(path) !== page.file
+    if (!pending || page?.file?.extension !== "md" || indexedFile(this.app, path) !== page.file
       || !this.pendingBodyReadOwnerIsPresent(this.state)) return false;
     for (const owner of pending.files.keys()) if (owner === path || page.neighbours.has(owner)) return true;
     return false;
@@ -4648,9 +4673,9 @@ export class GraphIndex {
       || read.demandRevision !== (this.semanticDemandRevision.get(scope.centerPath) ?? 0)
       || scope.sourceRevision !== this.plugin.getIndexSourceRevision() || scope.policyRevision !== this.semanticPolicyRevision
       || scope.maintenanceRevision === this.sourceAcquisition.getMaintenanceRevision()
-      || this.app.vault.getFileByPath(scope.centerPath) || !isMaterializablePage(scope.pagesByPath.get(scope.centerPath))) return false;
+      || indexedFile(this.app, scope.centerPath) || !isMaterializablePage(scope.pagesByPath.get(scope.centerPath))) return false;
     for (const [path, owner] of read.owners) {
-      if (this.app.vault.getFileByPath(path) !== owner.file || owner.file.path !== path
+      if (indexedFile(this.app, path) !== owner.file || owner.file.path !== path
         || !fileRevisionMatches(owner.file, owner.revision) || this.app.metadataCache.getFileCache(owner.file) !== owner.cache
         || this.sourceAcquisition.getFileRevision(owner.file) < owner.event) return false;
       // Native resolve advances the per-file event token without changing this declaration's
@@ -4713,14 +4738,14 @@ export class GraphIndex {
     const saved = this.pendingSavedCenters.get(path);
     if (saved && this.semanticDemandCounts.has(path) && (this.usesLocalForeground() || this.snapshotHydrationTask && !this.fullSnapshotHydrated)
       && this.pendingBodyReadOwnerIsPresent(saved) && saved.file?.path === path
-      && this.app.vault.getFileByPath(path) === saved.file) return saved;
+      && indexedFile(this.app, path) === saved.file) return saved;
     const retained = this.retainedLocalScopeFor(path);
     if (retained) return this.mergeOnDemandCachedPage(retained.pages.get(path)!);
     const recovery = this.visibleRecoveryScope(path);
     const canonicalRead = this.state.pages.get(path), pendingRead = this.pendingBodyReadOwners.get(this.state);
     if (canonicalRead && pendingRead && this.semanticDemandCounts.has(path) && this.pendingBodyReadOwnerIsPresent(this.state)
       && [...pendingRead.files.keys()].some(owner => owner === path || canonicalRead.neighbours.has(owner))
-      && (!canonicalRead.file || canonicalRead.file.path === path && this.app.vault.getFileByPath(path) === canonicalRead.file)) {
+      && (!canonicalRead.file || canonicalRead.file.path === path && indexedFile(this.app, path) === canonicalRead.file)) {
       // Another save can invalidate a requested scope's proof before the full graph catches up.
       // Keep that newer complete read for this demand while its body replacement is pending.
       const requested = this.semanticScopes.get(path);
@@ -4740,7 +4765,7 @@ export class GraphIndex {
     for (const scope of this.semanticScopes.values()) if (scope.policyRevision === this.semanticPolicyRevision
       && scope.completePaths.has(path) && this.pendingBodyReadOwnerIsPresent(scope) && this.semanticScopeReadAllowed(scope)) {
       const page = scope.pagesByPath.get(path);
-      if (page && (!page.file || page.file.path === path && this.app.vault.getFileByPath(path) === page.file)) return page;
+      if (page && (!page.file || page.file.path === path && indexedFile(this.app, path) === page.file)) return page;
     }
     const localRead = this.onDemandHostScopes.get(path);
     if (localRead && this.semanticDemandCounts.has(path) && this.localScopeCertificates.get(localRead)?.policyRevision === this.semanticPolicyRevision
@@ -4795,7 +4820,7 @@ export class GraphIndex {
     const predecessor = this.state.pages.get(path), priorBody = this.fieldCache.get(path);
     if (this.onDemandTasks.has(path) && predecessor?.file && priorBody
       && this.onDemandIndexed.get(path)?.policyRevision === this.semanticPolicyRevision
-      && predecessor.file.path === path && this.app.vault.getFileByPath(path) === predecessor.file
+      && predecessor.file.path === path && indexedFile(this.app, path) === predecessor.file
       && priorBody.mtime === predecessor.mtime
       && (priorBody.mtime !== predecessor.file.stat.mtime || this.sourceAcquisition.needsBodyRead(predecessor.file))) return predecessor;
     if (this.usesLocalForeground() && this.onDemandBaselineReady) {
@@ -4866,7 +4891,7 @@ export class GraphIndex {
       if (file) {
         if (!localForeground || this.visibleRecoveryCertificates.has(scope)) continue;
         const revision = certificate.files.get(file);
-        if (page.path === file.path && this.app.vault.getFileByPath(path) === file
+        if (page.path === file.path && indexedFile(this.app, path) === file
           && revision && fileRevisionMatches(file, revision)) return this.mergeOnDemandCachedPage(page);
       } else if (isMaterializablePage(page) && page.neighbours.size > 0
         && certificate.hostRevision === this.hostPreview.observationRevision()) {
@@ -4875,7 +4900,7 @@ export class GraphIndex {
         if (deletedFileNavigationTarget(this.app, center,
           /** Resolve only this compiled owner's coordinates without entering index readers. */ candidate => scope.pages.get(candidate)) !== page) continue;
         let current = true;
-        for (const [owner, revision] of certificate.files) if (this.app.vault.getFileByPath(owner.path) !== owner
+        for (const [owner, revision] of certificate.files) if (indexedFile(this.app, owner.path) !== owner
           || !fileRevisionMatches(owner, revision)) { current = false; break; }
         if (current) return page;
       }
@@ -4974,7 +4999,7 @@ export class GraphIndex {
     for (const scope of this.hostPreviewScopes.values()) add(scope.pages.get(path));
     for (const retained of this.retainedLocalScopes.values()) add(retained.state.pages.get(path));
     return [...pages].filter(page => page.file?.extension === "md" && page.file.path === path
-      && this.app.vault.getFileByPath(path) === page.file);
+      && indexedFile(this.app, path) === page.file);
   }
 
   /**
@@ -4994,7 +5019,7 @@ export class GraphIndex {
         entry.queued = false;
         const revision = entry.revision, presentation = this.presentationRevision;
         const pages = this.visiblePresentationPages(path, entry.pages.keys());
-        const file = this.app.vault.getFileByPath(path);
+        const file = indexedFile(this.app, path);
         const sourceEvent = file ? this.sourceAcquisition.getFileRevision(file) : null;
         const settings = this.presentationSettings;
         /** A policy/source/demand change must never install values captured before its event. */
@@ -5010,7 +5035,7 @@ export class GraphIndex {
               for (const request of requests) {
                 if (!current()) break;
                 if (bodies.has(request.path)) continue;
-                const file = this.app.vault.getFileByPath(request.path);
+                const file = indexedFile(this.app, request.path);
                 if (!file || file.stat.mtime !== request.mtime) continue;
                 const body = await this.sourceAcquisition.readBody(file, current);
                 if (body && current()) bodies.set(request.path, body);
@@ -5384,6 +5409,7 @@ export class GraphIndex {
   /** Exact semantic IDs use the canonical selector and never resolve arbitrary link spelling. */
   publicApiNode(id:string):PublicNode|null {
     this.publicApiReadBudget([id],()=>false);
+    if (!canIndexNodePath(this.app, id)) return null;
     const page=this.semanticPage(id);return page?.path===id?this.publicApiNodeValue(page):null;
   }
 
@@ -5391,12 +5417,12 @@ export class GraphIndex {
    * policy, independent of display visibility, sorting, lenses or connector arrangements. */
   publicApiNeighbors(id:string,role:Exclude<Role,'sibling'>|undefined,limit:number,cancelled:()=>boolean):PublicPage<PublicRelationship> {
     this.publicApiReadBudget([id],cancelled);
-    const page=this.semanticPage(id);if(!page||page.path!==id)return{items:[],truncated:false,scanned:0};
+    const page=canIndexNodePath(this.app, id)?this.semanticPage(id):undefined;if(!page||page.path!==id)return{items:[],truncated:false,scanned:0};
     const source=this.semanticRelationSource(page),items:PublicRelationship[]=[];let scanned=0,truncated=false;
     const roles:readonly Exclude<Role,'sibling'>[]=role?[role]:['parent','child','left','right','previous','next'];
     for(const relation of source.page.neighbours.values()){
       if(cancelled())throw new PublicApiError('CANCELLED','Request was cancelled');scanned++;
-      if(relation.isHidden)continue;
+      if(relation.isHidden||!canIndexNodePath(this.app, relation.target.path))continue;
       for(const currentRole of roles){
         const relationType=classifyRelation(relation,currentRole,this.relationshipInference(id,relation.target.path,source.settings.inferAllLinksAsFriends));if(relationType===null)continue;
         if(items.length>=limit){truncated=true;break;}
@@ -5413,6 +5439,7 @@ export class GraphIndex {
    * for explicit evidence requests. Output truncation never changes the resolver's decision. */
   publicApiEvidence(sourceId:string,targetId:string,limit:number,cancelled:()=>boolean):PublicEvidence|null {
     this.publicApiReadBudget([sourceId,targetId],cancelled);
+    if (!canIndexNodePath(this.app, sourceId) || !canIndexNodePath(this.app, targetId)) return null;
     const explanation=this.explainRelationship(sourceId,targetId);if(!explanation)return null;
     return{sourceId,targetId,resolvedRoles:explanation.resolvedRoles.map(value=>({...value})),hidden:explanation.hidden,summary:explanation.summary,
       truncated:explanation.decisions.length>limit,decisions:explanation.decisions.slice(0,limit).map(({evidence,active,suppressionReason})=>{
@@ -5438,8 +5465,8 @@ export class GraphIndex {
     for(const entry of entries(this)){
       if(cancelled())throw new PublicApiError('CANCELLED','Request was cancelled');
       if(scanned++>=publicLimits.scan){truncated=true;break;}
-      const page=entry.page;if(seen.has(page.path))continue;
-      if(this.retiredUrlTargets.has(page.path)||this.retiredHostTagPaths.has(page.path)||page.file&&(page.file.path!==page.path||this.app.vault.getFileByPath(page.path)!==page.file))continue;
+      const page=entry.page;if(seen.has(page.path)||!canIndexNodePath(this.app, page.path))continue;
+      if(this.retiredUrlTargets.has(page.path)||this.retiredHostTagPaths.has(page.path)||page.file&&(page.file.path!==page.path||indexedFile(this.app, page.path)!==page.file))continue;
       seen.add(page.path);
       if(entry.aliases.length>256||entry.name.length>publicLimits.text||entry.path.length>publicLimits.text||entry.aliases.some(value=>value.length>publicLimits.text)){truncated=true;continue;}
       characters-=entry.name.length+entry.path.length+entry.aliases.reduce((total,value)=>total+value.length,0);
@@ -5499,6 +5526,7 @@ export class GraphIndex {
    * update at the same synchronous publication boundary without granting semantic authority.
    */
   get(path: string): GraphPage | undefined {
+    if (!canIndexNodePath(this.app, path)) return undefined;
     if (/^(?:https?|obsidian):\/\//i.test(path)) {
       path = canonicalWebUrl(path);
       const canonical = this.state.pages.get(path);
@@ -5512,7 +5540,7 @@ export class GraphIndex {
     return page ? this.composeRelationshipPairs(page) : undefined;
   }
   /** Enumerate canonical published pages, supplementing only URLs absent from the main graph. */
-  allPages(): GraphPage[] { return [...new Map([...[...this.publishedUrlState.pages].filter(([path, page]) => Boolean(page.url) && this.urlPageHasCurrentSupport(path)), ...this.state.pages]).values()]; }
+  allPages(): GraphPage[] { return [...new Map([...[...this.publishedUrlState.pages].filter(([path, page]) => Boolean(page.url) && this.urlPageHasCurrentSupport(path)), ...this.state.pages]).values()].filter(page => canIndexNodePath(this.app, page.path)); }
 
   private static readonly IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp"]);
 
@@ -5523,7 +5551,7 @@ export class GraphIndex {
         if (!allowRemote) continue;
         return { mode, src: target, path: target, alt: target };
       }
-      const file = this.app.vault.getFileByPath(target);
+      const file = indexedFile(this.app, target);
       if (!(file instanceof TFile) || !GraphIndex.IMAGE_EXTENSIONS.has(file.extension.toLowerCase())) continue;
       return { mode, src: this.app.vault.getResourcePath(file), path: file.path, alt: file.basename };
     }
@@ -5579,6 +5607,7 @@ export class GraphIndex {
     };
 
     for (const page of pages) {
+      if (!canIndexNodePath(this.app, page.path) || page.file && !canIndexPath(this.app, page.file.path)) continue;
       // URL-node candidates are lazy presentation data. Resolving them performs no request and
       // never touches semantic state, body acquisition, titles or the timestamped navigation URL.
       if (!page.file && page.url && allowRemote) {
@@ -5692,14 +5721,14 @@ export class GraphIndex {
 
   /** Read existing field postings for the explicit usage dialog; never acquire or extend the index. */
   ontologyUsage(field:string,current:()=>boolean):Promise<OntologyUsageResult> {
-    return readOntologyUsage(this.indexedDb.sources,field,/** Native paths come from authenticated heads, never opaque source IDs. */ path=>this.app.vault.getFileByPath(path),current);
+    return readOntologyUsage(this.indexedDb.sources,field,/** Native paths come from authenticated heads, never opaque source IDs. */ path=>indexedFile(this.app, path),current);
   }
 
   /** Compose an explicit cache-only cursor owner without exposing the repository or starting
    * acquisition. API disposal closes its finite iterators before index teardown. */
   publicOntologyUsagePager(options:Readonly<{revision:()=>string;current:()=>boolean;now:()=>number;uniqueId:()=>string}>):OntologyUsagePager {
     return new OntologyUsagePager({...options,repository:this.indexedDb.sources,
-      fileForPath:/** Resolve only the authenticated selected path, never enumerate the vault. */ path=>this.app.vault.getFileByPath(path)});
+      fileForPath:/** Resolve only the authenticated selected path, never enumerate the vault. */ path=>indexedFile(this.app, path)});
   }
 
   /** Sort the available vocabulary with one reusable collator, without rebuilding locale options per comparison. */
@@ -5727,7 +5756,7 @@ export class GraphIndex {
     this.onDemandHostScopes.clear(); this.retainedLocalScopes.clear();
     this.onDemandCachedScopes.clear();
     for (const [path, body] of this.urlOwnerBodies) {
-      const file = this.app.vault.getFileByPath(path), owner = this.urlOwners.get(path), frontmatter = this.urlOwnerFrontmatter.get(path);
+      const file = indexedFile(this.app, path), owner = this.urlOwners.get(path), frontmatter = this.urlOwnerFrontmatter.get(path);
       if (file && owner?.file === file && owner.mtime === file.stat.mtime && owner.size === file.stat.size
         && owner.event === (this.urlOwnerEvents.get(path) ?? 0)
         && (body.urls.length || body.inlineFieldOccurrences.length || Object.keys(frontmatter ?? {}).length)) {
@@ -5771,7 +5800,7 @@ export class GraphIndex {
     try {
       const run = ++this.bodyWarmGeneration;
       const current = () => !this.diagnosticsClosed && !this.persistentCachePurged && run === this.bodyWarmGeneration && isCurrent();
-      const files = this.app.vault.getMarkdownFiles();
+      const files = indexedFiles(this.app, this.app.vault.getMarkdownFiles());
       if (!files.length) return true;
 
       const storeReady = await this.indexedDb.bodyStoreReady();
@@ -5812,7 +5841,7 @@ export class GraphIndex {
         if (!current()) return false;
         if (onBody) for (const file of needsLookup) {
           const body = durable.get(file.path);
-          if (body && fileRevisionMatches(file, revisions.get(file.path)!) && this.app.vault.getFileByPath(file.path) === file) {
+          if (body && fileRevisionMatches(file, revisions.get(file.path)!) && indexedFile(this.app, file.path) === file) {
             await onBody(file, body);
             if (!current()) return false;
           }
@@ -5845,7 +5874,7 @@ export class GraphIndex {
           await this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background);
           if (!current()) return false;
           // Parallelize only native file reads. Parsing remains sequential and low-memory on iOS.
-          const contents = await Promise.all(readGroup.map(async (file) => ({
+          const contents = await Promise.all(indexedFiles(this.app, readGroup).map(async (file) => ({
             file,
             revision: revisions.get(file.path)!,
             content: await this.app.vault.read(file),
@@ -5857,7 +5886,7 @@ export class GraphIndex {
             try {
               await this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background);
               if (!current()) return false;
-              body = await this.metadataParser.parse(content, () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background));
+              body = indexableBody(this.app, file.path, await this.metadataParser.parse(content, () => this.workScheduler.checkpoint(INDEX_WORK_PRIORITY.background)));
             } catch (error) {
               if (!current()) return false;
               throw error;
@@ -5971,7 +6000,7 @@ export class GraphIndex {
       if (records.length && this.admittedSnapshotRun) timing.writerPages++;
       for (const record of records) {
         if (!current()) return;
-        const file = this.app.vault.getFileByPath(record.path);
+        const file = indexedFile(this.app, record.path);
         const matching = file && file.extension === "md" && file.stat.mtime === record.mtime && file.stat.size === record.size;
         if (matching) {
           if (file.path !== record.path) timing.pathMismatches++;
@@ -6149,7 +6178,7 @@ export class GraphIndex {
     restore?: UrlRestoreLifetime): Promise<void> {
     const revision = { ...captureFileRevision(file), path: file.path };
     const alive = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged && (!restore || restore.isCurrent()) && fileRevisionMatches(file, revision)
-      && this.app.vault.getFileByPath(revision.path) === file && event === (this.urlOwnerEvents.get(revision.path) ?? 0);
+      && indexedFile(this.app, revision.path) === file && event === (this.urlOwnerEvents.get(revision.path) ?? 0);
     this.urlPendingPublications++;
     const priority = restore?.priority ?? (background ? INDEX_WORK_PRIORITY.urlInventory : INDEX_WORK_PRIORITY.visibleNeighborhood);
     let completedSliceCover = 0;
@@ -6171,7 +6200,7 @@ export class GraphIndex {
               restore.progress();
             }
           };
-          const frontmatter = this.urlFrontmatterProjection(cache?.frontmatter ?? cachedFrontmatter ?? {});
+          const frontmatter = this.urlFrontmatterProjection(indexableFrontmatter(this.app, revision.path, cache?.frontmatter ?? cachedFrontmatter ?? {}));
           const urls = body.urls;
           if (!urls.length && !body.inlineFieldOccurrences.length && !Object.keys(frontmatter).length && !this.urlState.pages.has(revision.path)) {
             if (restore) restore.timing.emptyOwners++;
@@ -6364,7 +6393,7 @@ export class GraphIndex {
     for (const [owner, listed] of sample) {
       const {file} = owner, path = file.path;
       if (!this.fullSnapshotHydrated || this.semanticFingerprints.has(path) || this.urlOwners.get(path) !== owner
-        || this.app.vault.getFileByPath(path) !== file || file.stat.mtime !== owner.mtime || file.stat.size !== owner.size
+        || indexedFile(this.app, path) !== file || file.stat.mtime !== owner.mtime || file.stat.size !== owner.size
         || owner.event !== (this.urlOwnerEvents.get(path) ?? 0)) {
         counts.changed++; continue;
       }
@@ -6395,7 +6424,7 @@ export class GraphIndex {
       const restoredAt = performance.now();
       this.urlRestoreMs += restoredAt - restoreStarted;
       if (this.diagnosticsClosed || this.persistentCachePurged) return false;
-      const files = this.app.vault.getMarkdownFiles();
+      const files = indexedFiles(this.app, this.app.vault.getMarkdownFiles());
       this.urlDiscoveryTotal = files.length;
       const concurrency = Platform.isIosApp ? 1 : Platform.isMobile ? 2 : 6;
       const byteBudget = (Platform.isMobile ? 2 : 8) * 1024 * 1024;
@@ -6429,7 +6458,7 @@ export class GraphIndex {
       }
       if (this.diagnosticsClosed || this.persistentCachePurged) return false;
       while (this.urlOwnerTasks.size && !this.diagnosticsClosed) await Promise.all([...this.urlOwnerTasks.values()]);
-      const currentFiles = this.app.vault.getMarkdownFiles(), sample = this.urlSignatureSample;
+      const currentFiles = indexedFiles(this.app, this.app.vault.getMarkdownFiles()), sample = this.urlSignatureSample;
       this.urlDiscoveryComplete = this.urlOwnerFailures.size === 0 && currentFiles.every(/** Closed URL discovery requires exact current owners, including zero-link notes. */
         file => {
           const owner = this.urlOwners.get(file.path);
@@ -6484,6 +6513,7 @@ export class GraphIndex {
   /** Count only actual Markdown reads belonging to independent URL discovery. */
   private async readUrlOwnerBody(file: TFile): Promise<string> {
     this.urlReadOwners++;
+    if (!canIndexPath(this.app, file.path)) return Promise.reject(new Error("Source excluded"));
     return this.app.vault.cachedRead(file);
   }
 
@@ -6521,7 +6551,7 @@ export class GraphIndex {
       if (!current()) return undefined;
       const latest = sharedInput();
       if (latest) return latest;
-      const body = await this.metadataParser.parse(content, () => this.workScheduler.checkpoint(priority));
+      const body = indexableBody(this.app, file.path, await this.metadataParser.parse(content, () => this.workScheduler.checkpoint(priority)));
       if (!current()) return undefined;
       // Retain the original complete parse before refreshUrlOwner derives its URL-only projection.
       if (bodyInput.accept()) this.indexedDb.queueBodyWrite(file.path, file.stat.mtime, body, bodyInput);
@@ -6535,7 +6565,7 @@ export class GraphIndex {
     const frontmatter = this.urlOwnerFrontmatter.get(path) ?? {};
     /** Both publication identity and native revision must match after an awaited cache write. */
     const current = (): boolean => Boolean(owner && body && !this.diagnosticsClosed && !this.persistentCachePurged
-      && this.urlOwners.get(path) === owner && this.app.vault.getFileByPath(path) === owner.file
+      && this.urlOwners.get(path) === owner && indexedFile(this.app, path) === owner.file
       && owner.file.stat.mtime === owner.mtime && owner.file.stat.size === owner.size
       && owner.event === (this.urlOwnerEvents.get(path) ?? 0));
     const task = (this.urlCacheWrites.get(path) ?? Promise.resolve()).catch(() => {}).then(async () => {
@@ -6563,12 +6593,12 @@ export class GraphIndex {
     if (changed) {
       // Explicit URL observations have their own event fence, including before source listeners
       // receive a native event. A coalesced retry cannot borrow a parse accepted before that edit.
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       if (file?.extension === "md") this.sourceAcquisition.retireBodyInput(file);
     }
     if (this.preparationDeferred) {
       if (changed) {
-        if (this.app.vault.getFileByPath(path)) this.urlOwnerEvents.set(path, (this.urlOwnerEvents.get(path) ?? 0) + 1);
+        if (indexedFile(this.app, path)) this.urlOwnerEvents.set(path, (this.urlOwnerEvents.get(path) ?? 0) + 1);
         else this.urlOwnerEvents.delete(path);
       }
       return Promise.resolve();
@@ -6583,11 +6613,11 @@ export class GraphIndex {
     }
     const existing = this.urlOwnerTasks.get(path);
     if (existing) return existing;
-    const file = this.app.vault.getFileByPath(path), event = this.urlOwnerEvents.get(path) ?? 0;
+    const file = indexedFile(this.app, path), event = this.urlOwnerEvents.get(path) ?? 0;
     if (!file || file.extension !== "md" || file.path !== path) { this.foregroundUrlOwners.delete(path); return this.retireUrlOwner(path); }
     const revision = captureFileRevision(file);
     const current = (): boolean => !this.diagnosticsClosed && !this.persistentCachePurged
-      && fileRevisionMatches(file, revision) && this.app.vault.getFileByPath(path) === file && file.path === path
+      && fileRevisionMatches(file, revision) && indexedFile(this.app, path) === file && file.path === path
       && event === (this.urlOwnerEvents.get(path) ?? 0);
     const task = this.withUrlReadBudget(file, async () => {
       try {
@@ -6615,7 +6645,7 @@ export class GraphIndex {
     }).finally(() => {
       if (this.urlOwnerTasks.get(path) === task) this.urlOwnerTasks.delete(path);
       if (!this.urlDiscoveryRunning && !this.urlOwnerTasks.size && this.urlOwnerFailures.size === 0) {
-        this.urlDiscoveryComplete = this.app.vault.getMarkdownFiles().every(/** Current native membership independently proves URL closure after an edit. */
+        this.urlDiscoveryComplete = indexedFiles(this.app, this.app.vault.getMarkdownFiles()).every(/** Current native membership independently proves URL closure after an edit. */
           file => { const owner = this.urlOwners.get(file.path); return owner?.file === file && owner.mtime === file.stat.mtime
             && owner.size === file.stat.size && owner.event === (this.urlOwnerEvents.get(file.path) ?? 0); });
         if (!background || this.foregroundUrlOwners.has(path)) this.flushUrlPublication(true);
@@ -6651,7 +6681,7 @@ export class GraphIndex {
       this.urlPendingPublications--;
       if (!this.diagnosticsClosed && !this.persistentCachePurged && !this.urlDiscoveryRunning
         && !this.urlOwnerTasks.size && !this.urlPendingPublications && this.urlOwnerFailures.size === 0) {
-        this.urlDiscoveryComplete = this.app.vault.getMarkdownFiles().every(/** Deleted membership closes only when every surviving owner is current. */
+        this.urlDiscoveryComplete = indexedFiles(this.app, this.app.vault.getMarkdownFiles()).every(/** Deleted membership closes only when every surviving owner is current. */
           file => { const owner = this.urlOwners.get(file.path); return owner?.file === file && owner.mtime === file.stat.mtime
             && owner.size === file.stat.size && owner.event === (this.urlOwnerEvents.get(file.path) ?? 0); });
       }
@@ -7292,7 +7322,7 @@ export class GraphIndex {
         for (const [path, signature] of pageForegroundProof) if (restoredFingerprints.get(path) !== signature) {
           // A retired peer can prove equality only. Overlay repair requires a live publication.
           if (this.semanticFingerprints.get(path) !== signature || semanticCurrent() || !patchPolicyCurrent()
-            || this.app.vault.getFileByPath(path)?.extension !== "md") {
+            || indexedFile(this.app, path)?.extension !== "md") {
             this.recordIndexDiagnostic("restore", "snapshot-foreground-proof-mismatch");return false;
           }
           modifiedMarkdownPaths.add(path);repairs.push(path);
@@ -7301,7 +7331,7 @@ export class GraphIndex {
         for (const path of repairs) {
           const signature = pageForegroundProof.get(path)!;
           if (retainedForeground.get(path) === signature) continue;
-          const file = this.app.vault.getFileByPath(path), hot = this.fieldCache.get(path);
+          const file = indexedFile(this.app, path), hot = this.fieldCache.get(path);
           if (!file || !hot || hot.mtime !== file.stat.mtime
             || (foregroundBytes += file.stat.size) > MAX_CACHED_SCOPE_RETAINED_BYTES / 4) return false;
           const publication = this.publicationRevision, source = this.plugin.getIndexSourceRevision();
@@ -7931,7 +7961,7 @@ export class GraphIndex {
             this.recordSnapshotHydrationFailure(run, "physical-membership-changed", operation);
           } else for (const [path, token] of physicalTokens) {
             const sameRevision = fileRevisionMatches(token.file, token.revision);
-            const reason = this.app.vault.getFileByPath(path) !== token.file ? "physical-identity-changed"
+            const reason = indexedFile(this.app, path) !== token.file ? "physical-identity-changed"
               : !sameRevision || edits?.size && token.ctime !== token.file.stat.ctime ? "physical-stat-changed" : null;
             if (reason) {
               // Only a matching native save can explain the drift. Continue checking every
@@ -8676,7 +8706,7 @@ export class GraphIndex {
         || Object.keys(this.app.metadataCache.unresolvedLinks[path] ?? {}).length) return false;
     }
     for (const [path, {file, revision, ctime}] of additions) {
-      if (this.app.vault.getFileByPath(path) !== file || !fileRevisionMatches(file, revision) || file.stat.ctime !== ctime
+      if (indexedFile(this.app, path) !== file || !fileRevisionMatches(file, revision) || file.stat.ctime !== ctime
         || Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).length
         || Object.keys(this.app.metadataCache.unresolvedLinks[path] ?? {}).length) return false;
     }
@@ -8713,7 +8743,7 @@ export class GraphIndex {
     const page = this.state.pages.get(commit.sourcePath);
     const physical = page && (this.patchedSnapshotFileRevisions.get(page) ?? this.snapshotFileRevisions.get(page));
     const changed = !commit.unchangedSource || commit.semanticChanged || Boolean(commit.provenanceChanged || commit.discoveryChanged) || !page?.file || !physical
-      || this.app.vault.getFileByPath(commit.sourcePath) !== page.file
+      || indexedFile(this.app, commit.sourcePath) !== page.file
       || page.mtime !== page.file.stat.mtime || !fileRevisionMatches(page.file, physical);
     if (commit.sourcePublication?.resolutionChanged) counts.resolution++;
     if (changed) {
@@ -8744,7 +8774,7 @@ export class GraphIndex {
     const oldFingerprint = this.suggestionCatalogCache && commit.unchangedSource
       ? this.semanticFingerprints.get(commit.sourcePath) : undefined;
     const preserveWarm = warmRevision !== null && sourceRevision === warmRevision
-      && Boolean(oldSource?.file && this.app.vault.getFileByPath(commit.sourcePath) === oldSource.file
+      && Boolean(oldSource?.file && indexedFile(this.app, commit.sourcePath) === oldSource.file
         && this.snapshotFileRevisions.has(oldSource));
     publishPreparedState();
     const patchedSource = this.state.pages.get(commit.sourcePath);
@@ -8838,7 +8868,7 @@ export class GraphIndex {
     }
     // Ordinary source publication can discover URL edits before a native event reaches the URL
     // lane. Retire that old negative/positive owner proof at this same atomic publication boundary.
-    const file = this.app.vault.getFileByPath(commit.sourcePath), owner = this.urlOwners.get(commit.sourcePath);
+    const file = indexedFile(this.app, commit.sourcePath), owner = this.urlOwners.get(commit.sourcePath);
     // An awaited restore may not have delivered this owner yet. Retire its event token without
     // starting a duplicate URL read; a future cache callback rejects the pre-commit record.
     if (this.urlRestoreTask && !owner && !this.urlBackgroundTask) {
@@ -8880,7 +8910,7 @@ export class GraphIndex {
             && proof.hostRevision === this.hostPreview.observationRevision())) this.onDemandGateCounts.delete(page);
       }
       for (const [center, scope] of this.onDemandCachedScopes) {
-        const cached = scope.pages.get(commit.sourcePath), file = this.app.vault.getFileByPath(commit.sourcePath);
+        const cached = scope.pages.get(commit.sourcePath), file = indexedFile(this.app, commit.sourcePath);
         const physical = cached && this.snapshotFileRevisions.get(cached);
         if (cached && (!file || !physical || !fileRevisionMatches(file, physical))) this.onDemandCachedScopes.delete(center);
       }
@@ -8979,7 +9009,7 @@ export class GraphIndex {
       const journal = pendingSources?.size ?? 0;
       const paths = new Set([...this.restoredModifiedMarkdownPaths, ...this.restoredAddedMarkdownPaths,
         ...(topology?.resolutionOwners ?? []),
-        ...[...(pendingSources?.keys() ?? [])].filter(path => this.app.vault.getFileByPath(path)?.extension === "md")]);
+        ...[...(pendingSources?.keys() ?? [])].filter(path => indexedFile(this.app, path)?.extension === "md")]);
       const directOwners = paths.size;
       const markdown = closesStartupSources ? new Set([...paths, ...this.restoredRemovedMarkdownPaths]) : null;
       // Force recompilation of affected owners from both lookups. A saved fingerprint can
@@ -9013,7 +9043,7 @@ export class GraphIndex {
           }
         }
       }
-      const removedSources = new Map([...(pendingSources ?? [])].filter(([path]) => !this.app.vault.getFileByPath(path)));
+      const removedSources = new Map([...(pendingSources ?? [])].filter(([path]) => !indexedFile(this.app, path)));
       if (topology !== null && paths.size + removedSources.size > SOURCE_MAX_BATCH_RECORDS) return blocked("dependency-lookup");
       // The final tree can lack a temporary owner which never existed in the saved graph.
       // Acknowledge only its exact tombstone after commit. Real saved deletions still need
@@ -9032,7 +9062,7 @@ export class GraphIndex {
         if (batch && (ownerBytes += file.stat.size) > SOURCE_DECODE_BUDGET_BYTES) return blocked("dependency-lookup");
         files.push(file);
       }
-      if (this.restoredRemovedMarkdownPaths.some((path) => this.app.vault.getFileByPath(path))) {
+      if (this.restoredRemovedMarkdownPaths.some((path) => indexedFile(this.app, path))) {
         return blocked("file-changed");
       }
 
@@ -9069,7 +9099,7 @@ export class GraphIndex {
           this.sourceAcquisition.acknowledgeGraphDeletion(path, sequence);
         }
         if (!batch) for (const path of this.restoredAddedMarkdownPaths) {
-          const file = this.app.vault.getFileByPath(path);
+          const file = indexedFile(this.app, path);
           if (!file || file.extension !== "md") return blocked("file-changed");
           this.insertCreatedFile(file);
         }
@@ -9180,7 +9210,7 @@ export class GraphIndex {
     this.deferOrphanCleanup();
     const files: TFile[] = [];
     for (const path of [...new Set(paths)]) {
-      const file = this.app.vault.getFileByPath(path);
+      const file = indexedFile(this.app, path);
       if (!(file instanceof TFile) || file.extension !== "md" || !this.get(path)) {
         return { outcome: "needs-rebuild", count: 0 };
       }
@@ -9526,7 +9556,7 @@ export class GraphIndex {
   private capturePhysicalEdit(path: string, prior?: PhysicalEdit): PhysicalEdit | null {
     const page = this.state.pages.get(path);
     const signature = this.semanticFingerprints.get(path);
-    if (!page?.file || page.transient || this.app.vault.getFileByPath(path) !== page.file
+    if (!page?.file || page.transient || indexedFile(this.app, path) !== page.file
       || !signature?.startsWith("v3:") || !signature.includes("~")) return null;
     if (prior && (prior.path !== path || prior.file !== page.file
       || prior.ctime !== page.file.stat.ctime || prior.signature !== signature)) return null;
@@ -9570,7 +9600,7 @@ export class GraphIndex {
   private currentPhysicalPage(edit: PhysicalEdit): GraphPage | null {
     const page = this.state.pages.get(edit.path);
     return page?.file === edit.file && page.mtime === edit.revision.mtime && !page.transient
-      && this.app.vault.getFileByPath(edit.path) === edit.file && edit.file.stat.ctime === edit.ctime
+      && indexedFile(this.app, edit.path) === edit.file && edit.file.stat.ctime === edit.ctime
       && fileRevisionMatches(edit.file, edit.revision) && this.semanticFingerprints.get(edit.path) === edit.signature
       ? page : null;
   }
@@ -10002,7 +10032,7 @@ export class GraphIndex {
       if (resuming) {
         for (const path of this.restoredRemovedMarkdownPaths) this.dematerializeFile(path);
         for (const path of this.restoredAddedMarkdownPaths) {
-          const file = this.app.vault.getFileByPath(path);
+          const file = indexedFile(this.app, path);
           if (!file || file.extension !== "md" || !isCurrent()) return false;
           this.insertCreatedFile(file);
         }
@@ -10010,7 +10040,7 @@ export class GraphIndex {
         this.restoredRemovedMarkdownPaths = [];
       }
 
-      const markdownFiles = this.app.vault.getMarkdownFiles();
+      const markdownFiles = indexedFiles(this.app, this.app.vault.getMarkdownFiles());
       const markdownByPath = new Map(markdownFiles.map((file) => [file.path, file] as const));
       const indexedPaths = new Set<string>(resuming ? this.resumableCheckpointPaths ?? [] : []);
       this.buildDiagnostics.phase("foreground-preview");
@@ -10150,7 +10180,7 @@ export class GraphIndex {
         for (const [path, file] of admitted) {
           if (visibleEdits.get(path) === file) visibleEdits.delete(path);
           if (!isCurrent()) return false;
-          if (this.app.vault.getFileByPath(path) !== file || file.path !== path || !this.state.pages.has(path)
+          if (indexedFile(this.app, path) !== file || file.path !== path || !this.state.pages.has(path)
             || ![...this.semanticDemandCounts.keys()].some(center => center === path || this.hasReadableNeighbour(center, path))) continue;
           enterBuildPriority(INDEX_WORK_PRIORITY.visibleNeighborhood);
           try {
@@ -10575,7 +10605,7 @@ export class GraphIndex {
     const observationCurrent = (): boolean => !this.diagnosticsClosed && endpoints.every(Boolean)
       && policyRevision === this.semanticPolicyRevision
       && signature === JSON.stringify(graphCompilerSettingsFromLegacy(this.plugin.settings))
-      && physical.every(token => this.app.vault.getFileByPath(token.path) === token.file
+      && physical.every(token => indexedFile(this.app, token.path) === token.file
         && fileRevisionMatches(token.file, token.revision)
         && this.sourceAcquisition.getFileRevision(token.file) === token.eventRevision
         && (token.file.extension !== "md" || this.app.metadataCache.getFileCache(token.file) === token.cache));
@@ -10604,7 +10634,7 @@ export class GraphIndex {
     const original = [this.get(sourcePath), this.get(targetPath) ?? provisionalTarget];
     if (original.some(page => !page)) return false;
     const absent = original.flatMap(/** A ghost must not silently acquire a replacement while its peer is being read. */
-      page => page && isMaterializablePage(page) && !this.app.vault.getFileByPath(page.path) ? [page.path] : []);
+      page => page && isMaterializablePage(page) && !indexedFile(this.app, page.path) ? [page.path] : []);
     const originalPhysical = original.filter((page): page is GraphPage => Boolean(page?.file)).map(
       /** Preserve the selected observation across retries; only unrelated source churn may restart. */
       page => ({ path: page.path, file: page.file!, revision: captureFileRevision(page.file!),
@@ -10612,8 +10642,8 @@ export class GraphIndex {
     /** The caller's selected physical identity and policy cannot silently become a replacement file/action. */
     const requestedCurrent = (): boolean => this.semanticPolicyRevision === requestedPolicy
       && absent.every(/** Publication and any later write require the original negative observation. */
-        path => !this.app.vault.getFileByPath(path))
-      && originalPhysical.every(token => this.app.vault.getFileByPath(token.path) === token.file
+        path => !indexedFile(this.app, path))
+      && originalPhysical.every(token => indexedFile(this.app, token.path) === token.file
         && fileRevisionMatches(token.file, token.revision)
         && (token.file.extension !== "md" || this.app.metadataCache.getFileCache(token.file) === token.cache));
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -10641,7 +10671,7 @@ export class GraphIndex {
         && (pairPublished ? computeIndexSettingsSignature(this.plugin.settings) === requestedSettings : signatureValid)
         && physical.every(
           /** Every selected physical endpoint retains its exact observation through publication and writes. */
-          token => this.app.vault.getFileByPath(token.path) === token.file && fileRevisionMatches(token.file, token.revision)
+          token => indexedFile(this.app, token.path) === token.file && fileRevisionMatches(token.file, token.revision)
             && (token.file.extension !== "md" || this.app.metadataCache.getFileCache(token.file) === token.cache));
       const baseRuntime = this.semanticPreparationRuntime(current, INDEX_WORK_PRIORITY.mutation);
       const runtime = { ...baseRuntime, retainedBytes: this.relationshipPairBytes,
@@ -10685,7 +10715,7 @@ export class GraphIndex {
         /** Reuse the exact observation without retaining another copy of file metadata. */
         ownsInput: path => physical.some(/** An unchanged surviving Markdown input is sufficient for a read only. */
           token => token.path === path && token.file.extension === "md" && token.file.path === path
-            && this.app.vault.getFileByPath(path) === token.file && fileRevisionMatches(token.file, token.revision)
+            && indexedFile(this.app, path) === token.file && fileRevisionMatches(token.file, token.revision)
             && this.app.metadataCache.getFileCache(token.file) === token.cache),
         files: new Map(physical.map(/** Bind negative as well as positive reads to the captured native endpoints. */ token => [token.path, token.file])),
         relations: new Map([[sourcePath, pages.get(sourcePath)!.neighbours.get(targetPath)], [targetPath, pages.get(targetPath)!.neighbours.get(sourcePath)]]),
@@ -10835,7 +10865,7 @@ export class GraphIndex {
    * intent even when canonical coverage is absent. Remapped read scopes never inherit source authority.
    */
   materializeFile(oldPath: string, file: TFile): boolean {
-    if (this.app.vault.getFileByPath(file.path) !== file) return false;
+    if (indexedFile(this.app, file.path) !== file) return false;
     const existing = this.state.pages.get(oldPath);
     if (existing && existing.file !== file && !isMaterializablePage(existing)) return false;
     const readable = this.get(oldPath);
@@ -10910,7 +10940,7 @@ export class GraphIndex {
       if (!path.startsWith(`${previousPath}/`)) continue;
       if (!replacement && this.app.vault.getAbstractFileByPath(path)) continue;
       const file = entry.page.file;
-      this.retireHostEndpoint(path, replacement && file && this.app.vault.getFileByPath(file.path) === file ? file : undefined);
+      this.retireHostEndpoint(path, replacement && file && indexedFile(this.app, file.path) === file ? file : undefined);
     }
     if (replacement) { const page = this.hostFolderSearchPage(replacement), entry = { page, name: page.name.toLowerCase(), aliases: [], path: page.path.toLowerCase() };
       this.physicalSearchEntries.set(page.path, entry); this.hostFolderSearchEvents.set(page.path, entry); }
@@ -10940,7 +10970,7 @@ export class GraphIndex {
       // owner after removing the vanished file's own facts; surviving contributors still describe
       // the placeholder while private source repair runs. No preview gains semantic/write proof.
       const endpoint = scope.pages.get(path);
-      if (!replacement && !this.app.vault.getFileByPath(path) && endpoint && !endpoint.isFolder && !endpoint.isTag && !endpoint.url) {
+      if (!replacement && !indexedFile(this.app, path) && endpoint && !endpoint.isFolder && !endpoint.isTag && !endpoint.url) {
         this.dematerializePublishedFile(scope, path, affected);
         changed = true;
         continue;
@@ -10954,7 +10984,7 @@ export class GraphIndex {
     }
     changed = this.physicalSearchEntries.delete(path) || changed;
     this.physicalSearchUpdatedPaths.delete(path);
-    if (replacement && this.app.vault.getFileByPath(replacement.path) === replacement) {
+    if (replacement && indexedFile(this.app, replacement.path) === replacement) {
       const page = this.hostFileSearchPage(replacement);
       this.physicalSearchEntries.set(page.path, { page, name: page.name.toLowerCase(), aliases: [], path: page.path.toLowerCase() });
       this.physicalSearchUpdatedPaths.add(page.path);
@@ -11265,7 +11295,7 @@ export class GraphIndex {
       if (item instanceof TFile) { if (previous?.file !== item) return null; continue; }
       if (!previous?.isFolder || item.children.length + members.length + pending.length > SOURCE_MAX_BATCH_RECORDS) return null;
       const children = new Set<string>();
-      for (const child of item.children) {
+      for (const child of indexedFiles(this.app, item.children)) {
         if (!(child instanceof TFolder || child instanceof TFile) || child.parent !== item || child.path !== `${item.path}/${child.name}`) return null;
         children.add(`${child instanceof TFolder ? "folder:" : ""}${prior}/${child.name}`);
         pending.push(child);
@@ -11300,7 +11330,7 @@ export class GraphIndex {
       .map(/** Only already published finite read owners participate. */ state => state.pages));
     for (const pages of readOwners) for (const [path, page] of pages) {
       if (path.startsWith(oldPath + "/") && page.file && page.file.path.startsWith(folder.path + "/")
-        && this.app.vault.getFileByPath(page.file.path) === page.file) retainedFiles.set(path, page.file);
+        && indexedFile(this.app, page.file.path) === page.file) retainedFiles.set(path, page.file);
     }
     for (const [path, file] of retainedFiles) this.renameFile(path, file);
     const oldRoot = this.state.pages.get(`folder:${oldPath}`);
@@ -11351,7 +11381,7 @@ export class GraphIndex {
       for (const { page, file } of files) {
         if (this.diagnosticsClosed) return;
         if (this.state.pages.get(page.path) !== page) continue;
-        if (this.app.vault.getFileByPath(file.path) === file) this.renameFile(page.path, file);
+        if (indexedFile(this.app, file.path) === file) this.renameFile(page.path, file);
         else this.dematerializeFile(page.path);
         await pause();
       }
@@ -11522,7 +11552,7 @@ export class GraphIndex {
     const path = typeof folder === "string" ? folder : folder.path;
     const key = `folder:${path}`;
     const native = new Set<string>();
-    if (typeof folder !== "string") for (const child of folder.children) {
+    if (typeof folder !== "string") for (const child of indexedFiles(this.app, folder.children)) {
       if (!(child instanceof TFile || child instanceof TFolder) || child.path !== `${path}/${child.name}`) continue;
       native.add(child.path);
       pending.push(child);
@@ -11566,7 +11596,7 @@ export class GraphIndex {
       if (!this.state.pages.get(path)?.isFolder && !retired) return null;
       if (item.children.length + members.length + pending.length > SOURCE_MAX_BATCH_RECORDS) return null;
       const children = new Set<string>();
-      for (const child of item.children) {
+      for (const child of indexedFiles(this.app, item.children)) {
         if (!(child instanceof TFile || child instanceof TFolder) || child.parent !== item || child.path !== `${item.path}/${child.name}`) return null;
         children.add(child instanceof TFolder ? `folder:${child.path}` : child.path);
         pending.push(child);
@@ -11671,7 +11701,7 @@ export class GraphIndex {
         if (item.declaredByPath === path || owners.has(item.declaredByPath)) continue;
         const contributor = scope.pagesByPath.get(item.declaredByPath), file = contributor?.file;
         const cache = file && this.app.metadataCache.getFileCache(file);
-        if (!file || !cache || this.app.vault.getFileByPath(file.path) !== file || contributor.mtime !== file.stat.mtime
+        if (!file || !cache || indexedFile(this.app, file.path) !== file || contributor.mtime !== file.stat.mtime
           || this.sourceAcquisition.needsBodyRead(file)) { owners = null; break; }
         owners.set(item.declaredByPath, {file, cache, revision: captureFileRevision(file), event: this.sourceAcquisition.getFileRevision(file)});
       }
@@ -11696,7 +11726,7 @@ export class GraphIndex {
     for (const peer of affected) {
       if (peer === path || ghost.neighbours.has(peer) || this.relationshipPairs.has(relationshipPairKey(path, peer))
         || !cache.unresolvedLinks[peer]?.[path] && !cache.resolvedLinks[peer]?.[path]) continue;
-      const owner = this.app.vault.getFileByPath(peer);
+      const owner = indexedFile(this.app, peer);
       if (!owner || owner.extension !== "md") continue;
       void this.prepareRelationshipPair(peer, path).catch(
         /** Normal startup recovery still owns any missing source or superseded selection. */ () => false);
@@ -11961,10 +11991,10 @@ export class GraphIndex {
         if (folders.has(path) || (folder === root ? this.app.vault.getRoot() : this.app.vault.getFolderByPath(folder.path)) !== folder
           || !state.pages.get(path)?.isFolder) return false;
         folders.add(path); const targets = new Set<string>(), recorded = new Set<string>();
-        for (const child of folder.children) {
+        for (const child of indexedFiles(this.app, folder.children)) {
           if (child.parent !== folder) return false;
           if (child instanceof TFolder) {targets.add(`folder:${child.path}`); pending.push(child);}
-          else if (child instanceof TFile && this.app.vault.getFileByPath(child.path) === child && state.pages.get(child.path)?.file === child) targets.add(child.path);
+          else if (child instanceof TFile && indexedFile(this.app, child.path) === child && state.pages.get(child.path)?.file === child) targets.add(child.path);
           else return false;
           if (!(await checkpoint())) return false;
         }
@@ -12046,11 +12076,12 @@ export class GraphIndex {
   insertCreatedFile(file: TFile, aliases: readonly string[] = [], materializedReads = false): GraphPage {
     // A prepared scope can already contain this file before the physical event is patched. The
     // canonical patch baseline must still own its endpoint; never promote only the private view.
-    const existing = this.state.pages.get(file.path);
+    const eligible = canIndexPath(this.app, file.path);
+    const existing = eligible ? this.state.pages.get(file.path) : undefined;
     // Reactive catch-up also calls this for existing dirty files. Their native availability has
     // not changed: retiring a newer preview here exposes older canonical links on every retry.
     if (existing?.file === file && aliases.length === 0 && !materializedReads) return existing;
-    if (!materializedReads) this.updateHostFileAvailability(file.path, file);
+    if (eligible && !materializedReads) this.updateHostFileAvailability(file.path, file);
     if (existing) {
       // A K-Plex-created note can materialize a previously unresolved/virtual graph page. Promote
       // that page immediately instead of waiting for the managed Obsidian create event (which is
@@ -12077,6 +12108,7 @@ export class GraphIndex {
       mtime: file.stat.mtime, neighbours: new Map(), aliases: aliases.map((alias) => alias.trim()).filter(Boolean), tags: [], noteType: null,
       primaryStyleTag: null, styleTags: [], maxLabelLength: 0,
     };
+    if (!eligible) return page;
     this.state.pages.set(page.path, page);
     this.state.lowercasePathMap.set(page.path.toLowerCase(), page.path);
     const touched = this.reconcileFileTreeMembership(file);
@@ -12266,14 +12298,14 @@ export class GraphIndex {
 
   /** Capture scalar physical/cache identity only; no body data or durable source reads are retained. */
   private captureUrlProjectionOwner(path: string): UrlProjectionOwner {
-    const file = this.app.vault.getFileByPath(path);
+    const file = indexedFile(this.app, path);
     return { path, file, mtime: file?.stat.mtime, size: file?.stat.size,
       event: this.urlOwnerEvents.get(path) ?? 0, metadata: file ? this.app.metadataCache.getFileCache(file) : undefined };
   }
 
   /** Unnotified edits and metadata replacement invalidate reuse before ordinary event-driven cache retirement. */
   private urlProjectionOwnerMatches(owner: UrlProjectionOwner): boolean {
-    const file = this.app.vault.getFileByPath(owner.path);
+    const file = indexedFile(this.app, owner.path);
     return file === owner.file && file?.stat.mtime === owner.mtime && file?.stat.size === owner.size
       && (this.urlOwnerEvents.get(owner.path) ?? 0) === owner.event
       && (file ? this.app.metadataCache.getFileCache(file) : undefined) === owner.metadata;
@@ -12282,7 +12314,7 @@ export class GraphIndex {
   /** A URL source proof belongs to one exact native/event/metadata observation. */
   private urlOwnerIsCurrent(path: string): boolean {
     const owner = this.urlOwners.get(path);
-    return Boolean(owner && this.app.vault.getFileByPath(path) === owner.file && owner.file.stat.mtime === owner.mtime
+    return Boolean(owner && indexedFile(this.app, path) === owner.file && owner.file.stat.mtime === owner.mtime
       && owner.file.stat.size === owner.size && owner.event === (this.urlOwnerEvents.get(path) ?? 0)
       && this.urlMetadataCaches.get(path) === this.app.metadataCache.getFileCache(owner.file));
   }
@@ -12290,7 +12322,7 @@ export class GraphIndex {
   /** A URL source proof belongs to one exact native/event/metadata observation. */
   private publishedUrlOwnerIsCurrent(path: string): boolean {
     const owner = this.publishedUrlOwners.get(path);
-    return Boolean(owner && this.app.vault.getFileByPath(path) === owner.file && owner.file.stat.mtime === owner.mtime
+    return Boolean(owner && indexedFile(this.app, path) === owner.file && owner.file.stat.mtime === owner.mtime
       && owner.file.stat.size === owner.size && owner.event === (this.urlOwnerEvents.get(path) ?? 0)
       && owner.metadata === this.app.metadataCache.getFileCache(owner.file));
   }
@@ -12318,7 +12350,7 @@ export class GraphIndex {
     if (!sourceUrl && !targetUrl) return false;
     const path = sourceUrl ? target : source;
     return this.publishedUrlOwnerIsCurrent(path)
-      || this.urlOwnerEvents.has(path) && !this.app.vault.getFileByPath(path);
+      || this.urlOwnerEvents.has(path) && !indexedFile(this.app, path);
   }
 
   /** Read an already-present first-hop peer with the same role flags as its displayed center.
@@ -12356,7 +12388,7 @@ export class GraphIndex {
   private isStartupPeer(page: GraphPage, recovering = false): boolean {
     return Boolean((recovering || this.pendingSavedCenters.size || this.hasSavedPeerPreview())
       && page.file && !page.transient && !this.semanticDemandCounts.has(page.path)
-      && this.app.vault.getFileByPath(page.path) === page.file);
+      && indexedFile(this.app, page.path) === page.file);
   }
 
   /** Read an already bound first-hop peer for both gates and visible connectors. Looking up
@@ -12369,7 +12401,7 @@ export class GraphIndex {
       const center = pending ?? (preview && this.onDemandCachedScopes.get(path) === this.state
         ? this.state.pages.get(path) : undefined);
       const peer = center?.neighbours.get(page.path)?.target;
-      if (!center?.file || center.file.path !== path || this.app.vault.getFileByPath(path) !== center.file
+      if (!center?.file || center.file.path !== path || indexedFile(this.app, path) !== center.file
         || peer?.file !== page.file) continue;
       if (pending) {
         if (!(this.usesLocalForeground() || this.snapshotHydrationTask && !this.fullSnapshotHydrated)
@@ -12402,7 +12434,7 @@ export class GraphIndex {
     if (canonical && canonical !== selected && canonical.file && canonical.file === selected.file
       && !this.semanticDemandCounts.has(page.path)
       && this.pendingBodyReadOwners.has(this.state) && !this.preparedPageInfo.get(selected)?.completeRelations
-      && this.app.vault.getFileByPath(page.path) === canonical.file) {
+      && indexedFile(this.app, page.path) === canonical.file) {
       for (const center of this.semanticDemandCounts.keys()) {
         if (this.state.pages.get(center)?.neighbours.has(page.path) && this.retainsFullEditRead(center)) {
           return { page: this.composeRelationshipPairs(this.composeUrlRelations(canonical)), settings: this.fullSemanticSettings };
@@ -12462,7 +12494,7 @@ export class GraphIndex {
   private savedFileRelationshipPreviews(page: GraphPage): Map<string, Relation> | undefined {
     const pending = this.savedFileRelationships.filter(item => (item.ownerPath === page.path || item.targetPath === page.path)
       && item.owner.path === item.ownerPath && fileRevisionMatches(item.owner, item.revision)
-      && this.app.vault.getFileByPath(item.ownerPath) === item.owner && this.app.vault.getFileByPath(item.targetPath) === item.target);
+      && indexedFile(this.app, item.ownerPath) === item.owner && indexedFile(this.app, item.targetPath) === item.target);
     if (!pending.length) return;
     const roles = ontologyConfiguration(this.plugin.settings).roles;
     const pairs = new Map<string, { published: RelationEvidence[]; additions: RelationEvidenceStore }>();
@@ -12688,6 +12720,7 @@ export class GraphIndex {
 
   /** Apply ordinary visibility, allowing explicit tag-center traversal without changing saved filters. */
   isVisiblePage(page: GraphPage, settings: KplexSettings = this.plugin.settings, tagNavigation = false): boolean {
+    if (!canIndexNodePath(this.app, page.path)) return false;
     if (settings.excludeFilepaths.some((prefix) => page.path.startsWith(prefix))) return false;
     const isVirtual = !page.file && !page.isFolder && !page.isTag && !page.url;
     const isAttachment = Boolean(page.file && page.file.extension !== "md");
@@ -12847,7 +12880,7 @@ export class GraphIndex {
       // a deleted endpoint as a virtual page for ordinary Markdown links; that does not keep it
       // in a structural collection or let fallback counts exceed current native membership.
       if ((source.isFolder || source.isTag) && !relation.target.isFolder && !relation.target.isTag
-        && !this.app.vault.getFileByPath(relation.target.path)) continue;
+        && !indexedFile(this.app, relation.target.path)) continue;
 
       // A filled gate represents semantic relationships even when the target is currently hidden.
       for (const role of concreteRoles) {
@@ -13018,7 +13051,7 @@ export class GraphIndex {
         if (compatible && proof.revision === (this.onDemandGateRevisions.get(page.path) ?? 0)
           && proof.sourceRevision === this.plugin.getIndexSourceRevision()
           && proof.hostRevision === this.hostPreview.observationRevision()) return proof.gates;
-        const reusable = compatible && canonical.file?.extension === "md" && this.app.vault.getFileByPath(page.path) === canonical.file
+        const reusable = compatible && canonical.file?.extension === "md" && indexedFile(this.app, page.path) === canonical.file
           && this.semanticDemandCounts.size > 0;
         // Do not compile a weaker host-only result while the exact contributor's replacement
         // is private. Its commit will either invalidate the count or wake a fresh recount.
@@ -13260,7 +13293,7 @@ export class GraphIndex {
       let processed = 0, slice = performance.now();
       for (const [path, file] of files) {
         if (!inventoryCurrent()) return false;
-        if (this.app.vault.getFileByPath(path) !== file) continue;
+        if (indexedFile(this.app, path) !== file) continue;
         const page = this.hostFileSearchPage(file);
         next.set(path, { page, name: file.basename.toLowerCase(), aliases: [], path: path.toLowerCase() });
         addFolder(file.parent);
@@ -13297,7 +13330,7 @@ export class GraphIndex {
       // resumes. Preserve only its exact event-owned identity, without another Vault inventory.
       for (const path of this.physicalSearchUpdatedPaths) {
         const entry = this.physicalSearchEntries.get(path), file = entry?.page.file;
-        if (entry && file?.path === path && this.app.vault.getFileByPath(path) === file) next.set(path, entry);
+        if (entry && file?.path === path && indexedFile(this.app, path) === file) next.set(path, entry);
       }
       for (const [path, entry] of this.hostFolderSearchEvents) {
         if (entry && this.currentSearchFolder(entry.page)) next.set(path, entry); else next.delete(path);
@@ -13323,7 +13356,7 @@ export class GraphIndex {
     }
     for (const path of this.physicalSearchUpdatedPaths) {
       const entry = this.physicalSearchEntries.get(path), file = entry?.page.file;
-      if (!entry || !file || file.path !== path || this.app.vault.getFileByPath(path) !== file
+      if (!entry || !file || file.path !== path || indexedFile(this.app, path) !== file
         || this.state.pages.get(path)?.file === file) this.physicalSearchUpdatedPaths.delete(path);
       else retained.set(path, entry);
     }
@@ -13360,18 +13393,19 @@ export class GraphIndex {
     const page = this.physicalSearchEntries.get(path)?.page, file = page?.file;
     if (page?.isTag && this.hostPreview.hasTag(path)) return page;
     if (page?.isFolder && this.currentSearchFolder(page)) return page;
-    return file && file.path === path && this.app.vault.getFileByPath(path) === file ? page : undefined;
+    return file && file.path === path && indexedFile(this.app, path) === file ? page : undefined;
   }
 
   /** Resolve filename availability without claiming relationship readiness. An explicit native target
    * may precede catalog hydration; its exact current identity permits a detached facade, never publication. */
   getVaultSearchPage(path: string, explicitFile?: TFile): GraphPage | undefined {
+    if (!canIndexNodePath(this.app, path)) return undefined;
     const canonical = this.get(path);
     if (canonical?.isFolder && !this.currentSearchFolder(canonical)) return undefined;
     if (canonical) return canonical.file && (canonical.path !== canonical.file.path
-      || this.app.vault.getFileByPath(canonical.path) !== canonical.file) ? undefined : canonical;
+      || indexedFile(this.app, canonical.path) !== canonical.file) ? undefined : canonical;
     return this.currentPhysicalSearchPage(path) ?? (explicitFile?.path === path
-      && this.app.vault.getFileByPath(path) === explicitFile ? this.hostFileSearchPage(explicitFile) : undefined);
+      && indexedFile(this.app, path) === explicitFile ? this.hostFileSearchPage(explicitFile) : undefined);
   }
 
   /** Native file availability contains no incidence, metadata acquisition or semantic authority. */
@@ -13495,9 +13529,9 @@ export class GraphIndex {
     const searchEntries = this.effectiveSearchEntries(scope !== "visible");
     const tagQuery = scope === "vault" && q.startsWith("#");
     /** Find ignores display filters; existing physical identity checks still reject retired files. */
-    const eligible = (page: GraphPage): boolean => (!tagQuery || page.isTag) && (!page.isTag || !this.retiredHostTagPaths.has(page.path)) && (!page.url || Boolean(this.get(page.path))) && (scope !== "visible"
+    const eligible = (page: GraphPage): boolean => canIndexNodePath(this.app, page.path) && (!tagQuery || page.isTag) && (!page.isTag || !this.retiredHostTagPaths.has(page.path)) && (!page.url || Boolean(this.get(page.path))) && (scope !== "visible"
       ? Boolean(page.url || scope === "vault" && (page.isTag || page.isFolder && this.currentSearchFolder(page))
-        || page.file && page.path === page.file.path && this.app.vault.getFileByPath(page.path) === page.file)
+        || page.file && page.path === page.file.path && indexedFile(this.app, page.path) === page.file)
       : this.isVisiblePage(page, settings));
 
     if (!q) {

@@ -37,6 +37,7 @@ export type ReferenceSourceCollectorHost = Readonly<{
   metadataCache: Readonly<{
     getFirstLinkpathDest(linkpath: string, sourcePath: string): TFile | null;
   }>;
+  includesTarget?(sourcePath: string, target: string): boolean;
   resolvedLinkCount(sourcePath: string, targetPath: string): number;
 }>;
 
@@ -75,7 +76,7 @@ function decodeInternalCandidate(rawTarget: string): string {
 /** Resolve only in the adapter; the neutral fact keeps lexical and resolved targets separately. */
 export function resolveObsidianReferenceTarget(host: ReferenceSourceCollectorHost, sourcePath: string, reference: ExtractedLinkReference): SourceTargetRef | null {
   if (reference.external) {
-    if (!reference.rawTarget) return null;
+    if (!reference.rawTarget || host.includesTarget?.(sourcePath, reference.rawTarget) === false) return null;
     const url = canonicalWebUrl(reference.rawTarget);
     return { entity: { id: nodeId(url), kind: "url", state: "materialized", semanticPath: url },
       rawTarget: reference.rawTarget, resolvedBy: "url" };
@@ -85,6 +86,7 @@ export function resolveObsidianReferenceTarget(host: ReferenceSourceCollectorHos
   // historical metadata codec, so accepting it introduces no stale reusable resolution head.
   // Preserve older nullable bindings for other trimmed/decoded-empty spellings.
   if (!candidate && reference.rawTarget !== "") return null;
+  if (host.includesTarget?.(sourcePath, candidate) === false) return null;
   const destination = host.metadataCache.getFirstLinkpathDest(candidate, sourcePath);
   // Ask the host for this genuine empty literal, but never fabricate an empty unresolved node.
   if (!candidate && !(destination instanceof TFile)) return null;

@@ -692,6 +692,8 @@ for (const file of [
   "src/index/CachedRequestedUrlTitle.ts",
   "src/adapters/obsidian/sourceLocalContributorDiscovery.ts",
   "src/adapters/obsidian/sourceAcquisition.ts",
+  "src/adapters/obsidian/indexPathPolicy.ts",
+    "src/core/graph/neverIndexPaths.ts",
   "src/index/GraphBuilder.ts",
   "src/index/UrlAdjacencyMap.ts",
   "src/index/SourceFingerprint.ts",

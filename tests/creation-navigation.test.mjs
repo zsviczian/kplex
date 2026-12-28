@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
 import ts from "typescript";
+import {loadPortableModules} from "./support/portableTypeScript.mjs";
+const {exports: vaultPolicies} = loadPortableModules(["src/adapters/obsidian/indexPathPolicy.ts"]);
 /** Stable native folder identity for source-extracted menu/opening tests. */
 class NativeFolder {}
 
@@ -14,6 +16,7 @@ function moduleAt(path, dependencies = {}) {
   return result.exports;
 }
 function method(path, name, dependencies = {}) {
+  dependencies = {...vaultPolicies, ...dependencies};
   const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let text;

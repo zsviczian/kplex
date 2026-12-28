@@ -135,6 +135,7 @@ export async function copyExternalFile(app: App, source: File, name: string, fol
   const final = validateExternalImportName(app, source, name, folderPath, t);
   if (!final.valid) throw new Error(final.error ?? t("fileImport.invalidName"));
   if (bytes.byteLength !== source.size || bytes.byteLength > EXTERNAL_IMPORT_LIMITS.fileBytes) throw new Error(t("fileImport.failed"));
+
   const file = await app.vault.createBinary(folderPath ? `${folderPath}/${final.stem}` : final.stem, bytes);
   if (!file) throw new Error(t("fileImport.failed"));
   return file;

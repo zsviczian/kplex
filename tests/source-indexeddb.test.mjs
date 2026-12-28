@@ -765,6 +765,20 @@ test("cache maintenance streams logical size, cancels cleanly and permanently cl
         equal(await owner.open(),null,'No same-session reopen');ok(!(await indexedDB.databases()).some(db=>db.name===databaseName('maintenance-opening')),'Pending open cannot recreate purged database');return true;
       })()`),true);
     });
+    await t.test("live path policy retirement waits for a closing reader and requires deletion", async () => {
+      assert.equal(await browser.evaluate(`(async()=>{
+        const name=databaseName('policy-purge-blocked'),owner=await fresh('policy-purge-blocked'),hold=await rawOpen(name,10);
+        let readerReleased=false;
+        hold.onversionchange=()=>window.setTimeout(()=>{readerReleased=true;hold.close();},80);
+        try {
+          ok(await owner.purgeAndClose(true),'Deletion succeeds after the reader drains');
+          ok(readerReleased,'Success waited for the reader');
+          equal(await owner.open(),null,'The retired owner cannot reopen');
+          ok(!(await indexedDB.databases()).some(db=>db.name===name),'The old cache is gone before replacement');
+          return true;
+        } finally {hold.close();owner.close();}
+      })()`),true);
+    });
   } finally { await browser.cleanup(); }
 });
 

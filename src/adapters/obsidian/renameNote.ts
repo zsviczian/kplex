@@ -28,12 +28,13 @@ export function validFolderRenameName(name: string): boolean {
 }
 
 /** Obsidian renames the folder and maintains links for its descendants through FileManager. */
-export async function renameFolder(app: App, plan: FolderRename, newPath: string, unavailable: () => Error): Promise<void> {
+export async function renameFolder(app: App, plan: FolderRename, newPath: string, unavailable: () => Error, current: () => boolean = () => true): Promise<void> {
   const separator = newPath.lastIndexOf("/");
   const parentPath = separator === -1 ? "/" : newPath.slice(0, separator);
   if (!isFolderRenameCurrent(app, plan) || parentPath !== plan.parentPath || !validFolderRenameName(newPath.slice(separator + 1))) throw unavailable();
   if (newPath !== plan.path) {
     if (app.vault.getAbstractFileByPath(newPath)) throw unavailable();
+    if (!current()) throw unavailable();
     await app.fileManager.renameFile(plan.folder, newPath);
   }
   if (!isFolderRenameCurrent(app, {...plan, path: newPath})) throw unavailable();
@@ -63,13 +64,16 @@ export function renameDisplayField(app: App, file: TFile, nameFields: string): s
  * A same-path retry may repair metadata after a successful rename. Replaced/moved files
  * cannot receive late metadata, and attachments never acquire document properties. */
 export async function renameNoteWithDisplayName(app: App, file: TFile, newPath: string, title: string, field: string | null,
-  unavailable: () => Error): Promise<void> {
+  unavailable: () => Error, current: () => boolean = () => true): Promise<void> {
   const originalPath = file.path;
   if (app.vault.getFileByPath(originalPath) !== file) throw unavailable();
+  if (!current()) throw unavailable();
   if (newPath !== originalPath) await app.fileManager.renameFile(file, newPath);
   if (file.path !== newPath || app.vault.getFileByPath(newPath) !== file) throw unavailable();
   if (!field || file.extension !== "md") return;
+  if (!current()) throw unavailable();
   await app.fileManager.processFrontMatter(file, /** Recheck after the host's awaited read; aliases and other fields stay intact. */ (frontmatter: Record<string, unknown>) => {
+    if (!current()) throw unavailable();
     if (file.path !== newPath || app.vault.getFileByPath(newPath) !== file) throw unavailable();
     const keys = Object.keys(frontmatter).filter(key => displayFieldKey(key) === displayFieldKey(field));
     if (keys.length !== 1) return;

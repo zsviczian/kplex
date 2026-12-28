@@ -60,8 +60,10 @@ export function mountEmbeddedMarkdownFragment(app: App, hostLeaf: WorkspaceLeaf,
       const path = await app.fileManager.getAvailablePathForAttachment(attachmentName(image), sourcePath);
       const bytes = await image.arrayBuffer();
       if (!live || !current()) return;
+
       const file = await app.vault.createBinary(path, bytes);
       if (!live || !current()) return;
+
       const link = app.fileManager.generateMarkdownLink(file, sourcePath);
       const embed = link.startsWith("!") ? link : "!" + link;
       if (before === editor.getValue()) editor.replaceRange(embed, from, to);

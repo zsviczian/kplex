@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import test from "node:test";
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
-const {exports: creationOwners}=loadPortableModules(["src/application/creationProperties.ts", "src/adapters/obsidian/creationProperties.ts", "src/adapters/obsidian/tagNoteType.ts", "src/core/plex/nodeProperties.ts", "src/core/contracts/fieldName.ts", "src/core/graph/relations.ts"],{
+const {exports: creationOwners}=loadPortableModules(["src/application/creationProperties.ts", "src/adapters/obsidian/creationProperties.ts", "src/adapters/obsidian/tagNoteType.ts", "src/core/plex/nodeProperties.ts", "src/core/contracts/fieldName.ts", "src/core/graph/relations.ts", "src/adapters/obsidian/indexPathPolicy.ts"],{
   obsidian:'exports.parseFrontMatterTags=()=>{throw Error("Native tag parsing is outside this finite composer fixture")};',
 });
 
@@ -133,7 +133,9 @@ test("new-note reciprocal preflight and captured Template validation precede phy
   const fixture = reciprocalComposerFixture(); await fixture.create("markdown");
   assert.deepEqual(fixture.events.map(row => row[0]), ["validate", "remember-field", "validate", "create", "remember-kind", "link", "complete"]);
   assert.deepEqual(fixture.events.filter(row => row[0] === "validate"), [["validate", "Templates/Markdown.md", "markdown"], ["validate", "Templates/Markdown.md", "markdown"]]);
-  assert.deepEqual(fixture.events.find(row => row[0] === "create").slice(1), [fixture.origin, "Created", "markdown", "Readable name", "Folder", "Templates/Markdown.md", false]);
+  const create = fixture.events.find(row => row[0] === "create");
+  assert.deepEqual(create.slice(1,8), [fixture.origin, "Created", "markdown", "Readable name", "Folder", "Templates/Markdown.md", false]);
+  assert.equal(create[8](),true);
   assert.deepEqual(fixture.failures, []);
 });
 
@@ -522,7 +524,8 @@ test("creation forwards an explicit folder and alias once through the establishe
       createNewRelatedFileForOrigin: async (...args) => { writes.push(args); return created.file; },
       rememberNewNodeDefaultType: async () => {}, linkNewRelatedFile: async () => ({ state: "saved-pending", page: created }) } };
   await production("createNew", dependencies)("markdown");
-  assert.deepEqual(writes, [[origin, "Next", "markdown", "A readable name", "Projects", "", false]]);
+  assert.deepEqual(writes.map(args=>args.slice(0,7)), [[origin, "Next", "markdown", "A readable name", "Projects", "", false]]);
+  assert.equal(writes[0][7](),true);
 });
 
 /** A malformed destination cannot acquire single-flight write ownership, remember ontology or touch storage. */
@@ -600,7 +603,7 @@ test("explicit folder choice opens the reused picker with the calculated placeho
   const create = production("createGhostNote", {readDailyPinSettings:()=>null,dailyNoteCreationTarget:()=>null, MaterializeGhostModal: class {
     constructor(...args) { this.args = args; } open() { opened.push(this.args); }
   } }, "src/main.ts");
-  const context = { creationTypeTabControl:()=>({value:null,onChange(){}}), createdNoteCompletionControl: () => ({value:"return",choices:["return","tab"],onChange(){}}), creationTemplateOptions: () => ({files:[],selected:"",root:""}), app: {}, settings: {}, documentSession:()=>null, validateRelatedNoteName: () => ({ stem: "Next", valid: true, existing: null }),
+  const context = { creationTypeTabControl:()=>({value:null,onChange(){}}), createdNoteCompletionControl: () => ({value:"return",choices:["return","tab"],onChange(){}}), creationTemplateOptions: () => ({files:[],selected:"",root:""}), app: {}, settings: {}, documentSession:()=>null, isCanvasReadOnly:()=>false, captureCanvasEdit:()=>()=>true, validateRelatedNoteName: () => ({ stem: "Next", valid: true, existing: null }),
     ghostCreationLocations: () => [{ folderPath: "Projects", label: "Projects" }], isExcalidrawAvailable: () => false,
     materializeGhostPage: async (...args) => materialized.push(args) };
   await create.call(context, ghost, false);
@@ -695,7 +698,7 @@ function folderSettingFixture(initial="",options={}){
   const context={app:{vault:{getAllFolders:includeRoot=>{inventory.push(includeRoot);return folders}}},kplexPlugin:plugin,
     folderSettingReleases:new Set(),colorSwatchOwners:new Set(),colorDialogs:new Set(),actionSettings:null,colorDialogGeneration:0,
     lateralArrangementKey:()=>undefined,typographyKey:()=>undefined,controlRevision:()=>revision};
-  for(const name of ["getControlValue","setControlValue","receivedControlKey","receivedControlCurrent","folderPathControl","bindThemeScalar","disposeActionSettings"])
+  for(const name of ["getControlValue","setControlValue","receivedControlKey","receivedControlCurrent","folderPathControl","mountFolderSetting","bindThemeScalar","disposeActionSettings"])
     context[name]=production(name,dependencies,"src/settings.ts");
   const item={name:"Template folder",desc:"Optional folder",aliases:["templates"],searchable:true,visible:()=>true,control:{type:"text",key:"markdownTemplateFolder"}};
   const bind=()=>context.bindThemeScalar(item),definition=bind(),release=definition.render(setting);
@@ -1071,8 +1074,10 @@ test("existing placeholder delegates duplicate, relink and unconnected alias beh
     const create=production("createPlaceholderRelatedPage",{placeholderReference:owners.serialize},"src/main.ts");
     assert.equal(await create.call(context,origin,"left","Next","Friends","Projects","Friendly alias"),mode==="duplicate"?null:ghost);
     assert.equal(prepared,1);
-    assert.deepEqual(writes,mode==="unconnected"?[[origin.file,ghost,"Friends","[[Projects/Next|Friendly alias]]"]]:[]);
-    assert.deepEqual(relinks,mode==="connected"?[[origin,ghost,"left","Friends",null]]:[]);
+    assert.deepEqual(writes.map(args=>args.slice(0,4)),mode==="unconnected"?[[origin.file,ghost,"Friends","[[Projects/Next|Friendly alias]]"]]:[]);
+    if (writes.length) assert.equal(writes[0][4](),true);
+    assert.deepEqual(relinks.map(args=>args.slice(0,6)),mode==="connected"?[[origin,ghost,"left","Friends",null,null]]:[]);
+    if (relinks.length) assert.equal(relinks[0][6](),true);
     assert.equal(publications,mode==="unconnected"?1:0);
   }
 });
@@ -1184,7 +1189,7 @@ test("raw or twice-decoded Markdown cache spellings cannot authorize a relocatio
 test('native additive-only invocation survives the shared existing-target composer',async()=>{
  const origin=page('R.md'),target=page('B.md'),calls=[],commits=[];
  const link=production('linkExisting',{origin,selectedTarget:target,role:'parent',continuation:'another',session:{additiveOnly:true,isSessionOpen:()=>true,setWriting(){}},beginWrite:()=>true,prepareField:async()=> 'parents',refreshCapturedPage:(_plugin,page)=>page,busyRef:{current:true},setBusy(){},reportFailure:assert.fail,complete:async(...args)=>commits.push(args),plugin:{createRelationToPage:async(...args)=>{calls.push(args);return{state:'saved-published',page:target}}}});
- await link();assert.deepEqual(calls,[[origin,'parent',target,'parents',undefined,true,false]]);assert.deepEqual(commits,[[target,'another',false]]);
+ await link();assert.deepEqual(calls.map(args=>args.slice(0,7)),[[origin,'parent',target,'parents',undefined,true,false]]);assert.equal(calls[0][7](),true);assert.deepEqual(commits,[[target,'another',false]]);
 });
 
 /** Changing the destination of a pathful placeholder explicitly patches every approved native source. */
