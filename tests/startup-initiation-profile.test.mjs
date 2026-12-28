@@ -147,17 +147,19 @@ for (const phase of ['startup marker read', 'replacement marker write']) {
    f.runStartup();
    f.resolve({...f.saved,neverIndexPaths:phase==='startup marker read'?first:[]});
    let completion=owner.whenInitialized();
+   let retiredOwner;
    if(phase==='replacement marker write'){
     assert.equal(await completion,true);
+    retiredOwner=owner.index;
     owner.settings.neverIndexPaths=first;
     completion=owner.replaceIndexPathPolicy(first,false);
    }
    await markerEntered;
-   const retiredOwner=owner.index;
+   retiredOwner??=owner.index;
    owner.installExternalSettings({...owner.settings,neverIndexPaths:latest});
    assert.equal(vaultPolicies.canIndexPath(owner.app,'Private/Note.md'),false);
    assert.equal(vaultPolicies.canIndexPath(owner.app,'Initial/Note.md'),true);
-   assert.equal(owner.index,retiredOwner,'The replacement cannot publish during marker I/O');
+   assert.equal(owner.pathPolicyChanging,true,'Index preparation stays fenced during marker I/O');
    releaseMarker(firstMarker);
    await completion;
    assert.equal(owner.pathPolicyChanging,false);

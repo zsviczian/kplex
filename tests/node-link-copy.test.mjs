@@ -6,8 +6,9 @@ import ts from 'typescript';
 import {build} from 'esbuild';
 import {randomUUID} from 'node:crypto';
 const bundled=await build({stdin:{contents:`export {NodeLinkClipboard} from './src/adapters/obsidian/nodeLinkClipboard';
-  export {resolveNodeDeepLink} from './src/adapters/obsidian/nodeDeepLink';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm'});
-const {NodeLinkClipboard,resolveNodeDeepLink}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  export {resolveNodeDeepLink} from './src/adapters/obsidian/nodeDeepLink';
+  export {installIndexPathPolicy} from './src/adapters/obsidian/indexPathPolicy';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm'});
+const {NodeLinkClipboard,resolveNodeDeepLink,installIndexPathPolicy}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
 /** Finite native boundary double: file identity and generator calls, never a competing link resolver. */
 function fixture({rich=true}={}) {
@@ -136,6 +137,19 @@ test('native path copies round-trip a Unicode filename, UUID, folders and nested
   assert.equal(resolveNodeDeepLink(f.app,{tag:'Work something'}),undefined);
   await Promise.resolve();
   assert.equal(f.notices.at(-1),'copyLink.pathCopied');
+});
+
+test('excluded entities cannot resolve through a K-Plex deep link', () => {
+  const f=fixture(), folder={path:'Private'}, note={path:'Private/Note.md',extension:'md'}, canvas={path:'Private/Map.canvas',extension:'canvas'};
+  const id='1028203f-b657-4006-aba3-5d999852499e';
+  f.files.set(note.path,note);
+  f.files.set(canvas.path,canvas);
+  Object.assign(f.app.vault,{getMarkdownFiles:()=>[note],getFolderByPath:path=>path===folder.path?folder:null});
+  f.app.metadataCache={getFileCache:()=>assert.fail('UUID lookup must not inspect an excluded note')};
+  installIndexPathPolicy(f.app,[folder.path]);
+  for(const params of [{id},{file:note.path},{file:'Private/Note'},{file:folder.path},{canvas:canvas.path}]) {
+    assert.equal(resolveNodeDeepLink(f.app,params),undefined);
+  }
 });
 
 test('a replaced native target cannot inherit a captured path action', () => {

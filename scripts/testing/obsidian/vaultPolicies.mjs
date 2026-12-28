@@ -46,14 +46,20 @@ async function scenario(app, c) {
     await get().settingsWriteQueue;
     await disable();
     const databases = await indexedDB.databases();
-    stored = {exists: databases.some(row => row.name === database), rows: {}};
+    stored = {exists: databases.some(row => row.name === database), version: 0, rows: {}};
     if (stored.exists) {
       const db = await request(indexedDB.open(database));
       try {
+        stored.version = db.version;
         stored.rows = Object.fromEntries(await Promise.all([...db.objectStoreNames].map(async name => {
           const store = db.transaction(name).objectStore(name);
+          const schema = {keyPath: store.keyPath, autoIncrement: store.autoIncrement};
+          const indexes = [...store.indexNames].map(indexName => {
+            const index = store.index(indexName);
+            return {name: indexName, keyPath: index.keyPath, unique: index.unique, multiEntry: index.multiEntry};
+          });
           const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
-          return [name, {keys, values}];
+          return [name, {keys, values, schema, indexes}];
         })));
         require("node:fs").writeFileSync(c.backupPath, require("node:v8").serialize(stored));
       } finally {db.close();}
@@ -136,6 +142,7 @@ async function scenario(app, c) {
     await app.vault.rename(movable, concealed);
     await until(() => p.index !== first && !p.pathPolicyChanging && checkActive(p), "Move into exclusion did not reconcile");
     assert(!p.index.get(concealed), "Move into exclusion republished the file");
+    c.progress = {...c.progress, phase: "reinclude"};
     const second = p.index;
     await app.vault.rename(movable, restored);
     await until(() => p.index !== second && !p.pathPolicyChanging && checkActive(p), "Move out of exclusion did not reconcile");
@@ -146,25 +153,37 @@ async function scenario(app, c) {
     for (const restore of restores.reverse()) restore();
     if (!disabled) await disable();
     if (folder && app.vault.getAbstractFileByPath(base) === folder) await app.vault.delete(folder, true);
-    if (stored?.exists) {
-      const db = await request(indexedDB.open(database));
-      try {
-        const tx = db.transaction(Object.keys(stored.rows), "readwrite");
-        const done = new Promise((resolve, reject) => {tx.oncomplete = resolve; tx.onabort = tx.onerror = () => reject(tx.error);});
-        for (const [name, {keys, values}] of Object.entries(stored.rows)) {
-          const store = tx.objectStore(name);
-          store.clear();
-          values.forEach((value, i) => store.keyPath === null ? store.put(value, keys[i]) : store.put(value));
-        }
-        await done;
-      } finally {db.close();}
-    } else if (stored) await request(indexedDB.deleteDatabase(database));
-    await writeData(c.originalData);
-    const p = await enable();
-    await app.workspace.changeLayout(originalLayout);
-    await p.settingsWriteQueue;
-    await writeData(c.originalData);
-    await app.vault.adapter.write(c.enabledPath, c.originalEnabled);
+    try {
+      if (stored?.exists) {
+        // A cancelled boundary move can leave the scratch database absent.
+        const opening = indexedDB.open(database, stored.version);
+        opening.onupgradeneeded = () => {
+          for (const [name, {schema, indexes}] of Object.entries(stored.rows)) {
+            if (opening.result.objectStoreNames.contains(name)) continue;
+            const store = opening.result.createObjectStore(name, schema);
+            for (const {name: indexName, keyPath, unique, multiEntry} of indexes) store.createIndex(indexName, keyPath, {unique, multiEntry});
+          }
+        };
+        const db = await request(opening);
+        try {
+          const tx = db.transaction(Object.keys(stored.rows), "readwrite");
+          const done = new Promise((resolve, reject) => {tx.oncomplete = resolve; tx.onabort = tx.onerror = () => reject(tx.error);});
+          for (const [name, {keys, values}] of Object.entries(stored.rows)) {
+            const store = tx.objectStore(name);
+            store.clear();
+            values.forEach((value, i) => store.keyPath === null ? store.put(value, keys[i]) : store.put(value));
+          }
+          await done;
+        } finally {db.close();}
+      } else if (stored) await request(indexedDB.deleteDatabase(database));
+    } finally {
+      await writeData(c.originalData);
+      const p = await enable();
+      await app.workspace.changeLayout(originalLayout);
+      await p.settingsWriteQueue;
+      await writeData(c.originalData);
+      await app.vault.adapter.write(c.enabledPath, c.originalEnabled);
+    }
     assert(!app.vault.getAbstractFileByPath(base), "Fixture remained");
   }
 }
@@ -187,6 +206,8 @@ const assets = ["main.js", "styles.css", "manifest.json"];
 let staged = false;
 try {
   assert.equal(realpathSync(cli("vault", "info=path")), target.vault);
+  copyFileSync(join(target.pluginDir, "data.json"), join(reportDir, "original-settings.json"));
+  copyFileSync(join(target.config, "community-plugins.json"), join(reportDir, "original-enabled.json"));
   for (const file of assets) copyFileSync(join(target.pluginDir, file), join(reportDir, "previous-" + file));
   staged = true;
   for (const file of assets) {

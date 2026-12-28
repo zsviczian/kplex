@@ -1,4 +1,4 @@
-import type {App, CachedMetadata, TAbstractFile, TFile} from "obsidian";
+import type {App, CachedMetadata, FileSystemAdapter, TAbstractFile, TFile} from "obsidian";
 import {neverIndexMatcher} from "../../core/graph/neverIndexPaths";
 import {iterateLinkReferencesFromValue, type ParsedBodyMetadata} from "../../core/parser/metadata";
 
@@ -44,12 +44,22 @@ export function canIndexReference(app: App, owner: string, raw: string): boolean
       const uri = new URL(link);
       const vault = uri.searchParams.get("vault");
       if (vault && vault !== app.vault.getName?.()) return true;
-      const path = uri.searchParams.get("file") ?? uri.searchParams.get("path");
-      if (!path) return true;
-      link = path;
+      const file = uri.searchParams.get("file") ?? uri.searchParams.get("canvas");
+      const absolute = uri.searchParams.get("path");
+      if (!file && !absolute) return true;
+      link = file ?? absolute ?? "";
+      if (!file && absolute) {
+        const adapter = app.vault.adapter as Partial<Pick<FileSystemAdapter, "getFullPath">> | undefined;
+        const root = adapter?.getFullPath?.("")?.replaceAll("\\", "/").replace(/\/+$/, "");
+        const path = absolute.replaceAll("\\", "/");
+        if (root && path.startsWith(root + "/")) link = path.slice(root.length + 1);
+      }
+      if (!eligible(link.replaceAll("\\", "/").replace(/^\/+/, ""))) return false;
     } catch {return true;}
-  } else if (/^https?:\/\//i.test(link)) return true;
-  try {link = decodeURIComponent(link);} catch { /* The host also accepts undecodable names. */ }
+  } else {
+    if (/^https?:\/\//i.test(link)) return true;
+    try {link = decodeURIComponent(link);} catch { /* The host also accepts undecodable names. */ }
+  }
   link = link.split("#", 1)[0].replaceAll("\\", "/");
   const dest = app.metadataCache.getFirstLinkpathDest?.(link, owner);
   if (dest) return eligible(dest.path);

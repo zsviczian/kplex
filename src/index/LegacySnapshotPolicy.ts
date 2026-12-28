@@ -16,6 +16,7 @@ import { createObsidianMetadataSourceHost, ObsidianMetadataSourceCollector } fro
 import { extractLinksFromValue, mergeFileMetadata } from "./fieldParser";
 import type { FieldCacheEntry } from "./GraphBuilder";
 import type { KplexIndexedDbCache } from "./IndexedDbCache";
+import { indexedFiles, indexedLinkEntries } from "../adapters/obsidian/indexPathPolicy";
 
 /**
  * Select the formerly excluded Markdown entity and inbound declarers. Date destinations use the
@@ -34,7 +35,7 @@ export async function planRetiredExclusionReconciliation(
   const fields = new Set(HIERARCHY_ROLES.flatMap((role) => [...ontologyConfiguration(settings).hierarchy[role]]).map(normalizeFieldName));
   const host = createObsidianMetadataSourceHost(app);
   const affected = new Set<string>();
-  const files = app.vault.getMarkdownFiles();
+  const files = indexedFiles(app, app.vault.getMarkdownFiles());
   const captured: Array<{ file: TFile; path: string; mtime: number; size: number }> = [];
   for (let offset = 0; offset < files.length; offset += 64) {
     if (!current()) return null;
@@ -44,9 +45,9 @@ export async function planRetiredExclusionReconciliation(
     for (const file of batch) {
       captured.push({ file, path: file.path, mtime: file.stat.mtime, size: file.stat.size });
       if (matches(file.path)) affected.add(file.path);
-      const resolved = app.metadataCache.resolvedLinks[file.path] ?? {};
-      const unresolved = app.metadataCache.unresolvedLinks[file.path] ?? {};
-      if (Object.keys(resolved).some(matches) || Object.keys(unresolved).some((raw) =>
+      const resolved = indexedLinkEntries(app, file.path, app.metadataCache.resolvedLinks[file.path]);
+      const unresolved = indexedLinkEntries(app, file.path, app.metadataCache.unresolvedLinks[file.path]);
+      if (resolved.some(([path]) => matches(path)) || unresolved.some(([raw]) =>
         matches(app.metadataCache.getFirstLinkpathDest(raw, file.path)?.path ?? raw))) affected.add(file.path);
       if (affected.has(file.path)) continue;
       const entry = hot.get(file.path);

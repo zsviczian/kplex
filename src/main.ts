@@ -632,7 +632,6 @@ export default class KplexPlugin extends Plugin {
       .filter(task => task !== null);
     const retirement = previous.retireIndexPathPolicy();
     this.rebindIndexViews();
-    let replacement: GraphIndex | null = null;
     try {
       const [retired] = await Promise.all([retirement, save ? this.saveSettings(false, false) : Promise.resolve()]);
       if (!retired) throw new Error("Index path policy cache retirement failed");
@@ -651,21 +650,20 @@ export default class KplexPlugin extends Plugin {
       this.indexDirtyRevision++;
       this.indexBacklogReasons.clear();
       this.dirtyMarkdownPaths.clear();
-      replacement = this.createVaultIndex();
+      const replacement = this.index = this.createVaultIndex();
       let signature: string;
       do {
         signature = this.pathPolicySignature(this.settings.neverIndexPaths);
         await replacement.writeIndexPathPolicy(await this.cachePathPolicy(signature));
-        if (this.unloading) {replacement.destroy(); return;}
+        if (this.unloading) return;
       } while (signature !== this.pathPolicySignature(this.settings.neverIndexPaths));
-      this.index = replacement;
       this.indexPathSignature = signature;
       this.pathPolicyChanging = false;
       this.rebindIndexViews();
       this.prepareIndexIfRequested();
     } catch (error) {
       // Keep the retired owner unavailable. A failed deletion must never reopen unverified storage.
-      replacement?.destroy();
+      this.index.destroy();
       if (!this.unloading) new Notice(this.translator("vaultPolicy.pathChangeFailed"));
       console.error("K-Plex path policy transition failed", error);
     }
@@ -7466,20 +7464,20 @@ export default class KplexPlugin extends Plugin {
     attachments: number; images: number; video: number; otherAttachments: number;
     ontologyTotal: number; ontologyUsed: number;
   } {
-    const markdownFiles = this.app.vault.getMarkdownFiles();
+    const markdownFiles = filterIndexFiles(this.app, this.app.vault.getMarkdownFiles());
     const excalidrawAvailable = this.isExcalidrawAvailable();
     const excalidrawDrawings = excalidrawAvailable
       ? markdownFiles.filter((file) => /\.excalidraw\.md$/i.test(file.path)
         || Boolean(this.app.metadataCache.getFileCache(file)?.frontmatter?.["excalidraw-plugin"])).length
       : null;
-    const attachments = this.app.vault.getFiles().filter((file) => file.extension.toLowerCase() !== "md");
+    const attachments = filterIndexFiles(this.app, this.app.vault.getFiles()).filter((file) => file.extension.toLowerCase() !== "md");
     const imageExtensions = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "heic", "heif"]);
     const videoExtensions = new Set(["mp4", "webm", "mov", "m4v", "avi", "mkv", "ogv"]);
     const images = attachments.filter((file) => imageExtensions.has(file.extension.toLowerCase())).length;
     const video = attachments.filter((file) => videoExtensions.has(file.extension.toLowerCase())).length;
     const pages = this.index.allPages();
     const vaultRoot = this.app.vault.getRoot();
-    const folders = this.app.vault.getAllLoadedFiles().filter((item) => item instanceof TFolder && item !== vaultRoot).length;
+    const folders = filterIndexFiles(this.app, this.app.vault.getAllLoadedFiles()).filter((item) => item instanceof TFolder && item !== vaultRoot).length;
     const tags = new Set<string>();
     for (const file of markdownFiles) {
       const cache = this.app.metadataCache.getFileCache(file);

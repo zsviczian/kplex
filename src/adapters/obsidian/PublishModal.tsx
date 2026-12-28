@@ -26,6 +26,7 @@ import {FuzzySuggester} from "../../ui/components/FuzzySuggester";
 import {fuzzyFilterStrings} from "../../ui/components/fuzzyFilterStrings";
 import {numberSlider} from "../../ui/numberSlider";
 import {PredicateRuleEditor} from "../../ui/predicates/PredicateRuleEditor";
+import {canIndexPath, canIndexReference, indexedFile, indexedFiles} from "./indexPathPolicy";
 import {publicationExternalLink} from "../../ui/features/publicationContent";
 import {appendIcon, formActions, formField, formSelect, FormSetting, iconButton, KplexModal} from "./KplexModal";
 import {readCachedPropertyNames} from "./hiddenPropertyName";
@@ -497,7 +498,7 @@ export class PublishModal extends KplexModal {
       button.setButtonText(t("publish.addElasticCanvas")).onClick(() => {
         const current = new Set(this.draft.canvasPaths), included = new Set(publicationCanvasPaths(this.draft));
         const scroll = this.sectionsEl?.scrollTop ?? 0;
-        const items = this.app.vault.getFiles().filter(file => file.extension.toLowerCase() === "canvas" && !included.has(file.path))
+        const items = indexedFiles(this.app, this.app.vault.getFiles()).filter(file => file.extension.toLowerCase() === "canvas" && !included.has(file.path))
           .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: "waypoints"}));
         this.openPathPicker(items, path => {
           this.update({canvasPaths: [...current, path]});
@@ -554,11 +555,11 @@ export class PublishModal extends KplexModal {
       if (existing) return existing;
       const {vault, metadataCache} = this.app;
       let values: readonly string[];
-      if (type === "note") values = vault.getMarkdownFiles().map(file => file.path);
-      else if (type === "folder") values = vault.getAllFolders(true).map(folder => folder.path);
+      if (type === "note") values = indexedFiles(this.app, vault.getMarkdownFiles()).map(file => file.path);
+      else if (type === "folder") values = indexedFiles(this.app, vault.getAllFolders(true)).map(folder => folder.path);
       else {
         const tags = new Set<string>();
-        for (const file of vault.getMarkdownFiles()) {
+        for (const file of indexedFiles(this.app, vault.getMarkdownFiles())) {
           const cache = metadataCache.getFileCache(file);
           if (cache) for (const tag of getAllTags(cache) ?? []) tags.add(tag);
         }
@@ -654,10 +655,10 @@ export class PublishModal extends KplexModal {
           if (!/^#?[^\s#,]{1,128}$/.test(target)) {this.status(t("publish.ruleValueMissing"));return;}
           add({kind, tag: target});
         } else if (kind === "folder") {
-          if (target !== "/" && !this.app.vault.getFolderByPath(target)) {this.status(t("publish.missingRuleTarget"));return;}
+          if (target !== "/" && (!canIndexPath(this.app, target) || !this.app.vault.getFolderByPath(target))) {this.status(t("publish.missingRuleTarget"));return;}
           add({kind, path: target, recursive});
         } else {
-          if (!this.app.vault.getFileByPath(target) || !target.toLowerCase().endsWith(".md")) {this.status(t("publish.missingRuleTarget"));return;}
+          if (!indexedFile(this.app, target) || !target.toLowerCase().endsWith(".md")) {this.status(t("publish.missingRuleTarget"));return;}
           add({kind, path: target});
         }
       });
@@ -668,7 +669,7 @@ export class PublishModal extends KplexModal {
   /** Capture candidate paths only when the author opens an actual native search picker. */
   private chooseEntry(): void {
     const selected = this.draft.canvasPaths ?? [];
-    const items: ActionPickerItem<string>[] = this.app.vault.getFiles()
+    const items: ActionPickerItem<string>[] = indexedFiles(this.app, this.app.vault.getFiles())
       .filter(file => /^(?:md|canvas)$/i.test(file.extension)
         && (file.extension.toLowerCase() === "md" || selected.length < PUBLICATION_MAX_CANVASES || selected.includes(file.path)))
       .map(file => ({label: file.basename, detail: file.path, value: file.path, icon: file.extension.toLowerCase() === "canvas" ? "waypoints" : "file-text"}));
@@ -683,7 +684,7 @@ export class PublishModal extends KplexModal {
     this.picker?.close();
     const generation = this.generation;
     const picked = new ActionTargetPicker(this.app, items, this.ports.translate("publish.choose"), value => {
-      if (this.opened && generation === this.generation) select(value);
+      if (this.opened && generation === this.generation && canIndexPath(this.app, value)) select(value);
     }, () => {if (this.picker === picked) this.picker = null;});
     this.picker = picked;
     picked.open();
@@ -1540,6 +1541,7 @@ export class PublishModal extends KplexModal {
     for (const part of parts) {
       if (typeof part === "string") {parent.append(part);continue;}
       const {link, source} = part;
+      if (!canIndexReference(this.app, source ?? "", link)) continue;
       const exact = this.app.vault.getFileByPath(link);
       const parsed = exact ? {path: link, subpath: ""} : parseLinktext(link);
       const path = parsed.path || (parsed.subpath && source) || "";
@@ -1558,7 +1560,7 @@ export class PublishModal extends KplexModal {
         anchor.href = `#${encodeURIComponent(linktext)}`;
         anchor.dataset.href = linktext;
         /** Navigation remains read-only if the path no longer resolves to the reviewed file. */
-        const isCurrent = (): boolean => this.opened && anchor.isConnected && this.app.vault.getFileByPath(path) === file
+        const isCurrent = (): boolean => this.opened && anchor.isConnected && indexedFile(this.app, path) === file
           && this.app.metadataCache.getFirstLinkpathDest(path, sourcePath) === file;
         anchor.addEventListener("click", event => {
           event.preventDefault();event.stopPropagation();

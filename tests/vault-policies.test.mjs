@@ -26,7 +26,7 @@ for (const mode of ["eager", "on-demand"]) {
   test("Never index excludes native bodies, graph/search, links, URLs and stored source facts in " + mode, async () => {
     await runScenario(async (mode, defaults) => {
       const M = window.sourceModules, name = "never-index-" + mode, f = await fixture(name);
-      const visible = f.add("Home.md", "Child:: [[Private/Secret]]\nChild:: [[Peer]]\n[Public](https://visible.example/)\n[Local](obsidian://open?file=Private%2FSecret.md)");
+      const visible = f.add("Home.md", "Child:: [[Private/Secret]]\nChild:: [[Peer]]\n[Public](https://visible.example/)\n[Local](obsidian://open?file=Private%2FSecret.md)\n[Absolute](obsidian://open?path=C%3A%2FVault%2FPrivate%2FSecret.md)");
       f.add("Peer.md", "");
       f.add("Private/Secret.md", "[Private](https://excluded.example/)", {aliases: ["Hidden alias"]});
       f.metadata.get(visible.path).frontmatter = {Friend: "[[Private/Secret]]", Due: "2026-12-25"};
@@ -36,6 +36,7 @@ for (const mode of ["eager", "on-demand"]) {
       f.app.metadataCache.unresolvedLinks = {"Home.md": {"Private/Future": 1}};
       for (let i = 0; i < 1000; i++) f.add("Private/Inbox" + i + ".md", "Field:: undisclosed");
       f.app.vault.getName = () => name;
+      f.app.vault.adapter = {getFullPath: path => "C:/Vault/" + path};
       f.app.vault.getAllLoadedFiles = () => [...f.files.values()];
       const settings = {...defaults, hierarchy: {parents: ["Parent"], children: ["Child"], leftFriends: ["Friend"], rightFriends: [], previous: [], next: [], hidden: [], exclusions: []},
         indexingMode: mode, urlIndexingMode: "eager", indexingThrottle: "faster", backgroundIndexingEffort: 100, pinnedNodes: [], tagStyleList: [], excludeFilepaths: []};
