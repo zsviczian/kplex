@@ -659,8 +659,8 @@ export default class KplexPlugin extends Plugin {
       } while (signature !== this.pathPolicySignature(this.settings.neverIndexPaths));
       this.indexPathSignature = signature;
       this.pathPolicyChanging = false;
+      this.prepareIndexIfRequested(true);
       this.rebindIndexViews();
-      this.prepareIndexIfRequested();
     } catch (error) {
       // Keep the retired owner unavailable. A failed deletion must never reopen unverified storage.
       this.index.destroy();
@@ -1984,15 +1984,15 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Admit the existing startup owners once; host setup and native view mounting never await it. */
-  private prepareIndexIfRequested(): void {
+  private prepareIndexIfRequested(replacedPathPolicy = false): void {
     if (this.unloading || !this.layoutReady) return;
     if (this.startupIndexPolicy.beforeView || this.indexViewOpened || this.explicitIndexPreparationRequested) {
-      void this.startIndexPreparation(!this.explicitIndexPreparationRequested).catch(error => console.error("K-Plex startup preparation failed", error));
+      void this.startIndexPreparation(!this.explicitIndexPreparationRequested, replacedPathPolicy).catch(error => console.error("K-Plex startup preparation failed", error));
     }
   }
 
   /** Successful preparation is shared for this lifetime; incomplete initial indexing can resume. */
-  private startIndexPreparation(completeInitial = true): Promise<void> {
+  private startIndexPreparation(completeInitial = true, replacedPathPolicy = false): Promise<void> {
     if (this.pathPolicyChanging || this.unloading || !this.layoutReady) return Promise.resolve();
     if (this.indexPreparationTask) return this.indexPreparationTask;
     this.indexPreparationAdmitted = true;
@@ -2040,7 +2040,10 @@ export default class KplexPlugin extends Plugin {
 
       this.preRestoreListenerCleanup?.();
       this.registerReactiveIndexListeners();
-      if (completeInitial) await this.finishStartupIndexPreparation();
+      // The retired cache leaves an empty owner. Build the new Eager graph in one pass so
+      // transient source previews cannot hold the already-admitted replacement incomplete.
+      if (replacedPathPolicy && !this.index.isOnDemandMode()) await this.performRebuild(false, true, "index-path-policy", true);
+      else if (completeInitial || replacedPathPolicy) await this.finishStartupIndexPreparation();
     });
     this.indexPreparationTask = task;
     this.notifyIndexStatus();

@@ -38,6 +38,7 @@ import{defaultColorPreferences}from'./src/core/plex/colorPreferences';
 import{PinnedNodeBar}from'./src/ui/PinnedNodeBar';
 import{TooltipButton}from'./src/ui/components/TooltipButton';
 import{nodeTooltipPath}from'./src/ui/nodeTooltipPath';
+import{canIndexNodePath}from'./src/adapters/obsidian/indexPathPolicy';
 import{createTranslator}from'./src/lang';
 import{useSavedConnectionGates}from'./src/ui/SavedConnectionGates';
 import{readGateTooltipContent}from'./src/ui/features/gateTooltipContent';
