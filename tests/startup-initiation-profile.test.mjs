@@ -8,6 +8,7 @@ import ts from 'typescript';
 import {loadPortableModules} from './support/portableTypeScript.mjs';
 import {instrumentInitiationSources,initiationBanner,initiationFooter,replaceProfileAnchor} from '../scripts/testing/obsidian/buildStartupProfile.mjs';
 const vaultPolicies=loadPortableModules(['src/adapters/obsidian/indexPathPolicy.ts']).exports;
+const {CanvasEditMode}=loadPortableModules(['src/application/CanvasEditMode.ts']).exports;
 const pinContracts=loadPortableModules(['src/core/plex/periodicPins.ts','src/core/plex/savedPins.ts','src/core/plex/appearanceThemes.ts','src/core/contracts/appearance.ts']).exports;
 const {savedNodeHistory,elasticWorkspaceIntent}=loadPortableModules(
  ['src/core/plex/savedCanvasDestination.ts','src/core/plex/views/elastic/workspaceIntent.ts']).exports;
@@ -382,7 +383,7 @@ function pendingViewFixture({initialization}={}){
  const dependencies={ItemView,Scope:class{},KplexDocumentSession:null,KplexCenterPresentation:null,PlexViewSession:class{restore(value){this.value=value;}getState(){return this.value??{};}dispose(){}},PlexFootprints:class{dispose(){}},builtInPlexViews:{},nodeId:value=>value,nativeLeafId:(workspace,owner)=>workspace.getLeafById(owner.id)===owner?owner.id:null,KplexDisplayModes:Display,readObsidianPresentationEnvironment:()=>({device:'desktop'}),registerDisplayModeUnload:()=>()=>{},createRoot:()=>({render:node=>{calls.push('render');node.props.onReady();},unmount(){}}),KplexApp:()=>{},exports:{},require:()=>({jsx:(type,props)=>({type,props})}),console};
  const code=ts.transpileModule(docText+'\n'+centerText+'\n'+viewText,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  delete dependencies.KplexDocumentSession;delete dependencies.KplexCenterPresentation;
- Object.assign(dependencies,{ElasticWorkspaceSession:ElasticSession,elasticWorkspaceIntent});
+ Object.assign(dependencies,{CanvasEditMode,ElasticWorkspaceSession:ElasticSession,elasticWorkspaceIntent});
  const Type=Function(...Object.keys(dependencies),code+';return BaseKplexView;')(...Object.values(dependencies)),view=new Type(leaf,plugin);view.getSurface=()=> 'leaf';leaf.view=view;
  return{view,leaf,content,attrs,calls,settings,resolve:value=>{authoritative=value;resolveReady(value);}};
 }
