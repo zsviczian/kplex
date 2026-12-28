@@ -952,10 +952,10 @@ export class KplexIndexedDbCache {
 
   /**
    * End this cache/repository lifetime, discard queued body writes and delete only this vault's
-   * K-Plex database. Blocked/error results are false; a failed purge still requires restart because
-   * this owner remains closed. Concurrent calls share the same deletion request.
+   * K-Plex database. A live policy replacement can wait for closing connections to drain.
+   * Failure leaves this owner closed. Concurrent calls share the same deletion request.
    */
-  purgeAndClose(): Promise<boolean> {
+  purgeAndClose(allowConnectionDrain = false): Promise<boolean> {
     if (this.purgePromise) return this.purgePromise;
     const pending = this.dbPromise;
     // Assign the promise before close retires source readers: their cleanup cannot reopen a
@@ -963,13 +963,19 @@ export class KplexIndexedDbCache {
     this.purgePromise = Promise.resolve().then(/** Wait for any pending normal handle to close before deletion. */ async () => {
       try { await pending; } catch { /* A failed open must not prevent deleting a disposable cache. */ }
       if (typeof indexedDB === "undefined") return false;
-      return new Promise<boolean>(/** Only success acknowledges deletion; blocked is a terminal UI failure. */ resolve => {
+      return new Promise<boolean>(/** A replacement can proceed only after native deletion succeeds. */ resolve => {
+        let deadline: number | null = null;
+        const finish = (removed: boolean): void => {
+          if (deadline !== null) window.clearTimeout(deadline);
+          resolve(removed);
+        };
         try {
           const request = indexedDB.deleteDatabase(safeDbName(this.vaultName));
-          request.onsuccess = /** Notes and unrelated database names are never involved. */ () => resolve(true);
-          request.onerror = /** Storage failure leaves this instance closed. */ () => resolve(false);
-          request.onblocked = /** Another connection must be released through restart. */ () => resolve(false);
-        } catch { resolve(false); }
+          if (allowConnectionDrain) deadline = window.setTimeout(() => finish(false), 15_000);
+          request.onsuccess = () => finish(true);
+          request.onerror = () => finish(false);
+          request.onblocked = () => {if (!allowConnectionDrain) finish(false);};
+        } catch { finish(false); }
       });
     });
     this.close();

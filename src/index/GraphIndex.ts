@@ -1532,7 +1532,7 @@ export class GraphIndex {
 
   /** Remove retired graph/source caches and historically used vault-side snapshot files. */
   async retireIndexPathPolicy(): Promise<boolean> {
-    const deletion = this.purgePersistentIndexCache();
+    const deletion = this.purgePersistentIndexCache(true);
     this.destroy();
     const dir = this.plugin.manifest?.dir;
     if (dir && await this.app.vault.adapter.exists(dir)) {
@@ -1554,9 +1554,9 @@ export class GraphIndex {
    * Stop source, graph and cache work before deleting disposable index storage; restart is required.
    * Retire aggregate alias membership immediately so cancelled preparation cannot retain or rebuild it.
    */
-  async purgePersistentIndexCache(): Promise<boolean> {
+  async purgePersistentIndexCache(allowConnectionDrain = false): Promise<boolean> {
     this.retirePhysicalFolderInventory();
-    if (this.persistentCachePurged) return this.indexedDb.purgeAndClose();
+    if (this.persistentCachePurged) return this.indexedDb.purgeAndClose(allowConnectionDrain);
     this.persistentCachePurged = true;
     this.nativeFolderGateProofs = new WeakMap();
     this.folderGateInfo = new WeakMap();
@@ -1574,7 +1574,7 @@ export class GraphIndex {
     this.onDemandIndexed.clear();
     this.onDemandBuildWaiters.clear();
     this.urlAliasFacets.clear();
-    return this.indexedDb.purgeAndClose();
+    return this.indexedDb.purgeAndClose(allowConnectionDrain);
   }
 
   /**
