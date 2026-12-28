@@ -30,7 +30,7 @@
  * root. Private patch forks preserve the full compactor's eight-patch maintenance/order cadence;
  * tombstones, activated metadata and larger retained payload use the unchanged standalone fallback.
  */
-import {canIndexPath, indexedFile, indexedFiles, canIndexReference, indexableMetadata, indexableBody} from "../adapters/obsidian/indexPathPolicy";
+import {canIndexPath, indexedFiles, canIndexReference, indexableMetadata, indexableBody} from "../adapters/obsidian/indexPathPolicy";
 import { yieldToHostTask } from "../adapters/obsidian/yieldToHostTask";
 import { Platform, TFile, type App } from "obsidian";
 import type KplexPlugin from "../main";
