@@ -16,7 +16,9 @@ async function scenario(app, c) {
   const delay = ms => new Promise(resolve => window.setTimeout(resolve, ms));
   const until = async (check, message) => {
     const end = Date.now() + 85_000;
-    while (!check()) {assert(!c.closed && Date.now() < end, message); await delay(50);}
+    let value;
+    while (!(value = check())) {assert(!c.closed && Date.now() < end, message); await delay(50);}
+    return value;
   };
   const request = task => new Promise((resolve, reject) => {
     task.onsuccess = () => resolve(task.result);
@@ -95,7 +97,7 @@ async function scenario(app, c) {
 
     c.progress = {phase: "canvas-read-only", baseline};
     let nativeCalls = 0;
-    for (const [host, name] of [[app.vault, "create"], [app.fileManager, "trashFile"], [app.fileManager, "processFrontMatter"]]) {
+    for (const [host, name] of [[app.vault, "create"], [app.fileManager, "trashFile"], [app.fileManager, "renameFile"], [app.fileManager, "processFrontMatter"]]) {
       const original = host[name];
       host[name] = function(...args) {nativeCalls++; return original.apply(this, args);};
       restores.push(() => {host[name] = original;});
@@ -142,7 +144,59 @@ async function scenario(app, c) {
     assert(deleted.reasonKey === "vaultPolicy.writeBlocked" && nativeCalls === 0, "A read-only canvas entered a vault writer");
     assert(p.index.search("Origin", 30, "vault").some(page => page.path === origin), "Read-only disabled search");
     p.notifyNavigation(origin, canvas);
-    await until(() => canvas.view.documentSession?.centerPath === origin, "Read-only disabled navigation");
+    await until(() => canvas.view.documentSession?.centerPath === origin
+      && viewport()?.querySelector('.kplex-role-center[data-kplex-path="' + origin + '"]'), "Read-only disabled navigation");
+
+    c.progress = {phase: "read-only-sidecar", baseline};
+    const surfaceId = await until(() => [...p.actionSurfaceHosts].find(([, owner]) => owner.leaf === canvas)?.[0], "Read-only canvas action surface unavailable");
+    const dispatch = (id, args, target) => p.actionManager.dispatch({id, source: "internal", surfaceId, args, target});
+    const noteTarget = path => ({kind: "explicit", node: {identity: path, path, kind: "file"}});
+    for (const id of ["node.rename", "relationship.connect"]) {
+      const outcome = await dispatch(id, undefined, noteTarget(origin));
+      assert(outcome.reasonKey === "vaultPolicy.writeBlocked", "Read-only did not block " + id);
+    }
+    const toolbar = await until(() => {
+      const button = canvas.view.contentEl.querySelector(".kplex-sidecar-primary");
+      return button && !button.disabled && button;
+    }, "Read-only Sidecar toolbar is disabled");
+    toolbar.click();
+    const companion = await until(() => {
+      const leaf = p.availableSidecarLeaf(canvas);
+      return leaf && p.fileForLeaf(leaf)?.path === origin && leaf;
+    }, "Read-only could not open a native Sidecar");
+    ownedLeaves.push(companion);
+
+    p.setCanvasReadOnly(canvas, false);
+    p.setCanvasReadOnly(canvas, true);
+    assert(p.availableSidecarLeaf(canvas) === companion && p.getDocumentSyncMode(canvas) === "pinned",
+      "Turning on Read-only released the existing Sidecar");
+
+    const detached = await dispatch("view.sidecar.detach");
+    assert(detached.status === "completed" && !p.isSidecarOpen(canvas) && p.leafIsAttached(companion), "Detach did not leave the document pane available");
+    await until(() => p.getAdjacentSidecarCandidate(canvas) === companion, "Detached pane was not an eligible adjacent tab");
+    const outward = await dispatch("view.sidecar.attach-from-center");
+    assert(outward.status === "completed" && p.availableSidecarLeaf(canvas) === companion, "Read-only did not attach the adjacent pane from the center");
+
+    const otherPath = base + "/Movable.md";
+    const opened = await dispatch("node.open", undefined, noteTarget(otherPath));
+    assert(opened.status === "completed" && p.fileForLeaf(companion)?.path === otherPath, "Opening another page did not reuse the attached pane");
+    await app.workspace.revealLeaf(canvas);
+    const detachedAgain = await dispatch("view.sidecar.detach");
+    assert(detachedAgain.status === "completed", "Read-only could not detach the adjacent pane");
+    await until(() => p.getAdjacentSidecarTarget(canvas)?.path === otherPath, "The adjacent pane's existing page was unavailable");
+    const inward = await dispatch("view.sidecar.attach-from-pane");
+    assert(inward.status === "completed" && p.availableSidecarLeaf(canvas) === companion, "Read-only did not attach from the adjacent pane");
+    await until(() => canvas.view.documentSession?.centerPath === otherPath
+      && viewport()?.querySelector('.kplex-role-center[data-kplex-path="' + otherPath + '"]'), "Read-only did not follow the adjacent pane into the canvas");
+    const position = p.getSidecarPosition(canvas) === "below" ? "right" : "below";
+    const moved = await dispatch("view.sidecar.position", {position});
+    const movedCompanion = p.availableSidecarLeaf(canvas);
+    if (movedCompanion && movedCompanion !== companion) ownedLeaves.push(movedCompanion);
+    assert(moved.status === "completed" && p.getSidecarPosition(canvas) === position
+      && p.fileForLeaf(movedCompanion)?.path === otherPath, "Read-only could not move the adjacent pane");
+    const closed = await dispatch("view.sidecar.toggle");
+    assert(closed.status === "completed" && !p.isSidecarOpen(canvas), "Read-only could not close the Sidecar");
+    assert(nativeCalls === 0 && p.isCanvasReadOnly(canvas), "Sidecar navigation granted a canvas write");
 
     c.progress = {phase: "exclude", baseline, nativeCalls};
     const excludedReads = [];
@@ -327,11 +381,11 @@ async function scenario(app, c) {
     c.progress.retirement = recordRetirement(p, second);
     await until(() => p.index !== second && !p.pathPolicyChanging && checkActive(p), "Move out of exclusion did not reconcile");
     assert(p.index.get(restored)?.file === movable && excludedReads.length === 0, "Reincluded file was not acquired normally");
-    return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, vaultGateDrags: "editable, cancelled on lock, blocked while locked", exclusionEditor: "suggest, add, remove, discard, apply once", moves: 2};
+    return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, vaultGateDrags: "editable, cancelled on lock, blocked while locked", readOnlySidecar: "open, retain, attach both ways, reuse, detach, move, close", exclusionEditor: "suggest, add, remove, discard, apply once", moves: 2};
   } finally {
     c.progress = {...c.progress, phase: "cleanup"};
     if (ownsSettings) app.setting.close();
-    for (const leaf of ownedLeaves) leaf.detach();
+    for (const leaf of ownedLeaves) {if (app.workspace.getLeafById(leaf.id) === leaf) leaf.detach();}
     for (const restore of restores.reverse()) restore();
     if (!disabled) await disable();
     if (folder && app.vault.getAbstractFileByPath(base) === folder) await app.vault.delete(folder, true);

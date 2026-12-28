@@ -10,6 +10,7 @@ const bundle = await contributorBrowserBundle([
   "src/adapters/obsidian/relationshipMetadataWrite.ts",
   "src/application/ActionManager.ts",
   "src/core/graph/neverIndexPaths.ts",
+  "src/core/plex/actions.ts",
   "src/index/GraphIndex.ts",
 ]);
 
@@ -96,18 +97,24 @@ test("Read-only is scoped to one canvas and revokes queued native writes", async
     const file = f.add("Origin.md", "");
     const first = new M.CanvasEditMode(), second = new M.CanvasEditMode();
     const modes = new Map([["first", first], ["second", second]]);
-    let executions = 0, mutations = 0, calls = 0, resume;
+    let executions = 0, navigations = 0, mutations = 0, calls = 0, resume;
     const manager = new M.ActionManager({
       readCommandContext: () => ({sharedCenter: null}),
       blocked: context => M.actionEditsCanvas(context) && modes.get(context.surfaceId)?.getSnapshot() ? "vaultPolicy.writeBlocked" : null,
       captureExecution: context => M.actionEditsCanvas(context) ? modes.get(context.surfaceId)?.capture() : undefined,
-      implementations: {"node.delete": {availability: () => ({state: "enabled"}), execute: () => {executions++; return {status: "completed"};}}},
+      implementations: {
+        "node.delete": {availability: () => ({state: "enabled"}), execute: () => {executions++; return {status: "completed"};}},
+        "view.sidecar.attach-from-pane": {availability: () => ({state: "enabled"}), execute: () => {navigations++; return {status: "completed"};}},
+      },
     });
     try {
       for (const id of modes.keys()) manager.registerSurface({id, generation: 1, readSnapshot: () => ({mounted: true, visible: true, center: null, selected: null, focusRegion: "canvas", interactionRevision: 0})});
       const action = {id: "node.delete", source: "internal", surfaceId: "first", target: {kind: "explicit", node: {identity: file.path, path: file.path, kind: "file"}}};
       const pending = manager.prepare(action);
+      const attach = {id: "view.sidecar.attach-from-pane", source: "internal", surfaceId: "first"};
+      const pendingAttach = manager.prepare(attach);
       equal(pending.state, "accepted", "Action captured before the switch");
+      equal(pendingAttach.state, "accepted", "Sidecar navigation captured before the switch");
       f.app.fileManager = {async processFrontMatter(_file, mutate) {
         calls++;
         await new Promise(resolve => {resume = resolve;});
@@ -120,6 +127,13 @@ test("Read-only is scoped to one canvas and revokes queued native writes", async
       first.set(true);
       resume();
       equal(await pending.run(), {status: "unavailable", reasonKey: "vaultPolicy.writeBlocked"}, "Queued action rechecks the initiating canvas");
+      for (const id of ["view.sidecar.toggle", "view.sidecar.attach-from-center", "view.sidecar.attach-from-pane",
+        "view.sidecar.position", "view.sidecar.detach", "view.sidecar.collapse-plex", "document.sync-from-center", "center.sync-from-document"]) {
+        equal(M.actionEditsCanvas({metadata: M.ACTION_BY_ID.get(id), target: {kind: "none"}}), false, id + " is navigation");
+      }
+      equal(await pendingAttach.run(), {status: "completed"}, "Turning on Read-only preserves pending Sidecar navigation");
+      equal(await manager.dispatch(attach), {status: "completed"}, "Read-only can still attach an adjacent pane");
+      equal(navigations, 2, "Sidecar navigation ran in the protected canvas");
       equal(await result, "cancelled", "Callback cannot mutate after the switch");
       equal(await write(first).catch(error => error.message), "cancelled", "New writes fail before entering native FileManager");
       equal(await manager.dispatch({...action, surfaceId: "second"}), {status: "completed"}, "Other canvas retains its edit authority");

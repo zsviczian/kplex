@@ -4001,7 +4001,6 @@ export default class KplexPlugin extends Plugin {
     for (const [dialog, owner] of this.actionDialogs) {
       if (owner.hostLeaf === hostLeaf || owner.surfaceId && this.actionHostLeaf(owner.surfaceId) === hostLeaf) dialog.close();
     }
-    if (this.sidecarLeaves.has(hostLeaf)) void this.releaseSidecar(hostLeaf, false, true);
   }
 
   /** Retire K-Plex managed native destinations and outstanding dialogs without touching the notes. */
@@ -5847,7 +5846,6 @@ export default class KplexPlugin extends Plugin {
    * the user's pane; overlapping attachment/move requests cannot acquire it twice.
    */
   async attachAdjacentSidecar(hostLeaf: WorkspaceLeaf, direction: "to-leaf" | "to-plex", page?: GraphPage): Promise<{ file: TFile | null; path: string } | null> {
-    if (this.isCanvasReadOnly(hostLeaf)) return null;
     const session = this.documentSession(hostLeaf); if (!session) return null;
     const leaf = this.getAdjacentSidecarCandidate(hostLeaf);
     if (!leaf) return null;
@@ -6021,7 +6019,6 @@ export default class KplexPlugin extends Plugin {
 
   /** Adopt an unchanged startup match only while its exact opening view and unclaimed ownership survive. */
   private async restorePersistedSidecar(hostLeaf: WorkspaceLeaf): Promise<void> {
-    if (this.isCanvasReadOnly(hostLeaf)) return;
     const session = this.documentSession(hostLeaf); if (!session) return ;
     this.seedLegacyDocumentSession(hostLeaf, session);
     if (session.restored && !session.preferences.sidecarOpen && session.preferences.documentSyncMode !== "off" && session.targetId) {
@@ -6094,7 +6091,6 @@ export default class KplexPlugin extends Plugin {
   }
 
   private ensureSidecarLeaf(hostLeaf: WorkspaceLeaf): WorkspaceLeaf | null {
-    if (this.isCanvasReadOnly(hostLeaf)) return null;
     const session = this.documentSession(hostLeaf); if (!session) return null;
     if (hostLeaf.view.getViewType() === KPLEX_SIDEPANEL_VIEW_TYPE) return null;
     let leaf = this.validateSidecarLeaf(hostLeaf);
@@ -6128,11 +6124,6 @@ export default class KplexPlugin extends Plugin {
    */
   async openMarkdownInSidecar(hostLeaf: WorkspaceLeaf, file: TFile, line = 0, sourceMode = true): Promise<void> {
     if (!canIndexPath(this.app, file.path)) return;
-    if (this.isCanvasReadOnly(hostLeaf)) {
-      const leaf = this.app.workspace.getLeaf("tab");
-      await leaf.setViewState({type: "markdown", state: {file: file.path, mode: "preview"}, active: true}, {line});
-      return;
-    }
     const session = this.documentSession(hostLeaf); if (!session) return ;
     const leaf = this.ensureSidecarLeaf(hostLeaf);
     if (!leaf) {
@@ -6214,7 +6205,6 @@ export default class KplexPlugin extends Plugin {
   /** Open the managed companion through existing document/layout fences. Optional modifier intent
    * folds only this completed native pair, after its moving lease ends; superseded opens cannot fold a successor. */
   async openSidecar(hostLeaf: WorkspaceLeaf, page: GraphPage, maximize = false): Promise<void> {
-    if (this.isCanvasReadOnly(hostLeaf)) return;
     if (page.url && isObsidianUri(page.url)) return;
     const session = this.documentSession(hostLeaf);if (!session) return;
     const hostView = hostLeaf.view;
@@ -6276,7 +6266,7 @@ export default class KplexPlugin extends Plugin {
    * This path is also used when K-Plex itself closes: the user's document is content, not disposable
    * plugin chrome, so closing the graph must never close the note that happened to be beside it.
    */
-  private async releaseSidecar(hostLeaf: WorkspaceLeaf, persist = true, preserveOpenIntent = false): Promise<void> {
+  private async releaseSidecar(hostLeaf: WorkspaceLeaf, persist = true): Promise<void> {
     const session = this.documentSession(hostLeaf); if (!session) return ;
     const collapsed = this.collapsedPlexHosts.get(hostLeaf);
     const leaf = this.sidecarLeaves.get(hostLeaf) ?? collapsed?.sidecarLeaf ?? null;
@@ -6288,9 +6278,9 @@ export default class KplexPlugin extends Plugin {
     // document leaf owned by this sidecar is allowed to change synchronization state.
     if (session.linkedDocumentLeaf === leaf) {
       session.linkedDocumentLeaf = null;
-      if (!preserveOpenIntent) session.preferences.documentSyncMode = "off";
+      session.preferences.documentSyncMode = "off";
     }
-    if (!preserveOpenIntent) session.preferences.sidecarOpen = false;
+    session.preferences.sidecarOpen = false;
     session.lastDocumentLeaf = leaf;
     if (persist) session.persist();
     this.notifySidecar();
@@ -6307,7 +6297,6 @@ export default class KplexPlugin extends Plugin {
   }
 
   async moveSidecar(hostLeaf: WorkspaceLeaf, position: SidecarPosition, page: GraphPage): Promise<void> {
-    if (this.isCanvasReadOnly(hostLeaf)) return;
     const session = this.documentSession(hostLeaf); if (!session) return ;
     if (hostLeaf.view.getViewType() === KPLEX_SIDEPANEL_VIEW_TYPE || this.sidecarMovingHosts.has(hostLeaf)) return;
     this.sidecarMovingHosts.add(hostLeaf);

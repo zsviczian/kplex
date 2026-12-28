@@ -1,15 +1,17 @@
 # Vault policies
 
 Right-click the canvas background and choose **Read-only mode** to explore one
-canvas without editing from it. You can search, follow connections, and open
-existing notes in Obsidian. K-Plex blocks connection drags, managed editors,
-and actions that create, change, move, or delete files or relationships from
-that canvas. It also blocks editing the layout of an Elastic Canvas document.
-Edits already accepted by Obsidian or an automated template can finish.
+canvas without editing from it. You can search, follow connections, open
+existing notes, and use Sidecar to attach and navigate adjacent panes. K-Plex
+blocks connection drags, canvas editors, and actions that create, change,
+move, or delete files or relationships from that canvas. It also blocks
+editing the layout of an Elastic Canvas document. Edits already accepted by
+Obsidian or an automated template can finish.
 
 The checkmark belongs to the current canvas. Choose the menu item again to
-resume editing. Other canvases and notes opened directly in Obsidian remain
-editable. Closing the canvas or reloading K-Plex resets the mode.
+resume editing. Other canvases and native Obsidian document tabs, including
+the Sidecar, remain editable. Closing the canvas or reloading K-Plex resets
+the mode.
 
 Open **Indexing config ? Never index**. Pick a folder from the suggestions
 or enter a case-sensitive vault-relative path. Use **+** to add it and **?**

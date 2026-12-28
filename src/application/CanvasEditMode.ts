@@ -6,7 +6,6 @@ export function actionEditsCanvas({metadata, target}: Pick<ActionContext, "metad
   const opensExisting = id === "node.open" && target.kind === "node" && target.node.kind !== "ghost";
   return metadata.effect === "vault-write" && !opensExisting
     || id === "editor.expand" || id === "view.center-editor.toggle"
-    || id.startsWith("view.sidecar.") && id !== "view.sidecar.detach"
     || id === "node.show-properties" || id === "note-type.review"
     || id.startsWith("node.daily.link-") || id.startsWith("node.elastic.") || id === "node.new-elastic"
     || id === "view.elastic.save" || id === "view.elastic.save-as" || id === "view.elastic.undo"
