@@ -35,6 +35,7 @@ export class ColorSourceModal extends StyleEditorModal {
   private preview: ColorPreview | null = null;
   private reader: ColorSampleReader | null = null;
   private save: ButtonComponent | null = null;
+  private automaticText: HTMLButtonElement | null = null;
   private releaseCss: (() => void) | null = null;
   private opened = false;
   private releaseColors: (() => void) | null = null;
@@ -49,6 +50,7 @@ export class ColorSourceModal extends StyleEditorModal {
     if (this.options.confirmation) this.contentEl.createDiv({text: this.options.confirmation.description, cls: "setting-item-description"});
     if (this.options.help) this.contentEl.createDiv({text: this.options.help, cls: "setting-item-description"});
     const controls = this.contentEl.createDiv();
+    const automaticText = this.options.target.kind === "node" && this.options.target.field === "textColor";
     this.preview = new ColorPreview(this.contentEl, {...this.options, onContextChange: () => this.editor?.refresh(true)}, this.options.initial);
     this.reader = new ColorSampleReader(this.options.sourceScope.ownerDocument);
     const themeTokens = ["--text-normal", "--text-muted", "--text-faint", "--text-accent", "--text-accent-hover", "--text-on-accent", "--text-error", "--text-warning", "--text-success", "--text-selection", "--text-highlight-bg",
@@ -59,7 +61,7 @@ export class ColorSourceModal extends StyleEditorModal {
         "--checkbox-color", "--checkbox-color-hover", "--checkbox-border-color", "--checklist-done-color", "--table-border-color", "--table-header-background", "--table-row-background-hover", "--code-normal", "--code-background", "--code-comment", "--code-function", "--code-keyword", "--code-string", "--code-tag", "--code-value", "--graph-line", "--graph-node", "--graph-node-tag", "--graph-node-attachment", "--graph-node-unresolved", "--graph-node-focused", "--graph-node-highlight", "--graph-line-highlight",
         "--kplex-semantic-origin", "--kplex-semantic-development", "--kplex-semantic-support", "--kplex-semantic-challenge"].map(variable => ({variable, label: variable}));
     this.editor = new ColorSourceEditor(controls, {
-      initial: this.options.initial, sourceScope: this.options.sourceScope, translate: t, preferences: this.options.preferences,
+      initial: this.options.initial, sourceScope: this.options.sourceScope, translate: t, preferences: this.options.preferences, automaticText,
       themeTokens,
       chooseNamed: chosen => {
         const chooser = new ColorSourceSuggest(this.app, this.options, () => {
@@ -97,6 +99,10 @@ export class ColorSourceModal extends StyleEditorModal {
       onPreview: (source, finished) => this.preview?.update(source, finished),
       onChange: () => this.refreshSave(),
     });
+    if (automaticText) {
+      this.automaticText = controls.createEl("button", {text: t("colors.useAutomaticText"), attr: {type: "button"}});
+      this.automaticText.addEventListener("click", () => this.editor?.useAutomaticText());
+    }
     formActions(this.contentEl)
       .addButton(button => iconButton(button, t("common.cancel"), "x").onClick(() => this.close()))
       .addButton(button => { this.save = button; iconButton(button,this.options.confirmation?.actionLabel ?? this.options.actionLabel ?? t("common.save"),"save").setCta().onClick(() => this.submit()); });
@@ -113,12 +119,19 @@ export class ColorSourceModal extends StyleEditorModal {
     super.onClose(); if (!this.opened) return; this.opened = false;
     this.releaseColors?.(); this.releaseColors = null;
     this.releaseCss?.(); this.releaseCss = null; this.editor?.dispose(); this.editor = null;
-    this.preview?.dispose(); this.preview = null; this.reader?.dispose(); this.reader = null; this.save = null;
+    this.preview?.dispose(); this.preview = null; this.reader?.dispose(); this.reader = null; this.save = null; this.automaticText = null;
     this.contentEl.empty(); this.options.onClosed?.();
   }
 
   /** Native shell state is authoritative; late CSS callbacks cannot re-enable a pending Save. */
-  private refreshSave(): void { this.save?.setDisabled(!this.canEdit() || !this.editor?.isValid() || this.options.acceptSource?.(this.editor?.getValue()) === false); }
+  private refreshSave(): void {
+    const value = this.editor?.getValue();
+    if (this.automaticText) {
+      this.automaticText.hidden = value === undefined;
+      this.automaticText.disabled = !this.canEdit();
+    }
+    this.save?.setDisabled(!this.canEdit() || !this.editor?.isValid() || this.options.acceptSource?.(value) === false);
+  }
 
   /** An unchanged source closes without a write, preventing resurrection after concurrent replacement. */
   private submit(): void {

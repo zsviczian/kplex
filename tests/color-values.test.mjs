@@ -2,7 +2,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
-const {exports:m}=loadPortableModules(["src/core/contracts/colorValue.ts","src/core/plex/colorPreferences.ts","src/core/plex/colorEditing.ts","src/core/contracts/appearance.ts","src/core/graph/settingsPolicy.ts"]);
+const {exports:m}=loadPortableModules(["src/core/contracts/colorValue.ts","src/core/plex/colorPreferences.ts","src/core/plex/colorEditing.ts","src/core/plex/colorContrast.ts","src/core/contracts/appearance.ts","src/core/graph/settingsPolicy.ts"]);
+
+test("automatic node text retains readable colors and fixes inherited text over the displayed fill", () => {
+  const color=m.parseLiteralColor, gold=color("#d69a21"), green=color("#84c377"), white=color("#fff"), nearBlack=color("#222");
+  assert.equal(m.automaticNodeText(green,[gold],[white,nearBlack]),nearBlack);
+  assert.equal(m.automaticNodeText(nearBlack,[gold],[white]),nearBlack);
+  assert.deepEqual(m.automaticNodeText(white,[gold],[]),color("#000"));
+  const backgrounds=m.nodeTextSurfaces(color("#d69a2177"),[color("#121212"),color("#242424")],color("#ffffff12"),true);
+  assert.equal(backgrounds.length,6);
+  const chosen=m.automaticNodeText(green,backgrounds,[]);
+  assert(backgrounds.every(fill=>m.colorContrastRatio(chosen,fill)>=4.5));
+  assert.equal(m.automaticNodeText(green,[color("transparent")],[]),green);
+});
 
 test("literal round trips preserve spelling and opacity while RGB edits retain exact non-byte alpha", /** Exercise the real parser and explicit-edit serializer, including transparent zero. */ () => {
   for(const value of ["#123", "#1234", "#123456", "#12345600", "#AbCdEf80", "rgba(12, 34, 56, 0.123456789)", "rgb(10% 20% 30% / 0%)", "transparent"]){

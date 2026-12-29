@@ -7,7 +7,7 @@ import { SavedRelationshipPendingError } from "../adapters/obsidian/relationship
 import {ReciprocalRelationshipWriteError, reciprocalPreflight, reciprocalApprovalCurrent, type ReciprocalApproval} from "../adapters/obsidian/reciprocalRelationshipWrite";
 import {drawingAutomation} from "../adapters/obsidian/drawingTemplates";
 import {Notice, type TFile, type Scope, type WorkspaceLeaf} from "obsidian";
-import { createElement, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createElement, Fragment, useCallback, useEffect, useMemo, useRef, useState, useId, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {FormField, FormActions} from "./components/FormField";
 import {TooltipButton} from "./components/TooltipButton";
 import { createRoot, type Root } from "react-dom/client";
@@ -35,7 +35,7 @@ import {noteTypeAsTag} from "../adapters/obsidian/tagNoteType";
 import {creationPropertyValues} from "../application/creationProperties";
 import {DEFAULT_COMMON_NODE_PROPERTIES, mergedNodePropertyRows, nodePropertyRows} from "../core/plex/nodeProperties";
 import {CreationPropertyFields} from "./features/CreationPropertyFields";
-import {noteTypeSuggestionNames, TagNameSuggest} from "./TagNameSuggest";
+import {NoteTypePickerField} from "./NoteTypePickerField";
 
 /**
  * Confirmed saved relationship state; a pending publication remains a committed vault write.
@@ -152,21 +152,6 @@ function RelatedNoteComposer({
   const [noteType, setNoteType] = useState("");
   const [propertyDrafts, setPropertyDrafts] = useState<Record<string, string>>({});
   const noteTypeId = useId();
-  const noteTypeInput = useRef<HTMLInputElement>(null);
-  const noteTypeSuggest = useRef<TagNameSuggest | null>(null);
-  const noteTypeNames = useRef<ReturnType<typeof noteTypeSuggestionNames> | null>(null);
-  useLayoutEffect(/** Lease the native picker only while its advanced field is mounted, reusing this dialog's inventory. */ () => {
-    const input = noteTypeInput.current;
-    if (!showDetails || !input) return;
-    const names = noteTypeNames.current ??= noteTypeSuggestionNames(plugin.index.allPages(), Object.keys(plugin.settings.noteTypeProperties ?? {}));
-    const suggest = new TagNameSuggest(plugin.app, input, names, true, session.suggestionOwnerId,
-      /** The native tag popup commits before handing focus back to the form. */ () => advanceRelatedField(input));
-    noteTypeSuggest.current = suggest;
-    return /** Retire the popup before the originating modal or window closes. */ () => {
-      suggest.dispose();
-      noteTypeSuggest.current = null;
-    };
-  }, [plugin, session, showDetails]);
   const commonProperties = plugin.settings.commonNodeProperties ?? DEFAULT_COMMON_NODE_PROPERTIES;
   const creationRows = mergedNodePropertyRows(commonProperties, nodePropertyRows(plugin.settings.noteTypeProperties, noteType));
   const creationAliasRow = creationRows.find(/** Only an explicitly offered Alias property shares captions across creation modes. */ row => row.creationVisible !== false && ["alias", "aliases"].includes(normalizeFieldName(row.field)));
@@ -815,14 +800,9 @@ function RelatedNoteComposer({
     })}) : null;
   const creationPropertiesAvailable = !selectedTarget && !webUrl && targetCanOwnProperties && creationType !== "placeholder" && !session.importSource;
   const metadataDisabled = busy || Boolean(savedPending) || Boolean(partialFile) || !creationPropertiesAvailable;
-  useLayoutEffect(/** Switching to link or placeholder mode retires the popup without clearing the draft. */ () => {
-    if (metadataDisabled) noteTypeSuggest.current?.close();
-  }, [metadataDisabled]);
   const typeRow = !session.importSource ? createElement(FormField, {label: plugin.translator("creation.noteType"), layout: "inline", controlId: noteTypeId,
-    children: createElement("input", {id: noteTypeId, type: "text", enterKeyHint: "enter", ref: noteTypeInput,
-      defaultValue: noteType, placeholder: plugin.translator("noteType.placeholder"), disabled: metadataDisabled,
-      onInput: /** Typing and native suggestion acceptance both deliver the same input event. */ event => setNoteType(event.currentTarget.value),
-    })}) : null;
+    children: createElement(NoteTypePickerField, {plugin, id: noteTypeId, ownerId: session.suggestionOwnerId,
+      value: noteType, disabled: metadataDisabled, onChange: setNoteType, onPlainEnter: advanceRelatedField})}) : null;
   const hasCreationProperties = creationRows.some(/** Avoid a layout row when no additional creation properties are offered. */ row => row.creationVisible !== false);
   const properties = !session.importSource && (hasCreationProperties || creationMetadataInvalid) ? createElement("div", {className: "kplex-creation-property-section"},
     creationMetadataInvalid ? createElement("p", {className: "setting-item-description is-error", role: "alert"}, plugin.translator("creation.propertiesInvalid")) : null,

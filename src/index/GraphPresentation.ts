@@ -27,7 +27,9 @@ const READY_STATUS: PresentationStatus = Object.freeze({ noteType: "ready", styl
 const FACET_BATCH_SIZE = 64;
 // Source bytes are a proxy for decoded size. Only extend a normal batch while notes are small.
 const PACKED_SOURCE_BYTES = 1024 * 1024;
-export type FacetSelection = Readonly<{ names: boolean; limits: boolean; noteType: boolean; styleTags: boolean }>;
+export type FacetSelection = Readonly<{ names: boolean; limits: boolean; noteType: boolean; styleTags: boolean;
+  /** Settings-only prefix edit with unchanged primary selector. Hydration never uses this shortcut. */
+  previousTagStylePrefixes?: readonly string[] }>;
 export const ALL_PRESENTATION_FACETS: FacetSelection = { names: true, limits: true, noteType: true, styleTags: true };
 export type PreparedPageFacets = Partial<Pick<GraphPage, "name" | "noteType" | "primaryStyleTag" | "styleTags" | "maxLabelLength">> & {
   status?: Partial<PresentationStatus>;
@@ -73,6 +75,22 @@ function fieldValues(frontmatter: Record<string, unknown>, normalized: string): 
 /** Read actual host tag membership for physical notes; sparse compiled tags are not presentation proof. */
 function presentationTags(page: GraphPage, cache: CachedMetadata | null): readonly string[] {
   return page.file?.extension === "md" && cache ? getAllTags(cache) ?? [] : page.tags;
+}
+
+/** Prefix order already lives in presentation settings. Per-page facets depend only on whether
+ * each host tag matched any prefix, so unrelated pages can retain their primary selector proof. */
+function changedTagStyleMembership(previous: readonly string[], next: readonly string[]): (tags: readonly string[]) => boolean {
+  const before = new Set(previous.map(prefix => prefix.toLowerCase()));
+  const after = new Set(next.map(prefix => prefix.toLowerCase()));
+  const shared = [...before].filter(prefix => after.has(prefix));
+  const removed = [...before].filter(prefix => !after.has(prefix));
+  const added = [...after].filter(prefix => !before.has(prefix));
+  /** Compare only the difference and use shared prefixes to rule out redundant matches. */
+  return tags => (removed.length > 0 || added.length > 0) && tags.some(tag => {
+    const name = tag.toLowerCase();
+    return removed.some(prefix => name.startsWith(prefix)) !== added.some(prefix => name.startsWith(prefix))
+      && !shared.some(prefix => name.startsWith(prefix));
+  });
 }
 
 /** A matching frontmatter primary selector outranks all inline selectors and needs no body input. */
@@ -184,6 +202,8 @@ export async function prepareGraphPresentation(
   let started = Date.now();
   let batch: GraphPage[] = [];
   let batchBytes = 0;
+  const prefixChanged = selection.previousTagStylePrefixes && !selection.names && !selection.limits && !selection.noteType
+    ? changedTagStyleMembership(selection.previousTagStylePrefixes, settings.tagStyleList) : undefined;
   /** A completed native transaction has already yielded to the host. Count validation from here. */
   const resumeSlice = (): void => { started = Date.now(); };
   /** Reject renamed/deleted/modified files as well as a superseded policy or repository lifetime. */
@@ -202,6 +222,7 @@ export async function prepareGraphPresentation(
     const inputs: typeof revisions = [];
     const bodies = new Map<string, ParsedBodyMetadata>();
     const requests: Array<{ path: string; mtime: number }> = [];
+    const unchangedStyles = new Set<GraphPage>();
     let hotHits = 0;
     for (const page of batch) {
       const file = page.file;
@@ -213,6 +234,9 @@ export async function prepareGraphPresentation(
       const revision: (typeof revisions)[number] = { page, file, path: file.path, mtime: file.stat.mtime, size: file.stat.size, cache,
         signature: selectedInputSignature(page, cache, undefined, settings, selection) };
       revisions.push(revision); inputs.push(revision);
+      // Retain the same metadata proof for skipped pages, including in-place tag edits during
+      // another page's cache read. Unchanged membership needs neither a body nor new facets.
+      if (prefixChanged && cache && !prefixChanged(presentationTags(page, cache))) {unchangedStyles.add(page);continue;}
       if (!needsBody(page, settings, selection, cache)) continue;
       const entry = hot.get(file.path);
       if (entry && entry.mtime === file.stat.mtime) {
@@ -240,6 +264,7 @@ export async function prepareGraphPresentation(
     // Validate once after the optional read and before consuming any selected fields.
     if (!inputsCurrent(inputs)) return false;
     for (const page of batch) {
+      if (unchangedStyles.has(page) || (prefixChanged && page.file?.extension !== "md" && !prefixChanged(page.tags))) continue;
       const values = presentationFacetsForPage(page, settings, app, page.file ? bodies.get(page.file.path) : undefined, selection);
       if (values.status?.noteType === "pending" || values.status?.styleTags === "pending") pending += 1;
       facets.set(page, values);

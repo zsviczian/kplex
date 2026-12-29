@@ -4,11 +4,11 @@
  */
 import {matchesStyleTag, tagStyleKey} from "../core/contracts/tagStyle";
 import type { KplexSettings } from "../settings";
-import type { GraphPage, LinkStyle, Neighbour, NodeStyle, PositionedNode, Role } from "../types";
+import type { GraphPage, LinkStyle, Neighbour, NodeStyle, PositionedNode, ResolvedNodeStyle, Role } from "../types";
 import { RelationType } from "../types";
 import type { ColorValue } from "../core/contracts/colorValue";
 import { colorValueCss } from "../adapters/obsidian/colorPresentation";
-import { isNoteTypeTagConnection, NOTE_TYPE_TAG_LINK_STYLE } from "../core/graph/presentation";
+import { isNoteTypeTagConnection, NOTE_TYPE_TAG_LINK_STYLE, tagDisplayName } from "../core/graph/presentation";
 import type {ElementStyleSource, StandardStyleKey} from "../core/contracts/styleSource";
 
 /** One real inheritance layer can draw its combined label prefix from several tag definitions. */
@@ -47,14 +47,41 @@ function tagStyle(page: GraphPage, settings: KplexSettings, selected: NodeStyle)
 }
 
 /** Read the selected tag directly, then its case-equivalent or existing prefix rule. */
-function noteTypeLayers(page: GraphPage, settings: KplexSettings): ElementStyleLayer<NodeStyle>[] {
-  if (!page.noteType) return [];
-  const name = tagStyleKey(page.noteType);
+function noteTypeLayers(noteType: string | null | undefined, settings: KplexSettings, kind: "tag" | "note-type" = "note-type"): ElementStyleLayer<NodeStyle>[] {
+  if (!noteType) return [];
+  const name = tagStyleKey(noteType);
   const key = Object.prototype.hasOwnProperty.call(settings.tagNodeStyles, name) ? name
     : Object.keys(settings.tagNodeStyles).find(key => key.toLowerCase() === name.toLowerCase());
   const prefix = settings.tagStyleList.find(prefix => matchesStyleTag(name, prefix));
   return [...new Set([prefix, key].filter((value): value is string => !!value))].map(key =>
-    ({sources: [{kind: "note-type" as const, key}], style: settings.tagNodeStyles[key] ?? {}}));
+    ({sources: [{kind, key}], style: settings.tagNodeStyles[key] ?? {}}));
+}
+
+/** Use the same inherited appearance for a picker preview as a typed Markdown note. */
+export function noteTypePreviewStyle(noteType: string, settings: KplexSettings): ResolvedNodeStyle {
+  return resolveNodeStyleLayers([{sources: [{kind: "standard", key: "baseNodeStyle"}], style: settings.baseNodeStyle}, ...noteTypeLayers(noteType, settings)]);
+}
+
+/** Use the same tag/note-type lookup as the picker while preserving the structural shape and gates. */
+function tagNodeLayers(page: GraphPage, settings: KplexSettings): ElementStyleLayer<NodeStyle>[] {
+  return noteTypeLayers(tagDisplayName(page.path, true), settings, "tag").map(({sources, style}) => {
+    const appearance: NodeStyle = {};
+    for (const key of ["backgroundColor", "fillStyle", "borderColor", "strokeWidth", "strokeStyle", "textColor", "fontSize", "icon", "prefix"] as const) {
+      if (style[key] !== undefined) Object.assign(appearance, {[key]: style[key]});
+    }
+    return {sources, style: appearance};
+  });
+}
+
+/** Tag thoughts lead with the kind glyph, then show a distinct configured glyph. */
+export function canvasNodeIcons(page: Pick<GraphPage, "isTag">, style: Pick<NodeStyle, "icon">): readonly string[] {
+  if (!page.isTag) return style.icon ? [style.icon] : [];
+  return style.icon && style.icon !== "tag" ? ["tag", style.icon] : ["tag"];
+}
+
+/** Reserve the second glyph's rendered width and its CSS spacing for automatic layouts. */
+export function extraCanvasTagIconWidth(page: Pick<GraphPage, "isTag">, style: Pick<NodeStyle, "icon">, center: boolean): number {
+  return page.isTag && style.icon && style.icon !== "tag" ? (center ? 18 : 13) + 4 : 0;
 }
 
 /** Rendering and its context menu consume this exact ordered inheritance, without a second classifier. */
@@ -65,7 +92,9 @@ export function nodeStyleLayers(page: GraphPage, relation: Neighbour | null, rol
   if (page.isFolder || page.isTag) {
     if (role === "center") standard("centralNodeStyle");
     if (role === "sibling") standard("siblingNodeStyle");
-    standard(page.isFolder ? "folderNodeStyle" : "tagNodeStyle");return layers;
+    standard(page.isFolder ? "folderNodeStyle" : "tagNodeStyle");
+    if (page.isTag) layers.push(...tagNodeLayers(page, settings));
+    return layers;
   }
   if (relation?.relationType === RelationType.INFERRED) standard("inferredNodeStyle");
   if (page.url) standard("urlNodeStyle");
@@ -73,7 +102,7 @@ export function nodeStyleLayers(page: GraphPage, relation: Neighbour | null, rol
   if (page.file && page.file.extension !== "md") standard("attachmentNodeStyle");
   if (role === "center") standard("centralNodeStyle");
   if (role === "sibling") standard("siblingNodeStyle");
-  const selectedLayers = noteTypeLayers(page, settings), selected = mergeStyleLayers(selectedLayers);
+  const selectedLayers = noteTypeLayers(page.noteType, settings), selected = mergeStyleLayers(selectedLayers);
   const primary = page.primaryStyleTag && settings.tagStyleList.find(key => matchesStyleTag(page.primaryStyleTag!, key));
   if (primary) layers.push({sources: [{kind: "tag", key: primary}], style: settings.tagNodeStyles[primary] ?? {}});
   layers.push(...selectedLayers);
@@ -88,9 +117,29 @@ export function nodeStyleLayers(page: GraphPage, relation: Neighbour | null, rol
 }
 
 /** Preserve the same style result while retaining explicit provenance for each inherited layer. */
-export function resolveNodeStyle(page: GraphPage, relation: Neighbour | null, role: Role | "center", settings: KplexSettings): NodeStyle {
-  const style = mergeStyleLayers(nodeStyleLayers(page, relation, role, settings));
+export function resolveNodeStyle(page: GraphPage, relation: Neighbour | null, role: Role | "center", settings: KplexSettings): ResolvedNodeStyle {
+  const style = resolveNodeStyleLayers(nodeStyleLayers(page, relation, role, settings));
   return page.isFolder || page.isTag ? style : {...style, embedHeight: settings.centerEmbedHeight, embedWidth: settings.centerEmbedWidth};
+}
+
+/** Standard text becomes an inherited candidate when a more specific layer changes the fill. */
+function resolveNodeStyleLayers(layers: readonly ElementStyleLayer<NodeStyle>[]): ResolvedNodeStyle {
+  const resolved: ResolvedNodeStyle = {};
+  let contrast: ResolvedNodeStyle["textContrast"] = "automatic";
+  for (const {sources, style} of layers) {
+    const standard = sources[0]?.kind === "standard";
+    if (style.textColor !== undefined) contrast = standard ? "standard" : "explicit";
+    else if (!standard && style.backgroundColor !== undefined && contrast === "standard") contrast = "automatic";
+    Object.assign(resolved, style);
+  }
+  resolved.textContrast = resolved.textColor === undefined ? "automatic" : contrast;
+  return resolved;
+}
+
+/** A lens can author its own foreground or inherit one when it changes the fill. */
+export function withNodeLensPaint(style: ResolvedNodeStyle, lens: NodeStyle): ResolvedNodeStyle {
+  return {...style, ...lens, textContrast: lens.textColor !== undefined ? "explicit"
+    : lens.backgroundColor !== undefined && style.textContrast !== "explicit" ? "automatic" : style.textContrast};
 }
 
 /** Layer connector overrides, preserving exact and normalized imported ontology-key precedence. */
@@ -154,6 +203,12 @@ export const NATIVE_LINK_TEXT = "var(--kplex-link-text, var(--text-normal))";
 export const NATIVE_CANVAS_FILL = "var(--kplex-canvas-background, var(--canvas-background, var(--background-primary)))";
 export const NATIVE_LINK_LABEL_FILL = "var(--kplex-link-label-background, var(--background-primary))";
 
+/** Keep contrast samples and the actual hatch paint on the same tokens. */
+export function nodeHatchColor(fillStyle: NodeStyle["fillStyle"], hatch: string): string | undefined {
+  const intensity = fillStyle === "hachure" ? 7 : fillStyle === "cross-hatch" ? 6 : 0;
+  return intensity ? `color-mix(in srgb, ${hatch} ${intensity}%, transparent)` : undefined;
+}
+
 /** Select fresh native slot fallbacks; explicit winning style fields always take precedence. */
 export function nodePaintFallbacks(node: Readonly<{page: Pick<GraphPage, "isFolder" | "isTag" | "url"> & {file: unknown}; role: Role | "center"; relationType?: Neighbour["relationType"]}>): NodePaintFallbacks {
   const fallback = { ...NATIVE_NODE_PAINT };
@@ -180,20 +235,20 @@ export function nodePaintFallbacks(node: Readonly<{page: Pick<GraphPage, "isFold
  */
 export function nodePaint(style: NodeStyle, fallback: NodePaintFallbacks = NATIVE_NODE_PAINT): NodePaint {
   const fill = alphaHexToCss(style.backgroundColor, fallback.fill);
-  const hatch = fallback.hatch;
+  const hatch = nodeHatchColor(style.fillStyle, fallback.hatch);
   const background = style.fillStyle === "hachure"
-    ? `repeating-linear-gradient(135deg, color-mix(in srgb, ${hatch} 7%, transparent) 0 1px, transparent 1px 6px), ${fill}`
+    ? `repeating-linear-gradient(135deg, ${hatch} 0 1px, transparent 1px 6px), ${fill}`
     : style.fillStyle === "cross-hatch"
-      ? `repeating-linear-gradient(45deg, color-mix(in srgb, ${hatch} 6%, transparent) 0 1px, transparent 1px 7px), repeating-linear-gradient(135deg, color-mix(in srgb, ${hatch} 6%, transparent) 0 1px, transparent 1px 7px), ${fill}` : fill;
+      ? `repeating-linear-gradient(45deg, ${hatch} 0 1px, transparent 1px 7px), repeating-linear-gradient(135deg, ${hatch} 0 1px, transparent 1px 7px), ${fill}` : fill;
   return { background, foreground: alphaHexToCss(style.textColor, fallback.foreground), border: alphaHexToCss(style.borderColor, fallback.border),
     gateStroke: alphaHexToCss(style.gateStrokeColor, fallback.gateStroke), gateFill: alphaHexToCss(style.gateBackgroundColor, fallback.gateFill) };
 }
 
 /** Re-layer only current color fields over cached geometry; removed overrides correctly return to inheritance. */
-export function currentNodeColorStyle(node: Pick<PositionedNode, "page" | "role" | "relationType" | "typeDefinition" | "linkDirection" | "style">, settings: KplexSettings): NodeStyle {
+export function currentNodeColorStyle(node: Pick<PositionedNode, "page" | "role" | "relationType" | "typeDefinition" | "linkDirection" | "style">, settings: KplexSettings): ResolvedNodeStyle {
   const relation: Neighbour | null = node.role === "center" ? null : { page: node.page, role: node.role,
     relationType: node.relationType ?? RelationType.DEFINED, typeDefinition: node.typeDefinition, linkDirection: node.linkDirection ?? null };
   const current = resolveNodeStyle(node.page, relation, node.role, settings);
-  return { ...node.style, backgroundColor: current.backgroundColor, textColor: current.textColor,
+  return { ...node.style, backgroundColor: current.backgroundColor, textColor: current.textColor, textContrast: current.textContrast,
     borderColor: current.borderColor, gateStrokeColor: current.gateStrokeColor, gateBackgroundColor: current.gateBackgroundColor };
 }

@@ -5205,6 +5205,7 @@ export class GraphIndex {
       const facets = effects.presentationFacets ? await prepareGraphPresentation(this.presentationPages(), settings, {
         names: keys.includes("showFullTagName"), limits: keys.includes("baseNodeStyle.maxLabelLength"),
         noteType: keys.includes("noteTypeField"), styleTags: keys.includes("primaryTagField") || keys.includes("tagStyleList"),
+        previousTagStylePrefixes: keys.includes("tagStyleList") && !keys.includes("primaryTagField") ? this.presentationSettings.tagStyleList : undefined,
       }, this.app, this.fieldCache, this.indexedDb, current) : null;
       if (!policyCurrent() || (effects.presentationFacets && !facets)) continue;
       const search = effects.searchTerms ? await this.prepareSearchIndex(state, current, undefined, settings, facets) : null;

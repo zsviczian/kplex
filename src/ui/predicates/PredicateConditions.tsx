@@ -1,11 +1,12 @@
 /** Controlled shared condition rows. The caller retains its draft, scope, suggestions and save owner. */
 import type {GraphLensScope} from "../../lens/GraphLens";
 import {createGraphLensConditionId, defaultGraphLensSimpleModel, graphLensSimpleConditionNeedsValue, type GraphLensSimpleCondition, type GraphLensSimpleField, type GraphLensSimpleModel, type GraphLensSimpleOperator} from "../../lens/GraphLensSimple";
+import type {ReactNode} from "react";
 import type {Translator} from "../../lang";
 import {ObsidianIcon} from "../ObsidianIcon";
 import {defaultOperator, operatorChoices, type Choice} from "./conditionChoices";
 /** Condition state is controlled; this component owns no filter, preset or settings lifetime. */
-export function PredicateConditions({model,onChange,scope,fields,translate,propertyListId,valueChoices,datalistForField,maximumConditions,defaultField}: {model:GraphLensSimpleModel;onChange:(model:GraphLensSimpleModel)=>void;scope:GraphLensScope;fields:readonly {value:GraphLensSimpleField;label:string;title?:string}[];translate:Translator;propertyListId?:string;valueChoices:(condition:GraphLensSimpleCondition)=>readonly Choice[]|null;datalistForField:(field:GraphLensSimpleField)=>string|undefined;maximumConditions?:number;defaultField?:GraphLensSimpleField}) {
+export function PredicateConditions({model,onChange,scope,fields,translate,propertyListId,valueChoices,datalistForField,noteTypePicker,maximumConditions,defaultField}: {model:GraphLensSimpleModel;onChange:(model:GraphLensSimpleModel)=>void;scope:GraphLensScope;fields:readonly {value:GraphLensSimpleField;label:string;title?:string}[];translate:Translator;propertyListId?:string;valueChoices:(condition:GraphLensSimpleCondition)=>readonly Choice[]|null;datalistForField:(field:GraphLensSimpleField)=>string|undefined;noteTypePicker?:(value:string,onChange:(value:string)=>void)=>ReactNode;maximumConditions?:number;defaultField?:GraphLensSimpleField}) {
   const updateCondition = (id: string, patch: Partial<GraphLensSimpleCondition>) => {
     const conditions = model.conditions.map((condition) => {
       if (condition.id !== id) return condition;
@@ -22,6 +23,7 @@ export function PredicateConditions({model,onChange,scope,fields,translate,prope
 
   const renderConditionValue = (condition: GraphLensSimpleCondition) => {
     if (!graphLensSimpleConditionNeedsValue(condition)) return null;
+    if (condition.field === "node.noteType" && noteTypePicker) return noteTypePicker(condition.value, value => updateCondition(condition.id, {value}));
     const choices = valueChoices(condition);
     if (choices?.length) return <select className="kplex-lens-condition-value" value={condition.value} onChange={(event) => updateCondition(condition.id, { value: event.currentTarget.value })}>
       <option value="">{translate("filter.choose")}</option>

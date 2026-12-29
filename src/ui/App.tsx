@@ -2175,8 +2175,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         }
         const path = typeof entry === "string" ? entry : entry.path;
         const item = plugin.index.get(path);
-        const {label: title, icon, style} = item ? nodeListPresentation(item, plugin.index.titleFor(item), paintSettings) : {label: path, icon: "file-question", style: undefined};
-        return <TooltipButton key={`${path}:${indexValue}`} data-kplex-history-path={path}
+        const {label: title, icon, style, contrast} = item ? nodeListPresentation(item, plugin.index.titleFor(item), paintSettings) : {label: path, icon: "file-question"};
+        return <TooltipButton key={`${path}:${indexValue}`} data-kplex-history-path={path} data-kplex-auto-contrast={contrast}
           label={`${title}\n${path}`} data-kplex-node-tooltip={nodeTooltipPath(path)} disabled={!item}
           className={path === activePath && !(activeCanvasPath && historyCanvas === elastic?.file) ? "is-active" : ""} style={style}
           draggable={Boolean(item && canDragNodeLink(item))}
@@ -2356,6 +2356,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
             ariaLabel={searchCopy.ariaLabel}
           />
           <PlexFilter
+            plugin={plugin}
             styleEditRequest={styleLensRequest}
             viewSession={documentSession.plexView}
             viewContributions={viewContributions}

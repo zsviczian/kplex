@@ -6,7 +6,7 @@ import {graphNodeViewFromLegacy} from "../../adapters/obsidian/graphContracts";
 import {nodeId, type NodeId, type GraphNodeView} from "../../core/graph/model";
 import type {PlexViewDefinition, PlexViewRead, PlexProjection, PlexMeasurement, PlexOccurrence, PlexViewEdge, PlexViewPropertyDependencies, PlexNodeBadge, PlexDecorationTextSize} from "../../core/plex/views/contracts";
 import {RelationType, type GraphPage, type PositionedNode, type PositionedEdge, type Role, type Neighbour} from "../../types";
-import {resolveNodeStyle, resolveLinkStyle} from "../../index/style";
+import {extraCanvasTagIconWidth, resolveNodeStyle, resolveLinkStyle} from "../../index/style";
 import {deferredNodeCounts, nodeSize, sectionNodeSize, nodeBadgeSize, sizeNodeThumbnail} from "./measurement";
 import type {NodeDetailsRead} from "./measurement";
 import {projectRelationGroups} from "./groupRelations";
@@ -56,8 +56,9 @@ export function attentionFallbackScene(source: Pick<GraphIndex, "get" | "titleFo
   if (!page) return {nodes: [], edges: [], zoneAreas: {}, zoneViewports: {}, failed: true};
   const style = resolveNodeStyle(page, null, "center", settings), label = source.titleFor(page);
   const propertyLines = source.detailsFor?.(page);
-  const size = editorSize ?? sizeNodeThumbnail(nodeSize(label, style.fontSize ?? 30, settings, true, style.maxLabelLength,
-    style.maxWidth, style.strokeWidth, propertyLines), source.thumbnailFor?.(page), settings, style.maxWidth ?? 370, style.strokeWidth, propertyLines);
+  const measuredLabel = page.isTag ? `${style.prefix ?? ""}${label}` : label;
+  const size = editorSize ?? sizeNodeThumbnail(nodeSize(measuredLabel, style.fontSize ?? 30, settings, true, style.maxLabelLength,
+    style.maxWidth, style.strokeWidth, propertyLines, extraCanvasTagIconWidth(page, style, true)), source.thumbnailFor?.(page), settings, style.maxWidth ?? 370, style.strokeWidth, propertyLines);
   return {nodes: [{page, role: "center", occurrenceId: "recovery-attention", physicalPorts: {}, x: 0, y: 0, ...size,
     label, style, ...(propertyLines?.length ? {propertyLines} : {}), ...deferredNodeCounts()}], edges: [], zoneAreas: {}, zoneViewports: {}, failed: true,
     entryOccurrence: "recovery-attention", editorOccurrence: "recovery-attention", frameOccurrence: "recovery-attention"};
@@ -280,7 +281,7 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
       const thumbnail = occurrence.section || definition.capabilities.document ? undefined : source.thumbnailFor?.(page);
       const measuredSize = boundEditor?.binding.dimensions ?? (occurrence.id === legacyEditor && editorSize ? editorSize
         : sizeNodeThumbnail(nodeSize(`${style.prefix ?? ""}${label}`, style.fontSize ?? 18, settings, isRoot && !definition.capabilities.document,
-          style.maxLabelLength, style.maxWidth, style.strokeWidth, propertyLines),
+          style.maxLabelLength, style.maxWidth, style.strokeWidth, propertyLines, extraCanvasTagIconWidth(page, style, role === "center")),
         thumbnail, settings, style.maxWidth ?? (isRoot ? 370 : 286), style.strokeWidth, propertyLines));
       const size = occurrence.section ? sectionNodeSize(measuredSize, style.maxWidth ?? settings.baseNodeStyle.maxWidth) : measuredSize;
       const translate = grouping?.translate;

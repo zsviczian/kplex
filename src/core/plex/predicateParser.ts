@@ -107,7 +107,8 @@ type PrimaryValue =
 
 class Parser {
   private cursor = 0;
-  constructor(private readonly source: string, private readonly tokens: Token[]) {}
+  constructor(private readonly source: string, private readonly tokens: Token[],
+    private readonly stringTokens?: Map<GraphPredicateValue, Token>) {}
 
   /** Parse the complete expression and reject empty input or trailing tokens with structured issues. */
   parse(): GraphPredicateExpression {
@@ -174,7 +175,9 @@ class Parser {
     const token = this.current();
     if (token.kind === "string" || token.kind === "number") {
       this.advance();
-      return { kind: "value", value: predicateLiteral(token.value) };
+      const value = predicateLiteral(token.value);
+      if (token.kind === "string") this.stringTokens?.set(value, token);
+      return { kind: "value", value };
     }
     if (token.kind !== "identifier") throw new PredicateSyntaxError({ code: "expected-value", position: token.position + 1, found: token.text || null });
     const lowered = token.text.toLowerCase();
@@ -272,6 +275,24 @@ class Parser {
  */
 export function parseGraphPredicateExpression(source: string): GraphPredicateExpression {
   return new Parser(source, tokenize(source)).parse();
+}
+
+/** Rewrite selected authored literals without reformatting the rest of the expression. */
+export function rewritePredicateStrings(source: string, select: (expression: GraphPredicateExpression) => Iterable<readonly [GraphPredicateValue, string]>): string {
+  const tokens = new Map<GraphPredicateValue, Token>();
+  let expression: GraphPredicateExpression;
+  try {expression = new Parser(source, tokenize(source), tokens).parse();}
+  catch {return source;}
+  const edits: {token: Token; value: string}[] = [];
+  for (const [literal, value] of select(expression)) {
+    const token = tokens.get(literal);
+    if (token && token.value !== value) edits.push({token, value});
+  }
+  let rewritten = source;
+  for (const {token, value} of edits.sort((a, b) => b.token.position - a.token.position)) {
+    rewritten = rewritten.slice(0, token.position) + JSON.stringify(value) + rewritten.slice(token.position + token.text.length);
+  }
+  return rewritten;
 }
 
 /** Return a parsed AST or a structured syntax issue, keeping error wording outside portable parsing. */

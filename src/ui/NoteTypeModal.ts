@@ -10,7 +10,7 @@ import {SavedRelationshipPendingError} from "../adapters/obsidian/relationshipMe
 import {parseBodyMetadataCooperative} from "../index/fieldParser";
 import {normalizeFieldName} from "../core/contracts/fieldName";
 import {StyleEditorModal} from "./StyleEditorModal";
-import {noteTypeSuggestionNames, TagNameSuggest} from "./TagNameSuggest";
+import {bindNoteTypePicker, type TagNameSuggest} from "./TagNameSuggest";
 import type KplexPlugin from "../main";
 
 export class NoteTypeModal extends StyleEditorModal {
@@ -47,11 +47,15 @@ export class NoteTypeModal extends StyleEditorModal {
   /** Mount a detached draft and inspect inline fallback only for this explicitly opened physical note. */
   onOpen(): void {
     this.beginEditor();this.inspectionLive = true;const t = this.plugin.translator;this.titleEl.setText(t("noteType.title"));
-    const names = noteTypeSuggestionNames(this.plugin.index.allPages(), Object.keys(this.plugin.settings.noteTypeProperties ?? {}));
-    new Setting(this.contentEl).setName(t("noteType.tag")).addText(input => {
-      this.input = input;input.setValue(this.value).setPlaceholder(t("noteType.placeholder")).onChange(value => {this.value = value;this.removeOld = false;this.refresh();});
-      this.suggestion = new TagNameSuggest(this.app, input.inputEl, names, true, this.suggestionOwnerId);
+    const typeRow = new Setting(this.contentEl).setName(t("noteType.tag")).addText(input => {
+      input.inputEl.setAttribute("aria-label", t("noteType.tag"));
+      this.input = input;input.setValue(this.value).setPlaceholder(t("noteType.placeholder")).onChange(value => {
+        if (value !== this.value) {this.value = value;this.removeOld = false;this.refresh();}
+      });
+    }).addButton(button => {
+      if (this.input) this.suggestion = bindNoteTypePicker(this.plugin, this.input.inputEl, button.buttonEl, this.suggestionOwnerId);
     });
+    typeRow.controlEl.addClass("kplex-note-type-picker");
     this.contentEl.createEl("p", {text: t("noteType.tagHelp"), cls: "setting-item-description"});
     this.validation = this.contentEl.createEl("p", {cls: "setting-item-description", attr: {role: "status", "aria-live": "polite"}});
     this.removal = new Setting(this.contentEl).setName(t("noteType.removeOld", {tag: `#${this.oldTag ?? ""}`})).setDesc(t("noteType.keepBodyTags"))

@@ -410,6 +410,9 @@ export interface KplexSettings extends StartupIndexPreferences {
   parentMaxHeight: number;
   childMaxHeight: number;
   noteTypeField: string;
+  noteTypeSuggestionsOnly: boolean;
+  confirmTagMerge: boolean;
+  tagRenameSettingsPolicy: "ask" | "update" | "keep";
   noteTypeProperties: NoteTypeProperties;
   commonNodeProperties: readonly NodeProperty[];
   kplexInitialized: boolean;
@@ -620,6 +623,9 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   parentMaxHeight: 300,
   childMaxHeight: 400,
   noteTypeField: "Note type",
+  noteTypeSuggestionsOnly: false,
+  confirmTagMerge: true,
+  tagRenameSettingsPolicy: "ask",
   noteTypeProperties: {},
   commonNodeProperties: DEFAULT_COMMON_NODE_PROPERTIES.map(/** Each settings instance owns its own mutable default rows. */ row => ({...row})),
   kplexInitialized: false,
@@ -928,6 +934,9 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     parentMaxHeight: Math.max(120, Math.min(900, Number(old.parentMaxHeight ?? DEFAULT_SETTINGS.parentMaxHeight))),
     childMaxHeight: Math.max(120, Math.min(900, Number(old.childMaxHeight ?? DEFAULT_SETTINGS.childMaxHeight))),
     noteTypeField: String(old.noteTypeField ?? DEFAULT_SETTINGS.noteTypeField),
+    noteTypeSuggestionsOnly: old.noteTypeSuggestionsOnly === true,
+    confirmTagMerge: old.confirmTagMerge !== false,
+    tagRenameSettingsPolicy: old.tagRenameSettingsPolicy === "update" || old.tagRenameSettingsPolicy === "keep" ? old.tagRenameSettingsPolicy : "ask",
     nameFields: String(old.nameFields ?? DEFAULT_SETTINGS.nameFields).trim() || DEFAULT_SETTINGS.nameFields,
     kplexInitialized: Boolean(old.kplexInitialized),
     startInPopout: Boolean(old.startInPopout),

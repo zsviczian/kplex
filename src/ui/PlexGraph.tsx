@@ -42,12 +42,13 @@ import {canDisplayNodeImage, NODE_THUMBNAIL_SIZE, nodeThumbnailSize} from "../co
 import {youtubeThumbnailLoader} from "../adapters/obsidian/youtubeThumbnails";
 import {editorOverlayClip, editorOverlayFrame} from "./editorOverlayFrame";
 import {edgeViewportClip, edgeViewportEndpoints, revealRowScrollTop, editorToolbarInsets} from "./plexViews/areaVisibility";
-import {thoughtConnectorPoints} from "./plexViews/nodeConnections";
+import {thoughtConnectorPoints, thoughtCornerRadius} from "./plexViews/nodeConnections";
+import {nodeLabelFontSize} from "../core/plex/nodeGeometry";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import {hasDirectionalCaption,directionalRelationCaption,relationLabel} from "../core/plex/directionalRelationCaption";
 import { canDefineConnection, connectionActionAllowed, tagMembershipPair } from "./structuralConnectionActions";
 import { graphTagValue } from "../adapters/obsidian/tagMembership";
-import { structuralDropKind, structuralAreaDrop } from "./StructuralNodeDropActions";
+import { structuralDropKind, structuralAreaDrop, tagHierarchyDrop } from "./StructuralNodeDropActions";
 import { isNoteTypeTagConnection } from "../core/graph/presentation";
 import { DEFAULT_RENDERED_LINK_WIDTH, nodeStyleLayers, linkStyleLayers } from "../index/style";
 import {addElementStyleMenu, addElementStyleActions} from "./ElementStyleMenu";
@@ -61,6 +62,7 @@ import {COMPASS_DIRECTIONS, COMPASS_COLOR_VARIABLES, COMPASS_SEMANTIC_SLOTS, com
 import {colorValueCss, semanticColorCss} from "../adapters/obsidian/colorPresentation";
 import type {MotionPose} from "./components/motionPose";
 import { ColorScope } from "../adapters/obsidian/colorScope";
+import {NodeTextContrastScope, nodeTextPaint} from "./nodeTextContrast";
 import {centerRelationCounts} from "../core/contracts/centerRecovery";
 import {startCenterWatchdog} from "./components/centerWatchdog";
 import { appearanceColorReferences, STYLE_SETTINGS_KEYS } from "../core/contracts/appearance";
@@ -89,7 +91,7 @@ import type { GateRole, GateSide, GraphPage, Neighbour, Neighborhood, NodeStyle,
 import { LinkDirection, RelationType } from "../types";
 import {connectorGatePoint, edgeGeometry} from "../core/plex/connectorGeometry";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, plexMarker} from "./features/PlexPaint";
-import { alphaHexToCss, resolveLinkStyle, resolveNodeStyle, currentNodeColorStyle, nodePaint, nodePaintFallbacks, NATIVE_CANVAS_FILL, NATIVE_LINK_STROKE, NATIVE_LINK_TEXT, NATIVE_LINK_LABEL_FILL } from "../index/style";
+import { alphaHexToCss, canvasNodeIcons, extraCanvasTagIconWidth, resolveLinkStyle, resolveNodeStyle, currentNodeColorStyle, nodePaint, nodePaintFallbacks, withNodeLensPaint, NATIVE_CANVAS_FILL, NATIVE_LINK_STROKE, NATIVE_LINK_TEXT, NATIVE_LINK_LABEL_FILL } from "../index/style";
 import { TYPOGRAPHY_FIELDS, TYPOGRAPHY_LIMITS, type TypographyValues } from "../core/plex/typographyPreferences";
 import { appendVisibleCrossLinks, presentationPage, projectNodeCounts, scrollZoneForRole, rowIntersectsViewport, effectiveLabelLimit, expandedMiniLayout, horizontalDensity, gateDiameter, siblingScale, withAreaHeightOverrides, type CenterNodeSize, type ZoneViewport, type ZoneAreaBounds } from "./layout";
 import { LayoutSlider } from "./components/LayoutSlider";
@@ -776,6 +778,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const translate = plugin.translator;
   const canEditCanvas = (): boolean => !(canvasEditMode?.getSnapshot() ?? readOnly);
   const captureCanvasMutation = (): (() => boolean) => canvasEditMode?.capture() ?? canEditCanvas;
+  const canRenameTags = plugin.canRenameTags?.() ?? false;
   const classic = plexViewContributionFor(viewDefinition);
   const ClassicControls = classic?.Controls;
   const viewport = useRef<HTMLDivElement | null>(null);
@@ -900,8 +903,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const flipEastWest = Boolean(classic) && classicFlipped(readViewConfiguration(viewDefinition, plugin.settings.canvasViewSettings));
   const settings = useMemo(() => Object.assign(withAreaHeightOverrides(viewSettings, areaHeightOverrides), layoutOverrides, {flipEastWest}), [viewSettings, areaHeightOverrides, layoutOverrides, flipEastWest]);
   const publicStyleNodes = publicScene ? new PublicNodeStyleFrame() : undefined;
-  const paintedNodeStyles = useMemo(/** Reuse resolved colors for stable scene occurrences across hover/count/scroll renders. */ () => new WeakMap<object, NodeStyle>(), [paintSettings]);
+  const paintedNodeStyles = useMemo(/** Reuse resolved colors for stable scene occurrences across hover/count/scroll renders. */ () => new WeakMap<object, ReturnType<typeof currentNodeColorStyle>>(), [paintSettings]);
   const colorScope = useRef<ColorScope | null>(null);
+  const textContrastScope = useRef<NodeTextContrastScope | null>(null);
   const compassRefresh = useRef<() => void>(/** Context can initialize before layout has captured a center. */ () => {});
   const [badgeColorRevision, setBadgeColorRevision] = useState(0);
   const badgeRefresh = useRef<() => void>(() => {});
@@ -917,18 +921,20 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   }, [viewDefinition, plugin.settings.canvasViewSettings]);
   const viewColorSignature = JSON.stringify(viewColors);
   const colorConfiguration = useMemo(/** Equal configured colors retain the same scope even when numeric layout preferences change. */ () => ({
-    preferences: baseColorConfiguration.preferences, references: [...baseColorConfiguration.references, ...viewColors], observeContext: viewDefinition.capabilities.badges === true,
-  }), [baseColorConfiguration, viewColorSignature, viewDefinition.capabilities.badges]);
+    preferences: baseColorConfiguration.preferences, references: [...baseColorConfiguration.references, ...viewColors], observeContext: true,
+  }), [baseColorConfiguration, viewColorSignature]);
   useLayoutEffect(/** Share live node colors across the graph, pins, and history in this view. */ () => {
     if (colorScope.current) { colorScope.current.update(colorConfiguration); return; }
     const root = viewport.current?.closest<HTMLElement>(".kplex-app"); if (!root) return;
+    textContrastScope.current = new NodeTextContrastScope(root);
     colorScope.current = new ColorScope(root, colorConfiguration, {
-      onChange: /** Contrast-aware decorations and Compass reuse this single owning-document CSS context. Ordinary views acquire no badge render work. */ () => {compassRefresh.current();badgeRefresh.current();},
+      onChange: /** Resolve live color context before refreshing visible paint and decorations. */ () => {compassRefresh.current();badgeRefresh.current();textContrastScope.current?.invalidate();},
       subscribeCss: changed => { const ref = plugin.app.workspace.on("css-change", changed); return () => plugin.app.workspace.offref(ref); },
     });
   }, [plugin, colorConfiguration]);
   useEffect(/** Migration/unload retires the captured owning-window scope before a replacement mounts. */ () => () => {
     colorScope.current?.dispose(); colorScope.current = null;
+    textContrastScope.current?.dispose(); textContrastScope.current = null;
   }, [plugin]);
   const predicateEngine = useMemo(() => new GraphPredicateEngine(plugin.app), [plugin]);
   useEffect(/** Acquire before acknowledging App's preview handover so the center never loses its final live demand. */ () => {
@@ -2993,8 +2999,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         });
         const style = { ...baseStyle, ...lensStyle };
         const maxChars = Math.min(22, effectiveLabelLimit(style.maxLabelLength ?? 30));
-        const shownChars = Math.min(label.length, maxChars);
-        const nodeWidth = Math.max(64 * miniScale, Math.min(cellWidth - columnGap, (34 + shownChars * 3.8) * miniScale));
+        const shownChars = Math.min(label.length + (relation.page.isTag ? style.prefix?.length ?? 0 : 0), maxChars);
+        const iconReserve = extraCanvasTagIconWidth(relation.page, style, false);
+        const nodeWidth = Math.max(64 * miniScale, Math.min(cellWidth - columnGap, (34 + shownChars * 3.8 + iconReserve) * miniScale));
         return {
           key: JSON.stringify([clusterKey, relation.page.path, indexValue]),
           relation,
@@ -3556,7 +3563,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (!origin) return new Set<string>();
     if (origin.isFolder || origin.isTag) {
       // Folder gates select physical destinations; only empty-space child-gate drops create notes.
-      return new Set(scene.nodes.filter((node) => node.page.path !== origin.path && !structuralDropKind(origin, node.page)).map((node) => node.page.path));
+      const role = connectDrag.semanticRole ?? semanticRoleForGate(connectDrag.gate);
+      return new Set(scene.nodes.filter(node => node.page.path !== origin.path && !structuralDropKind(origin, node.page)
+        && !(canRenameTags && tagHierarchyDrop(origin, node.page, role))).map(node => node.page.path));
     }
     const blocked = index.gateNeighbourPaths(origin, connectDrag.gate);
     // Scene tags remain read-only ontology endpoints; physical folders accept explicit native moves.
@@ -3572,7 +3581,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     }
     blocked.delete(origin.path);
     return blocked;
-  }, [connectDrag, index, scene.nodes]);
+  }, [canRenameTags, connectDrag, index, scene.nodes]);
 
   const connectBlockedEdgeIds = useMemo(() => {
     const ids = new Set<string>();
@@ -4200,6 +4209,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       ? index.getVaultSearchPage(path, plugin.app.vault.getFileByPath(path) ?? undefined) : undefined) : undefined;
     if (!button || !target) return null;
     if (structuralDropKind(origin, target)) return { button, target };
+    if (origin.isTag && target.isTag && plugin.canRenameTags?.() && tagHierarchyDrop(origin, target, semanticRole ?? "parent")) return { button, target };
     const roles = relationshipDropRoles(origin, target, semanticRole);
     return (semanticRole ? roles.includes(gateGroupRole(semanticRole)) : roles.length > 0) ? { button, target } : null;
   };
@@ -4378,14 +4388,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       : origin?.isFolder || origin?.isTag ? "child" : payload?.isFolder || payload?.isTag ? "parent" : "child";
     const blank = Boolean(hit && isEmptyAreaTarget(hit) && !hit.closest(graphControlSelector) && !hit.closest(".kplex-find"));
     const url = commit && blank && elastic.admitUrl && !payload && !source && !file && !folder && !files ? draggedHttpUrl(event) : null;
-    const structural = !blank && origin && role && payload && structuralAreaDrop(origin, payload, role);
+    const tagMove = !blank && canRenameTags && origin && role && payload && tagHierarchyDrop(origin, payload, role);
+    const structural = tagMove || !blank && origin && role && payload && structuralAreaDrop(origin, payload, role);
     const canAccept = canEditElastic(documentKey) && (!source || isNodeLinkDragCurrent(source)) && (blank
       ? Boolean(payload || url || !commit && plain || copyFolder?.isFolder)
       : Boolean(origin && role && payload && (structural || relationshipDropRoles(origin, payload, role).includes(role))));
     setSpatialDropReady(!commit && canAccept && blank);
     if (!commit) {
       setExternalDropZone(null, !canAccept ? null : blank ? files ? "tips.import" : "tips.admit"
-        : structural ? origin.isTag || payload.isTag ? "tips.dropTag" : "tips.dropFolder"
+        : tagMove ? "tips.moveTag" : structural ? origin.isTag || payload.isTag ? "tips.dropTag" : "tips.dropFolder"
         : role === "left" || role === "right" ? role : "tips.relationshipReview");
       event.dataTransfer.dropEffect = canAccept ? "copy" : "none";
       return true;
@@ -4456,12 +4467,39 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     return true;
   };
 
+  /** A known canvas tag payload dropped onto a tag body nests under that exact tag. */
+  const routeTagDrop = (event: DragEvent<HTMLDivElement>, commit: boolean): boolean => {
+    if (!canRenameTags || elastic && !canEditElastic()) return false;
+    const source = nodeLinkDragSource(plugin.app);
+    const child = source && isNodeLinkDragCurrent(source) ? draggedGraphPage(plugin.app, index, event) : null;
+    if (!child?.isTag) return false;
+    const root = event.currentTarget, hit = root.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    if (!hit || !root.contains(hit) || hit.closest("button, .kplex-central-editor-overlay")) return false;
+    const body = hit.closest<HTMLElement>("[data-kplex-path]");
+    const side = hit.closest<HTMLElement>("[data-kplex-gate]")?.dataset.kplexGate as GateSide | undefined;
+    const role = side ? externalFileDropTarget(event.clientX, event.clientY, hit) : "child";
+    const parent = body?.dataset.kplexPath ? index.get(body.dataset.kplexPath) : null;
+    if (!parent?.isTag || !role) return false;
+    const move = tagHierarchyDrop(parent, child, role);
+    event.preventDefault();event.stopPropagation();
+    setSpatialDropReady(false);setPropertyDropArea(null);
+    if (commit) {
+      if (move) plugin.openTagRename(move.from, move.to, captureCanvasMutation());
+    } else {
+      const occurrence = body?.dataset.kplexKeyboardId;
+      setExternalDropZone(null, move ? "tips.moveTag" : null, move ? occurrence : null);
+      event.dataTransfer.dropEffect = move ? "copy" : "none";
+    }
+    return true;
+  };
+
   /** Accept native files or captured Plex links; same-view node drags retain relinking semantics. */
   const dragExternalFileOver = (event: DragEvent<HTMLDivElement>): void => {
     if (!canEditCanvas()) return;
     // A bound occurrence editor owns its native text drop; changing dropEffect here can suppress
     // the browser's drop before the corresponding drop handler has a chance to yield ownership.
     if ((event.target as Element | null)?.closest(".kplex-central-editor-overlay")) {setExternalDropZone(null);setPropertyDropArea(null);setSpatialDropReady(false); return;}
+    if (routeTagDrop(event, false)) return;
     if (routeFolderDrop(event, false)) return;
     if (routeSpatialDrop(event, false)) return;
     externalDropPoint.current = toWorld(event.clientX, event.clientY);
@@ -4486,14 +4524,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (!hit) { setExternalDropZone("center"); return; }
     const origin = dropOriginAt(event.clientX, event.clientY, event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY));
     const source = nodeLinkDragSource(plugin.app);
-    const structural = hit !== "center" && hit !== "blocked" && origin && target && structuralAreaDrop(origin, target, hit);
+    const tagMove = canRenameTags && origin && target && tagHierarchyDrop(origin, target, hit);
+    const structural = tagMove || hit !== "center" && hit !== "blocked" && origin && target && structuralAreaDrop(origin, target, hit);
     const eligible = hit === "center" ? true
       : hit !== "blocked" && origin && target && (structural
         ? !source || isNodeLinkDragCurrent(source) : relationshipDropRoles(origin, target, hit).includes(hit));
     // A same-view relink retains its relationship family. Only creation accepts lateral modifiers.
     const relink = source && source === nativeNodeDrag.current && source.occurrence?.relationship?.origin.identity === origin?.path;
     setExternalDropZone(hit !== "blocked" && eligible ? hit : null, !eligible ? null
-      : structural ? origin.isTag || target.isTag ? "tips.dropTag" : "tips.dropFolder"
+      : tagMove ? "tips.moveTag" : structural ? origin.isTag || target.isTag ? "tips.dropTag" : "tips.dropFolder"
       : !relink && (hit === "left" || hit === "right") ? hit : null);
     event.preventDefault();
     event.stopPropagation();
@@ -4558,6 +4597,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     setExternalDropZone(null);
     setPropertyDropArea(null);
     if (!canEditCanvas() || (event.target as Element | null)?.closest(".kplex-central-editor-overlay")) return;
+    if (routeTagDrop(event, true)) return;
     if (routeFolderDrop(event, true)) return;
     if (routeSpatialDrop(event, true)) return;
     if (event.dataTransfer.types.includes("Files") && !getDraggedFile(plugin.app) && !getDraggedFolder(plugin.app) && !nodeLinkDragSource(plugin.app)) {
@@ -4581,7 +4621,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const structuralHit = externalFileDropTarget(event.clientX, event.clientY, event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY));
     const structuralOrigin = dropOriginAt(event.clientX, event.clientY, event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY));
     if (structuralHit === "center" && target) {event.preventDefault(); event.stopPropagation(); onActivate(target, "destination"); return;}
-    if (target && structuralOrigin && structuralHit && structuralHit !== "center" && structuralHit !== "blocked" && structuralAreaDrop(structuralOrigin, target, structuralHit)) {
+    if (target && structuralOrigin && structuralHit && structuralHit !== "center" && structuralHit !== "blocked" && (structuralAreaDrop(structuralOrigin, target, structuralHit)
+      || canRenameTags && tagHierarchyDrop(structuralOrigin, target, structuralHit))) {
       event.preventDefault(); event.stopPropagation();
       if (!source || isNodeLinkDragCurrent(source)) plugin.openStructuralNodeDrop(structuralOrigin, target, {immediateMove: event.altKey, semanticRole: structuralHit, current: captureCanvasMutation()});
       return;
@@ -4750,6 +4791,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (elastic && moved && !point && !target) return;
       if (origin && target && moved && plugin.openStructuralNodeDrop(origin, target, {immediateMove: e.altKey, semanticRole, current: captureCanvasMutation()})) return;
       if (target?.isFolder) return;
+      if (canRenameTags && origin?.isTag && moved && !targetEl && hit && viewport.current?.contains(hit)
+        && semanticRole === "parent" && isEmptyAreaTarget(hit) && !hit.closest(graphControlSelector)) {
+        plugin.openTagMoveToRoot(origin, captureCanvasMutation());return;
+      }
       if (origin?.isFolder) {
         if (moved && !target && semanticRole === "child") plugin.openCreateInFolderModal(origin, hostLeaf, point && documentKey ? {
           current: () => canEditElastic(documentKey),
@@ -5945,6 +5990,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const capturedFolderPath = persistent?.isFolder ? capturedNativeTarget?.path : null;
     const capturedRenameTarget = page.transient?.kind === "section" ? null : renameTargetFor(persistent);
     const capturedRenamePath = capturedRenameTarget?.path;
+    const tag = persistent?.isTag && plugin.canRenameTags?.() && canEditCanvas() && (!elastic || canEditElastic()) && !page.transient ? graphTagValue(persistent) : null;
     /** Preserve menu-launch native identity even when a canonical graph page mutates while open. */
     const runCapturedNodeAction = (id: ActionId, target: GraphPage, role?: RelationshipRole): void => {
       if ((id === "node.copy-link" || id === "node.open" && page.transient?.kind === "section") && !menuCurrent()) return;
@@ -6134,6 +6180,14 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         .setTitle(translate("children" in capturedRenameTarget ? "graph.renameFolder" : "graph.renameNote"))
         .setIcon("pencil-line")
         .onClick(() => runCapturedNodeAction("node.rename", persistent)));
+    }
+    if (tag && persistent) {
+      const editable = captureCanvasMutation();
+      const current = (): boolean => editable() && (!elastic || canEditElastic(elastic.documentKey)) && menuCurrent() && index.get(persistent.path) === persistent;
+      menu.addItem(item => item.setTitle(translate("tagRename.rename")).setIcon("pencil-line")
+        .onClick(() => {plugin.openTagRename(tag, null, current);}));
+      if (tag.includes("/")) menu.addItem(item => item.setTitle(translate("tagRename.moveToRoot")).setIcon("arrow-up-to-line")
+        .onClick(() => {plugin.openTagMoveToRoot(persistent, current);}));
     }
 
     if (persistent && page.transient?.kind !== "section") {
@@ -6408,7 +6462,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const countedDisplayNode = hydrateCounts && (!displayNode.physicalPorts || Object.keys(displayNode.physicalPorts).length > 0) ? projectNodeCounts(displayNode, index) : displayNode;
     let colorStyle = paintedNodeStyles.get(baseNode);
     if (!colorStyle) {colorStyle = currentNodeColorStyle(baseNode, paintSettings); paintedNodeStyles.set(baseNode, colorStyle);}
-    const style = { ...colorStyle, ...lensNodeStyle };
+    const style = withNodeLensPaint(colorStyle, lensNodeStyle);
     if (trace && publicStyleNodes) publicStyleNodes.add(occurrenceKey(baseNode), /** Retain the painted occurrence and its unstyled sibling/layout values. */ () => {
       const relation = baseNode.role === "center" ? null : {page: baseNode.page, role: baseNode.role,
         relationType: baseNode.relationType ?? RelationType.DEFINED, typeDefinition: baseNode.typeDefinition, linkDirection: baseNode.linkDirection ?? null};
@@ -6602,7 +6656,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const localTarget = spatialTarget?.dataset.kplexSpatialId !== drag.originOccurrenceId
       && (spatialTarget?.classList.contains("kplex-elastic-text-card") || drag.localText && spatialTarget);
     let end = drag.current, targetGate = oppositeGate(drag.gate);
-    if (gateElement && root.contains(gateElement) && (localTarget || page && !page.isTag
+    if (gateElement && root.contains(gateElement) && (localTarget || page && (!page.isTag || canRenameTags)
       && page.path !== drag.originPath && !connectBlockedPaths.has(page.path))) {
       const gate = gateElement.dataset.kplexGate;
       if (gate === "top" || gate === "bottom" || gate === "left" || gate === "right") {
@@ -6612,12 +6666,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       }
     }
     const origin = index.get(drag.originPath);
-    const structural = origin && page && structuralDropKind(origin, page);
     const role = drag.semanticRole ?? semanticRoleForGate(drag.gate);
+    const structural = origin && page && structuralDropKind(origin, page);
+    const tagMove = canRenameTags && origin && (page ? tagHierarchyDrop(origin, page, role)
+      : role === "parent" && graphTagValue(origin)?.includes("/") && hit && isEmptyAreaTarget(hit) && !hit.closest(graphControlSelector));
     const tip = drag.localText || localTarget ? "tips.localLink"
       : !origin && drag.documentKey ? "tips.linkToText"
       : structural === "move" ? "tips.dropFolder"
       : structural === "tag" ? "tips.dropTag"
+      : tagMove ? "tips.moveTag"
       : origin?.isTag ? "tips.tag"
       : origin?.isFolder ? role === "child" ? "tips.createInFolder" : "moveNode.gate"
       : role === "left" || role === "right" ? role : "tips.connect";
@@ -6736,7 +6793,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           {cluster.children.map((child) => {
             const accessibleNameId = `${miniNamePrefix}-${encodeURIComponent(child.key)}`;
             const maxChars = Math.min(22, effectiveLabelLimit(child.style.maxLabelLength ?? 30));
-            const text = child.label.length > maxChars ? `${child.label.slice(0, Math.max(1, maxChars - 1))}…` : child.label;
+            const tag = child.relation.page.isTag;
+            const label = tag ? `${child.style.prefix ?? ""}${child.label}` : child.label;
+            const text = label.length > maxChars ? `${label.slice(0, Math.max(1, maxChars - 1))}…` : label;
             let current = paintedNodeStyles.get(child);
             if (!current) {
               current = currentNodeColorStyle({page: child.relation.page, role: "child", relationType: child.relation.relationType,
@@ -6747,10 +6806,11 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
             const lensStyle = neighborhood ? graphLensNodeStyle(predicateEngine, index, paintLenses, {page: child.relation.page, label: child.label,
               center: neighborhood.center, edge: {role: child.relation.role, relationType: child.relation.relationType, definition: child.relation.typeDefinition,
                 linkDirection: child.relation.linkDirection, sourcePath: cluster.parent.page.path, targetPath: child.relation.page.path}}, trace?.applied) : {};
-            const style = {...current, ...lensStyle};
+            const style = withNodeLensPaint(current, lensStyle);
             const node = {page: child.relation.page, role: "child" as const, relationType: child.relation.relationType,
               typeDefinition: child.relation.typeDefinition, linkDirection: child.relation.linkDirection};
-            const paint = nodePaint(style, nodePaintFallbacks(node));
+            const fallback = nodePaintFallbacks(node), paint = nodePaint(style, fallback);
+            const textPaint = nodeTextPaint(style, paint, fallback);
             if (trace && publicStyleNodes) publicStyleNodes.add(child.key, /** Descendant paint uses live color layers and its own occurrence context. */ () =>
               summarizePublicStyle({kind: "node", id: child.key}, style, currentNodeColorStyle({...node, style: child.baseStyle}, paintSettings),
                 nodeStyleLayers(node.page, child.relation, node.role, paintSettings), trace.layers, paint));
@@ -6761,6 +6821,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
               aria-current={keyboardSelection === child.key ? "true" : undefined}
               aria-labelledby={accessibleNameId}
               data-kplex-path={child.relation.page.path}
+              data-kplex-auto-contrast={textPaint.contrast}
               data-kplex-node-tooltip={nodeTooltipPath(child.relation.page.path)}
               draggable={canDragCanvasNode(child.relation.page)}
               onDragStart={/** A descendant exports its exact displayed key without acquiring another occurrence's primary-edge authority. */ (event: DragEvent<HTMLDivElement>) => beginNativeNodeDrag(child.relation.page, "child", child.label, event)}
@@ -6771,9 +6832,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
                 width: child.width,
                 height: child.height,
                 background: paint.background,
-                color: paint.foreground,
+                color: textPaint.color,
                 borderColor: paint.border,
-                fontSize: 8 * (cluster.parent.role === "sibling" ? siblingScale(settings) : 1) * (settings.baseFontSize ?? 12.4) / 12.4,
+                ...(tag ? {borderRadius: thoughtCornerRadius(style, false), borderWidth: style.strokeWidth,
+                  borderStyle: style.strokeStyle === "dashed" || style.strokeStyle === "dotted" ? style.strokeStyle : "solid"} : {}),
+                fontSize: 8 * (cluster.parent.role === "sibling" ? siblingScale(settings) : 1) * (tag
+                  ? nodeLabelFontSize(style.fontSize ?? 18, false, settings.baseFontSize) / nodeLabelFontSize(18, false)
+                  : (settings.baseFontSize ?? 12.4) / 12.4),
               }}
               onClick={(event: MouseEvent<HTMLDivElement>) => { event.stopPropagation(); activateNode(child.relation.page, child.key, event); }}
               onDoubleClick={/** Explicit create/center gestures belong to single click, including expanded rows. */ (event: MouseEvent<HTMLDivElement>) => { event.stopPropagation(); if (!isPlaceholderFolderGesture(child.relation.page, event) && !isCenterNodeGesture(event)) openNode(child.relation.page); }}
@@ -6788,9 +6853,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
               }}
               onPointerLeave={/** Retire the exact mini-row before another graph can receive a modifier. */ () => hoverPreview.current?.clear()}
             >
-              <span id={accessibleNameId} className="kplex-accessible-name">{child.label}</span>
+              <span id={accessibleNameId} className="kplex-accessible-name">{label}</span>
               <span className="kplex-expanded-mini-gate" />
-              {child.style.icon && <ObsidianIcon name={child.style.icon} size={cluster.parent.role === "sibling" ? 8 * siblingScale(settings) : 8} className="kplex-expanded-mini-icon" />}
+              {canvasNodeIcons(child.relation.page, child.style).map(name => <ObsidianIcon key={name} name={name}
+                size={cluster.parent.role === "sibling" ? 8 * siblingScale(settings) : 8} className="kplex-expanded-mini-icon" />)}
               <span className="kplex-expanded-mini-label">{text}</span>
             </div>;
           })}
@@ -6947,13 +7013,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     .map(/** Only available custom search bindings can finish this session. */ binding =>
       formatActionBinding(binding, tipEnvironment, translate)).filter(Boolean).join(" / ");
   const connectionOrigin = keyboardConnect ? resolveActionPage(index, keyboardConnect) : null;
+  const canvasFill = alphaHexToCss(paintSettings.backgroundColor, NATIVE_CANVAS_FILL);
 
   return <div
     ref={viewport}
     data-kplex-read-only={readOnly || undefined}
+    data-kplex-contrast-backdrop={canvasFill}
     className={`kplex-plex${viewportSize.width >= 600 && viewportSize.height > 0 && viewportSize.height < 80 ? " is-short-canvas" : ""}${finding ? " is-finding" : ""}${navigationOrigin === "follow" ? " is-following-document" : !elastic && settings.animationSpeed > 0 && (sceneTransitioning || pathChangedThisRender || enteringTransitionScene) ? " is-scene-transitioning" : ""}${sectionExpanded ? " is-section-expanded" : ""}${centralEditorMaximized ? " is-central-editor-maximized" : ""}${Platform.isIosApp ? " is-ios" : ""}${areaSettingsMode ? " is-area-settings-mode" : ""}${areaHover?.edgeActive ? " is-area-resize-ready" : ""}${resizingArea ? " is-area-resizing" : ""}${areaHover?.edgeActive && areaHover.axis === "width" || areaResizeDrag.current?.axis === "width" ? " is-area-width-resize" : ""}${spatialDropReady ? " is-spatial-drop-ready" : ""}${elastic?.readOnly ? " is-spatial-readonly" : ""}`}
     style={{
-      background: alphaHexToCss(paintSettings.backgroundColor, NATIVE_CANVAS_FILL),
+      background: canvasFill,
       "--kplex-motion-scale": String(Math.max(0, Math.min(2, settings.animationSpeed))),
       "--kplex-motion-ms": settings.animationSpeed <= 0 ? "0ms" : `${Math.max(140, Math.round(520 / Math.max(.25, settings.animationSpeed)))}ms`,
     } as CSSProperties}

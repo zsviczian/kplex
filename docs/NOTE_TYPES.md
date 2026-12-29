@@ -36,11 +36,19 @@ Creation properties apply only to newly created writable notes. Choosing an exis
 
 ## Set or clear a note type
 
+The shared picker in **Set note type**, **Add relationship**, note-type repair, text-card conversion, **Quick Filter**, and **Graph Lenses** remembers whether to show all tags or only types already used in notes or configured in **Node styles**. Browse the indented hierarchy, or type a tag name or path to see styled matches alongside their parent paths. In the filtered tree, parents that give context appear as headings. You can type and save a new tag in forms that assign a note type with either filter.
+
 Right-click a physical Markdown node and choose **Set note type…**. Saving sets the note-type document property and adds the selected tag to the tags document property. Other tags and properties are preserved.
 
 **Remove old tag … from the tags document property** is off by default. Enable it to remove that exact old tag. Nested tags and tags in the note text remain. Changing `person` to `project` therefore normally keeps `person`, `person/friend` and other existing tags, and adds `project`.
 
 **Clear** removes the note-type document property after you save. Old tags are kept unless you choose removal. If the note text contains `note type:: #person`, K-Plex will use `person` after you clear the document property. Edit that line in the note text to remove this type too. The dialog checks for this situation but does not edit the note text. If the text cannot be checked, open the note to check or remove its type manually.
+
+## Rename or move tags
+
+On Obsidian versions with native tag renaming, right-click a tag and choose **Rename tag…** to edit its full path. Drop a tag onto another tag to nest it. You can also drag from a tag's **Parent** gate to its new parent, or from the parent's **Child** gate to the tag you want to move. Use **Move tag to root** to remove a tag's parent.
+
+The change applies to the tag and its descendants. Obsidian updates tags in note text and document properties. K-Plex also updates the configured Note type document property. If a move can merge with an existing branch, K-Plex asks you to acknowledge that the merged assignments cannot be separated automatically. A separate prompt appears when styles, note type property definitions, or lenses can follow the new path. Each prompt can remember your choice.
 
 ## Show properties under node names
 
@@ -50,7 +58,7 @@ Enable **Show property label** to put a field name or your own display label bef
 
 For a direct shortcut, open **Set note type**, choose a valid type and click the **Configure note type** settings icon. It opens that selected type's properties and appearance without saving the note-type draft. Close the settings editor to return to that draft.
 
-Each tag has one style, shown with its `#` prefix. Ordinary tags use it through the existing primary-tag and prefix-matching rules; selecting the tag as the note type gives that same style priority. Its matching prefix rule supplies inherited appearance, and explicit attributes in its exact style take precedence. Type-specific property lists belong to the exact selected type and refine matching common rows. **Label prefix** and **Node details** are available in the same editor.
+Each tag has one style, shown with its `#` prefix. Ordinary tags use it through the existing primary-tag and prefix-matching rules; selecting the tag as the note type gives that same style priority. Its matching prefix rule supplies inherited appearance, and explicit attributes in its exact style take precedence. Canvas tag nodes use the same style for their colors, border, text, and label prefix. They retain their square-ish outline and leading tag icon, followed by any distinct configured icon. Type-specific property lists belong to the exact selected type and refine matching common rows. **Label prefix** and **Node details** are available in the same editor.
 
 Existing tag and note-type styles migrate automatically, including saved themes. Where both define an attribute, the explicit note-type value wins; tag attributes fill the gaps. Prefixes, unknown style attributes and matching priority are retained. The old duplicate definitions are removed, and no notes are changed. A merged value also applies to ordinary tag use?for example, a former blue note-type background replaces a conflicting yellow tag background.
 

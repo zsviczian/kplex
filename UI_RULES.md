@@ -9,7 +9,7 @@ label, actions and layout is not component reuse. Read this file before UI work.
 | --- | --- |
 | Native modal shell | `src/adapters/obsidian/KplexModal.ts` (`KplexModal`) |
 | Tag/style/icon input suggestions | `KplexInputSuggest` in `src/adapters/obsidian/KplexInputSuggest.ts`; native popup skin and keyboard behavior, with owning-window anchor refresh and close cleanup |
-| Note type input | `TagNameSuggest` in `src/ui/TagNameSuggest.ts`; Set note type and Add relationship use the same native picker and tag choices |
+| Note type input | `bindNoteTypePicker` in `src/ui/TagNameSuggest.ts` and `NoteTypePickerField` for React; assignment, repair, and type filters share browse, search, styling, and the saved choices filter |
 | Native settings rows and authored fields | `FormSetting` in that adapter; use `formField` for an integrated custom field |
 | Native footer / icon action | `formActions`, `iconButton`, `labelIconButton` in that adapter |
 | React footer | `FormActions` in `src/ui/components/FormField.tsx` |

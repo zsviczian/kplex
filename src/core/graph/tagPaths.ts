@@ -21,6 +21,21 @@ export function noteTypeTag(value: string | null): string | null {
     && !/^\/|\/$|\/\//.test(tag) ? tag : null;
 }
 
+/** Rename a tag subtree at segment boundaries while preserving descendant spelling. */
+export function movedTagPath(value: string, from: string, to: string): string | null {
+  const tag = value.replace(/^#/, ""), name = tag.toLowerCase(), source = from.toLowerCase();
+  if (name !== source && !name.startsWith(`${source}/`)) return null;
+  return `${value.startsWith("#") ? "#" : ""}${to}${tag.slice(from.length)}`;
+}
+
+/** A structural drop keeps the leaf name and replaces its parent. */
+export function reparentedTagPath(source: string, parent: string | null): string | null {
+  if (parent && movedTagPath(parent, source, source) !== null) return null;
+  const leaf = source.slice(source.lastIndexOf("/") + 1);
+  const destination = parent ? `${parent}/${leaf}` : leaf;
+  return destination.toLowerCase() === source.toLowerCase() ? null : destination;
+}
+
 /** Normalize a host tag spelling and enumerate each complete ancestor through its leaf in order. */
 export function* canonicalTagPaths(rawTag: string): IterableIterator<string> {
   let path = "";

@@ -1147,7 +1147,7 @@ import {DEFAULT_COMMON_NODE_PROPERTIES,mergedNodePropertyRows,nodePropertyRows} 
 import {CreationPropertyFields} from ${JSON.stringify(join(root,"src/ui/features/CreationPropertyFields.tsx"))};
 import {creationPropertyValues} from ${JSON.stringify(join(root,"src/application/creationProperties.ts"))};
 import {noteTypeTag} from ${JSON.stringify(join(root,"src/core/graph/tagPaths.ts"))};
-import {noteTypeSuggestionNames, TagNameSuggest} from ${JSON.stringify(join(root,"src/ui/TagNameSuggest.ts"))};
+import {NoteTypePickerField} from ${JSON.stringify(join(root,"src/ui/NoteTypePickerField.tsx"))};
 ${uiDefinitions("src/adapters/obsidian/creationProperties.ts",["creationPropertyKind"])}
 ${uiDefinitions("src/adapters/obsidian/tagNoteType.ts",["noteTypeAsTag"])}
 import {iterateInternalLinkTokens,iterateMarkdownLinkSteps} from ${JSON.stringify(join(root,"src/core/parser/metadata.ts"))};
@@ -1158,6 +1158,8 @@ const ObsidianIcon = ({ name }) => createElement("span", null, name);
 ${uiDefinitions("src/ui/components/fuzzyFilterStrings.ts", ["fuzzyFilterStrings"])}
 ${uiDefinitions("src/ui/FolderPathInput.tsx", ["completeFolderPathSegment", "FolderPathInput"])}
 const notices = []; class Notice { constructor(message) { notices.push(message); } }
+HTMLElement.prototype.setText = function (text) { this.textContent = text; };
+HTMLElement.prototype.addClass = function (...names) { this.classList.add(...names); };
 ${production}
 (async () => {
  const result = document.querySelector("#result");
@@ -1412,7 +1414,8 @@ import React, { useId, useMemo, useCallback } from "react";
 import {classicExpandedChildren} from ${JSON.stringify(join(root,'src/core/plex/views/classic/projection.ts'))};
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { alphaHexToCss, resolveNodeStyle, currentNodeColorStyle, nodePaint, nodePaintFallbacks } from ${JSON.stringify(join(root, "src/index/style.ts"))};
+import { alphaHexToCss, canvasNodeIcons, extraCanvasTagIconWidth, resolveNodeStyle, currentNodeColorStyle, nodePaint, nodePaintFallbacks } from ${JSON.stringify(join(root, "src/index/style.ts"))};
+import { thoughtCornerRadius } from ${JSON.stringify(join(root, "src/ui/plexViews/nodeConnections.ts"))};
 import { effectiveLabelLimit, nodeLabelFontSize, gateDiameter, projectNodeCounts, scrollZoneForRole, expandedMiniLayout, siblingScale } from ${JSON.stringify(join(root, "src/ui/layout.ts"))};
 import { physicalPositionLabel } from ${JSON.stringify(join(root, "src/ui/features/positionPresentation.ts"))};
 import { HoverPreview, bindHoverPreview } from ${JSON.stringify(join(root, "src/ui/components/hoverPreview.ts"))};
@@ -1990,10 +1993,12 @@ test("External file areas and pinned relationship targets use shared production 
 /** Verify painted gate coordinates and approach directions through real zoomed, scrolled DOM. */
 function draftConnectorBrowserEntry() {
   const callbacks = uiDefinitions("src/ui/structuralConnectionActions.ts", ["tagMembershipPair"])
-    + uiDefinitions("src/ui/StructuralNodeDropActions.ts", ["structuralDropKind"])
+    + uiDefinitions("src/ui/StructuralNodeDropActions.ts", ["structuralDropKind", "tagHierarchyDrop"])
     + uiDefinitions("src/ui/PlexGraph.tsx", ["oppositeGate", "semanticRoleForGate", "toWorld", "connectionPreview"]);
   return `
 import {edgeGeometry} from ${JSON.stringify(join(root,"src/core/plex/connectorGeometry.ts"))};
+import {reparentedTagPath} from ${JSON.stringify(join(root,"src/core/graph/tagPaths.ts"))};
+import {graphTagValue} from ${JSON.stringify(join(root,"src/adapters/obsidian/tagMembership.ts"))};
 const result=document.querySelector("#result"),check=(ok,message)=>{if(!ok)throw Error(message)};
 try{
  const surface=document.body.appendChild(document.createElement("div"));surface.style.cssText="position:absolute;left:10px;top:20px;width:900px;height:700px";
@@ -2005,7 +2010,7 @@ try{
  const source=make("Source.md",36,200),target=make("Target.md",330,240),page={path:"Target.md"};
  const origin={path:"Source.md"},index={get:path=>path===page.path?page:origin},connectBlockedPaths=new Set();
  const scene={};
- let connectDrag={originPath:"Source.md",sourceGateElement:source,gate:"left",current:{x:0,y:0}};
+ let canRenameTags=false,connectDrag={originPath:"Source.md",sourceGateElement:source,gate:"left",current:{x:0,y:0}};
  ${callbacks}
  for(const top of [90,160])for(const side of ["left","right","top","bottom"]){
   scroll.scrollTop=top;target.dataset.kplexGate=side;
@@ -2025,6 +2030,11 @@ try{
  check(connectionPreview().tip==="tips.tag","Tag drag promised a drop on a placeholder");
  page.file={extension:"md"};
  check(connectionPreview().tip==="tips.dropTag","Tag drag missed a Markdown target");
+ origin.path="tag:books";page.path="tag:media";page.isTag=true;page.file=null;
+ source.parentElement.dataset.kplexPath=origin.path;target.parentElement.dataset.kplexPath=page.path;
+ connectDrag.originPath=origin.path;connectDrag.semanticRole="parent";canRenameTags=true;
+ check(connectionPreview().tip==="tips.moveTag","Parent gate did not preview the tag hierarchy move");
+ canRenameTags=false;
  connectDrag.current=toWorld(20,30);
  check(connectionPreview().tip==="tips.tag","Tag drag promised a drop on empty space");
  index.get=()=>undefined;
@@ -2037,7 +2047,7 @@ try{
 }
 
 test("draft connectors follow actual scrolled gates and the destination gate direction",()=>{
-  runBrowserDom(draftConnectorBrowserEntry(),"Draft connector gate geometry passed");
+  runBrowserDom(draftConnectorBrowserEntry(),"Draft connector gate geometry passed", "export function parseFrontMatterTags(){ return []; }");
 });
 
 /** Exercise the production glow and shared CSS across covered/clipped areas and both host themes. */
@@ -2283,7 +2293,7 @@ test("ResizableAreaFrame localized keyboard behavior", () => {
 
 /** A real composer must retain existing selection across ontology browsing and failed commits. */
 test("Related composer existing selection and ontology disclosure browser behavior", () => {
-  runBrowserDom(relatedComposerBrowserEntry(), "Related composer browser behavior passed", nativeColorControls);
+  runBrowserDom(relatedComposerBrowserEntry(), "Related composer browser behavior passed", nativeColorControls + "\nexport function getAllTags(){ return []; }");
 });
 
 
@@ -2433,7 +2443,7 @@ function nodeTooltipBrowserEntry() {
 import React, {useId} from 'react';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
-import {nodePaint,nodePaintFallbacks} from ${JSON.stringify(join(root,'src/index/style.ts'))};
+import {canvasNodeIcons,nodePaint,nodePaintFallbacks} from ${JSON.stringify(join(root,'src/index/style.ts'))};
 import {effectiveLabelLimit,nodeLabelFontSize,gateDiameter} from ${JSON.stringify(join(root,'src/ui/layout.ts'))};
 import {physicalPositionLabel} from ${JSON.stringify(join(root,'src/ui/features/positionPresentation.ts'))};
 import {canDisplayNodeImage,NODE_THUMBNAIL_SIZE} from ${JSON.stringify(join(root,'src/core/plex/nodeImagePolicy.ts'))};
@@ -2515,7 +2525,7 @@ function structuralGateCountsBrowserEntry() {
 import React, {useId} from 'react';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
-import {nodePaint,nodePaintFallbacks} from ${JSON.stringify(join(root,'src/index/style.ts'))};
+import {canvasNodeIcons,nodePaint,nodePaintFallbacks} from ${JSON.stringify(join(root,'src/index/style.ts'))};
 import {effectiveLabelLimit,nodeLabelFontSize,gateDiameter} from ${JSON.stringify(join(root,'src/ui/layout.ts'))};
 import {physicalPositionLabel} from ${JSON.stringify(join(root,'src/ui/features/positionPresentation.ts'))};
 import {canDisplayNodeImage} from ${JSON.stringify(join(root,'src/core/plex/nodeImagePolicy.ts'))};
@@ -2595,7 +2605,7 @@ function typographyLabelsBrowserEntry() {
 import React, { useId } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { alphaHexToCss, nodePaint, nodePaintFallbacks } from ${JSON.stringify(join(root, "src/index/style.ts"))};
+import { alphaHexToCss, canvasNodeIcons, nodePaint, nodePaintFallbacks } from ${JSON.stringify(join(root, "src/index/style.ts"))};
 import { effectiveLabelLimit, nodeLabelFontSize, gateDiameter } from ${JSON.stringify(join(root, "src/ui/layout.ts"))};
 import {nodeSize} from ${JSON.stringify(join(root,"src/core/plex/nodeGeometry.ts"))};
 import { physicalPositionLabel } from ${JSON.stringify(join(root, "src/ui/features/positionPresentation.ts"))};

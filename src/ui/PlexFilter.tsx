@@ -6,6 +6,8 @@
  */
 import {captureAttachmentVisibility} from "../core/plex/attachmentVisibility";
 import {PredicateExpressionField} from "./predicates/PredicateExpressionField";
+import {NoteTypePickerField} from "./NoteTypePickerField";
+import type KplexPlugin from "../main";
 import {LayoutSlider} from "./components/LayoutSlider";
 import {ContentVisibilityActions, nodeVisibilityControls, type NodeVisibilityKey} from "./features/ContentVisibilityActions";
 import type {AppearanceOwner} from "../core/plex/appearanceThemes";
@@ -171,6 +173,7 @@ function deriveLensName(draft: LensDraft, translate: Translator): string {
 }
 /** Render the localized quick-filter and named-lens editor; evaluation and persisted definitions remain owned by shared lens contracts. */
 export function PlexFilter({
+  plugin,
   index,
   center,
   revision,
@@ -193,6 +196,7 @@ export function PlexFilter({
   viewSession,
   viewContributions,
 }: {
+  plugin: KplexPlugin;
   index: GraphIndex;
   center?: GraphPage;
   revision: number;
@@ -305,7 +309,7 @@ export function PlexFilter({
     // The editor is normally closed. Avoid touching the whole index until the user asks for it;
     // GraphIndex keeps the global catalogs cached by semantic publication revision.
     if (!open) return {
-      tags: [] as string[], noteTypes: [] as string[], folders: [] as string[], properties: [] as string[],
+      tags: [] as string[], folders: [] as string[], properties: [] as string[],
       relationshipDefinitions: [] as string[], evidenceFields: [] as string[], relatedPaths: [] as string[],
     };
     const catalog = index.suggestionCatalog();
@@ -470,7 +474,6 @@ export function PlexFilter({
     if (condition.field === "edge.role") return roleChoices;
     const finite = finiteValueChoices(condition.field, translate);
     if (finite) return finite;
-    if (condition.field === "node.noteType") return suggestions.noteTypes.map((item) => ({ value: item, label: item }));
     if (["edge.sourcePath", "edge.targetPath", "evidence.declaredByPath", "evidence.declaredTargetPath"].includes(condition.field)) {
       return [{ value: "$this", label: translate("filter.currentCenterNote") }, ...suggestions.relatedPaths.map((item) => ({ value: item, label: item }))];
     }
@@ -488,6 +491,9 @@ export function PlexFilter({
 
   const panelViewSession = openingViewSession.current ?? viewSession;
   const panelContributions = openingContributions.current ?? viewContributions;
+  const noteTypePopupId = `kplex-filter-note-type-${idPrefix}`;
+  /** Native suggestions are a body portal, but belong to this particular panel's input. */
+  const noteTypePopup = (): Element | null => panelRef.current?.ownerDocument.querySelector(`[data-fuzzy-owner="${noteTypePopupId}"]`)?.closest(".suggestion-container") ?? null;
   /** Render caller-owned filter content with a dedicated drag header that excludes its close control. */
   const panel = (panelStyle: CSSProperties) => <div
     ref={panelRef}
@@ -583,9 +589,10 @@ export function PlexFilter({
           {quickOperatorChoices(value.field, translate).map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
         </select></label>
         {value.field === "node.noteType"
-          ? <label>{translate("filter.value")}<select value={value.value} onChange={(event) => onChange({ ...value, value: event.currentTarget.value })}>
-              <option value="">{translate("filter.choose")}</option>{suggestions.noteTypes.map((type) => <option key={type} value={type}>{type}</option>)}
-            </select></label>
+          ? <div><label htmlFor={`${noteTypePopupId}-quick`}>{translate("filter.value")}</label>
+              <NoteTypePickerField plugin={plugin} ownerId={noteTypePopupId} id={`${noteTypePopupId}-quick`} commit
+                value={value.value} onChange={type => onChange({...value, value: type})} />
+            </div>
           : <label>{translate("filter.value")}<input
               value={value.value}
               list={value.field === "file.tags" ? tagListId : undefined}
@@ -659,7 +666,9 @@ export function PlexFilter({
           <button className={draft.editorMode === "code" ? "is-on" : ""} onClick={() => switchEditorMode("code")}><ObsidianIcon name="code-2" size={13} /> {translate("filter.code")}</button>
         </div>
 
-        {draft.editorMode === "simple" && draft.simple ? <PredicateConditions model={draft.simple} onChange={updateSimple} scope={draft.scope} fields={localizedFieldOptions[draft.scope]} translate={translate} propertyListId={propertyListId} valueChoices={valueChoices} datalistForField={datalistForField} /> : <>
+        {draft.editorMode === "simple" && draft.simple ? <PredicateConditions model={draft.simple} onChange={updateSimple} scope={draft.scope} fields={localizedFieldOptions[draft.scope]} translate={translate} propertyListId={propertyListId} valueChoices={valueChoices} datalistForField={datalistForField}
+          noteTypePicker={(value, onChange) => <NoteTypePickerField plugin={plugin} ownerId={noteTypePopupId} className="kplex-lens-condition-value"
+            label={translate("filter.value")} commit value={value} onChange={onChange} />} /> : <>
           <PredicateExpressionField label={translate("filter.expression")} value={draft.expression} placeholder={translate("filter.expressionPlaceholder")}
             onChange={expression => {setDraft({...draft, expression, simple: null});setDraftError(null);}} hint={translate("filter.advancedHelp")} />
         </>}
@@ -708,8 +717,8 @@ export function PlexFilter({
       anchorRef={triggerRef}
       panelRef={panelRef}
       dragHandleRef={dragHandleRef}
-      insideRoots={() => [triggerRef.current, panelRef.current, childColor.current?.element, childSharing.current?.element]}
-      handleEscape={event => [childColor.current?.element, childSharing.current?.element].every(child => !child || (!child.isConnected && !event.composedPath().includes(child)))}
+      insideRoots={() => [triggerRef.current, panelRef.current, childColor.current?.element, childSharing.current?.element, noteTypePopup()]}
+      handleEscape={event => [childColor.current?.element, childSharing.current?.element, noteTypePopup()].every(child => !child || (!child.isConnected && !event.composedPath().includes(child)))}
       onDismiss={() => {if (!operation.current.busy && !childColor.current?.element.isConnected && !childSharing.current?.element.isConnected) setOpen(false);}}
       portalTarget={ownerDocumentBody}
       positioning={FILTER_PANEL_POSITIONING}

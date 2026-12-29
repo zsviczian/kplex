@@ -10,7 +10,7 @@ import {TooltipButton} from "./components/TooltipButton";
 import {nodeTooltipPath} from "./nodeTooltipPath";
 
 /** Unavailable saved entries remain visible and keep their canonical slot and reorder identity. */
-export type PinnedNodeRow = Readonly<{id: string; path: string | null; canvas?: true; label: string; icon: string; style?: CSSProperties; active: boolean; available: boolean; actionable?: boolean; detail?: string; draggable?: boolean}>;
+export type PinnedNodeRow = Readonly<{id: string; path: string | null; canvas?: true; label: string; icon: string; style?: CSSProperties; contrast?: string; active: boolean; available: boolean; actionable?: boolean; detail?: string; draggable?: boolean}>;
 
 /** Render one finite globally saved list. Stationary/keyboard handle activation opens the same
  * host-native movement menu; a committed pointer drag requests exactly one guarded relative move. */
@@ -33,7 +33,7 @@ export function PinnedNodeBar({rows, translate, onActivate, onRemove, onMove, on
         onClick={/** The host retains date formatting and navigation ownership. */ onCalendar}><ObsidianIcon name="calendar-days" size={15} /></TooltipButton>}
     </div>
     <ReorderableList ids={rows.map(/** Ordering includes missing entries rather than graph-filtered rows. */ row => row.id)} className="kplex-pinned-bar" label={translate("app.pinnedNodes")} onMove={onMove} reorderEnabled={editing} grabScroll directionalLinks>
-    {rows.map(/** Keep legacy paint/selectors and per-entry actions independent of the drag handle. */ row => <div key={row.id} role="listitem" data-reorder-id={row.id}
+    {rows.map(/** Keep legacy paint/selectors and per-entry actions independent of the drag handle. */ row => <div key={row.id} role="listitem" data-reorder-id={row.id} data-kplex-auto-contrast={row.contrast}
       style={row.style} className={`kplex-pinned-chip${row.active ? " is-active" : ""}${row.available ? "" : " is-unavailable"}`}>
       {editing && <button type="button" className="kplex-pin-reorder-handle" data-reorder-handle aria-label={translate("pins.reorder", {title: row.label})}
         onClick={/** Native menus provide the keyboard-accessible alternative to pointer dragging. */ event => onMenu(row.id, event.currentTarget)}
