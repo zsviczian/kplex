@@ -1,5 +1,6 @@
 /* Native theme fallbacks are consumed at each surface. Public K-Plex variables are deliberately
    not declared on view roots: body and view-local theme/snippet overrides must both inherit. */
+[data-kplex-auto-contrast] { --_kplex-contrast-text: initial; }
 
 .kplex-view-host,
 .kplex-view-host > div,
@@ -846,6 +847,7 @@ button.kplex-sidecar-unfold-plex,
 .kplex-brand-mark { color: var(--interactive-accent); filter: none; }
 .kplex-index-background .kplex-icon.kplex-brand-mark { opacity: 0.5; }
 .kplex-node-icon { opacity: .88; margin-right: 4px; }
+.kplex-thought[data-kplex-auto-contrast] .kplex-node-icon { opacity: 1; }
 .kplex-thought-label { display: inline-flex; align-items: center; justify-content: center; min-width: 0; }
 .kplex-thought-label > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Font ink may extend outside its line box (notably Segoe UI descenders). Keep ellipsis clipping
@@ -1661,6 +1663,8 @@ button.kplex-sidecar-unfold-plex,
   padding-left: 3px;
   padding-right: 3px;
 }
+.kplex-expanded-mini-thought[data-kplex-auto-contrast] { opacity: 1; }
+.kplex-expanded-mini-thought[data-kplex-auto-contrast] .kplex-expanded-mini-icon { opacity: 1; }
 
 /* Compact resource links on the opening declarative settings page. */
 .kplex-settings .kplex-resource-links {
@@ -4710,6 +4714,51 @@ body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
 .kplex-modal .kplex-form-inline.has-actions { grid-template-columns: minmax(0, var(--kplex-inline-label-width, 5em)) minmax(0, 1fr) auto; }
 .kplex-field-actions { display: flex; align-items: center; justify-content: flex-end; min-width: 0; gap: var(--kplex-control-gap); }
 .kplex-field-actions .kplex-add-related-action-area { min-width: 0; height: auto; }
+.kplex-note-type-picker, .kplex-form-field > .setting-item-control.kplex-note-type-picker {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--kplex-control-gap, 8px);
+}
+.kplex-note-type-picker > input[type="text"],
+.kplex-form-field > .setting-item-control.kplex-note-type-picker > input[type="text"] {
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+}
+.kplex-note-type-picker > button { flex: 0 0 auto; }
+.kplex-note-type-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-1);
+  padding-inline-start: calc(var(--kplex-note-type-depth) * 0.6em);
+}
+.kplex-note-type-parent {
+  padding-inline-start: calc(var(--kplex-note-type-depth) * 0.6em);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.kplex-note-type-parents {
+  display: grid;
+  gap: var(--size-4-1);
+  margin-block-end: var(--size-4-1);
+  cursor: default;
+}
+.suggestion-item.kplex-note-type-with-parents.is-selected { background: transparent; }
+.kplex-note-type-with-parents.is-selected .kplex-note-type-option { background: var(--background-modifier-hover); border-radius: var(--radius-s); }
+.kplex-note-type-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 0 var(--size-4-1);
+  border-radius: var(--radius-m);
+}
+.kplex-note-type-badge.is-sharp { border-radius: var(--radius-s); }
+.kplex-note-type-badge .kplex-lucide { width: 1em; height: 1em; flex: 0 0 auto; }
+.kplex-note-type-ancestors { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .kplex-creation-types { container-type: inline-size; }
 .kplex-creation-type-panel { padding: 12px; }
 .kplex-creation-type-actions { display: flex; justify-content: flex-end; }
