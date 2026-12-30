@@ -13,6 +13,7 @@ import { createJapaneseCatalog } from "./ja";
 import { createDutchCatalog } from "./nl";
 import { createRussianCatalog } from "./ru";
 import { createTraditionalChineseCatalog } from "./zh-TW";
+import { createSimplifiedChineseCatalog } from "./zh-CN";
 
 type PrimitiveParam = string | number;
 type CatalogEntry = Readonly<{
@@ -53,6 +54,7 @@ const bundledLocaleFactories: ReadonlyMap<string, () => RuntimeCatalog> = new Ma
   ["nl", createDutchCatalog],
   ["ru", createRussianCatalog],
   ["zh-tw", createTraditionalChineseCatalog],
+  ["zh", createSimplifiedChineseCatalog],
 ]);
 
 /** Collect declared interpolation names without examining literal parameter values. */

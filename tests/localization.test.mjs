@@ -26,7 +26,7 @@ test("connection, ontology, and vault-policy translations retain authored Unicod
     "vaultPolicy.neverIndex", "vaultPolicy.neverIndexHelp", "vaultPolicy.addPath", "vaultPolicy.removePath", "vaultPolicy.applyPaths", "vaultPolicy.pathChangeFailed",
     "vaultPolicy.readOnly", "vaultPolicy.writeBlocked",
   ];
-  for (const locale of ["en", "de", "fr", "es", "nl", "ja", "ru", "zh-TW"]) {
+  for (const locale of ["en", "de", "fr", "es", "nl", "ja", "ru", "zh-TW", "zh-CN"]) {
     const source = readFileSync(join(root, "src/lang", locale + ".ts"), "utf8");
     for (const key of keys) {
       const line = source.split("\n").find(line => line.includes('"' + key + '":'));
@@ -34,9 +34,18 @@ test("connection, ontology, and vault-policy translations retain authored Unicod
       assert(!line.includes("?") && !line.includes("\uFFFD"), locale + " lost authored characters in " + key);
       if (locale === "ja") assert(/[\u3040-\u30ff]/u.test(line), "Japanese copy must retain kana");
       if (locale === "ru") assert(/[\u0400-\u04ff]/u.test(line), "Russian copy must retain Cyrillic");
-      if (locale === "zh-TW") assert(/[\u4e00-\u9fff]/u.test(line), "Chinese copy must retain Han characters");
+      if (locale === "zh-TW" || locale === "zh-CN") assert(/[\u4e00-\u9fff]/u.test(line), "Chinese copy must retain Han characters");
     }
   }
+});
+
+test("Simplified Chinese catalog retains authored text without lossy '?' placeholder values", () => {
+  const zhCN = require(join(portableTemp, "src/lang/zh-CN.js")).createSimplifiedChineseCatalog();
+  const allowed = new Set(["note.validation.prohibitedCharacters"]);
+  const corrupted = Object.entries(zhCN)
+    .filter(([key, entry]) => !allowed.has(key) && (entry.message ?? Object.values(entry.plural).join(" ")).includes("?"))
+    .map(([key]) => key);
+  assert.deepEqual(corrupted, [], "entries degenerated to literal '?' through lossy transcoding");
 });
 
 function compileModules(relativePaths, prefix = "kplex-localization-test-") {
@@ -76,6 +85,7 @@ const localizationModulePaths = [
   "src/lang/nl.ts",
   "src/lang/ru.ts",
   "src/lang/zh-TW.ts",
+  "src/lang/zh-CN.ts",
   "src/lang/index.ts",
 ];
 
@@ -123,7 +133,7 @@ test("compact catalogs preserve English metadata and lazily decode each translat
   }
 
   let expectedCatalogs = 0;
-  for (const language of ["en", "de", "es", "fr", "ja", "nl", "ru", "zh-TW", "de-AT", "zz-ZZ"]) {
+  for (const language of ["en", "de", "es", "fr", "ja", "nl", "ru", "zh-CN", "zh-TW", "de-AT", "zz-ZZ"]) {
     const sourceTranslator = localization.createTranslator(language);
     const compactTranslator = module.exports.createTranslator(language);
     if (language !== "en" && language !== "de-AT" && language !== "zz-ZZ") expectedCatalogs++;
@@ -180,7 +190,7 @@ test("English catalog is strict, typed at source, and remains the fallback", () 
 
 /** Observe the real materializer so deferred validation cannot conceal eager unused table allocation. */
 test("built-in locale tables materialize only on requested synchronous translation and once per owner", () => {
-  const paths = ["index", "de", "es", "fr", "ja", "nl", "ru", "zh-TW"].map(name => require.resolve(join(portableTemp, `src/lang/${name}.js`)));
+  const paths = ["index", "de", "es", "fr", "ja", "nl", "ru", "zh-TW", "zh-CN"].map(name => require.resolve(join(portableTemp, `src/lang/${name}.js`)));
   const previous = new Map(paths.map(path => [path, require.cache[path]]));
   const catalog = require(join(portableTemp, "src/lang/catalog.js")), original = catalog.buildLocaleCatalog;
   let materializations = 0;
@@ -198,20 +208,20 @@ test("built-in locale tables materialize only on requested synchronous translati
     assert.equal(materializations, 1);
     assert.equal(fresh.createTranslator("de-AT")("command.openGraph"), "Canvas öffnen");
     assert.equal(materializations, 1, "Exact/base identifiers share the same prepared built-in locale");
-    for (const [locale, expected] of [["es", "Abrir lienzo"], ["fr", "Ouvrir le canevas"], ["ja", "キャンバスを開く"], ["nl", "Canvas openen"], ["ru", "Открыть холст"], ["zh_TW", "開啟畫布"]]) {
+    for (const [locale, expected] of [["es", "Abrir lienzo"], ["fr", "Ouvrir le canevas"], ["ja", "キャンバスを開く"], ["nl", "Canvas openen"], ["ru", "Открыть холст"], ["zh_TW", "開啟畫布"], ["zh_CN", "打开画布"]]) {
       const translate = fresh.createTranslator(locale);
       assert.equal(typeof translate, "function");
       assert.equal(translate("command.openGraph"), expected);
     }
-    assert.equal(materializations, 7, "Each supported requested locale constructs once");
+    assert.equal(materializations, 8, "Each supported requested locale constructs once");
     delete require.cache[paths[0]];
     const reloaded = require(paths[0]);
     assert.equal(reloaded.createTranslator("en")("command.openGraph"), "Open canvas");
-    assert.equal(materializations, 7);
+    assert.equal(materializations, 8);
     assert.equal(reloaded.createTranslator("de")("command.openGraph"), "Canvas öffnen");
-    assert.equal(materializations, 8, "A new translator owner prepares its own locale snapshot");
+    assert.equal(materializations, 9, "A new translator owner prepares its own locale snapshot");
     assert.equal(fresh.createTranslator("de")("command.openGraph"), "Canvas öffnen");
-    assert.equal(materializations, 8, "The old owner's prepared snapshot remains independent");
+    assert.equal(materializations, 9, "The old owner's prepared snapshot remains independent");
   } finally {
     catalog.buildLocaleCatalog = original;
     for (const [path, entry] of previous) {if (entry) require.cache[path] = entry; else delete require.cache[path];}
@@ -284,7 +294,7 @@ test("explicit reused catalog maps retain live fallback and validate unused muta
 });
 
 test("Wu Xing labels retain their actual Unicode translations", () => {
-  for (const [locale, label] of Object.entries({en:"Water",de:"Wasser",es:"Agua",fr:"Eau",ja:"水",nl:"Water",ru:"Вода","zh-TW":"水"})) {
+  for (const [locale, label] of Object.entries({en:"Water",de:"Wasser",es:"Agua",fr:"Eau",ja:"水",nl:"Water",ru:"Вода","zh-TW":"水","zh-CN":"水"})) {
     const translate=localization.createTranslator(locale);
     assert.equal(translate("wuxing.water"),label);
     for(const key of ["wuxing.about","wuxing.unmapped","wuxing.conflicting","wuxing.unavailable"])
@@ -299,7 +309,7 @@ test('template, reciprocal and toolbar translations retain their authored Unicod
   const text=locale==='de'?translate('template.folder'):locale==='es'?translate('template.folderHelp'):locale==='nl'?translate('reciprocal.requiresInverse'):translate('template.none');
   assert(text.includes(expected),locale);assert(!text.includes('\uFFFD'),locale);
  }
- for(const locale of ['ja','zh-TW','ru'])assert(!localization.createTranslator(locale)('toolbar.newTabGroup').includes('?'),locale);
+ for(const locale of ['ja','zh-TW','zh-CN','ru'])assert(!localization.createTranslator(locale)('toolbar.newTabGroup').includes('?'),locale);
 });
 
 /** Named reference metadata reflects each consumer's semantics, not a global parameter-name heuristic. */
@@ -333,7 +343,7 @@ test("reference quotes inherit across locales and normalize existing paired wrap
   assert.equal(localization.createTranslator("en")("node.accessibleLabel",{label:'"A"',path:'C:\\{label}.md'}),'""A"" — "C:\\{label}.md"',"Quoted values are actual user data, not template wrappers");
   const plain=localization.createTranslator("de",{de:{"references.sourceLine":{message:'“{source}” · {line}',context:"Descriptive source label has no literal-reference metadata.",params:["source","line"]}}});
   assert.equal(plain("references.sourceLine",{source:"Inline relationship",line:2}),"“Inline relationship” · 2","Unmarked template punctuation remains owned by the translator");
-  for(const locale of ["de","es","fr","ja","nl","ru","zh-TW"]) {
+  for(const locale of ["de","es","fr","ja","nl","ru","zh-TW","zh-CN"]) {
     const translate=localization.createTranslator(locale), text=translate("explain.removeConfirm",{note:"A.md",field:"Children",target:"B.md"});
     for(const reference of ["A.md","Children","B.md"])assert(text.includes('"'+reference+'"'),`${locale} needs one shared ASCII reference wrapper`);
     assert.equal((text.match(/"/g)??[]).length,6,`${locale} must not double template quote wrappers`);
@@ -388,6 +398,7 @@ test("bundled locale catalogs are complete and provide translated copy", () => {
     ["nl", "nl.js", "createDutchCatalog", "Canvas openen"],
     ["ja", "ja.js", "createJapaneseCatalog", "キャンバスを開く"],
     ["zh-TW", "zh-TW.js", "createTraditionalChineseCatalog", "開啟畫布"],
+    ["zh-CN", "zh-CN.js", "createSimplifiedChineseCatalog", "打开画布"],
     ["ru", "ru.js", "createRussianCatalog", "Открыть холст"],
   ];
 
@@ -405,6 +416,7 @@ test("bundled locale catalogs are complete and provide translated copy", () => {
   }
   assert.equal(localization.createTranslator("de-DE")("command.openGraph"), "Canvas öffnen");
   assert.equal(localization.createTranslator("zh_TW")("command.openGraph"), "開啟畫布");
+  assert.equal(localization.createTranslator("zh_CN")("command.openGraph"), "打开画布");
 });
 
 test("Sidecar folding copy identifies the native group scope and preserves the published action identity", () => {
@@ -416,7 +428,7 @@ test("Sidecar folding copy identifies the native group scope and preserves the p
   assert.match(translate(fold.descriptionKey), /Other tabs in that group are hidden too/u);
   assert.match(translate("app.foldForSidecar"), /Other tabs in this group are hidden too/u);
   assert.equal(translate("sidecar.unfoldPlex"), "Unfold K-Plex tab group. ALT/OPT+click: close Sidecar and expand K-Plex.");
-  for (const locale of ["en", "de", "fr", "es", "nl", "ja", "zh-TW", "ru"]) {
+  for (const locale of ["en", "de", "fr", "es", "nl", "ja", "zh-TW", "zh-CN", "ru"]) {
     const localized = localization.createTranslator(locale);
     assert.match(localized("sidecar.unfoldPlex"), /ALT\/OPT/u);
     assert.match(localized("app.openSidecarAt", {position: "right"}), /ALT\/OPT/u);
@@ -428,7 +440,7 @@ test("Sidecar folding copy identifies the native group scope and preserves the p
 
 test("central-editor modifier help retains the requested short ALT/Opt hint in all catalogs", () => {
   assert.equal(localization.createTranslator("en")("app.useCentralNodeEditorExpandedHint"), "Use editor as central node. ALT/Opt to open in expanded editor mode.");
-  for(const locale of ["en","de","fr","es","nl","ja","zh-TW","ru"])assert.match(localization.createTranslator(locale)("app.useCentralNodeEditorExpandedHint"),/ALT\/Opt/u);
+  for(const locale of ["en","de","fr","es","nl","ja","zh-TW","zh-CN","ru"])assert.match(localization.createTranslator(locale)("app.useCentralNodeEditorExpandedHint"),/ALT\/Opt/u);
 });
 
 test("unknown keys and bad interpolation fail instead of leaking raw/blank UI", () => {
@@ -747,6 +759,7 @@ test("semantic relationship reasons preserve accepted explanation wording at the
     assert.equal(relationshipSummaryLabel("date-property", localized), accepted["date-property"],
       `${language} uses generic date-policy English until this new key is translated`);
   }
+  assert.match(relationshipSummaryLabel("date-property", localization.createTranslator("zh-CN")), /Date/);
   assert.equal(suppressionReasonLabel("frontmatter-overrides-body-ontology", translate),
     "For these two notes, the relationship in document properties takes precedence over this conflicting relationship in the note text.");
 });
