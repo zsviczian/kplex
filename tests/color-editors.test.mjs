@@ -66,6 +66,28 @@ test("scope binds exact names and pairs, rejects non-colors and cycles, follows 
  })()`),true);
 });
 
+test("node text warns about explicit low contrast and returns to automatic as a local draft",async()=>{
+ assert.equal(await scenario(`(async()=>{
+  const writes=[],t=sourceModules.createTranslator('en');
+  const modal=new sourceModules.ColorSourceModal({},{
+   title:'Text',initial:'#84c377',sourceScope:scope,translate:t,target:{kind:'node',field:'textColor'},
+   inherit:()=>'#ffffff',preferences:()=>preferences,nodeStyle:()=>({backgroundColor:'#d69a21'}),
+   linkStyle:()=>({}),background:()=>undefined,onSave:async value=>{writes.push(value);return {refreshPending:false}},
+  });
+  modal.open();
+  const previews=[...modal.contentEl.querySelectorAll('.kplex-color-preview')];
+  await waitFor(()=>previews.every(card=>card.querySelector('.kplex-color-preview-contrast').textContent.startsWith('Low text contrast')));
+  const automatic=[...modal.contentEl.querySelectorAll('button')].find(button=>button.textContent===t('colors.useAutomaticText'));
+  automatic.click();
+  await waitFor(()=>previews.every(card=>card.querySelector('.kplex-color-preview-contrast').textContent.startsWith('Approximate text contrast')));
+  if(writes.length||!automatic.hidden||modal.contentEl.querySelector('select').value!=='inherit')throw Error('Automatic choice did not update only the draft');
+  [...modal.contentEl.querySelectorAll('button')].find(button=>button.textContent===t('common.save')).click();
+  await waitFor(()=>!modal.modalEl.isConnected);
+  if(writes.length!==1||writes[0]!==undefined)throw Error('Automatic saved a fixed color');
+  return true;
+ })()`),true);
+});
+
 test("source modal excludes writes on open/cancel/unchanged save and serializes explicit alpha edits",async()=>{
  assert.equal(await scenario(`(async()=>{
   const writes=[],t=sourceModules.createTranslator('en');let release;

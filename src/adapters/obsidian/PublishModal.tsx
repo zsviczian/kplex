@@ -585,7 +585,7 @@ export class PublishModal extends KplexModal {
         detailsRoot.render(null);
         predicateRoot.render(<PredicateRuleEditor key={inputRevision} initial={expression} translate={t} allowedFields={conditionFields}
           suggestions={{
-            properties: this.cachedPropertyNames(), tags: valuesFor("tag"), folders: valuesFor("folder"), noteTypes: [],
+            properties: this.cachedPropertyNames(), tags: valuesFor("tag"), folders: valuesFor("folder"),
           }} onValidityChange={valid => {conditionValid = valid;}} onChange={source => {expression = source;}} />);
       } else {
         predicateRoot.render(null);

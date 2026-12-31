@@ -44,7 +44,8 @@ export class StyleColorControls {
     const fallback = target.kind === "node" ? nodeColorFallback(target.field, this.context.fallbacks) : target.kind === "link" ? target.field === "textColor" ? NATIVE_LINK_TEXT : NATIVE_LINK_STROKE : NATIVE_CANVAS_FILL;
     this.swatches.add(controls.createDiv(), /** Directional defaults retain their semantic fallback instead of sampling the canvas as all four fills. */ () => target.kind === "compass" ? [compassSwatchItem(label, target.direction ?? "north", read())] : [{label, value: read(), inherit: inherit(), fallback}]);
     const button = controls.createEl("button", {attr: {type: "button", "aria-label": label}});
-    const refresh = (): void => {const value = read(); button.setText(colorIdentityText(value, this.context.preferences().palette) || this.context.translate(value === undefined ? "colors.inherit" : "colors.unsupportedSource"));};
+    const defaultLabel = target.kind === "node" && target.field === "textColor" ? "colors.automaticText" : "colors.inherit";
+    const refresh = (): void => {const value = read(); button.setText(colorIdentityText(value, this.context.preferences().palette) || this.context.translate(value === undefined ? defaultLabel : "colors.unsupportedSource"));};
     this.refreshers.add(refresh); refresh();
     button.addEventListener("click", () => {
       if (!this.alive || !this.canEdit()) return;

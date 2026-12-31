@@ -702,6 +702,39 @@ test("current cached presentation replaces styles and ready empty clears them wi
   });
 });
 
+test("a tag style rename reads cached bodies only for pages with changed style membership", async () => {
+  await withFacetWindow(async () => {
+    const f = facetFixture(), P = graphPresentation.provider;
+    // The visible page has cached host tags absent from the sparse page projection.
+    f.page.tags = [];
+    f.metadata.hostTags = ["#media/books/reference", "#drawing"];
+    f.settings.tagStyleList = ["#media/books", "#drawing"];
+    const exact = {path: "Exact.md", extension: "md", stat: {mtime: 1, size: 40}};
+    const sibling = {path: "Similar.md", extension: "md", stat: {mtime: 1, size: 40}};
+    const unchanged = {...f.page, path: exact.path, file: exact, primaryStyleTag: "#drawing", styleTags: []};
+    const losesStyle = {...f.page, path: sibling.path, file: sibling, primaryStyleTag: "#bookshelf", styleTags: []};
+    const exactMetadata = {frontmatter: {}, hostTags: ["#drawing"]};
+    const siblingMetadata = {frontmatter: {}, hostTags: ["#bookshelf"]};
+    f.app.vault.getFileByPath = path => [f.file, exact, sibling].find(file => file.path === path) ?? null;
+    f.app.metadataCache.getFileCache = file => file === exact ? exactMetadata : file === sibling ? siblingMetadata : f.metadata;
+    const selection = {names: false, limits: false, noteType: false, styleTags: true, previousTagStylePrefixes: ["#books", "#drawing"]};
+    const prepared = await P.prepareGraphPresentation([f.page, unchanged, losesStyle], f.settings, selection, f.app, f.hot, f.storage, () => true);
+    assert(prepared?.isCurrent());assert.equal(f.reads(), 1);
+    assert.deepEqual([...prepared.facets.keys()], [f.page, losesStyle]);
+    P.applyPreparedPresentation(prepared, f.statuses);
+    assert.equal(unchanged.primaryStyleTag, "#drawing");
+    assert.equal(losesStyle.primaryStyleTag, null);
+    assert.deepEqual(f.page.styleTags, ["#media/books/reference"]);
+    const getBodies = f.storage.getBodies;
+    f.storage.getBodies = async requests => {
+      exactMetadata.hostTags.push("#media/books/late-edit");
+      return getBodies(requests);
+    };
+    const stale = await P.prepareGraphPresentation([f.page, unchanged], f.settings, selection, f.app, f.hot, f.storage, () => true);
+    assert.equal(stale, null, "Retained facets still need a native tag freshness fence");
+  });
+});
+
 for (const mutation of ["metadata-replaced", "frontmatter-in-place", "file-modified", "file-replaced", "file-renamed", "settings-in-place", "tags-in-place", "source-revision", "unload"]) {
   test(`presentation preparation rejects ${mutation} across a durable body-cache await`, async () => {
     await withFacetWindow(async () => {

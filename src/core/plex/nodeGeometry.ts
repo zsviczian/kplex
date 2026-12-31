@@ -54,6 +54,7 @@ export function nodeSize(
   configuredMaxWidth?: number,
   strokeWidth = 1,
   details: readonly NodePropertyLine[] = [],
+  extraLabelWidth = 0,
 ): CardSize {
   const fontScale = (settings.baseFontSize ?? 12.4) / 12.4;
   const visibleLength = Math.min(label.length, effectiveLabelLimit(configuredMax, center));
@@ -64,7 +65,7 @@ export function nodeSize(
   // font, so the regular raw-style coefficient underestimates even short labels and CSS clips
   // text before either configured limit is reached. Estimate its advance from that actual font.
   const characterWidth = center ? nodeLabelFontSize(fontSize, true, settings.baseFontSize) * 0.55 : fontSize * fontScale * 0.29;
-  const width = clamp(70 + visibleLength * Math.max(4.8, characterWidth), minWidth, maxWidth);
+  const width = clamp(70 + visibleLength * Math.max(4.8, characterWidth) + extraLabelWidth, minWidth, maxWidth);
 
   // Both modes reserve the font's ink padding as well as the node's own padding and border.
   const verticalInsets = (center ? 16 : 8) + 2 * Math.max(0, strokeWidth);

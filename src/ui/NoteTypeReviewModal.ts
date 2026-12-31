@@ -1,6 +1,6 @@
 /** Manual, native YAML maintenance UI. Discovery, file-level preview and sequential repair
  * are separate states; closing cancels pending files without rolling back accepted native writes. */
-import type {TFile, ButtonComponent} from "obsidian";
+import type {TFile, ButtonComponent, TextComponent} from "obsidian";
 import {KplexModal, FormSetting as Setting, formActions, iconButton} from "../adapters/obsidian/KplexModal";
 import {reviewNoteTypes, inspectNoteType, repairNoteTypes, type NoteTypeFinding, type NoteTypeReport, type NoteTypeOutcome} from "../adapters/obsidian/noteTypeReview";
 import {noteTypeAsTag} from "../adapters/obsidian/tagNoteType";
@@ -8,7 +8,7 @@ import {noteTypeSelection} from "../adapters/obsidian/tagNoteType";
 import {nodePropertyRows} from "../core/plex/nodeProperties";
 import {StyleManagerList} from "./StyleManagerList";
 import {collectionWindow} from "./components/collectionWindow";
-import {TagNameSuggest} from "./TagNameSuggest";
+import {bindNoteTypePicker, type TagNameSuggest} from "./TagNameSuggest";
 import type KplexPlugin from "../main";
 
 export class NoteTypeReviewModal extends KplexModal {
@@ -62,7 +62,7 @@ export class NoteTypeReviewModal extends KplexModal {
 
   /** Native list mechanics bound mounted groups; preview state never submits automatically. */
   private render(): void {
-    if (!this.alive) return;this.suggestion?.close();this.suggestion = undefined;this.confirmButton = undefined;this.contentEl.empty();this.manager = null;const t = this.plugin.translator;
+    if (!this.alive) return;this.suggestion?.dispose();this.suggestion = undefined;this.confirmButton = undefined;this.contentEl.empty();this.manager = null;const t = this.plugin.translator;
     if (this.file) {this.renderSingle();return;}
     this.contentEl.createEl("p", {text: t("noteType.reviewHelp"), cls: "setting-item-description"});
     this.status = this.contentEl.createDiv({cls: "setting-item-description", attr: {role: "status", "aria-live": "polite"}});
@@ -139,10 +139,18 @@ export class NoteTypeReviewModal extends KplexModal {
       const diff = tag ? `${rows[0].field}: ${JSON.stringify(rows[0].value)} → ${JSON.stringify(tag)}\ntags: +${JSON.stringify(tag)}` : t("noteType.invalidTag");
       changePreview?.setText(diff);
     };
-    if (kind === "invalid") new Setting(this.contentEl).setName(t("noteType.replacement")).setDesc(t("noteType.replacementHelp")).addText(input => {
-      input.setValue(this.replacement).onChange(value => {this.replacement = value;this.refreshApply();showChange();});
-      this.suggestion = new TagNameSuggest(this.app, input.inputEl, []);
-    });
+    if (kind === "invalid") {
+      let replacementInput: TextComponent | undefined;
+      const field = new Setting(this.contentEl).setName(t("noteType.replacement")).setDesc(t("noteType.replacementHelp")).addText(input => {
+        replacementInput = input;
+        input.inputEl.setAttribute("aria-label", t("noteType.replacement"));
+        input.setValue(this.replacement).setDisabled(this.running).onChange(value => {this.replacement = value;this.refreshApply();showChange();});
+      }).addButton(button => {
+        button.setDisabled(this.running);
+        if (replacementInput) this.suggestion = bindNoteTypePicker(this.plugin, replacementInput.inputEl, button.buttonEl, this.suggestionOwnerId);
+      });
+      field.controlEl.addClass("kplex-note-type-picker");
+    }
     if (kind === "invalid") {changePreview = this.contentEl.createEl("pre", {cls: "kplex-note-type-change-preview"});showChange();}
     const explanation = kind === "invalid" ? t("noteType.replacePreview", {value: rows[0].value}) : kind === "missing-tag" ? t("noteType.tagPreview", {tag: `#${rows[0].tag ?? ""}`}) : t("noteType.defaultsPreview");
     this.contentEl.createEl("p", {text: explanation, cls: "setting-item-description"});
@@ -195,5 +203,5 @@ export class NoteTypeReviewModal extends KplexModal {
   }
 
   /** Cancel future discoveries/writes, settle the owner-window yield and release the originating session. */
-  onClose(): void {this.alive = false;this.cancelled = true;this.generation++;this.releaseYield?.();this.suggestion?.close();this.contentEl.empty();const closed = this.onClosed;this.onClosed = undefined;closed?.();}
+  onClose(): void {this.alive = false;this.cancelled = true;this.generation++;this.releaseYield?.();this.suggestion?.dispose();this.contentEl.empty();const closed = this.onClosed;this.onClosed = undefined;closed?.();}
 }

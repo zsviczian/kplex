@@ -359,7 +359,7 @@ assert(mainSource.includes('const dialog = new MoveNodeModal(this.app, source, t
   && plexGraphSource.includes('plugin.openMoveNodeModal(target, hostLeaf, actionSurfaceId, current);'),
   "Physical node moves retain the separate native adapter-backed modal and captured context-menu lifetime through the shared action");
 assert(gateTooltipSource.includes('role === "child" ? "node.gateFolderChild" : "moveNode.gate"'), "Folder child gates must explain their creation gesture through localized copy");
-assert(plexGraphSource.includes("plugin.openStructuralNodeDrop(origin, target, {immediateMove: e.altKey, semanticRole})"), "Dropping a physical node gate onto a folder must pass the source gate intent to the native move");
+assert.match(plexGraphSource, /plugin\.openStructuralNodeDrop\(origin, target, \{immediateMove: e\.altKey, semanticRole, current: captureCanvasMutation\(\)\}\)/, "Dropping a physical node gate onto a folder must pass the source gate intent and edit-mode guard");
 assert(mainSource.includes("createNewNodeInFolder(folder: GraphPage"), "Folder creation must materialize directly in the selected folder");
 assert(newRelatedSource.includes('createElement(RelationshipFieldControl,') && relationshipControlSource.includes('kplex-add-related-control-row kplex-relationship-field-control'), "Ontology and selected-field edit controls must use the shared responsive row");
 assert(newRelatedSource.includes('className: "kplex-add-related-compose-row" }, nameEditor)') && newRelatedSource.includes('actions: actionArea, status,')

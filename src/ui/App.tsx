@@ -128,6 +128,8 @@ import { ObsidianIcon } from "./ObsidianIcon";
 import { VaultStatsModal } from "./VaultStatsModal";
 import {ConvertTextCardModal} from "./plexViews/elastic/ConvertTextCardModal";
 import { EMPTY_PLEX_FILTER, PlexFilter, type GraphFilterLayoutMode, type PlexFilterState, type PlexVisibilitySetting } from "./PlexFilter";
+import {compileAutoLens, EMPTY_AUTO_LENS, isAutoLensActive} from "../lens/AutoLens";
+import type {GraphViewMenu} from "./graphViewMenu";
 import { compilePlexFilter } from "../lens/SimplePlexFilter";
 import { compileGraphLensDefinitions, type GraphLensDefinition } from "../lens/GraphLens";
 import { installKplexLongPressTooltips, KPLEX_CONTROL_LONG_PRESS_EVENT } from "./LongPressTooltip";
@@ -409,6 +411,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
   const [renderRevision, forceRender] = useState(0);
   const [paintRevision, forcePaint] = useState(0);
   const [plexFilter, setPlexFilter] = useState<PlexFilterState>(EMPTY_PLEX_FILTER);
+  const [autoLens, setAutoLens] = useState(EMPTY_AUTO_LENS);
   const [styleLensRequest, setStyleLensRequest] = useState<{id: string; sequence: number} | null>(null);
   const [filterLayoutMode, setFilterLayoutMode] = useState<GraphFilterLayoutMode>("keep");
   const [findFilterOwner, setFindFilterOwner] = useState<{
@@ -432,13 +435,13 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     }
     setFindFilterOwner(null);
   };
-  const plexFilterPredicate = useMemo(() => compilePlexFilter(plexFilter), [plexFilter]);
+  const plexFilterPredicate = useMemo(() => compileAutoLens(compilePlexFilter(plexFilter), autoLens), [plexFilter, autoLens]);
   const [graphLenses, setGraphLensesState] = useState<GraphLensDefinition[]>(() => plugin.settings.graphLenses);
   const compiledGraphLenses = useMemo(() => compileGraphLensDefinitions(graphLenses), [graphLenses]);
   // Both active filters share the scene's layout. A disabled or paint-only lens cannot trigger reflow.
   const savedLensesReflow = plugin.settings.graphLensesReflow
     && compiledGraphLenses.lenses.some(/** Only compiled filtering lenses can hide a node or relation. */ lens => lens.mode !== "style");
-  const reflowFilteredScene = savedLensesReflow || (plexFilterPredicate !== null && filterLayoutMode === "reflow");
+  const reflowFilteredScene = isAutoLensActive(autoLens) || savedLensesReflow || (plexFilterPredicate !== null && filterLayoutMode === "reflow");
   const [predicateRevision, refreshPredicates] = useState(0);
   const [hostWidth, setHostWidth] = useState(0);
   const [sidecarRevision, setSidecarRevision] = useState(0);
@@ -1232,6 +1235,20 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
     plugin.settings.nodeSortOrder = order;
     await plugin.saveSettings(false, true);
     forceRender((value) => value + 1);
+  };
+
+  const graphViewMenu: GraphViewMenu = {
+    sort: plugin.settings.nodeSortOrder,
+    setSort: order => {void setNodeSortOrder(order).catch(() => new Notice(translate("filter.menuSaveFailed")));},
+    get lenses() {return plugin.settings.graphLenses;},
+    lensesReadOnly: plugin.settings.graphLensesColorFuture !== undefined || plugin.settings.appearanceThemesFuture !== undefined,
+    setLensEnabled: async (id, enabled) => {
+      await plugin.setGraphLensVisibility(id, enabled).then(result => {
+        if (result.refreshPending) new Notice(translate("styles.operation.savedRefreshPending"));
+      }).catch(() => new Notice(translate("filter.menuSaveFailed")));
+    },
+    autoLens,
+    setAutoLens: (key, selection) => setAutoLens(current => ({...current, [key]: selection})),
   };
 
   const setSiblingVisibility = async (show: boolean) => {
@@ -2175,8 +2192,8 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         }
         const path = typeof entry === "string" ? entry : entry.path;
         const item = plugin.index.get(path);
-        const {label: title, icon, style} = item ? nodeListPresentation(item, plugin.index.titleFor(item), paintSettings) : {label: path, icon: "file-question", style: undefined};
-        return <TooltipButton key={`${path}:${indexValue}`} data-kplex-history-path={path}
+        const {label: title, icon, style, contrast} = item ? nodeListPresentation(item, plugin.index.titleFor(item), paintSettings) : {label: path, icon: "file-question"};
+        return <TooltipButton key={`${path}:${indexValue}`} data-kplex-history-path={path} data-kplex-auto-contrast={contrast}
           label={`${title}\n${path}`} data-kplex-node-tooltip={nodeTooltipPath(path)} disabled={!item}
           className={path === activePath && !(activeCanvasPath && historyCanvas === elastic?.file) ? "is-active" : ""} style={style}
           draggable={Boolean(item && canDragNodeLink(item))}
@@ -2356,6 +2373,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
             ariaLabel={searchCopy.ariaLabel}
           />
           <PlexFilter
+            plugin={plugin}
             styleEditRequest={styleLensRequest}
             viewSession={documentSession.plexView}
             viewContributions={viewContributions}
@@ -2462,8 +2480,7 @@ export function KplexApp({ plugin, surface, hostLeaf, translate, environment, on
         <section className="kplex-graph-area" data-kplex-tooltip-boundary>
           {ViewLabels && <ViewLabels translate={translate} configuration={readViewConfiguration(plexViewDefinition, plugin.settings.canvasViewSettings)} />}
           <PlexGraph canvasEditMode={documentSession.editMode} readOnly={readOnly} publicFrame={publicFrame} publicScene={plugin.publicCanvases?publicScene:undefined} viewDefinition={plexViewDefinition} viewSession={documentSession.plexView} viewContributions={viewContributions} viewRevision={viewRevision} sidecarOpen={sidecarOpen} plugin={plugin} index={plugin.index} settings={viewSettings} paintSettings={paintSettings} paintLenses={paintLenses} surface={profileSurface} hostLeaf={hostLeaf} predicate={plexFilterPredicate} lenses={compiledGraphLenses} filterLayoutMode={reflowFilteredScene && !elasticActive ? "reflow" : "keep"} predicateRevision={predicateRevision} showCrossLinks={plugin.settings.showCrossLinks} activePath={page.path} renderRevision={renderRevision} findFocusRequest={findFocusRequest} elastic={elasticPort}
-          onToggleVisibility={/** Match the Views and lenses controls without changing the active filter. */ key =>
-            key === "renderSiblings" ? setSiblingVisibility(!plugin.settings.renderSiblings) : toggleToolbarSetting(key)}
+          graphViewMenu={graphViewMenu}
             onEditStyleLens={/** A canvas source menu opens only this canvas's existing lens editor. */ id => setStyleLensRequest(previous => ({id, sequence: (previous?.sequence ?? 0) + 1}))}
             onExportBreadcrumbs={exportBreadcrumbs} hasBreadcrumbs={/** Read the native trail only when composing the menu. */ () => documentSession.footprints.length > 0}
             footprintsControl={<PlexFootprintsPanel trail={documentSession.footprints} translate={translate}

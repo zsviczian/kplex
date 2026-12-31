@@ -13,6 +13,7 @@ import type { Translator } from "../lang";
 type ColorSourceKind = "inherit" | "fixed" | "named" | "theme" | "unsupported";
 export type ColorSourceEditorOptions = Readonly<{
   initial: ColorValue | undefined; sourceScope: HTMLElement; translate: Translator;
+  automaticText?: boolean;
   preferences: (draftSource?: ColorValue) => ColorPreferencesV1;
   themeTokens: readonly Readonly<{ variable: string; label: string }>[];
   chooseNamed: (chosen: (pair: SemanticColorPair) => void) => () => void;
@@ -59,7 +60,7 @@ export class ColorSourceEditor {
     const label = this.root.createEl("label", { text: t("colors.source") });
     this.selector = label.createEl("select", {cls: "dropdown"});
     const kinds = ["inherit", "fixed", "named", "theme"] as const;
-    for (const kind of kinds) this.selector.createEl("option", { text: t(`colors.${kind}`), attr: { value: kind } });
+    for (const kind of kinds) this.selector.createEl("option", { text: t(kind === "inherit" && options.automaticText ? "colors.automaticText" : `colors.${kind}`), attr: { value: kind } });
     if (this.kind === "unsupported") this.selector.createEl("option", { text: t("colors.unsupportedSource"), attr: { value: "unsupported", disabled: "" } });
     this.selector.value = this.kind;
     this.fixedPane = this.root.createDiv(); this.namedPane = this.root.createDiv(); this.themePane = this.root.createDiv();
@@ -111,6 +112,13 @@ export class ColorSourceEditor {
   getValue(): ColorValue | undefined {
     return this.kind === "inherit" ? undefined : this.kind === "fixed" ? this.literal?.getValue()
       : this.kind === "named" ? { kind: "palette", id: this.namedId } : this.kind === "theme" ? { kind: "theme", variable: this.themeName } : this.options.initial;
+  }
+  /** Clear this draft's text override using the same inheritance as the source selector. */
+  useAutomaticText(): void {
+    if (!this.editable()) return;
+    this.kind = "inherit";
+    this.selector.value = this.kind;
+    this.refresh(false);
   }
   /** Existing damaged sources can close unchanged; new choices must resolve and remain repairable. */
   isValid(): boolean {

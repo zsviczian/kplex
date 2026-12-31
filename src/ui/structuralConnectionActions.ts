@@ -1,13 +1,14 @@
 /** Writable connection affordances from explicit endpoint facets; this never classifies semantic relationships. */
 import type { GraphPage } from "../types";
 import {RelationType} from "../core/graph/relations";
+import {TAG_ROOT_PATH} from "../core/graph/tagPaths";
 
 /** Only a physical Markdown note has editable YAML tag membership; tag hierarchy itself is read-only. */
 export function tagMembershipPair(source: GraphPage | undefined, target: GraphPage | undefined): { note: GraphPage; tag: GraphPage } | null {
   if (!source || !target || source.transient || target.transient) return null;
   const tag = source.isTag ? source : target.isTag ? target : null;
   const note = tag === source ? target : source;
-  return tag && !note.isFolder && !note.isTag && note.file?.extension === "md" ? { note, tag } : null;
+  return tag && tag.path !== TAG_ROOT_PATH && !note.isFolder && !note.isTag && note.file?.extension === "md" ? { note, tag } : null;
 }
 
 /** Structural membership has no Hidden/ontology representation; folders are changed only through native file actions. */

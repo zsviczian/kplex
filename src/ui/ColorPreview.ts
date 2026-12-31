@@ -10,10 +10,10 @@ import { NODE_COLOR_FIELDS, LINK_COLOR_FIELDS, isThemeColorName, parseLiteralCol
 import {compassPolygons} from "../core/plex/compassBackground";
 import {compassIntensity, COMPASS_DIRECTIONS, COMPASS_COLOR_VARIABLES, COMPASS_SEMANTIC_SLOTS, type CompassDirection} from "../core/plex/colorPreferences";
 import { SEMANTIC_COLOR_DEFAULTS, type ColorPreferencesV1, type SemanticColorPair } from "../core/plex/colorPreferences";
-import { colorContrastRatio, compositeColor } from "../core/plex/colorContrast";
+import { automaticNodeText, colorContrastRatio, compositeColor, NODE_TEXT_MIN_CONTRAST, nodeTextSurfaces } from "../core/plex/colorContrast";
 import { ThemePreviewSampler, THEME_PREVIEW_TOKENS, THEME_PREVIEW_CONTEXT_LIMIT, type ThemePreviewPair } from "../adapters/obsidian/themePreview";
 import { ColorSampleReader } from "../adapters/obsidian/colorSample";
-import { alphaHexToCss, nodePaint, nodeColorFallback, NATIVE_NODE_PAINT, NATIVE_CANVAS_FILL, NATIVE_LINK_STROKE, NATIVE_LINK_TEXT, NATIVE_LINK_LABEL_FILL, type NodePaintFallbacks } from "../index/style";
+import { alphaHexToCss, nodePaint, nodeColorFallback, nodeHatchColor, NATIVE_NODE_PAINT, NATIVE_CANVAS_FILL, NATIVE_LINK_STROKE, NATIVE_LINK_TEXT, NATIVE_LINK_LABEL_FILL, type NodePaintFallbacks } from "../index/style";
 import type { NodeStyle, LinkStyle } from "../types";
 import type { Translator } from "../lang";
 import type {StyleEditorModal} from "./StyleEditorModal";
@@ -33,7 +33,8 @@ export type ColorPreviewOptions = Readonly<{
 type PreviewCard = Readonly<{ root: HTMLElement; canvas: HTMLElement; status: HTMLElement; help: HTMLElement; contrast: HTMLElement }>;
 const PREVIEW_PUBLIC_TOKENS = ["--canvas-background", "--kplex-panel", "--kplex-canvas-background", "--kplex-node-fill", "--kplex-node-text",
   "--kplex-node-border", "--kplex-node-hatch-color", "--kplex-gate-stroke-color", "--kplex-gate-fill-color", "--kplex-link-color", "--kplex-link-text",
-  "--kplex-link-label-background", "--kplex-semantic-origin", "--kplex-semantic-development", "--kplex-semantic-support", "--kplex-semantic-challenge"];
+  "--kplex-link-label-background", "--kplex-semantic-origin", "--kplex-semantic-development", "--kplex-semantic-support", "--kplex-semantic-challenge",
+  "--text-normal", "--text-on-accent"];
 
 /** One editor's preview/cache lifetime; mode-specific colors are installed on private cards only. */
 export class ColorPreview {
@@ -159,6 +160,7 @@ export class ColorPreview {
     const fallback = Object.fromEntries(Object.keys(NATIVE_NODE_PAINT).map(key => [key, samples.colors[`--kplex-preview-${key}`] || "transparent"])) as NodePaintFallbacks;
     const node = { ...this.options.nodeStyle() }, link = { ...this.options.linkStyle() };
     let canvas = this.options.background(); const target = this.options.target;
+    const nodeTextEditor = target.kind === "node" && target.field === "textColor";
     const inherited = this.value === undefined ? this.options.inherit?.() : this.value;
     if (target.kind === "node") node[target.field] = inherited;
     else if (target.kind === "link") link[target.field] = inherited; else if (target.kind === "canvas") canvas = inherited;
@@ -183,8 +185,8 @@ export class ColorPreview {
       "--_kplex-preview-gate-fill": paint.gateFill, "--_kplex-preview-link": alphaHexToCss(stroke), "--_kplex-preview-label-fill": labelFill,
       "--_kplex-preview-label-text": alphaHexToCss(labelText) });
     const canvasSample = this.reader.read(card.canvas, canvasColor);
-    const fill = this.reader.read(card.canvas, typeof node.backgroundColor === "string" ? node.backgroundColor : fallback.fill), text = this.reader.read(card.canvas, paint.foreground), line = this.reader.read(card.canvas, stroke);
-    if (!base || !canvasSample || !fill || !text || !line) { card.contrast.setText(t("colors.contrastUnavailable")); return; }
+    const fill = this.reader.read(card.canvas, typeof node.backgroundColor === "string" ? node.backgroundColor : fallback.fill), preferred = this.reader.read(card.canvas, paint.foreground), line = this.reader.read(card.canvas, stroke);
+    if (!base || !canvasSample || !fill || !preferred || !line) { card.contrast.setText(t("colors.contrastUnavailable")); return; }
     const surface = compositeColor(canvasSample, base), nodeSurface = compositeColor(fill, surface);
     const compass = target.kind === "compass" ? card.canvas.querySelector<SVGGElement>(".kplex-color-preview-compass") : null;
     const compassSurfaces = [surface];
@@ -207,7 +209,16 @@ export class ColorPreview {
       }
     }
     const labelSurface = this.reader.read(card.canvas, labelFill), labelForeground = this.reader.read(card.canvas, labelText);
-    let ratio = colorContrastRatio(text, nodeSurface), message: "colors.nodeContrast" | "colors.linkContrast" | "colors.labelContrast" | "colors.borderContrast" | "colors.gateContrast" = "colors.nodeContrast";
+    const hatch = nodeHatchColor(node.fillStyle, fallback.hatch);
+    const stripe = hatch ? this.reader.read(card.canvas, hatch) : null;
+    const textSurfaces = nodeTextSurfaces(fill, compassSurfaces, stripe, node.fillStyle === "cross-hatch");
+    const alternate = ["--text-normal", "--text-on-accent"].map(key => samples.colors[key])
+      .filter(Boolean).map(color => this.reader.read(card.canvas, color)).filter(color => color !== null);
+    const text = nodeTextEditor && this.value === undefined ? automaticNodeText(preferred, textSurfaces, alternate) : preferred;
+    if (text !== preferred) card.canvas.style.setProperty("--_kplex-preview-node-text", formatLiteralColor(text));
+    const textRatios = textSurfaces.map(background => colorContrastRatio(text, background));
+    let ratio = textRatios.every(value => value !== null) ? Math.min(...textRatios) : null;
+    let message: "colors.nodeContrast" | "colors.linkContrast" | "colors.labelContrast" | "colors.borderContrast" | "colors.gateContrast" = "colors.nodeContrast";
     if (target.kind === "link") {
       message = target.field === "textColor" ? "colors.labelContrast" : "colors.linkContrast";
       ratio = target.field === "textColor" ? labelSurface && labelForeground ? colorContrastRatio(labelForeground, compositeColor(labelSurface, surface)) : null : colorContrastRatio(line, surface);
@@ -216,16 +227,14 @@ export class ColorPreview {
       ratio = foreground ? Math.min(colorContrastRatio(foreground, surface) ?? 0, colorContrastRatio(foreground, nodeSurface) ?? 0) : null;
       message = target.field === "borderColor" ? "colors.borderContrast" : "colors.gateContrast";
     }
-    if (target.kind === "compass") {
-      const ratios = compassSurfaces.map(/** Evaluate transparent node fill over each actual tinted sector. */ background => colorContrastRatio(text, compositeColor(fill, background)));
-      ratio = ratios.length === 4 && ratios.every(/** Unknown alpha composition cannot certify a contrast number. */ value => value !== null) ? Math.min(...ratios) : null;
-    }
-    // Hatch examples have a varying surface; a scalar ratio cannot certify every stripe.
-    if (this.contextStale || opaqueLiteral || uncertainSurface || ratio === null || node.fillStyle === "hachure" || node.fillStyle === "cross-hatch") card.contrast.setText(t("colors.contrastUnavailable"));
+    if (this.contextStale || opaqueLiteral || uncertainSurface || ratio === null || (hatch && !stripe)) card.contrast.setText(t("colors.contrastUnavailable"));
     else if (target.kind === "canvas" || target.kind === "compass") {
       const ratios = compassSurfaces.map(/** Essential connector contrast uses the least favorable tinted surface. */ background => colorContrastRatio(line, background));
       const connectorRatio = ratios.every(/** Unknown alpha composition cannot certify a contrast number. */ value => value !== null) ? Math.min(...ratios) : null;
       card.contrast.setText(t("colors.nodeContrast", {ratio: ratio.toFixed(1)}) + " · " + (connectorRatio === null ? t("colors.contrastUnavailable") : t("colors.linkContrast", {ratio: connectorRatio.toFixed(1)})));
-    } else card.contrast.setText(t(message, {ratio: ratio.toFixed(1)}));
+    } else {
+      const low = nodeTextEditor && this.value !== undefined && ratio < NODE_TEXT_MIN_CONTRAST;
+      card.contrast.setText(t(low ? "colors.lowTextContrast" : message, {ratio: ratio.toFixed(low ? 2 : 1)}));
+    }
   }
 }

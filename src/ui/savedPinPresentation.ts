@@ -26,5 +26,5 @@ export function savedPinPresentation(row: ResolvedSavedPin, page: GraphPage | un
   const detail = row.state === "configuration" ? translate("pins.configurationRequired") : row.state === "unsupported" ? translate("pins.unsupported")
     : row.state === "missing" ? translate(row.period ? "pins.createPrompt" : "pins.missingTarget", {path: row.path ?? ""}) : row.path ?? "";
   return {id: row.id, path: row.path, label: presentation?.label ?? label, icon: presentation?.icon ?? (row.period ? "calendar" : "file-question"),
-    style: presentation?.style, active: row.path !== null && row.path === activePath, available: row.state === "ready", actionable: row.state === "ready" || !!row.period, detail};
+    style: presentation?.style, contrast: presentation?.contrast, active: row.path !== null && row.path === activePath, available: row.state === "ready", actionable: row.state === "ready" || !!row.period, detail};
 }

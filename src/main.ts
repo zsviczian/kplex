@@ -103,7 +103,11 @@ import { tagMembershipPair } from "./ui/structuralConnectionActions";
 import {SettingsReconciliation, type SettingsSnapshot, type SettingsWriteIntent} from "./adapters/obsidian/settingsReconciliation";
 import {assertExternalSettingsRecord} from "./adapters/obsidian/settingsInput";
 import { graphTagValue } from "./adapters/obsidian/tagMembership";
-import { StructuralNodeDropActions, type StructuralDropOptions } from "./ui/StructuralNodeDropActions";
+import { nativeTagRename } from "./adapters/obsidian/nativeTagRename";
+import { TagRenameActions, type TagRenameSettingsEdit } from "./ui/TagRenameActions";
+import { tagRenameSettings } from "./core/plex/tagRenameSettings";
+import { reparentedTagPath } from "./core/graph/tagPaths";
+import { StructuralNodeDropActions, tagHierarchyDrop, type StructuralDropOptions } from "./ui/StructuralNodeDropActions";
 import { mergeGraphLensDefinitions } from "./lens/GraphLens";
 import {facetLibrary} from "./core/plex/views/facets/configuration";
 import {applyPortableImport, PortableSharingCapacityError, type PreparedImport, type SharingState} from "./core/plex/sharing/transfer";
@@ -304,6 +308,8 @@ type StartupJoinReceipt = {
 type StyleCommitOptions = Readonly<{themeAction?: appearanceThemes.AppearanceThemeAction; legacyImport?: unknown; initializeThemes?: {existing: boolean; adoptNativeBase?: boolean; notifyMigration?: boolean};
   /** Optional node details share a durable Save with appearance, while remaining outside themes. */
   nodePropertiesEdit?: NodePropertiesEdit;
+  /** Retarget the latest tag-backed settings in the same queued write as rename preferences. */
+  tagRename?: TagRenameSettingsEdit;
   /** Optional registered-view leaf joins the same atomic appearance/dependency snapshot. */
   canvasViewEdit?: Readonly<{id: string; address: ViewConfigurationAddress; value: unknown; expected: ViewConfigurationExpected; current: () => boolean}>;
   /** Apply a reviewed finite set of settings domains through this same transaction. */
@@ -505,6 +511,7 @@ export default class KplexPlugin extends Plugin {
   /** Pending saved relationship observers release on unload, rename/delete or actual convergence. */
   private readonly relationshipWriteCancels = new Set<() => void>();
   private structuralDrops: StructuralNodeDropActions | null = null;
+  private tagRenames?: TagRenameActions;
   private canvasPropertyAssignments: CanvasPropertyAssignmentActions | null = null;
   /** Paths suppress the synchronous vault:create rebuild; object identity protects optimistic UI. */
   private readonly managedCreatedPaths = new Map<string, number>();
@@ -1099,6 +1106,7 @@ export default class KplexPlugin extends Plugin {
     this.externalSettingsRetryTimers.clear();
     this.structuralDrops?.dispose();
     this.structuralDrops = null;
+    this.tagRenames?.dispose();
     this.canvasPropertyAssignments?.dispose();this.canvasPropertyAssignments = null;
     this.settingsTab?.disposeActionSettings();
     this.settingsTab = null;
@@ -3453,10 +3461,15 @@ export default class KplexPlugin extends Plugin {
         /** Preserve the full finite appearance inventory, including optional root absence. */ key => [key, working[key]],
       ))) as StyleSettingsDraft;
       edit(draft);
+      const tagEdit = options.tagRename;
+      const renamedTags = tagEdit?.update ? tagRenameSettings(source, tagEdit.field, tagEdit.from, tagEdit.to) : {};
+      for (const key of ["tagNodeStyles", "tagStyleList", "graphLenses"] as const) {
+        if (renamedTags[key]) Object.assign(draft, {[key]: renamedTags[key]});
+      }
       if (review) for (const key of STYLE_SETTINGS_KEYS) {
         if (Object.prototype.hasOwnProperty.call(review.plan.after, key)) Object.assign(draft, {[key]: review.plan.after[key]});
       }
-      let library = source.appearanceThemes;
+      let library = renamedTags.appearanceThemes ?? source.appearanceThemes;
       let initializedExistingAppearance = options.initializeThemes?.existing ?? false;
       let adoptedNativeBase = false;
       if (options.initializeThemes && !library && source.appearanceThemesFuture === undefined && source.colorPreferencesFuture === undefined && source.graphLensesColorFuture === undefined
@@ -3509,6 +3522,9 @@ export default class KplexPlugin extends Plugin {
         (this.viewSettingsRegistry ?? builtInCanvasViewSettings).validatePaletteReferences(viewDefinition, source.canvasViewSettings, next.canvasViewSettings, draft.colorPreferences.palette);
       }
       if (library) next.appearanceThemes = library;
+      if (renamedTags.noteTypeProperties) next.noteTypeProperties = renamedTags.noteTypeProperties;
+      if (tagEdit?.rememberMerge) next.confirmTagMerge = false;
+      if (tagEdit?.policy) next.tagRenameSettingsPolicy = tagEdit.policy;
       if (options.initializeThemes) next.kplexInitialized = true;
       const policy = captureSettingsPolicy(next), effects = classifySettingsChange(before, policy);
       detailsChanged = effects.changedKeys.includes("noteTypeProperties");
@@ -3524,12 +3540,15 @@ export default class KplexPlugin extends Plugin {
         !STYLE_SETTINGS_KEYS.some(/** Appearance roots are published by their existing field-level fence. */ field => field === key)
         && key !== "appearanceThemes" && key !== "appearanceThemesFuture" && !appearanceThemes.themeValuesEqual(Reflect.get(source, key), Reflect.get(working, key)))
         .map(/** Detach only a changed imported root's comparison token. */ key => ({key, before: appearanceThemes.copyThemeValue(Reflect.get(source, key) as unknown), after: Reflect.get(working, key) as unknown})) : [];
-      if (!options.persistExistingChanges && (library || options.initializeThemes) && !effects.changedKeys.length && !libraryChanged && !importedFields.length && !reviewedRoots.length && next.kplexInitialized === source.kplexInitialized) return;
+      if (!options.persistExistingChanges && (library || options.initializeThemes) && !effects.changedKeys.length && !libraryChanged && !importedFields.length && !reviewedRoots.length && next.kplexInitialized === source.kplexInitialized
+        && next.confirmTagMerge === source.confirmTagMerge && next.tagRenameSettingsPolicy === source.tagRenameSettingsPolicy) return;
       await this.writeSettingsSnapshot(this.settingsSnapshotForPersistence(source.actionPreferencesFuture ?? source.actionPreferences, next));
       persisted = true;
       if (this.unloading) return;
       const current = captureSettingsPolicy(this.settings), values = {...(this.savedSettingsPolicy ?? current).values};
-      if (details && current.values.noteTypeProperties === before.values.noteTypeProperties) this.settings.noteTypeProperties = next.noteTypeProperties;
+      if ((details || renamedTags.noteTypeProperties) && current.values.noteTypeProperties === before.values.noteTypeProperties) this.settings.noteTypeProperties = next.noteTypeProperties;
+      if (tagEdit?.rememberMerge && this.settings.confirmTagMerge === source.confirmTagMerge) this.settings.confirmTagMerge = next.confirmTagMerge;
+      if (tagEdit?.policy && this.settings.tagRenameSettingsPolicy === source.tagRenameSettingsPolicy) this.settings.tagRenameSettingsPolicy = next.tagRenameSettingsPolicy;
       for (const key of STYLE_SETTINGS_KEYS) {
         if (!effects.changedKeys.includes(key) || current.values[key] !== before.values[key]) continue;
         Object.assign(this.settings, {[key]: draft[key]});
@@ -3658,6 +3677,12 @@ export default class KplexPlugin extends Plugin {
     if (!scope.isConnected || !this.registerSettingsTab()) return false;
     if (source.kind === "standard") return this.openStandardStyleSettings(source.key);
     return this.settingsTab?.openElementStyleSource(source, scope, previewPath) ?? false;
+  }
+
+  /** Keep a tag node's new style draft in the same window and settings owner as its other style actions. */
+  openTagStyleEditor(tag: string, scope: HTMLElement, previewPath: string): boolean {
+    return scope.isConnected && this.registerSettingsTab()
+      && (this.settingsTab?.openTagStyleEditor(tag, scope, previewPath) ?? false);
   }
 
   /** Standard source colors already have exact declarative pages; retain native page controls. */
@@ -3888,22 +3913,22 @@ export default class KplexPlugin extends Plugin {
   }
 
   /**
-   * Commit one explicit section-wide visibility choice through the existing disk queue. Rebase on
+   * Commit an explicit visibility choice through the existing disk queue. Rebase on
    * current settings, publish only after persistence and retain later imperative edits. Visibility
    * reads already consume live settings; the render-only notification cannot prepare native covers.
    */
-  async setContentVisibility(scope: ContentVisibilityScope, enabled: boolean): Promise<boolean> {
+  async setContentVisibility(scope: ContentVisibilityScope, enabled: boolean, selectedKey?: ContentVisibilityKey): Promise<boolean> {
     let changed = false;
     await this.enqueueSettingsWrite(/** Merge the finite patch without replacing unrelated or unknown settings. */ async () => {
       if (this.unloading) return;
-      const source = this.settingsForWrite(), patch = contentVisibilityPatch(source, scope, enabled);
+      const source = this.settingsForWrite(), patch = contentVisibilityPatch(source, scope, enabled, selectedKey);
       const keys = Object.keys(patch) as ContentVisibilityKey[];
       if (!keys.length) return;
       const opening = new Map(keys.map(/** Retain later imperative changes to the same live controls. */ key => [key, this.settings[key]]));
       const next = {...source, ...patch};
       await this.writeSettingsSnapshot(this.settingsSnapshotForPersistence(source.actionPreferencesFuture ?? source.actionPreferences, next));
       if (this.unloading) return;
-      for (const key of keys) if (this.settings[key] === opening.get(key)) this.settings[key] = enabled;
+      for (const key of keys) if (this.settings[key] === opening.get(key)) this.settings[key] = next[key];
       const policy = captureSettingsPolicy(next), previous = this.savedSettingsPolicy ?? policy;
       const values = {...previous.values};
       for (const key of keys) values[key] = policy.values[key];
@@ -3911,6 +3936,11 @@ export default class KplexPlugin extends Plugin {
     });
     if (changed && !this.unloading) this.index.notifyPresentation();
     return changed;
+  }
+
+  /** Refresh bounded folder previews after a canvas menu edit changes eligible members. */
+  async setCanvasContentVisibility(scope: "document" | "lenses", enabled: boolean, key?: ContentVisibilityKey): Promise<void> {
+    if (await this.setContentVisibility(scope, enabled, key)) await this.refreshSavedSettings(false, true);
   }
 
   /** Open the shared desktop publication workflow in response to an explicit command or menu choice. */
@@ -5647,6 +5677,14 @@ export default class KplexPlugin extends Plugin {
   subscribeGraphLenses(listener: (lenses: KplexSettings["graphLenses"]) => void): () => void {
     this.graphLensListeners.add(listener);
     return () => this.graphLensListeners.delete(listener);
+  }
+
+  /** Apply explicit menu intent to the current durable list without replacing concurrent lens edits. */
+  setGraphLensVisibility(id: string | null, enabled: boolean): Promise<StyleCommitResult> {
+    return this.updateStyleSettings(draft => {
+      if (this.settings.graphLensesColorFuture !== undefined) throw new Error("Newer lens colors are read-only");
+      draft.graphLenses = draft.graphLenses.map(lens => (id === null || lens.id === id) && lens.enabled !== enabled ? {...lens, enabled} : lens);
+    }, this.captureAppearanceOwner());
   }
 
   /** Lens edits share the durable appearance queue and merge against their captured editor baseline. */
@@ -9721,7 +9759,27 @@ export default class KplexPlugin extends Plugin {
 
   /** Handle explicit structural drops without changing ontology relationship semantics. */
   openStructuralNodeDrop(origin: GraphPage, target: GraphPage, options: StructuralDropOptions = {}): boolean {
+    if (origin.isTag && target.isTag) {
+      const move = tagHierarchyDrop(origin, target, options.semanticRole ?? "parent");
+      return !!move && this.openTagRename(move.from, move.to, options.current);
+    }
     return !this.unloading && this.structuralDropOwner().open(origin, target, options);
+  }
+
+  canRenameTags(): boolean {return !this.unloading && !!nativeTagRename(this.app);}
+
+  /** Context menus and structural gestures share the same capability, review and write owner. */
+  openTagRename(from: string, to: string | null, current: () => boolean = () => true): boolean {
+    if (!this.canRenameTags() || !current()) return false;
+    this.tagRenames ??= new TagRenameActions(this.app, this.translator, () => this.settings, async tagRename => {
+      await this.updateStyleSettings(() => {}, this.captureAppearanceOwner(), {tagRename});
+    });
+    return this.tagRenames.open(from, to, current);
+  }
+
+  openTagMoveToRoot(page: GraphPage, current: () => boolean): boolean {
+    const from = graphTagValue(page), to = from && reparentedTagPath(from, null);
+    return !!from && !!to && this.openTagRename(from, to, current);
   }
 
   /** Move an explicitly dropped native folder using the existing structural confirmation. */

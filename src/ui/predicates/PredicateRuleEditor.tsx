@@ -10,7 +10,7 @@ import {defaultOperator, fieldOptions, simpleValidation, finiteValueChoices} fro
 import {graphLensValidationMessage} from "./predicateMessages";
 import {ObsidianIcon} from "../ObsidianIcon";
 
-export type PredicateSuggestions = Readonly<{properties: readonly string[]; tags: readonly string[]; folders: readonly string[]; noteTypes: readonly string[]}>;
+export type PredicateSuggestions = Readonly<{properties: readonly string[]; tags: readonly string[]; folders: readonly string[]}>;
 /** Each mounted category retains input focus while updating the owning native draft. */
 export function PredicateRuleEditor({initial, onChange, onValidityChange, translate, suggestions, allowedFields}: {
   initial: string; onChange: (source: string) => void; onValidityChange?: (valid: boolean) => void; translate: Translator;
@@ -32,9 +32,8 @@ export function PredicateRuleEditor({initial, onChange, onValidityChange, transl
   const [conversionError, setConversionError] = useState(false), id = useId();
   const fields = fieldOptions(translate), options = [...fields.node, ...fields.edge, ...fields.evidence]
     .filter(field => !allowedFields || allowedFields.includes(field.value));
-  /** Reuse canonical finite values while keeping this detached editor's note-type suggestions local. */
-  const valueChoices = (condition: GraphLensSimpleCondition) => finiteValueChoices(condition.field, translate)
-    ?? (condition.field === "node.noteType" ? suggestions?.noteTypes.map(value => ({value, label: value})) ?? null : null);
+  /** Reuse canonical finite values for the fields available to publication rules. */
+  const valueChoices = (condition: GraphLensSimpleCondition) => finiteValueChoices(condition.field, translate);
   const issue = expression.trim() ? tryParseGraphPredicateExpression(expression).error : undefined;
   const error = conversionError ? translate("filter.advancedCannotSimple") : mode === "simple" && simple ? simpleValidation(simple, translate)
     : issue ? graphLensValidationMessage({code: "parse", issue}, translate) : null;

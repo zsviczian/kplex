@@ -7,7 +7,7 @@ import {noteTypeAsTag} from "../../../adapters/obsidian/tagNoteType";
 import type KplexPlugin from "../../../main";
 import type {GraphPage} from "../../../types";
 import {FolderPathInput} from "../../FolderPathInput";
-import {TagNameSuggest, noteTypeSuggestionNames} from "../../TagNameSuggest";
+import {bindNoteTypePicker, type TagNameSuggest} from "../../TagNameSuggest";
 
 type Link = Readonly<{id: string; label: string; target: GraphPage; file: TFile}>;
 
@@ -48,11 +48,12 @@ export class ConvertTextCardModal extends KplexModal {
     formField(destination);
     this.folderRoot = createRoot(destination.controlEl);
     this.folderRoot.render(<Destination plugin={this.plugin} owner={this.suggestionOwnerId} onChange={value => {folder = value;}} />);
-    new FormSetting(root).setName(t("noteType.tag")).addText(input => {
+    const typeRow = new FormSetting(root).setName(t("noteType.tag"));
+    typeRow.controlEl.addClass("kplex-note-type-picker");
+    typeRow.addText(input => {
       input.inputEl.setAttribute("aria-label", t("noteType.tag"));
       input.setPlaceholder(t("noteType.placeholder")).onChange(value => {noteType = value; refresh();});
-      this.suggestions = new TagNameSuggest(this.app, input.inputEl, noteTypeSuggestionNames(this.plugin.index.allPages(),
-        Object.keys(this.plugin.settings.noteTypeProperties ?? {})), true, this.suggestionOwnerId);
+      typeRow.addButton(button => {this.suggestions = bindNoteTypePicker(this.plugin, input.inputEl, button.buttonEl, this.suggestionOwnerId);});
     });
     const choices = new Map<string, string>();
     const fields = [...new Set(this.plugin.allOntologyFields().filter(field => field.trim()))];

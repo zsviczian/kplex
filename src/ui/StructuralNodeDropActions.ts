@@ -12,6 +12,7 @@ import { MoveToFolderModal } from "./MoveToFolderModal";
 import { TagAssignmentModal } from "./TagAssignmentModal";
 import { tagMembershipPair } from "./structuralConnectionActions";
 import { normalizeFieldName } from "../core/contracts/fieldName";
+import { reparentedTagPath, TAG_ROOT_PATH } from "../core/graph/tagPaths";
 
 export type StructuralDropOptions = Readonly<{immediateMove?: boolean; semanticRole?: RelationshipRole; current?: () => boolean}>;
 
@@ -22,6 +23,15 @@ export function structuralDropKind(origin: GraphPage, target: GraphPage): "tag" 
   if (target.isFolder && (origin.file || origin.isFolder)) return "move";
   if (origin.isFolder && target.file) return "move";
   return null;
+}
+
+/** Use the source gate's role. A tag dropped onto a tag body is that tag's child. */
+export function tagHierarchyDrop(origin: GraphPage, target: GraphPage, role: string): {from: string; to: string} | null {
+  if (role !== "child" && role !== "parent") return null;
+  const [source, parent] = role === "child" ? [target, origin] : [origin, target];
+  const from = graphTagValue(source), under = graphTagValue(parent);
+  const to = from && (under || parent.path === TAG_ROOT_PATH) ? reparentedTagPath(from, under) : null;
+  return from && to ? {from, to} : null;
 }
 
 /** Area geometry keeps its normal meaning: a tag/folder is a parent of its member note/file. */

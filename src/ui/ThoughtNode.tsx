@@ -27,7 +27,8 @@ import { useId, type CSSProperties, type DragEvent as ReactDragEvent, type Mouse
 import type { GateSide, NodeVisual, PositionedNode } from "../types";
 import {MeasuredNodeBadge} from "./plexViews/MeasuredNodeBadge";
 import {NodeStatus} from "./features/NodeStatus";
-import { nodePaint, nodePaintFallbacks } from "../index/style";
+import { canvasNodeIcons, nodePaint, nodePaintFallbacks } from "../index/style";
+import {nodeTextPaint} from "./nodeTextContrast";
 import type { KplexSettings } from "../settings";
 import { nodeLabelFontSize, gateDiameter } from "./layout";
 import {PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText} from "./features/PlexPaint";
@@ -192,13 +193,14 @@ export function ThoughtNode({
     return fold.kind === "more" ? <TooltipButton {...props} label={label}>{glyph}</TooltipButton>
       : <button {...props} type="button" aria-expanded={fold.expanded} aria-label={label}>{glyph}</button>;
   };
-  const paint = nodePaint(style, nodePaintFallbacks(node));
+  const fallbacks = nodePaintFallbacks(node), paint = nodePaint(style, fallbacks);
+  const textPaint = nodeTextPaint(style, paint, fallbacks);
   const gateSize = gateDiameter(style);
   const visualLimit = hasVisual ? Math.max(1, Math.min(node.width - (visual?.mode === "replace" ? 28 : 44),
     node.height - nodeThumbnailVerticalInsets(settings, style.strokeWidth, node.propertyLines))) : undefined;
   const nodeCss = {
     background: isSection || content ? undefined : paint.background,
-    color: isSection || content ? undefined : paint.foreground,
+    color: isSection || content ? undefined : textPaint.color,
     borderColor: isSection || content ? undefined : paint.border,
     borderWidth: isSection ? undefined : `${style.strokeWidth ?? 1}px`,
     borderStyle: isSection ? undefined : strokeStyle,
@@ -234,7 +236,8 @@ export function ThoughtNode({
     visual?.mode === "replace" ? "is-node-image-only" : "",
   ].filter(Boolean).join(" ");
 
-  const icon = style.icon && <ObsidianIcon name={style.icon} size={node.role === "center" ? 18 : 13} className="kplex-node-icon" />;
+  const icon = canvasNodeIcons(node.page, style).map(name => <ObsidianIcon key={name} name={name}
+    size={node.role === "center" ? 18 : 13} className="kplex-node-icon" />);
   const labelElement = <PlexNodeLabel wrap={settings.wrapNodeLabels}>
       {node.page.transient?.kind === "section"
         ? <span className="kplex-section-heading-mark" aria-hidden="true">{(() => {
@@ -260,6 +263,7 @@ export function ThoughtNode({
   return <PlexNodeCard bounds={node} semanticRole={node.role}
     className={classes}
     style={nodeCss}
+    data-kplex-auto-contrast={isSection || content ? undefined : textPaint.contrast}
     data-kplex-path={node.page.path}
     data-kplex-node-tooltip={group ? undefined : nodeTooltipPath(node.page.file?.path ?? node.page.url
       ?? node.page.transient?.actualPath ?? node.page.transient?.sourcePath ?? node.page.path)}

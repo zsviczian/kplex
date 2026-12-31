@@ -55,6 +55,9 @@ export type NodeStyle = {
   embedHeight?: number;
 };
 
+/** Runtime foreground intent after node style inheritance. */
+export type ResolvedNodeStyle = NodeStyle & {textContrast?: "automatic" | "standard" | "explicit"};
+
 export type LinkStyle = {
   strokeColor?: ColorValue;
   strokeWidth?: number;
@@ -185,7 +188,7 @@ export type PositionedNode = {
   y: number;
   width: number;
   height: number;
-  style: NodeStyle;
+  style: ResolvedNodeStyle;
   label: string;
   neighbourCount: number;
   gateStats: GateStats;

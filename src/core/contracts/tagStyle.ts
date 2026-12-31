@@ -7,6 +7,15 @@ export function tagStyleKey(value: string): string {const name = value.trim().re
 /** Tag style identities are independent of hashtag spelling and case; matching remains prefix-based. */
 export function matchesStyleTag(tag: string, prefix: string): boolean {return tag.toLowerCase().startsWith(prefix.toLowerCase());}
 
+/** Find the exact configured style regardless of the native tag's case. */
+export function exactTagStyleKey(styles: Readonly<Record<string, unknown>>, value: string): string | undefined {
+  const key = tagStyleKey(value);
+  if (!key) return undefined;
+  if (Object.prototype.hasOwnProperty.call(styles, key)) return key;
+  const identity = key.toLowerCase();
+  return Object.keys(styles).find(candidate => candidate.toLowerCase() === identity);
+}
+
 /** Narrow decoded containers before merging their own JSON properties. */
 function record(value: unknown): value is Record<string, unknown> {return !!value && typeof value === "object" && !Array.isArray(value);}
 

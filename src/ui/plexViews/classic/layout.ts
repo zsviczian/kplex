@@ -27,7 +27,7 @@ import type {NodeDetailsRead} from "../measurement";
 import type { KplexSettings } from "../../../settings";
 import type { GraphPage, Neighborhood, Neighbour, NodeStyle, PositionedEdge, PositionedNode, Role, ScrollZone } from "../../../types";
 import { RelationType } from "../../../types";
-import { resolveLinkStyle, resolveNodeStyle } from "../../../index/style";
+import { extraCanvasTagIconWidth, resolveLinkStyle, resolveNodeStyle } from "../../../index/style";
 import type { GraphIndex } from "../../../index/GraphIndex";
 import { appearanceWithoutColors } from "../../../core/contracts/appearance";
 
@@ -133,7 +133,8 @@ function makeNode(
   };
   const label = n.page.transient?.kind === "group" ? n.page.name : index.titleFor(n.page);
   const propertyLines = index.detailsFor?.(n.page);
-  const baseSize = nodeSize(`${resolved.prefix ?? ""}${label}`, resolved.fontSize ?? 18, settings, false, resolved.maxLabelLength ?? 30, resolved.maxWidth ?? settings.baseNodeStyle.maxWidth, resolved.strokeWidth, propertyLines);
+  const baseSize = nodeSize(`${resolved.prefix ?? ""}${label}`, resolved.fontSize ?? 18, settings, false, resolved.maxLabelLength ?? 30, resolved.maxWidth ?? settings.baseNodeStyle.maxWidth, resolved.strokeWidth, propertyLines,
+    extraCanvasTagIconWidth(n.page, resolved, false) / scale);
   const size = sizeNodeThumbnail(siblingNodeSize(baseSize, scale, style.fontSize ?? 18, settings, style.strokeWidth, propertyLines),
     index.thumbnailFor?.(n.page), settings, resolved.maxWidth ?? settings.baseNodeStyle.maxWidth, style.strokeWidth, propertyLines);
   const node: PositionedNode = {
@@ -241,7 +242,7 @@ export function buildScene(
   const propertyLines = index.detailsFor?.(neighborhood.center);
   const centerWidth = centerStyle.maxWidth ?? settings.centralNodeStyle.maxWidth ?? settings.baseNodeStyle.maxWidth ?? 370;
   const normalCenterSize = sizeNodeThumbnail(nodeSize(`${centerStyle.prefix ?? ""}${centerLabel}`, centerStyle.fontSize ?? 30, settings,
-    true, centerStyle.maxLabelLength ?? 30, centerWidth, centerStyle.strokeWidth, propertyLines),
+    true, centerStyle.maxLabelLength ?? 30, centerWidth, centerStyle.strokeWidth, propertyLines, extraCanvasTagIconWidth(neighborhood.center, centerStyle, true)),
     index.thumbnailFor?.(neighborhood.center), settings, centerWidth, centerStyle.strokeWidth, propertyLines);
   const centerSize = centerSizeOverride
     ? { width: Math.max(180, centerSizeOverride.width), height: Math.max(48, centerSizeOverride.height) }

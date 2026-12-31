@@ -6,7 +6,7 @@ import {graphNodeViewFromLegacy} from "../../adapters/obsidian/graphContracts";
 import {nodeId, type NodeId, type GraphNodeView} from "../../core/graph/model";
 import type {PlexViewDefinition, PlexViewRead, PlexProjection, PlexMeasurement, PlexOccurrence, PlexViewEdge, PlexViewPropertyDependencies, PlexNodeBadge, PlexDecorationTextSize} from "../../core/plex/views/contracts";
 import {RelationType, type GraphPage, type PositionedNode, type PositionedEdge, type Role, type Neighbour} from "../../types";
-import {resolveNodeStyle, resolveLinkStyle} from "../../index/style";
+import {extraCanvasTagIconWidth, resolveNodeStyle, resolveLinkStyle} from "../../index/style";
 import {deferredNodeCounts, nodeSize, sectionNodeSize, nodeBadgeSize, sizeNodeThumbnail} from "./measurement";
 import type {NodeDetailsRead} from "./measurement";
 import {projectRelationGroups} from "./groupRelations";
@@ -47,7 +47,7 @@ function sharedGroupBadge(members: readonly PlexOccurrence[]): PlexNodeBadge | u
 
 type SceneRead = Pick<GraphIndex, "get" | "neighbours" | "sortNeighbours" | "titleFor" | "captureSemanticGateRead" | "isVisiblePage" | "explainRelationship">
   & Partial<Pick<GraphIndex, "viewScopeCoverage" | "cachedViewRelation">>;
-export type PreparedViewScene = Readonly<{scene: HostPlexScene; projection: PlexProjection | null; failure: boolean}>;
+export type PreparedViewScene = Readonly<{scene: HostPlexScene; projection: PlexProjection | null; failure: boolean; unfilteredPreparation?: PlexProjection}>;
 
 /** A failed policy keeps only the current canonical attention/editor host. It neither reuses old graph payloads nor acquires sources. */
 export function attentionFallbackScene(source: Pick<GraphIndex, "get" | "titleFor"> & NodeDetailsRead, attention: string, settings: KplexSettings,
@@ -56,8 +56,9 @@ export function attentionFallbackScene(source: Pick<GraphIndex, "get" | "titleFo
   if (!page) return {nodes: [], edges: [], zoneAreas: {}, zoneViewports: {}, failed: true};
   const style = resolveNodeStyle(page, null, "center", settings), label = source.titleFor(page);
   const propertyLines = source.detailsFor?.(page);
-  const size = editorSize ?? sizeNodeThumbnail(nodeSize(label, style.fontSize ?? 30, settings, true, style.maxLabelLength,
-    style.maxWidth, style.strokeWidth, propertyLines), source.thumbnailFor?.(page), settings, style.maxWidth ?? 370, style.strokeWidth, propertyLines);
+  const measuredLabel = page.isTag ? `${style.prefix ?? ""}${label}` : label;
+  const size = editorSize ?? sizeNodeThumbnail(nodeSize(measuredLabel, style.fontSize ?? 30, settings, true, style.maxLabelLength,
+    style.maxWidth, style.strokeWidth, propertyLines, extraCanvasTagIconWidth(page, style, true)), source.thumbnailFor?.(page), settings, style.maxWidth ?? 370, style.strokeWidth, propertyLines);
   return {nodes: [{page, role: "center", occurrenceId: "recovery-attention", physicalPorts: {}, x: 0, y: 0, ...size,
     label, style, ...(propertyLines?.length ? {propertyLines} : {}), ...deferredNodeCounts()}], edges: [], zoneAreas: {}, zoneViewports: {}, failed: true,
     entryOccurrence: "recovery-attention", editorOccurrence: "recovery-attention", frameOccurrence: "recovery-attention"};
@@ -280,7 +281,7 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
       const thumbnail = occurrence.section || definition.capabilities.document ? undefined : source.thumbnailFor?.(page);
       const measuredSize = boundEditor?.binding.dimensions ?? (occurrence.id === legacyEditor && editorSize ? editorSize
         : sizeNodeThumbnail(nodeSize(`${style.prefix ?? ""}${label}`, style.fontSize ?? 18, settings, isRoot && !definition.capabilities.document,
-          style.maxLabelLength, style.maxWidth, style.strokeWidth, propertyLines),
+          style.maxLabelLength, style.maxWidth, style.strokeWidth, propertyLines, extraCanvasTagIconWidth(page, style, role === "center")),
         thumbnail, settings, style.maxWidth ?? (isRoot ? 370 : 286), style.strokeWidth, propertyLines));
       const size = occurrence.section ? sectionNodeSize(measuredSize, style.maxWidth ?? settings.baseNodeStyle.maxWidth) : measuredSize;
       const translate = grouping?.translate;
@@ -296,7 +297,7 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
         role, relationType: relation?.relationType, typeDefinition: relation?.typeDefinition, linkDirection: relation?.linkDirection,
         ...(occurrence.branch ? {branch: occurrence.branch, semanticSourceId: occurrence.branch.parent ? occurrences.get(occurrence.branch.parent)?.nodeId : undefined} : {}),
         physicalPorts: occurrence.ports ?? {}, peerPort: occurrence.peerPort, x: 0, y: 0, ...size, label, style, ...deferredNodeCounts()};
-      const matching = occurrence.section ? true : matches(node);
+      const matching = occurrence.section || occurrence.id === projection.entry || occurrence.id === rootOccurrence || matches(node);
       if (matching || occurrence.id === legacyEditor || boundEditor) matched.add(occurrence.id);
       if (!matching && occurrence.id !== legacyEditor && !boundEditor && !definition.hierarchy) continue;
       nodes.set(occurrence.id, node); measurements.push({id: occurrence.id, ...size, expandedWidth: size.width, expandedReserve: 0,
@@ -494,6 +495,6 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
         || mark.variant !== undefined && mark.variant !== "generating" && mark.variant !== "regulating") throw new Error("Invalid decoration guide");
     }
     if (sectionHost && !sectionHost.isCurrent()) throw new Error("Retired section revision");
-    return {scene, projection: filtered, failure: false};
+    return {scene, projection: filtered, failure: false, ...(definition.hierarchy && projection.preparation ? {unfilteredPreparation: projection} : {})};
   } catch { return {scene: empty, projection: null, failure: true}; }
 }

@@ -21,6 +21,16 @@ The panel contains:
 
 Click **+** beside Graph Lenses to create a new lens.
 
+Right-click the canvas or a node to open **Graph lenses**. Toggle a saved lens by name, or use **Enable all** and **Disable all**. Under **Autolens**, choose tags, node types, or ontology relationships to filter this canvas in any view. Each list has **Select all**, **Select none**, and **Invert selection**. Tags and ontology choices come from the current view before filters run, so a hidden choice remains available to select again. Tag filtering keeps untagged notes and notes with at least one selected tag. Select a nested tag by its full path. Use **Ontology → Inferred** to control inferred relationships.
+
+Configured ontology pairs appear as one Autolens choice. Selecting or clearing that choice affects both directions.
+
+The **Graph lenses**, **Autolens**, and **Visibility** menus stay open while you select multiple options. The graph updates as you make changes. Click outside the menu or press **Escape** when finished.
+
+Autolens reflows views with automatic layouts. Elastic Canvas keeps its saved card positions.
+
+The **Sort** submenu offers the same choices as **Node order** in the panel. **Note type** sorts each area by type in either direction and places nodes without a type at the end.
+
 ## Create a lens
 
 A lens has four main choices:

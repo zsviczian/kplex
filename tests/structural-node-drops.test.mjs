@@ -15,12 +15,14 @@ export const Platform={isMobile:false,isWin:true};
 export const notices=[]; export class Notice {constructor(message){notices.push(message)}};
 export class Modal {constructor(app){this.app=app;this.modalEl={addClass(){},isConnected:false};this.contentEl={empty(){},addClass(){}}}close(){this.onClose?.()}open(){this.didOpen=true}}
 export class Setting{};
+export class AbstractInputSuggest{};
 export function getIcon(){return null};
 export function normalizePath(value){return value.replace(/\\\\/g,'/').replace(/\\/+/g,'/').replace(/^\\/|\\/$/g,'')||'/'}
 export function parseFrontMatterTags(fm){return (Array.isArray(fm.tags)?fm.tags:typeof fm.tags==='string'?fm.tags.split(/[ ,]+/):[]).filter(Boolean).map(t=>t.startsWith('#')?t:'#'+t)};
+export function getAllTags(cache){return [...(cache.tags??[]).map(row=>row.tag),...parseFrontMatterTags(cache.frontmatter??{})]};
 `;
 writeFileSync(join(temp,'host.mjs'),stub);
-await build({stdin:{contents:`export * from './src/adapters/obsidian/physicalNodeMove';export * from './src/adapters/obsidian/tagMembership';export * from './src/adapters/obsidian/tagNoteType';export * from './src/adapters/obsidian/noteTypeProperties';export * from './src/adapters/obsidian/noteTypeReview';export * from './src/adapters/obsidian/fileProperties';export * from './src/core/graph/presentation';export * from './src/core/graph/relations';export * from './src/index/style';export * from './src/ui/StructuralNodeDropActions';export * from './src/ui/structuralConnectionActions';export * from './src/ui/plexViews/scene';export * from './src/ui/MoveToFolderModal';export * from './src/ui/nodeListPresentation';export * from '${join(temp,'host.mjs').replaceAll('\\','/')}';`,resolveDir:root},outfile:join(temp,'test.mjs'),bundle:true,format:'esm',platform:'node',plugins:[{name:'finite-host',setup(b){b.onResolve({filter:/^obsidian$/},()=>({path:join(temp,'host.mjs')}))}}]});
+await build({stdin:{contents:`export * from './src/adapters/obsidian/physicalNodeMove';export * from './src/adapters/obsidian/tagMembership';export * from './src/adapters/obsidian/tagNoteType';export * from './src/adapters/obsidian/nativeTagRename';export * from './src/adapters/obsidian/noteTypeProperties';export * from './src/adapters/obsidian/noteTypeReview';export * from './src/adapters/obsidian/fileProperties';export * from './src/core/graph/presentation';export * from './src/core/graph/relations';export * from './src/core/plex/tagRenameSettings';export * from './src/index/style';export * from './src/ui/StructuralNodeDropActions';export * from './src/ui/TagNameSuggest';export * from './src/ui/structuralConnectionActions';export * from './src/ui/plexViews/scene';export * from './src/ui/MoveToFolderModal';export * from './src/ui/nodeListPresentation';export * from '${join(temp,'host.mjs').replaceAll('\\','/')}';`,resolveDir:root},outfile:join(temp,'test.mjs'),bundle:true,format:'esm',platform:'node',plugins:[{name:'finite-host',setup(b){b.onResolve({filter:/^obsidian$/},()=>({path:join(temp,'host.mjs')}))}}]});
 const api=await import(pathToFileURL(join(temp,'test.mjs')));
 /** Native incarnations and parent ownership are independent of the graph's facade identities. */
 function fixture(){
@@ -35,6 +37,129 @@ function fixture(){
 function page(values={}){return {path:'opaque',isFolder:false,isTag:false,file:null,url:null,...values}}
 const translate=(key,args={})=>key+JSON.stringify(args);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('tag drop follows the source gate, without ontology or same-parent relinks',()=>{
+ const tag=name=>page({isTag:true,path:`tag:${name}`});
+ assert.deepEqual(api.tagHierarchyDrop(tag('media'),tag('books'),'child'),{from:'books',to:'media/books'});
+ assert.deepEqual(api.tagHierarchyDrop(tag('books'),tag('media'),'parent'),{from:'books',to:'media/books'});
+ assert.deepEqual(api.tagHierarchyDrop(tag('media/books'),tag('#'),'parent'),{from:'media/books',to:'books'});
+ assert.equal(api.tagHierarchyDrop(tag('#'),tag('media'),'parent'),null);
+ assert.equal(api.tagHierarchyDrop(tag('media'),tag('#'),'parent'),null);
+ assert.equal(api.tagHierarchyDrop(tag('books'),tag('media'),'left'),null);
+ assert.equal(api.tagHierarchyDrop(tag('media'),tag('media/books'),'child'),null);
+ assert.equal(api.tagHierarchyDrop(tag('media/books'),tag('media'),'child'),null);
+});
+
+test('tag move keeps native tag writes separate and fences stale Note type edits',async()=>{
+ const {app,source,file}=fixture(), descendant=file('A/Descendant.md'), target=file('A/Destination.md'), similar=file('A/Similar.md');
+ const data=new Map([[source,{tags:['books'], 'NOTE TYPE':['#Books/Fiction'], aliases:['Leave alone']}],
+  [descendant,{'Note type':'books/reference'}],[target,{tags:['media/books/already']}],[similar,{'Note type':'bookshelf'}]]);
+ let scans=0;
+ app.vault.getMarkdownFiles=()=>{scans++;return [...data.keys()]};app.metadataCache.getFileCache=file=>({frontmatter:data.get(file)});
+ const events=new Map();
+ for(const owner of [app.vault,app.metadataCache]){
+  owner.on=(name,callback)=>{events.set(name,callback);return name};
+  owner.offref=name=>events.delete(name);
+ }
+ assert.equal(api.nativeTagRename(app),undefined);
+ app.fileManager.renameTag=async function(from,to){assert.equal(this,app.fileManager);assert.deepEqual([from,to],['#books','#media/books']);return {changed:1,failed:[]};};
+ app.fileManager.processFrontMatter=async (file,mutate)=>mutate(data.get(file));
+ const review=new api.NativeTagMoveReview(app,'Note type','books','media/books');
+ assert(await review.collect(()=>true,{performance,setTimeout,MessageChannel}));
+ const plan=review.snapshot();
+ assert.equal(plan.collision,true);assert.equal(plan.source,true);assert.equal(plan.types.length,2);
+ events.get('changed')(target,'',{frontmatter:{tags:['somewhere-else']}});
+ assert.equal(review.snapshot().collision,false);
+ events.get('changed')(similar,'',{frontmatter:{tags:['media/books/newly-added']}});
+ assert.equal(review.snapshot().collision,true);
+ assert.equal(scans,1);review.dispose();assert.equal(events.size,0);
+ await api.nativeTagRename(app)('#books','#media/books');
+ data.get(descendant)['Note type']='edited';
+ await api.migrateNativeNoteType(app,plan.types[0],'Note type','books','media/books');
+ await assert.rejects(api.migrateNativeNoteType(app,plan.types[1],'Note type','books','media/books'),/changed/);
+ assert.deepEqual(data.get(source),{tags:['books'],'NOTE TYPE':['#media/books/Fiction'],aliases:['Leave alone']});
+});
+
+test('tag rename updates exact style branches and tag-aware lens literals only',()=>{
+ const expression=`file.hasTag('#Books/Fiction') and ("books" == node.noteType or note["Note type"].equals('books/Guide')) and node.label.equals('books') and not file.hasTag('bookshelf')`;
+ const settings={tagNodeStyles:{'#books':{icon:'book',prefix:'B'},'#media/books':{icon:'library'},'#bookshelf':{icon:'archive'}},
+  tagStyleList:['#books','#media/books','#bookshelf'],noteTypeProperties:{books:[{field:'Pages',visible:true}]},
+  graphLenses:[{id:'one',expression},{id:'broken',expression:'file.hasTag("books)'}],appearanceThemes:{themes:[
+   {id:'inactive',appearance:{semantic:{tagStyleList:['#books/Guide'],tagNodeStyles:{'#books/Guide':{icon:'book'}}}}}]}};
+ const patch=api.tagRenameSettings(settings,'Note type','books','media/books');
+ assert.deepEqual(patch.tagNodeStyles,{'#media/books':{icon:'library',prefix:'B'},'#bookshelf':{icon:'archive'}});
+ assert.deepEqual(patch.tagStyleList,['#media/books','#bookshelf']);
+ assert.deepEqual(patch.noteTypeProperties,{'media/books':[{field:'Pages',visible:true}]});
+ assert.deepEqual(patch.appearanceThemes.themes[0].appearance.semantic.tagStyleList,['#media/books/Guide']);
+ assert.equal(patch.graphLenses[0].expression,`file.hasTag("#media/books/Fiction") and ("media/books" == node.noteType or note["Note type"].equals("media/books/Guide")) and node.label.equals('books') and not file.hasTag('bookshelf')`);
+ assert.equal(patch.graphLenses[1],settings.graphLenses[1]);
+ assert.deepEqual(api.tagRenameSettings(settings,'Note type','other','replacement'),{});
+});
+
+test('note type choices distinguish styled, used and ordinary tags and keep hierarchy order',()=>{
+ const choices=api.noteTypeChoices([{tags:['#Media/Books','media','MEDIA/BOOKS','zebra'],noteType:'Meta/Used'}],['#media/books', 'Media/Film', 'style-only'],
+  {tags:['#zebra','NativeTag'],types:['native/used']});
+ assert.deepEqual(choices.map(({name,known})=>[name.toLowerCase(),known]),[
+  ['media',false],['media/books',true],['media/film',true],['meta/used',true],['native/used',true],['nativetag',false],['style-only',true],['zebra',false],
+ ]);
+});
+
+test('note type browse keeps filtered ancestors once and search disambiguates matching leaf names',()=>{
+ const choices=api.noteTypeChoices([{tags:['media','media/to-read/magazine','media/to-read/book','media/to-read/book/sci-fi','people','people/friends'],noteType:'media/to-read/book/sci-fi'}],
+  ['media/to-read/book/autobiography','people/colleagues','writing/sci-fi']);
+ const browse=api.noteTypeOptions(choices,'',true,40);
+ assert.deepEqual(browse.map(({choice,depth,parents,breadcrumb})=>[choice.name,depth,parents.map(parent=>parent.label),breadcrumb]),[
+  ['media/to-read/book/autobiography',3,['media','to-read','book'],''],['media/to-read/book/sci-fi',3,[],''],
+  ['people/colleagues',1,['people'],''],['writing/sci-fi',1,['writing'],''],
+ ]);
+ const all=api.noteTypeOptions(choices,'',false,40);
+ assert.equal(all.find(({choice})=>choice.name==='media/to-read/book/sci-fi').parents.length,0);
+ assert.equal(all.find(({choice})=>choice.name==='media/to-read/book').parents[0].label,'to-read');
+ assert.deepEqual(api.noteTypeOptions(choices,'sci-fi',true,40).map(({choice,depth,breadcrumb,parents})=>[choice.name,depth,breadcrumb,parents]),[
+  ['media/to-read/book/sci-fi',0,'media / to-read / book',[]],['writing/sci-fi',0,'writing',[]],
+ ]);
+ assert.equal(api.noteTypeOptions(choices,'sci-fi media',true,40).length,1);
+ assert.equal(api.noteTypeOptions(choices,'#media/to-read/book/sci-fi',true,40)[0].choice.name,'media/to-read/book/sci-fi');
+ assert.deepEqual(api.noteTypeOptions(choices,'magazine',true,40),[]);
+});
+
+test('the native note type picker returns up to 200 styled tag choices',()=>{
+ const field={addEventListener(){},removeEventListener(){}};
+ const choices=api.noteTypeChoices([],Array.from({length:220},(_,index)=>`books/type-${String(index).padStart(3,'0')}`));
+ const picker=new api.TagNameSuggest({},field,'limit-test',{}, {
+  suggestions:async(query,limit)=>api.noteTypeOptions(choices,query,true,limit), render(){}, closed(){}, disposed(){},
+ });
+ return picker.getSuggestions('type-').then(results=>{assert.equal(results.length,200);assert.equal(results[199].choice.name,'books/type-199');});
+});
+
+test('canvas tag appearance uses the full tag path while keeping structural styling and the first glyph',()=>{
+ const configuration={baseNodeStyle:{fontSize:18},centralNodeStyle:{fontSize:30},siblingNodeStyle:{},folderNodeStyle:{icon:'folder'},
+  tagNodeStyle:{icon:'tag',strokeShaprness:'sharp',borderColor:'#d0b040',textColor:'#000000',gateRadius:5},
+  tagStyleList:['#Media','#Media/Books'],tagNodeStyles:{
+   '#Media':{backgroundColor:'#123456',textColor:'#ffffff',icon:'play'},
+   '#Media/Books':{borderColor:'#345678',strokeWidth:2,strokeStyle:'dashed',fontSize:24,icon:'book-open',prefix:'Read ',strokeShaprness:'round',gateRadius:15},
+  }};
+ const tag=page({path:'tag:media/books',isTag:true,name:'books'});
+ const style=api.resolveNodeStyle(tag,null,'center',configuration);
+ assert.deepEqual(style,{fontSize:24,icon:'book-open',strokeShaprness:'sharp',borderColor:'#345678',textColor:'#ffffff',gateRadius:5,
+  backgroundColor:'#123456',strokeWidth:2,strokeStyle:'dashed',prefix:'Read ',textContrast:'explicit'});
+ assert.deepEqual(api.canvasNodeIcons(tag,style),['tag','book-open']);
+ assert.equal(api.extraCanvasTagIconWidth(tag,style,true),22);
+ const descendant=page({path:'tag:media/books/business',isTag:true,name:'business'});
+ const inheritedBranch=api.resolveNodeStyle(descendant,null,'child',configuration);
+ assert.equal(inheritedBranch.backgroundColor,'#123456');
+ assert.equal(inheritedBranch.prefix,'Read ');
+ assert.equal(inheritedBranch.icon,'book-open');
+ assert.equal(api.noteTypePreviewStyle('media/books/business',configuration).prefix,'Read ');
+ const plain=api.resolveNodeStyle(page({path:'tag:other',isTag:true}),null,'child',configuration);
+ assert.deepEqual(api.canvasNodeIcons(tag,plain),['tag']);assert.equal(plain.borderColor,'#d0b040');
+ assert.equal(plain.textContrast,'standard');
+ delete configuration.tagNodeStyles['#Media'].textColor;
+ const inherited=api.resolveNodeStyle(tag,null,'child',configuration);
+ assert.equal(inherited.textContrast,'automatic');
+ assert.equal(inherited.textColor,'#000000');
+ assert.equal(api.resolveNodeStyle({...tag,isTag:false,isFolder:true},null,'child',configuration).icon,'folder');
+});
 
 test('explicit note-type edits validate tag tokens and atomically preserve or remove only the exact old tag',()=>{
  for(const tag of ['person','#Person','person/friend','note-type','_kind','中文','🧠','👋🏽','topic/123','123/456','١٢٣','Ⅳ','a£b','a∑b'])assert(api.noteTypeAsTag(tag),tag);
@@ -121,7 +246,7 @@ const acceptTag=owner=>[...owner.dialogs].at(-1).options.save('tag',api.noteType
 
 /** Execute the actual JSX composition callback with finite native ports, preserving async behavior. */
 function graphCallback(name,dependencies,filename='src/ui/PlexGraph.tsx'){
- dependencies={viewDefinition:{hierarchy:undefined},elastic:undefined,...dependencies};
+ dependencies={viewDefinition:{hierarchy:undefined},elastic:undefined,canEditCanvas:()=>true,captureCanvasMutation:()=>()=>true,...dependencies};
  const source=ts.createSourceFile(filename,readFileSync(new URL('../'+filename,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let body;
  const visit=node=>{if(ts.isVariableDeclaration(node)&&node.name.getText(source)===name)body=node.initializer.getText(source);if(ts.isMethodDeclaration(node)&&node.name.getText(source)===name)body=(node.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword)?'async ':'')+'function '+name+node.getText(source).slice(node.getText(source).indexOf('('));ts.forEachChild(node,visit)};visit(source);assert(body,name);
  const compiled=ts.transpileModule('const selected = '+body+';',{compilerOptions:{target:ts.ScriptTarget.ES2021}}).outputText;
@@ -296,8 +421,8 @@ test('inactive/cancelled structural actions never start index work and unload re
 test('production drop routing preserves explicit structural targets and empty folder-child creation',()=>{
  const graph=readFileSync(new URL('../src/ui/PlexGraph.tsx',import.meta.url),'utf8');
  assert.match(graph,/if \(structuralDropKind\(origin, target\)\) return \{ button, target \}/);
- assert.match(graph,/if \(plugin\.openStructuralNodeDrop\(origin, target, \{immediateMove, semanticRole\}\)\) return true/);
- assert.match(graph,/if \(origin\?\.isFolder\) \{\s*if \(drag\.moved && !target && semanticRole === "child"\) plugin\.openCreateInFolderModal/);
+ assert.match(graph,/if \(plugin\.openStructuralNodeDrop\(origin, target, \{immediateMove, semanticRole, current: captureCanvasMutation\(\)\}\)\) return true/);
+ assert.match(graph,/if \(origin\?\.isFolder\) \{\s*if \(moved && !target && semanticRole === "child"\) plugin\.openCreateInFolderModal/);
  assert.match(graph,/openHistoryRelationshipMenu[\s\S]*\|\| relationshipChip/);
 });
 

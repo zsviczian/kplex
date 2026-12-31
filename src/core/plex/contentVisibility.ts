@@ -13,9 +13,19 @@ export function contentVisibilityKeys(scope: ContentVisibilityScope): readonly C
 }
 
 /** Stage explicit changed values together; an empty patch is a true no-op, including mixed-state repeats. */
-export function contentVisibilityPatch(values: ContentVisibilityValues, scope: ContentVisibilityScope, enabled: boolean): Partial<Record<ContentVisibilityKey, boolean>> {
+export function contentVisibilityPatch(values: ContentVisibilityValues, scope: ContentVisibilityScope, enabled: boolean,
+  selectedKey?: ContentVisibilityKey): Partial<Record<ContentVisibilityKey, boolean>> {
   const patch: Partial<Record<ContentVisibilityKey, boolean>> = {};
   const effective = {...values, ...captureAttachmentVisibility(values)};
+  if (selectedKey !== undefined) {
+    if (!contentVisibilityKeys(scope).includes(selectedKey) || Boolean(effective[selectedKey]) === enabled) return patch;
+    if (enabled && values.showAttachments === false && ATTACHMENT_VISIBILITY_KEYS.some(key => key === selectedKey)) {
+      // Lifting the legacy gate exposes just the selected category.
+      Object.assign(patch, captureAttachmentVisibility(values), {showAttachments: true});
+    }
+    patch[selectedKey] = enabled;
+    return patch;
+  }
   for (const key of contentVisibilityKeys(scope)) if (effective[key] !== enabled) patch[key] = enabled;
   if (Object.keys(patch).length && values.showAttachments !== enabled) patch.showAttachments = enabled;
   return patch;
