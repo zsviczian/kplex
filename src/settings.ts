@@ -39,6 +39,7 @@
  * Missing saved values use the default and explicit saved values are preserved within bounds.
  */
 import {ATTACHMENT_VISIBILITY_KEYS} from "./core/plex/attachmentVisibility";
+import {sanitizeNodeSortOrder, type NodeSortOrder} from "./core/plex/nodeSortOrder";
 import {FormSetting as Setting, formField, formSelect, formActions, formOptionGroup, labelIconButton} from "./adapters/obsidian/KplexModal";
 import {createElement} from "react";
 import {createRoot, type Root} from "react-dom/client";
@@ -82,7 +83,7 @@ import {NODE_THUMBNAIL_SIZE, nodeThumbnailSize} from "./core/plex/nodeImagePolic
 import {COMPASS_DIRECTIONS, SEMANTIC_COLOR_DEFAULTS} from "./core/plex/colorPreferences";
 import { ColorSourceModal } from "./ui/ColorSourceModal";
 import {App, Notice, PluginSettingTab, getIconIds, type SettingDefinitionItem, type SettingDefinition, } from "obsidian";
-import {migrateTagStyles, tagStyleKey} from "./core/contracts/tagStyle";
+import {exactTagStyleKey, migrateTagStyles, tagStyleKey} from "./core/contracts/tagStyle";
 import {KplexInputSuggest} from "./adapters/obsidian/KplexInputSuggest";
 import type KplexPlugin from "./main";
 import {builtInCanvasViewSettings, canvasViewControl, type CanvasViewSettingsRegistry} from "./ui/plexViews/settingsContributions";
@@ -219,23 +220,7 @@ export type NewNodeType = "markdown" | "excalidraw";
 export type DocumentSyncMode = "off" | "recent" | "pinned";
 export type {IndexingMode} from "./core/plex/startupIndexPreferences";
 export type UrlIndexingMode = "on-demand" | "background";
-export type NodeSortOrder = "name-asc" | "name-desc" | "modified-desc" | "modified-asc" | "created-desc" | "created-asc" | "connections-desc" | "connections-asc";
-
-function sanitizeNodeSortOrder(value: unknown): NodeSortOrder {
-  switch (value) {
-    case "name-asc":
-    case "name-desc":
-    case "modified-desc":
-    case "modified-asc":
-    case "created-desc":
-    case "created-asc":
-    case "connections-desc":
-    case "connections-asc":
-      return value;
-    default:
-      return "name-asc";
-  }
-}
+export type {NodeSortOrder} from "./core/plex/nodeSortOrder";
 export type KplexLayoutProfile = {
   /** Omission retains the established split layout; pop-outs share the main-tab arrangement. */
   lateralArrangement?: LateralArrangement;
@@ -1244,7 +1229,7 @@ class NodeStyleModal extends StyleEditorModal {
   /** One native form exposes the complete tag style and property draft. */
   onOpen(): void {
     this.beginEditor(this.colorContext?.sourceScope, this.colorContext?.bindEditor);
-    this.titleEl.setText(this.translate(this.initialName ? "styles.editNode" : "styles.addNode"));
+    this.titleEl.setText(this.translate(this.onDelete ? "styles.editNode" : "styles.addNode"));
     this.modalEl.addClass("kplex-style-editor-modal");
     this.contentEl.addClass("kplex-style-editor");
     const idPrefix = `kplex-node-style-${++NodeStyleModal.nextFormId}`;
@@ -1933,6 +1918,14 @@ export class KplexSettingTab extends PluginSettingTab {
     this.openNodeStyleEditor(name, undefined, sourceScope, true, previewPath);return true;
   }
 
+  /** Seed the ordinary style dialog with the full tag path. Opening the form leaves settings untouched. */
+  openTagStyleEditor(value: string, sourceScope: HTMLElement, previewPath: string): boolean {
+    const name = exactTagStyleKey(this.kplexPlugin.settings.tagNodeStyles, value) ?? tagStyleKey(value);
+    if (!name) return false;
+    this.openNodeStyleEditor(name, undefined, sourceScope, false, previewPath);
+    return true;
+  }
+
   /** One tag editor owns appearance and optional type properties; Save is one queued operation. */
   private openNodeStyleEditor(name: string | null, afterChange?: () => void, sourceScope?: HTMLElement, focusProperties = false, previewPath?: string): void {
     const owner = this.kplexPlugin.captureAppearanceOwner(), settings = this.kplexPlugin.settings;
@@ -1953,9 +1946,9 @@ export class KplexSettingTab extends PluginSettingTab {
         currentSettings.tagStyleList = currentSettings.tagStyleList.map(key => key === previousName ? normalizedNext : key);
         if (!currentSettings.tagStyleList.includes(normalizedNext)) currentSettings.tagStyleList.push(normalizedNext);
       }, isCurrent, owner, afterChange, properties && (nodePropertyType(nextName) || properties.length) ? {type: nextName, previousType: previousName, opening: openingProperties, rows: properties} : undefined),
-      async (removeName, isCurrent) => this.commitStyleChange(currentSettings => {
+      openingExists ? async (removeName, isCurrent) => this.commitStyleChange(currentSettings => {
         delete currentSettings.tagNodeStyles[removeName];currentSettings.tagStyleList = currentSettings.tagStyleList.filter(key => key !== removeName);
-      }, isCurrent, owner, afterChange),
+      }, isCurrent, owner, afterChange) : undefined,
       this.styleColorContext(owner, sourceScope), () => this.colorDialogs.delete(dialog),
       {rows: openingProperties, focusProperties, inheritedRows: settings.commonNodeProperties, propertyFontSize: settings.propertyFontSize, preview: /** Match the same common/type inheritance and cache-only fields used by every canvas. */ (type, rows) => {
         const key = nodePropertyType(type), page = previewPath ? this.kplexPlugin.index.get(previewPath) : key ? previewPages.get(key) : undefined;

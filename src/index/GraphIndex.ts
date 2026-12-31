@@ -248,7 +248,8 @@ import {
 } from "./RelationResolver";
 
 
-import { tagDisplayName } from "../core/graph/presentation";
+import { tagDisplayName, unwrapNoteType } from "../core/graph/presentation";
+import {isTopLevelTagPath, TAG_ROOT_PATH} from "../core/graph/tagPaths";
 import { captureSettingsPolicy, classifySettingsChange, compareIndexSettingsSignature } from "../core/graph/settingsPolicy";
 import {
   ALL_PRESENTATION_FACETS, applyPreparedPresentation, capturePresentationSettings, prepareGraphPresentation,
@@ -946,6 +947,7 @@ export class GraphIndex {
   private searchEntries: SearchEntry[] = [];
   /** Physical search facets cover files outside a bounded startup preview, without semantic relations. */
   private physicalSearchEntries = new Map<string, SearchEntry>();
+  private hostTagCatalogReady = false;
   private hostTagSearchPaths = new Set<string>();
   /** Finite native folder events outrank an older yielded availability inventory. */
   private hostFolderSearchEvents = new Map<string, SearchEntry | null>();
@@ -2650,7 +2652,7 @@ export class GraphIndex {
    * Superseded native folder calls await their actual replacement, preserving caller readiness. */
   publishHostMetadataPreview(centerPath: string,
     workPriority: IndexWorkPriority = INDEX_WORK_PRIORITY.currentNode): Promise<void> {
-    if (this.preparationDeferred || this.diagnosticsClosed || this.persistentCachePurged) return Promise.resolve();
+    if (centerPath === TAG_ROOT_PATH || this.preparationDeferred || this.diagnosticsClosed || this.persistentCachePurged) return Promise.resolve();
     const folder = centerPath.startsWith("folder:"), tag = this.hostPreview.hasTag(centerPath);
     if (this.hasCurrentCanonicalTag(centerPath) || !folder && !tag && this.hasCurrentCanonicalCenter(centerPath)) return Promise.resolve();
     const request = (this.hostPreviewRequests.get(centerPath) ?? 0) + 1;
@@ -2745,12 +2747,19 @@ export class GraphIndex {
   private selectNativeFolderChildren(paths: readonly string[], limit: number): readonly string[] {
     const candidates: Neighbour[] = [];
     const nativeDegrees = new Map<GraphPage, number>();
+    const sortByNoteType = this.plugin.settings.nodeSortOrder.startsWith("note-type-");
+    const typeField = sortByNoteType ? normalizeFieldName(this.plugin.settings.noteTypeField) : "";
     for (const path of paths) {
       const page = this.get(path);
       const file = indexedFile(this.app, path);
       const folder = !file && path.startsWith("folder:") ? this.app.vault.getFolderByPath(path.slice("folder:".length)) : null;
       const current = page && (file ? page.file === file : Boolean(folder && page.isFolder)) ? page
         : file ? this.hostFileSearchPage(file) : folder ? this.hostFolderSearchPage(folder) : undefined;
+      if (current && !page && typeField && file?.extension === "md") {
+        const frontmatter: Record<string, unknown> = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+        const key = Object.keys(frontmatter).find(name => normalizeFieldName(name) === typeField);
+        if (key) current.noteType = unwrapNoteType(frontmatter[key]);
+      }
       if (current) candidates.push({ page: current, role: "child", relationType: RelationType.DEFINED, linkDirection: LinkDirection.FROM });
       if (current && folder) nativeDegrees.set(current, indexedFiles(this.app, folder.children).length + Number(Boolean(folder.parent)));
     }
@@ -3953,6 +3962,7 @@ export class GraphIndex {
 
   /** Register one visible semantic center. Releasing the final demand cancels its in-flight work. */
   acquireSemanticDemand(path: string, canonicalRead = false): () => void {
+    if (path === TAG_ROOT_PATH) return () => {};
     this.flushUrlPublication();
     if (/^(?:https?|obsidian):\/\//i.test(path)) { path = canonicalWebUrl(path); this.ensureUrlTarget(path); }
     const previous = this.semanticDemandCounts.get(path) ?? 0;
@@ -4502,7 +4512,7 @@ export class GraphIndex {
 
   /** Coalesce one center/revision request and reject stale completion through the captured demand token. */
   private ensureSemanticScope(centerPath: string, joinedMaintenance = false): Promise<void> {
-    if (this.preparationDeferred) return Promise.resolve();
+    if (centerPath === TAG_ROOT_PATH || this.preparationDeferred) return Promise.resolve();
     if (!joinedMaintenance && !this.isOnDemandMode() && this.fullSnapshotHydrated && this.fullSnapshotFresh) {
       const changes = this.sourceAcquisition.pendingGraphSources(), center = this.state.pages.get(centerPath);
       const related = Boolean(changes?.size && changes.size <= SOURCE_MAX_BATCH_RECORDS && [...changes.keys()]
@@ -5411,17 +5421,17 @@ export class GraphIndex {
   publicApiNode(id:string):PublicNode|null {
     this.publicApiReadBudget([id],()=>false);
     if (!canIndexNodePath(this.app, id)) return null;
-    const page=this.semanticPage(id);return page?.path===id?this.publicApiNodeValue(page):null;
+    const page=id===TAG_ROOT_PATH?this.tagRootPage():this.semanticPage(id);return page?.path===id?this.publicApiNodeValue(page):null;
   }
 
   /** Bounded canonical incidence uses the existing role classifier and pair-specific compiling
    * policy, independent of display visibility, sorting, lenses or connector arrangements. */
   publicApiNeighbors(id:string,role:Exclude<Role,'sibling'>|undefined,limit:number,cancelled:()=>boolean):PublicPage<PublicRelationship> {
     this.publicApiReadBudget([id],cancelled);
-    const page=canIndexNodePath(this.app, id)?this.semanticPage(id):undefined;if(!page||page.path!==id)return{items:[],truncated:false,scanned:0};
+    const page=canIndexNodePath(this.app, id)?id===TAG_ROOT_PATH?this.tagRootPage():this.semanticPage(id):undefined;if(!page||page.path!==id)return{items:[],truncated:false,scanned:0};
     const source=this.semanticRelationSource(page),items:PublicRelationship[]=[];let scanned=0,truncated=false;
     const roles:readonly Exclude<Role,'sibling'>[]=role?[role]:['parent','child','left','right','previous','next'];
-    for(const relation of source.page.neighbours.values()){
+    for(const relation of this.tagRootRelations(source.page)){
       if(cancelled())throw new PublicApiError('CANCELLED','Request was cancelled');scanned++;
       if(relation.isHidden||!canIndexNodePath(this.app, relation.target.path))continue;
       for(const currentRole of roles){
@@ -5528,6 +5538,7 @@ export class GraphIndex {
    */
   get(path: string): GraphPage | undefined {
     if (!canIndexNodePath(this.app, path)) return undefined;
+    if (path === TAG_ROOT_PATH) return this.tagRootPage();
     if (/^(?:https?|obsidian):\/\//i.test(path)) {
       path = canonicalWebUrl(path);
       const canonical = this.state.pages.get(path);
@@ -6901,6 +6912,7 @@ export class GraphIndex {
     for (const waiter of this.urlReadWaiters.splice(0)) waiter.ready(false);
     this.searchEntries = [];
     this.physicalSearchEntries.clear();
+    this.hostTagCatalogReady = false;
     this.hostTagSearchPaths.clear();
     this.hostFolderSearchEvents.clear(); this.hostFolderSearchIdentities = new WeakMap();
     this.retiredHostTagPaths.clear();
@@ -12765,6 +12777,13 @@ export class GraphIndex {
       let primary = 0;
       switch (order) {
         case "name-desc": primary = naturalCompare(b.title, a.title); break;
+        case "note-type-asc":
+        case "note-type-desc": {
+          const aType = a.item.page.noteType, bType = b.item.page.noteType;
+          primary = !aType ? (bType ? 1 : 0) : !bType ? -1
+            : order === "note-type-asc" ? naturalCompare(aType, bType) : naturalCompare(bType, aType);
+          break;
+        }
         case "modified-desc": primary = b.modified - a.modified; break;
         case "modified-asc": primary = a.modified - b.modified; break;
         case "created-desc": primary = b.created - a.created; break;
@@ -12809,7 +12828,8 @@ export class GraphIndex {
     const semantic = preparedSource ?? this.semanticRelationSource(page);
     const source = semantic.page;
     const savedRelationships = this.savedFileRelationshipPreviews(source);
-    const signature = this.relationViewSignature() + (definedOnly ? "\u0001defined" : "");
+    const signature = this.relationViewSignature() + (definedOnly ? "\u0001defined" : "")
+      + (source.path === TAG_ROOT_PATH ? `\u0001${this.hostPreview.tagObservationRevision(TAG_ROOT_PATH)}` : "");
     const cached = this.relationViewCache.get(source);
     if (!savedRelationships && cached?.signature === signature) return cached;
 
@@ -12875,7 +12895,7 @@ export class GraphIndex {
 
     const concreteRoles: Array<Exclude<Role, "sibling">> = ["parent", "child", "left", "right", "previous", "next"];
     const relations = savedRelationships ? new Map([...source.neighbours, ...savedRelationships]) : source.neighbours;
-    for (const relation of relations.values()) {
+    for (const relation of this.tagRootRelations(source, relations)) {
       if (relation.isHidden || relation.target.isFolder && !this.currentSearchFolder(relation.target)) continue;
       // Folder/tag membership requires a live physical note. A coherent cached view may retain
       // a deleted endpoint as a virtual page for ordinary Markdown links; that does not keep it
@@ -12932,6 +12952,7 @@ export class GraphIndex {
     }
     if (countProof && !hasPairOverlay && !savedRelationships && !definedOnly) {
       for (const gate of ["top", "bottom", "left", "right"] as const) {
+        if (gate === "top" && source.isTag && isTopLevelTagPath(source.path)) continue;
         // The narrow incidence may not account for the independently certified total.
         if (gate === "left" || gate === "right") delete gateStats[gate].lateralCounts;
         Object.assign(gateStats[gate], countProof[gate], { complete: true });
@@ -12966,7 +12987,7 @@ export class GraphIndex {
   semanticParentPages(page: GraphPage): GraphPage[] {
     const semantic = this.semanticRelationSource(page);
     const result: GraphPage[] = [];
-    for (const relation of semantic.page.neighbours.values()) {
+    for (const relation of this.tagRootRelations(semantic.page)) {
       if (relation.isHidden) continue;
       if (classifyRelation(relation, "parent", this.relationshipInference(page.path, relation.target.path, semantic.settings.inferAllLinksAsFriends)) === null) continue;
       result.push(this.get(relation.target.path) ?? relation.target);
@@ -12996,7 +13017,7 @@ export class GraphIndex {
     };
 
     const roles = ["parent", "child", "left", "right", "previous", "next"] as const;
-    for (const relation of semantic.page.neighbours.values()) {
+    for (const relation of this.tagRootRelations(semantic.page)) {
       if (relation.isHidden || !(targetPaths.has(relation.target.path) || admit?.(relation.target)) || !this.isVisiblePage(relation.target)) continue;
       for (const role of roles) {
         const relationType = classifyRelation(relation, role, this.relationshipInference(semantic.page.path, relation.target.path, semantic.settings.inferAllLinksAsFriends));
@@ -13018,6 +13039,11 @@ export class GraphIndex {
 
   isConnected(source: GraphPage, targetPath: string): boolean {
     if (/^(?:https?|obsidian):\/\//i.test(targetPath)) targetPath = canonicalWebUrl(targetPath);
+    if (source.path === TAG_ROOT_PATH || targetPath === TAG_ROOT_PATH) {
+      const tag = source.path === TAG_ROOT_PATH ? targetPath : source.path;
+      return isTopLevelTagPath(tag) && (this.hostPreview.hasTag(tag) || this.state.pages.get(tag)?.isTag === true)
+        && !this.retiredHostTagPaths.has(tag);
+    }
     const semanticSource = this.semanticRelationSource(source).page;
     if (semanticSource.neighbours.has(targetPath)) return true;
     const target = this.get(targetPath);
@@ -13337,6 +13363,7 @@ export class GraphIndex {
         if (entry && this.currentSearchFolder(entry.page)) next.set(path, entry); else next.delete(path);
       }
       this.physicalSearchEntries = next;
+      this.hostTagCatalogReady = true;
       this.physicalSearchMerge = null;
       this.invalidateSearchCatalog();
       this.emitPresentation();
@@ -13423,6 +13450,34 @@ export class GraphIndex {
       primaryStyleTag: null, styleTags: [], maxLabelLength: 0 };
   }
 
+  private tagRoot: GraphPage | undefined;
+
+  private tagRootPage(): GraphPage {
+    return this.tagRoot ??= this.hostTagSearchPage(TAG_ROOT_PATH);
+  }
+
+  /** Compose navigation edges over published metadata and warm tag pages. The root does
+   * not acquire source evidence or change the persisted tag tree. */
+  private *tagRootRelations(page: GraphPage, relations = page.neighbours): IterableIterator<Relation> {
+    yield* relations.values();
+    if (!page.isTag) return;
+    if (isTopLevelTagPath(page.path)) {
+      yield {...emptyRelation<GraphPage>(), target: this.tagRootPage(), isParent: true,
+        parentType: RelationType.DEFINED, parentTypeDefinition: "tag-tree", direction: LinkDirection.TO};
+      return;
+    }
+    if (page.path !== TAG_ROOT_PATH) return;
+    const children = new Set(this.hostPreview.topLevelTags());
+    // Warm tag pages are navigable before the native metadata catalog has finished publishing.
+    if (!this.hostTagCatalogReady) for (const path of this.state.pages.keys()) if (isTopLevelTagPath(path)) children.add(path);
+    for (const path of children) {
+      if (this.retiredHostTagPaths.has(path)) continue;
+      const target = this.get(path) ?? this.physicalSearchEntries.get(path)?.page ?? this.hostTagSearchPage(path);
+      yield {...emptyRelation<GraphPage>(), target, isChild: true,
+        childType: RelationType.DEFINED, childTypeDefinition: "tag-tree", direction: LinkDirection.FROM};
+    }
+  }
+
   /** Native folder availability shares the existing legacy identity, with no tree incidence. */
   private hostFolderSearchPage(folder: TFolder): GraphPage {
     const page: GraphPage = { path: !folder.path || folder.path === "/" ? "folder:/" : `folder:${folder.path}`, name: folder.name || "/",
@@ -13443,6 +13498,7 @@ export class GraphIndex {
   private refreshHostTagSearchAvailability(paths: Iterable<string>): void {
     let changed = false;
     for (const path of paths) {
+      if (path === TAG_ROOT_PATH) continue;
       const existing = this.physicalSearchEntries.get(path);
       if (this.hostPreview.hasTag(path)) {
         this.dirtyHostTagPaths.add(path);
@@ -13598,6 +13654,8 @@ export class GraphIndex {
       this.searchCandidateCache.delete(oldest.value);
     }
 
-    return best.map((item) => item.page.url ? this.get(item.page.path) ?? item.page : item.page);
+    const results = best.map((item) => item.page.url ? this.get(item.page.path) ?? item.page : item.page);
+    if (tagQuery && q === "#") return [this.tagRootPage(), ...results].slice(0, max);
+    return results;
   }
 }

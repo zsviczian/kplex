@@ -27,10 +27,12 @@ export function elementStyleSourceLabel(source: ElementStyleSource, translate: T
 
 /** Recheck the originating surface on selection; native submenu ownership/cleanup stays shared. */
 export function addElementStyleMenu(menu: Menu, sources: readonly ElementStyleSource[], translate: Translator,
-  current: () => boolean, open: (source: ElementStyleSource) => void): void {
-  const entries = uniqueElementStyleSources(sources);if (!entries.length) return;
+  current: () => boolean, open: (source: ElementStyleSource) => void, createTagStyle?: () => void): void {
+  const entries = uniqueElementStyleSources(sources);if (!entries.length && !createTagStyle) return;
   addNativeSubmenu(menu, translate("styleSources.menu"), "palette", submenu => {
     addElementStyleActions(submenu, entries, translate, current, open);
+    if (createTagStyle) submenu.addItem(item => item.setTitle(translate("styleSources.createTagStyle")).setIcon("plus")
+      .onClick(() => {if (current()) createTagStyle();}));
   });
 }
 

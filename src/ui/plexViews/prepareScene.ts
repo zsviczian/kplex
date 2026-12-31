@@ -47,7 +47,7 @@ function sharedGroupBadge(members: readonly PlexOccurrence[]): PlexNodeBadge | u
 
 type SceneRead = Pick<GraphIndex, "get" | "neighbours" | "sortNeighbours" | "titleFor" | "captureSemanticGateRead" | "isVisiblePage" | "explainRelationship">
   & Partial<Pick<GraphIndex, "viewScopeCoverage" | "cachedViewRelation">>;
-export type PreparedViewScene = Readonly<{scene: HostPlexScene; projection: PlexProjection | null; failure: boolean}>;
+export type PreparedViewScene = Readonly<{scene: HostPlexScene; projection: PlexProjection | null; failure: boolean; unfilteredPreparation?: PlexProjection}>;
 
 /** A failed policy keeps only the current canonical attention/editor host. It neither reuses old graph payloads nor acquires sources. */
 export function attentionFallbackScene(source: Pick<GraphIndex, "get" | "titleFor"> & NodeDetailsRead, attention: string, settings: KplexSettings,
@@ -297,7 +297,7 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
         role, relationType: relation?.relationType, typeDefinition: relation?.typeDefinition, linkDirection: relation?.linkDirection,
         ...(occurrence.branch ? {branch: occurrence.branch, semanticSourceId: occurrence.branch.parent ? occurrences.get(occurrence.branch.parent)?.nodeId : undefined} : {}),
         physicalPorts: occurrence.ports ?? {}, peerPort: occurrence.peerPort, x: 0, y: 0, ...size, label, style, ...deferredNodeCounts()};
-      const matching = occurrence.section ? true : matches(node);
+      const matching = occurrence.section || occurrence.id === projection.entry || occurrence.id === rootOccurrence || matches(node);
       if (matching || occurrence.id === legacyEditor || boundEditor) matched.add(occurrence.id);
       if (!matching && occurrence.id !== legacyEditor && !boundEditor && !definition.hierarchy) continue;
       nodes.set(occurrence.id, node); measurements.push({id: occurrence.id, ...size, expandedWidth: size.width, expandedReserve: 0,
@@ -495,6 +495,6 @@ export function prepareViewScene(definition: PlexViewDefinition, read: PlexViewR
         || mark.variant !== undefined && mark.variant !== "generating" && mark.variant !== "regulating") throw new Error("Invalid decoration guide");
     }
     if (sectionHost && !sectionHost.isCurrent()) throw new Error("Retired section revision");
-    return {scene, projection: filtered, failure: false};
+    return {scene, projection: filtered, failure: false, ...(definition.hierarchy && projection.preparation ? {unfilteredPreparation: projection} : {})};
   } catch { return {scene: empty, projection: null, failure: true}; }
 }

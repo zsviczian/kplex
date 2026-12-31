@@ -19,7 +19,7 @@ import {CanvasViewChoices} from "./plexViews/CanvasViewChoices";
 import type {CanvasViewContributionController} from "./plexViews/CanvasViewContributionController";
 import type { GraphIndex } from "../index/GraphIndex";
 import type { GraphPage, Role, NodeStyle, LinkStyle } from "../types";
-import type { NodeSortOrder } from "../settings";
+import {NODE_SORT_OPTIONS, type NodeSortOrder} from "../core/plex/nodeSortOrder";
 import {colorIdentityText, type ColorValue} from "../core/contracts/colorValue";
 import { createGraphLensId, defaultGraphLensStyle, validateGraphLensExpression, type GraphLensDefinition, type GraphLensMode, type GraphLensScope, type GraphLensStyle } from "../lens/GraphLens";
 import {
@@ -555,14 +555,7 @@ export function PlexFilter({
       <label aria-label={fixedDocumentLayout ? translate("elastic.fixedLayout") : undefined}
         data-kplex-long-press-tooltip={fixedDocumentLayout || undefined}>{translate("filter.sortWithinZone")}
         <select value={sortOrder} disabled={fixedDocumentLayout} onChange={(event) => onSortOrderChange(event.currentTarget.value as NodeSortOrder)}>
-        <option value="name-asc">{translate("filter.sortNameAsc")}</option>
-        <option value="name-desc">{translate("filter.sortNameDesc")}</option>
-        <option value="modified-desc">{translate("filter.sortModifiedDesc")}</option>
-        <option value="modified-asc">{translate("filter.sortModifiedAsc")}</option>
-        <option value="created-desc">{translate("filter.sortCreatedDesc")}</option>
-        <option value="created-asc">{translate("filter.sortCreatedAsc")}</option>
-        <option value="connections-desc">{translate("filter.sortConnectionsDesc")}</option>
-        <option value="connections-asc">{translate("filter.sortConnectionsAsc")}</option>
+        {NODE_SORT_OPTIONS.map(([order, label]) => <option key={order} value={order}>{translate(label)}</option>)}
       </select></label>
     </section>
 

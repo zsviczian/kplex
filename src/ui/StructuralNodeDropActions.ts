@@ -12,7 +12,7 @@ import { MoveToFolderModal } from "./MoveToFolderModal";
 import { TagAssignmentModal } from "./TagAssignmentModal";
 import { tagMembershipPair } from "./structuralConnectionActions";
 import { normalizeFieldName } from "../core/contracts/fieldName";
-import { reparentedTagPath } from "../core/graph/tagPaths";
+import { reparentedTagPath, TAG_ROOT_PATH } from "../core/graph/tagPaths";
 
 export type StructuralDropOptions = Readonly<{immediateMove?: boolean; semanticRole?: RelationshipRole; current?: () => boolean}>;
 
@@ -30,7 +30,7 @@ export function tagHierarchyDrop(origin: GraphPage, target: GraphPage, role: str
   if (role !== "child" && role !== "parent") return null;
   const [source, parent] = role === "child" ? [target, origin] : [origin, target];
   const from = graphTagValue(source), under = graphTagValue(parent);
-  const to = from && under ? reparentedTagPath(from, under) : null;
+  const to = from && (under || parent.path === TAG_ROOT_PATH) ? reparentedTagPath(from, under) : null;
   return from && to ? {from, to} : null;
 }
 

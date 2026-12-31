@@ -84,6 +84,22 @@ test('queued visibility choices compose with later non-default and unknown setti
   `),true);
 });
 
+test('individual menu visibility writes rebase after bulk changes and lift the attachment gate for one category',async()=>{
+  assert.equal(await scenario(`
+    const p=await create(),keys=['showDocumentAttachments','showImageAttachments','showMediaAttachments','showOtherAttachments'];
+    p.settings.showPageNodes=true;
+    const bulk=p.setContentVisibility('lenses',false);
+    const image=p.setContentVisibility('lenses',true,'showImageAttachments');
+    const markdown=p.setContentVisibility('lenses',true,'showPageNodes');
+    equal(await Promise.all([bulk,image,markdown]),[true,true,true],'Explicit choices commit in order');
+    equal(keys.map(key=>p.settings[key]),[false,true,false,false],'Only images are visible');
+    check(p.settings.showAttachments&&p.settings.showPageNodes&&!p.settings.showTagNodes,'Independent options are retained');
+    const restored=M.migrateAndMergeSettings(disk);
+    equal(keys.map(key=>restored[key]),[false,true,false,false],'Independent options survive reload');
+    equal([p.writes.length,p.work.notifications],[3,3],'One presentation notification per committed choice');
+  `),true);
+});
+
 test('native buttons disable no-ops, reject repeat clicks and restore truthful failure state',async()=>{
   assert.equal(await scenario(`
     const p=await create(),tab=new M.KplexSettingTab({},p),root=document.body.createDiv();

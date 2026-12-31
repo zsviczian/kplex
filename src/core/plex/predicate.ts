@@ -9,7 +9,7 @@ export type GraphPredicateRead = Readonly<{status: "available"; value: unknown; 
   | Readonly<{status: "unavailable" | "unsupported"; reason: "metadata" | "selector" | "relationship" | "value"}>;
 export type GraphPredicateResult = Readonly<{status: "available"; value: boolean}>
   | Exclude<GraphPredicateRead, {status: "available"}>;
-const PAGE_KEYS = new Set(["path", "name", "aliases", "tags", "noteType", "url", "isFolder", "isTag", "mtime"]);
+const PAGE_KEYS = new Set(["path", "name", "aliases", "tags", "tag", "kind", "noteType", "url", "isFolder", "isTag", "mtime"]);
 const FILE_KEYS = new Set(["path", "name", "basename", "extension", "mtime", "ctime", "size", "tags"]);
 const EDGE_KEYS = new Set(["role", "relationType", "kind", "definition", "linkDirection", "direction", "sourcePath", "targetPath"]);
 const EVIDENCE_KEYS = new Set(["id", "sourcePath", "targetPath", "role", "relationType", "direction", "declaredByPath", "declaredTargetPath", "declaredRole",
@@ -39,6 +39,7 @@ export type GraphPredicateFunction =
   | "text.endsWith"
   | "collection.contains"
   | "tags.has"
+  | "tags.hasAny"
   | "value.exists"
   | "file.inFolder";
 
@@ -212,6 +213,15 @@ function tagsHave(value: unknown, query: unknown): boolean {
   });
 }
 
+/** Match an explicit menu choice in time proportional to the node's own tags. */
+function tagsHaveAny(value: unknown, query: unknown): boolean {
+  if (!(query instanceof Set)) return false;
+  return collectionValues(value).some(item => {
+    const tag = normalizeTag(item);
+    return tag !== null && query.has(tag);
+  });
+}
+
 function valueExists(value: unknown): boolean {
   if (value === null || value === undefined) return false;
   if (typeof value === "string") return value.trim().length > 0;
@@ -273,6 +283,7 @@ function evaluateAtomic(expression: Extract<GraphPredicateExpression, {kind: "co
   if (expression.functionName === "text.endsWith") return textEndsWith(args[0], args[1]);
   if (expression.functionName === "collection.contains") return collectionContains(args[0], args[1]);
   if (expression.functionName === "tags.has") return tagsHave(args[0], args[1]);
+  if (expression.functionName === "tags.hasAny") return tagsHaveAny(args[0], args[1]);
   if (expression.functionName === "value.exists") return valueExists(args[0]);
   return fileInFolder(args[0], args[1]);
 }
@@ -375,6 +386,8 @@ export class GraphPredicateEngine {
     if (key === "name") return page.name;
     if (key === "aliases") return page.aliases;
     if (key === "tags") return page.tags;
+    if (key === "tag") return page.kind === "tag" ? page.path?.slice(4) : undefined;
+    if (key === "kind") return page.kind;
     if (key === "noteType") return page.noteType;
     if (key === "url") return page.url;
     if (key === "isFolder") return page.kind === "container";

@@ -15,9 +15,9 @@ import ts from "typescript";
 // The real convergence adapter is exercised with host events, not replaced by an immediate success.
 const metadataTemp = mkdtempSync(join(tmpdir(), "kplex-created-metadata-"));
 process.on("exit", () => rmSync(metadataTemp, { recursive: true, force: true }));
-await build({ stdin: { contents: 'export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export {canIndexPath} from "./src/adapters/obsidian/indexPathPolicy"; export {PartialRelatedFileError} from "./src/adapters/obsidian/relatedFileOutcome"; export {ReciprocalRelationshipWriteError} from "./src/adapters/obsidian/reciprocalRelationshipWrite"; export {gateCreationRole,gateGroupRole} from "./src/ui/features/gateRelationshipIntent"; export { normalizeFieldName } from "./src/core/contracts/fieldName"; export { relationLabel } from "./src/core/plex/directionalRelationCaption"; export { captureSurfaceContinuation } from "./src/ui/surfaceContinuation"; export { createTranslator } from "./src/lang/index";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
+await build({ stdin: { contents: 'export * from "./src/adapters/obsidian/relationshipMetadataWrite"; export {canIndexPath} from "./src/adapters/obsidian/indexPathPolicy"; export {PartialRelatedFileError} from "./src/adapters/obsidian/relatedFileOutcome"; export {ReciprocalRelationshipWriteError} from "./src/adapters/obsidian/reciprocalRelationshipWrite"; export {gateCreationRole,gateGroupRole} from "./src/ui/features/gateRelationshipIntent"; export { normalizeFieldName } from "./src/core/contracts/fieldName"; export { relationLabel } from "./src/core/plex/directionalRelationCaption"; export { captureSurfaceContinuation } from "./src/ui/surfaceContinuation"; export { createTranslator } from "./src/lang/index"; export {TAG_ROOT_PATH} from "./src/core/graph/tagPaths";', resolveDir: fileURLToPath(new URL("..", import.meta.url)) },
   outfile: join(metadataTemp, "observer.mjs"), bundle: true, platform: "node", format: "esm" });
-const { canIndexPath,gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelatedFileError, SavedRelationshipPendingError: ActualSavedPendingError, ReciprocalRelationshipWriteError, normalizeFieldName: actualNormalizeFieldName, relationLabel: label, captureSurfaceContinuation, createTranslator }
+const { canIndexPath,gateCreationRole,gateGroupRole,writeRelationshipMetadata, PartialRelatedFileError, SavedRelationshipPendingError: ActualSavedPendingError, ReciprocalRelationshipWriteError, normalizeFieldName: actualNormalizeFieldName, relationLabel: label, captureSurfaceContinuation, createTranslator, TAG_ROOT_PATH }
   = await import(pathToFileURL(join(metadataTemp, "observer.mjs")));
 
 /** Compile a production callback/method; class-field arrows capture the supplied owning instance. */
@@ -28,7 +28,8 @@ function productionFunction(path, name, dependencies) {
   const source = ts.createSourceFile(path, readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let expression;
   function visit(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) expression = node.initializer.getText(source);
+    if (expression) return;
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer) expression = node.initializer.getText(source);
     if (ts.isFunctionDeclaration(node) && node.name?.text === name) expression = node.getText(source);
     if (ts.isMethodDeclaration(node) && node.name.getText(source) === name) expression = `${node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword) ? "async " : ""}function ${name}${node.getText(source).slice(node.getText(source).indexOf("("))}`;
     if (ts.isPropertyDeclaration(node) && node.name.getText(source) === name && node.initializer) expression = `function (...args) { return (${node.initializer.getText(source)})(...args); }`;
@@ -40,7 +41,7 @@ function productionFunction(path, name, dependencies) {
   return Function(...Object.keys(dependencies), `${output}\nreturn selected;`)(...Object.values(dependencies));
 }
 
-const tagMembershipPair = productionFunction("src/ui/structuralConnectionActions.ts", "tagMembershipPair", {});
+const tagMembershipPair = productionFunction("src/ui/structuralConnectionActions.ts", "tagMembershipPair", {TAG_ROOT_PATH});
 const eligibleRelationshipOwner = productionFunction("src/adapters/obsidian/relationshipOwner.ts", "eligibleRelationshipOwner", {});
 const structuralDropKind = productionFunction("src/ui/StructuralNodeDropActions.ts", "structuralDropKind", {tagMembershipPair});
 

@@ -42,6 +42,9 @@ test('tag drop follows the source gate, without ontology or same-parent relinks'
  const tag=name=>page({isTag:true,path:`tag:${name}`});
  assert.deepEqual(api.tagHierarchyDrop(tag('media'),tag('books'),'child'),{from:'books',to:'media/books'});
  assert.deepEqual(api.tagHierarchyDrop(tag('books'),tag('media'),'parent'),{from:'books',to:'media/books'});
+ assert.deepEqual(api.tagHierarchyDrop(tag('media/books'),tag('#'),'parent'),{from:'media/books',to:'books'});
+ assert.equal(api.tagHierarchyDrop(tag('#'),tag('media'),'parent'),null);
+ assert.equal(api.tagHierarchyDrop(tag('media'),tag('#'),'parent'),null);
  assert.equal(api.tagHierarchyDrop(tag('books'),tag('media'),'left'),null);
  assert.equal(api.tagHierarchyDrop(tag('media'),tag('media/books'),'child'),null);
  assert.equal(api.tagHierarchyDrop(tag('media/books'),tag('media'),'child'),null);
@@ -142,6 +145,12 @@ test('canvas tag appearance uses the full tag path while keeping structural styl
   backgroundColor:'#123456',strokeWidth:2,strokeStyle:'dashed',prefix:'Read ',textContrast:'explicit'});
  assert.deepEqual(api.canvasNodeIcons(tag,style),['tag','book-open']);
  assert.equal(api.extraCanvasTagIconWidth(tag,style,true),22);
+ const descendant=page({path:'tag:media/books/business',isTag:true,name:'business'});
+ const inheritedBranch=api.resolveNodeStyle(descendant,null,'child',configuration);
+ assert.equal(inheritedBranch.backgroundColor,'#123456');
+ assert.equal(inheritedBranch.prefix,'Read ');
+ assert.equal(inheritedBranch.icon,'book-open');
+ assert.equal(api.noteTypePreviewStyle('media/books/business',configuration).prefix,'Read ');
  const plain=api.resolveNodeStyle(page({path:'tag:other',isTag:true}),null,'child',configuration);
  assert.deepEqual(api.canvasNodeIcons(tag,plain),['tag']);assert.equal(plain.borderColor,'#d0b040');
  assert.equal(plain.textContrast,'standard');

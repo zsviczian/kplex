@@ -2,6 +2,10 @@
 
 A note type is a tag selected as a note's primary type and node style. The normal tag node remains searchable, navigable and pinnable. Other tags keep their usual meaning.
 
+The tag tree starts at `#`. Open it from the parent gate of a top-level tag or search for `#` in Find. Each top-level tag appears under this root, and nested tags keep their existing parent.
+
+Right-click a tag and choose **Appearance sources → Create tag style…** to start a style for its full path. The menu lists the tag's style once it is configured. A nested tag inherits appearance fields from its ancestors. Each more specific style can change individual fields, so a tag can inherit the background from `#media` and the label prefix from `#media/book`.
+
 The default selector is `Note type`. Change its name under **Settings → K-Plex → Visual styling → Node styling → Note type property** if your vault uses another name.
 
 ```yaml

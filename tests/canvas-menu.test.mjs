@@ -13,10 +13,18 @@ import test from 'node:test';
 const dir=mkdtempSync(join(tmpdir(),'kplex-canvas-menu-'));
 process.on('exit',/** Retire only this suite's emitted fixture. */()=>rmSync(dir,{recursive:true,force:true}));
 const stub=join(dir,'obsidian.cjs');
-writeFileSync(stub,`exports.Menu=class{items=[];addItem(cb){const item={setTitle(v){this.title=v;return this},setIcon(v){this.icon=v;return this},setChecked(v){this.checked=v;return this},setDisabled(v){this.disabled=v;return this},setIsLabel(v){this.isLabel=v;return this},onClick(v){this.click=v;return this}};if(exports.Menu.nativeSubmenus)item.setSubmenu=function(){return this.submenu??=new exports.Menu()};cb(item);this.items.push(item)}addSeparator(){this.items.push({separator:true})}};
+writeFileSync(stub,`exports.Menu=class{
+ items=[];selected=-1;shown=true;
+ setUseNativeMenu(value){this.useNativeMenu=value;}
+ addItem(cb){const menu=this;const item={menu,setTitle(v){this.title=v;return this},setIcon(v){this.icon=v;return this},setChecked(v){this.checked=v;return this},setDisabled(v){this.disabled=v;return this},setIsLabel(v){this.isLabel=v;return this},onClick(v){this.click=v;return this},handleEvent(event){if(!this.disabled)menu.runItemAction(this,event,this.click)}};if(exports.Menu.nativeSubmenus)item.setSubmenu=function(){if(!this.submenu){this.submenu=new exports.Menu();this.submenu.ownerItem=this;}return this.submenu;};this.items.push(item);cb(item)}
+ addSeparator(){this.items.push({separator:true})}
+ hide(){this.shown=false;}
+ runItemAction(row,event,action){action?.(event);this.hide();for(let menu=this.ownerItem?.menu;menu;menu=menu.ownerItem?.menu)menu.hide();}
+ onEnter(event){this.items[this.selected]?.handleEvent?.(event);this.hide();return false;}
+};
 `);
-await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/ui/plexContextMenu';export{Menu}from'obsidian';`},outfile:join(dir,'suite.cjs'),bundle:true,platform:'node',format:'cjs',alias:{obsidian:stub}});
-const{createPlexContextMenu,Menu}=(await import(pathToFileURL(join(dir,'suite.cjs')))).default;
+await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/ui/plexContextMenu';export * from './src/lens/AutoLens';export {GraphPredicateEngine} from './src/core/plex/predicate';export {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';export{Menu}from'obsidian';`},outfile:join(dir,'suite.cjs'),bundle:true,platform:'node',format:'cjs',alias:{obsidian:stub}});
+const{createPlexContextMenu,Menu,autoLensCatalog,matchesAutoLensOntology,compileAutoLens,isAutoLensActive,EMPTY_AUTO_LENS,GraphPredicateEngine,ontologyConfiguration}=(await import(pathToFileURL(join(dir,'suite.cjs')))).default;
 
 test('desktop canvas menu routes settings/display/playback/background and ends with support',/** Checked states belong to the caller and support is invoked synchronously. */()=>{
  const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:true,fullscreen:false,fullscreenAvailable:true,runAction:id=>calls.push(id),reportBug:()=>calls.push('report'),breadcrumbsAvailable:true,publishAvailable:true});
@@ -45,6 +53,81 @@ test('Read-only is checked and toggled through its owning canvas menu', () => {
  assert.equal(build('first').checked,false);
 });
 
+test('Sort, saved lenses and Autolens dispatch to the view that opened the menu', () => {
+ Menu.nativeSubmenus=true;
+ try {
+  const calls=[];
+  let live=true;
+  const options={sort:'note-type-asc',setSort:order=>calls.push(order),
+   lenses:[{id:'one',name:'One',enabled:true},{id:'two',name:'Two',enabled:false}],lensesReadOnly:false,
+   setLensEnabled:async(id,enabled)=>calls.push([id,enabled]),autoLens:{tags:new Set(['books']),kinds:null,ontology:null},
+   setAutoLens:(key,selection)=>calls.push([key,selection&&[...selection]])};
+  const catalog={tags:[['books','#books'],['media','#media']],ontology:[['inferred',''],['ontology:cites','Cites']]};
+  const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
+   runAction(){},reportBug(){},graphViewMenu:options,autoLensCatalog:catalog,current:()=>live});
+  const find=(menu,title)=>menu.items.find(item=>item.title?.replace(/^✓ /,'')===title);
+  const sort=find(menu,'filter.sortMenu').submenu,lenses=find(menu,'filter.graphLenses').submenu;
+  assert.equal(find(sort,'filter.sortNoteTypeAsc').checked,true);
+  find(sort,'filter.sortNoteTypeDesc').click();
+  find(lenses,'Two').click();
+  find(lenses,'visibility.disableAll').click();
+  const auto=find(lenses,'filter.autoLens').submenu,tags=find(auto,'filter.visibilityTags').submenu;
+  assert.equal(find(tags,'#media').checked,false);
+  find(tags,'filter.autoLensInvert').click();
+  const ontology=find(auto,'node.gateAnalytics.ontologyHeading').submenu;
+  find(ontology,'node.gateAnalytics.inferred').click();
+  live=false;
+  find(lenses,'visibility.enableAll').click();
+  find(tags,'filter.autoLensSelectAll').click();
+  assert.deepEqual(calls,['note-type-desc',['two',true],[null,false],['tags',['media']],['ontology',['ontology:cites']]]);
+ } finally {Menu.nativeSubmenus=false;}
+});
+
+test('Autolens lists represented tags and ontology without inventing fields for structural edges', () => {
+ const relationships=[{relationType:1,typeDefinition:'Cites, Supports'},{relationType:2},{relationType:1,typeDefinition:'tag-tree'}];
+ const catalog=autoLensCatalog([
+  {path:'tag:#',tags:[],isTag:true},
+  {path:'read.md',tags:['#Books/Sci-fi','#Research'],isTag:false},
+  {path:'tag:research',tags:[],isTag:true},
+ ],relationships);
+ assert.deepEqual(catalog.tags.map(([key])=>key),['books/sci-fi','research']);
+ assert.deepEqual(catalog.ontology.map(([key])=>key),['inferred','ontology:cites','ontology:supports']);
+ const selected=new Set(['ontology:supports']);
+ assert.equal(matchesAutoLensOntology(selected,relationships[0]),true);
+ assert.equal(matchesAutoLensOntology(selected,relationships[1]),false);
+ assert.equal(matchesAutoLensOntology(selected,relationships[2]),true);
+});
+
+test('Autolens tag selection keeps untagged notes and composes with the node-type filter', () => {
+ const engine=new GraphPredicateEngine(), selection={...EMPTY_AUTO_LENS,tags:new Set(['kept'])};
+ const matches=(options,node)=>engine.matches(compileAutoLens(null,options),{node:{node},edge:{relationType:2}});
+ assert.equal(matches(selection,{kind:'document',tags:[]}),true);
+ assert.equal(matches(selection,{kind:'document',tags:['#removed']}),false);
+ assert.equal(matches(selection,{kind:'document',tags:['#Kept','#removed']}),true);
+ assert.equal(matches(selection,{kind:'tag',path:'tag:removed',tags:[]}),false);
+ assert.equal(matches({...selection,tags:new Set()},{kind:'document',tags:[]}),true);
+ assert.equal(matches({...selection,kinds:new Set()},{kind:'document',tags:[]}),false);
+ assert.equal(isAutoLensActive(EMPTY_AUTO_LENS),false);
+ assert.equal(isAutoLensActive(selection),true);
+ assert.equal(isAutoLensActive({...EMPTY_AUTO_LENS,ontology:new Set(['inferred'])}),true);
+});
+
+test('Autolens makes configured reciprocal fields one choice even when only one side is visible', () => {
+ const {pairs}=ontologyConfiguration({ontologyPairingVersion:1,hierarchy:{parents:[],children:['Children / Parent'],leftFriends:[],rightFriends:[],previous:[],next:[],hidden:[],exclusions:[]}});
+ const child={relationType:1,typeDefinition:'children'}, parent={relationType:1,typeDefinition:'PARENT'};
+ const unpaired={relationType:1,typeDefinition:'Cites'};
+ const catalog=autoLensCatalog([],[child,parent,unpaired],pairs).ontology;
+ assert.deepEqual(catalog.map(([,label])=>label),['Children / Parent','Cites']);
+ const [pair,other]=catalog;
+ assert.deepEqual(autoLensCatalog([],[parent],pairs).ontology,[pair]);
+ assert.equal(matchesAutoLensOntology(new Set([pair[0]]),child,pairs),true);
+ assert.equal(matchesAutoLensOntology(new Set([pair[0]]),parent,pairs),true);
+ assert.equal(matchesAutoLensOntology(new Set([other[0]]),child,pairs),false);
+ assert.equal(matchesAutoLensOntology(new Set([other[0]]),parent,pairs),false);
+ const combined={relationType:1,typeDefinition:'Parent, Cites'};
+ assert.equal(matchesAutoLensOntology(new Set([other[0]]),combined,pairs),true);
+});
+
 test('Visibility groups the twelve current flags and the shared bulk actions', () => {
  Menu.nativeSubmenus=true;
  try {
@@ -52,7 +135,7 @@ test('Visibility groups the twelve current flags and the shared bulk actions', (
   const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
    runAction(){},reportBug(){},
    visibility:{values:{showPageNodes:true,showAttachments:true,showImageAttachments:false,renderSiblings:true,showCrossLinks:false},
-    toggle:key=>calls.push(key),setAll:enabled=>calls.push(enabled)}});
+    set:async(enabled,key)=>calls.push(key??enabled)}});
   const items=menu.items.find(row=>row.title==='filter.visibility').submenu.items.filter(row=>!row.separator);
   assert.equal(items.length,14);
   const checked=Object.fromEntries(items.slice(2).map(row=>[row.title,row.checked]));
@@ -74,8 +157,8 @@ test('Visibility offers a theme label toggle independently of bulk visibility', 
    const calls=[];
    const make=(checked,disabled=false)=>createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
     runAction(){},reportBug(){},
-    visibility:{values:{showPageNodes:true},toggle:key=>calls.push(key),setAll:enabled=>calls.push(enabled),
-     relationshipLabels:{checked,disabled,toggle:()=>calls.push("relationship labels")}}});
+    visibility:{values:{showPageNodes:true},set:async(enabled,key)=>calls.push(key??enabled),
+     relationshipLabels:{checked,disabled,set:async()=>calls.push("relationship labels")}}});
    const items=menu=>native?menu.items.find(row=>row.title==='filter.visibility').submenu.items:menu.items;
    const title='settings.ui.show.relationship.labels';
    const enabled=items(make(true));
@@ -105,7 +188,7 @@ test('document canvas visibility disables siblings and keeps bulk changes scoped
     showOtherAttachments:true,showInferredNodes:true,showCrossLinks:true,renderSiblings:false};
   const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
    runAction(){},reportBug(){},
-   visibility:{values,fixedDocumentLayout:true,toggle:key=>calls.push(key),setAll:enabled=>calls.push(enabled)}});
+   visibility:{values,fixedDocumentLayout:true,set:async(enabled,key)=>calls.push(key??enabled)}});
   const items=menu.items.find(row=>row.title==='filter.visibility').submenu.items;
   const siblings=items.find(row=>row.title==='filter.siblings');
   assert(siblings.disabled);
@@ -113,6 +196,64 @@ test('document canvas visibility disables siblings and keeps bulk changes scoped
   siblings.click();
   items.find(row=>row.title==='filter.crossLinks').click();
   assert.deepEqual(calls,['showCrossLinks']);
+ } finally {Menu.nativeSubmenus=false;}
+});
+
+test('multi-select menu rows stay open across clicks and Enter and show the latest selection', async () => {
+ Menu.nativeSubmenus=true;
+ try {
+  const visibilityWrites=[], lensWrites=[], selections=[];
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  const menu=createPlexContextMenu({translate:key=>key,zen:false,fullscreen:false,fullscreenAvailable:false,
+   runAction(){},reportBug(){},current:()=>true,
+   visibility:{values:{showPageNodes:true},set:async(...intent)=>{visibilityWrites.push(intent);await held;}},
+   graphViewMenu:{sort:'name-asc',setSort(){},lensesReadOnly:false,lenses:[{id:'one',name:'One',enabled:true}],
+    setLensEnabled:async(...intent)=>{lensWrites.push(intent);await held;},autoLens:EMPTY_AUTO_LENS,
+    setAutoLens:(key,value)=>selections.push([key,value&&[...value]])},
+   autoLensCatalog:{tags:[['books','#books'],['media','#media']],ontology:[]}});
+  const find=(group,title)=>group.items.find(row=>row.title?.replace(/^\u2713 /,'')===title);
+  const visibility=find(menu,'filter.visibility').submenu;
+  const event={preventDefault(){}};
+  const press=(group,title)=>{group.selected=group.items.indexOf(find(group,title));group.onEnter(event);};
+  find(visibility,'visibility.disableAll').handleEvent(event);
+  press(visibility,'filter.visibilityImages');
+  assert.equal(find(visibility,'filter.visibilityImages').checked,true);
+  assert.equal(find(visibility,'filter.visibilityDocuments').checked,false);
+  press(visibility,'filter.visibilityImages');
+  assert.equal(find(visibility,'filter.visibilityImages').checked,false);
+  assert.equal(visibility.shown,true);
+  assert.deepEqual(visibilityWrites,[[false,undefined],[true,'showImageAttachments'],[false,'showImageAttachments']]);
+
+  const lenses=find(menu,'filter.graphLenses').submenu;
+  find(lenses,'One').handleEvent(event);
+  assert.equal(find(lenses,'One').checked,false);
+  press(lenses,'visibility.enableAll');
+  assert.equal(find(lenses,'One').checked,true);
+  assert.deepEqual(lensWrites,[['one',false],[null,true]]);
+
+  const autolens=find(lenses,'filter.autoLens');
+  const category=find(autolens.submenu,'filter.visibilityTags'), tags=category.submenu;
+  find(tags,'#books').handleEvent(event);
+  assert.equal(find(tags,'#books').checked,false);
+  assert.match(category.title,/^\u2713 /);
+  press(tags,'#media');
+  assert.equal(find(tags,'#media').checked,false);
+  press(tags,'filter.autoLensSelectAll');
+  assert.equal(find(tags,'#books').checked,true);
+  assert.equal(find(tags,'#media').checked,true);
+  assert.deepEqual(selections,[['tags',['media']],['tags',[]],['tags',null]]);
+  assert.equal(category.title,'filter.visibilityTags');
+  assert.equal(autolens.title,'filter.autoLens');
+  for (const group of [menu,visibility,lenses,autolens.submenu,tags]) {
+   assert.equal(group.shown,true);
+   assert.equal(group.useNativeMenu,false);
+  }
+  const sort=find(menu,'filter.sortMenu').submenu;
+  find(sort,'filter.sortNoteTypeAsc').handleEvent(event);
+  assert.equal(menu.shown,false,'Single-choice commands retain their normal dismissal');
+  release();
+  await held;
  } finally {Menu.nativeSubmenus=false;}
 });
 

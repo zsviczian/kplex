@@ -46,15 +46,31 @@ function tagStyle(page: GraphPage, settings: KplexSettings, selected: NodeStyle)
   return prefixes.size ? { ...primary, prefix: [...prefixes].join("") } : primary;
 }
 
-/** Read the selected tag directly, then its case-equivalent or existing prefix rule. */
+/** Apply legacy prefix matching, then layer actual hierarchy segments from least to most specific. */
 function noteTypeLayers(noteType: string | null | undefined, settings: KplexSettings, kind: "tag" | "note-type" = "note-type"): ElementStyleLayer<NodeStyle>[] {
-  if (!noteType) return [];
-  const name = tagStyleKey(noteType);
-  const key = Object.prototype.hasOwnProperty.call(settings.tagNodeStyles, name) ? name
-    : Object.keys(settings.tagNodeStyles).find(key => key.toLowerCase() === name.toLowerCase());
+  const name = noteType ? tagStyleKey(noteType) : "";
+  if (!name) return [];
+  const hierarchy: string[] = [];
+  for (let path = name; path; ) {
+    hierarchy.unshift(path);
+    const separator = path.lastIndexOf("/");
+    path = separator < 0 ? "" : path.slice(0, separator);
+  }
+  const identities = new Map(hierarchy.map(path => [path.toLowerCase(), path]));
+  const keys = new Map<string, string>();
+  const styles = settings.tagNodeStyles;
+  for (const path of hierarchy) if (Object.prototype.hasOwnProperty.call(styles, path)) keys.set(path, path);
+  if (keys.size < hierarchy.length) {
+    for (const key of Object.keys(styles)) {
+      const path = identities.get(key.toLowerCase());
+      if (path && !keys.has(path)) keys.set(path, key);
+    }
+  }
   const prefix = settings.tagStyleList.find(prefix => matchesStyleTag(name, prefix));
-  return [...new Set([prefix, key].filter((value): value is string => !!value))].map(key =>
-    ({sources: [{kind, key}], style: settings.tagNodeStyles[key] ?? {}}));
+  // The legacy match has lower precedence when it is also one of the explicit hierarchy layers.
+  const hierarchyKeys = hierarchy.flatMap(path => keys.get(path) ?? []);
+  const ordered = prefix && !hierarchyKeys.includes(prefix) ? [prefix, ...hierarchyKeys] : hierarchyKeys;
+  return ordered.map(key => ({sources: [{kind, key}], style: styles[key] ?? {}}));
 }
 
 /** Use the same inherited appearance for a picker preview as a typed Markdown note. */

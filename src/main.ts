@@ -3679,6 +3679,12 @@ export default class KplexPlugin extends Plugin {
     return this.settingsTab?.openElementStyleSource(source, scope, previewPath) ?? false;
   }
 
+  /** Keep a tag node's new style draft in the same window and settings owner as its other style actions. */
+  openTagStyleEditor(tag: string, scope: HTMLElement, previewPath: string): boolean {
+    return scope.isConnected && this.registerSettingsTab()
+      && (this.settingsTab?.openTagStyleEditor(tag, scope, previewPath) ?? false);
+  }
+
   /** Standard source colors already have exact declarative pages; retain native page controls. */
   private openStandardStyleSettings(key: StandardStyleKey): boolean {
     return this.openSettingsPage(this.translator("settings.ui.visual.styling"), this.translator("colors.colorsPage"),
@@ -3907,22 +3913,22 @@ export default class KplexPlugin extends Plugin {
   }
 
   /**
-   * Commit one explicit section-wide visibility choice through the existing disk queue. Rebase on
+   * Commit an explicit visibility choice through the existing disk queue. Rebase on
    * current settings, publish only after persistence and retain later imperative edits. Visibility
    * reads already consume live settings; the render-only notification cannot prepare native covers.
    */
-  async setContentVisibility(scope: ContentVisibilityScope, enabled: boolean): Promise<boolean> {
+  async setContentVisibility(scope: ContentVisibilityScope, enabled: boolean, selectedKey?: ContentVisibilityKey): Promise<boolean> {
     let changed = false;
     await this.enqueueSettingsWrite(/** Merge the finite patch without replacing unrelated or unknown settings. */ async () => {
       if (this.unloading) return;
-      const source = this.settingsForWrite(), patch = contentVisibilityPatch(source, scope, enabled);
+      const source = this.settingsForWrite(), patch = contentVisibilityPatch(source, scope, enabled, selectedKey);
       const keys = Object.keys(patch) as ContentVisibilityKey[];
       if (!keys.length) return;
       const opening = new Map(keys.map(/** Retain later imperative changes to the same live controls. */ key => [key, this.settings[key]]));
       const next = {...source, ...patch};
       await this.writeSettingsSnapshot(this.settingsSnapshotForPersistence(source.actionPreferencesFuture ?? source.actionPreferences, next));
       if (this.unloading) return;
-      for (const key of keys) if (this.settings[key] === opening.get(key)) this.settings[key] = enabled;
+      for (const key of keys) if (this.settings[key] === opening.get(key)) this.settings[key] = next[key];
       const policy = captureSettingsPolicy(next), previous = this.savedSettingsPolicy ?? policy;
       const values = {...previous.values};
       for (const key of keys) values[key] = policy.values[key];
@@ -3930,6 +3936,11 @@ export default class KplexPlugin extends Plugin {
     });
     if (changed && !this.unloading) this.index.notifyPresentation();
     return changed;
+  }
+
+  /** Refresh bounded folder previews after a canvas menu edit changes eligible members. */
+  async setCanvasContentVisibility(scope: "document" | "lenses", enabled: boolean, key?: ContentVisibilityKey): Promise<void> {
+    if (await this.setContentVisibility(scope, enabled, key)) await this.refreshSavedSettings(false, true);
   }
 
   /** Open the shared desktop publication workflow in response to an explicit command or menu choice. */
@@ -5666,6 +5677,14 @@ export default class KplexPlugin extends Plugin {
   subscribeGraphLenses(listener: (lenses: KplexSettings["graphLenses"]) => void): () => void {
     this.graphLensListeners.add(listener);
     return () => this.graphLensListeners.delete(listener);
+  }
+
+  /** Apply explicit menu intent to the current durable list without replacing concurrent lens edits. */
+  setGraphLensVisibility(id: string | null, enabled: boolean): Promise<StyleCommitResult> {
+    return this.updateStyleSettings(draft => {
+      if (this.settings.graphLensesColorFuture !== undefined) throw new Error("Newer lens colors are read-only");
+      draft.graphLenses = draft.graphLenses.map(lens => (id === null || lens.id === id) && lens.enabled !== enabled ? {...lens, enabled} : lens);
+    }, this.captureAppearanceOwner());
   }
 
   /** Lens edits share the durable appearance queue and merge against their captured editor baseline. */

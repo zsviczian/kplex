@@ -34,7 +34,7 @@ import { getAllTags, TFile, TFolder, type App } from "obsidian";
 import { NormalizedGraphCompiler, type GraphCompilerRuntime, type GraphCompilerSettings, type PortableGraphCompilation } from "../core/graph/compiler";
 import { estimateReferenceRecordBytes, sourceGeneration, sourceRevision, sourceSnapshotRevision, type NormalizedSourceBatch, type NormalizedSourceRecord, type SourceEntityFact, type SourceEntityRef } from "../core/graph/source";
 import { nodeId } from "../core/graph/model";
-import { canonicalTagPaths } from "../core/graph/tagPaths";
+import { canonicalTagPaths, TAG_ROOT_PATH } from "../core/graph/tagPaths";
 import { classicSiblingCandidateLimit } from "../core/plex/views/classic/projection";
 import { graphCompilerSettingsFromLegacy } from "../adapters/obsidian/graphContracts";
 import { ObsidianHostLinkSourceCollector } from "../adapters/obsidian/hostLinkSourceCollector";
@@ -243,7 +243,7 @@ export class HostMetadataPreview {
     if (previous.size === next.size && [...next].every(tag => previous.has(tag))) return new Set();
     const affected = new Set<string>();
     /** Existing canonical lexical ancestry supplies lookup coordinates, never relation flags. */
-    const ancestors = (tag: string): string[] => [...canonicalTagPaths(tag.replace(/^tag:/, ""))];
+    const ancestors = (tag: string) => canonicalTagPaths(tag.slice(4));
     for (const tag of previous) if (!next.has(tag)) {
       for (const path of ancestors(tag)) affected.add(path);
       const members = this.tagMembers.get(tag); members?.delete(filePath);
@@ -253,16 +253,20 @@ export class HostMetadataPreview {
       while (path && !this.tagMembers.has(path) && !this.tagChildren.get(path)?.size) {
         const parent = this.tagParents.get(path);
         this.tagChildren.delete(path); this.tagParents.delete(path);
+        if (parent === TAG_ROOT_PATH) affected.add(TAG_ROOT_PATH);
         if (parent) this.tagChildren.get(parent)?.delete(path);
         path = parent;
       }
     }
     for (const tag of next) if (!previous.has(tag)) {
-      let parent: string | undefined;
+      let parent = TAG_ROOT_PATH;
+      if (!this.tagChildren.has(parent)) this.tagChildren.set(parent, new Set());
       for (const path of ancestors(tag)) {
         affected.add(path);
         if (!this.tagChildren.has(path)) this.tagChildren.set(path, new Set());
-        if (parent) { this.tagChildren.get(parent)!.add(path); this.tagParents.set(path, parent); }
+        const children = this.tagChildren.get(parent)!;
+        if (parent === TAG_ROOT_PATH && !children.has(path)) affected.add(TAG_ROOT_PATH);
+        children.add(path); this.tagParents.set(path, parent);
         parent = path;
       }
       const members = this.tagMembers.get(tag) ?? new Set<string>(); members.add(filePath); this.tagMembers.set(tag, members);
@@ -277,7 +281,11 @@ export class HostMetadataPreview {
   }
 
   /** Expose lexical vocabulary only; these entries certify neither relationships nor source completeness. */
-  tagPaths(): Iterable<string> { return this.tagChildren.keys(); }
+  *tagPaths(): IterableIterator<string> {
+    for (const path of this.tagChildren.keys()) if (path !== TAG_ROOT_PATH) yield path;
+  }
+  /** Expose the tracked top-level vocabulary without examining any file or descendant. */
+  topLevelTags(): Iterable<string> { return this.tagChildren.get(TAG_ROOT_PATH) ?? []; }
   /** Test one metadata-observed lexical identity without scanning notes or tag descendants. */
   hasTag(path: string): boolean { return this.tagChildren.has(path); }
 

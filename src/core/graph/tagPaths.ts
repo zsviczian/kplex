@@ -4,6 +4,13 @@
  * authority, semantic roles and persistence remain owned by their existing consumers.
  */
 
+/** The navigation root has no native tag membership. */
+export const TAG_ROOT_PATH = "tag:#";
+
+export function isTopLevelTagPath(path: string): boolean {
+  return path.startsWith("tag:") && path.length > 4 && path !== TAG_ROOT_PATH && !path.includes("/");
+}
+
 /** Preserve canonical segment trimming/empty filtering without retaining growing ancestor strings. */
 export function canonicalTagParts(rawTag: string): string[] {
   return rawTag.replace(/^#/, "").split("/").map(

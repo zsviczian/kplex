@@ -48,6 +48,7 @@ import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import {hasDirectionalCaption,directionalRelationCaption,relationLabel} from "../core/plex/directionalRelationCaption";
 import { canDefineConnection, connectionActionAllowed, tagMembershipPair } from "./structuralConnectionActions";
 import { graphTagValue } from "../adapters/obsidian/tagMembership";
+import {exactTagStyleKey} from "../core/contracts/tagStyle";
 import { structuralDropKind, structuralAreaDrop, tagHierarchyDrop } from "./StructuralNodeDropActions";
 import { isNoteTypeTagConnection } from "../core/graph/presentation";
 import { DEFAULT_RENDERED_LINK_WIDTH, nodeStyleLayers, linkStyleLayers } from "../index/style";
@@ -70,7 +71,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import { nodeTooltipPath } from "./nodeTooltipPath";
 import { createPlexContextMenu } from "./plexContextMenu";
-import type { CanvasVisibilityKey } from "./features/ContentVisibilityActions";
+import {appendGraphViewMenus, type GraphViewMenu} from "./graphViewMenu";
+import {autoLensCatalog, matchesAutoLensOntology} from "../lens/AutoLens";
 import { CameraMotion } from "./components/CameraMotion";
 import { ColorSourceModal } from "./ColorSourceModal";
 import { Keymap, Menu, Notice, Platform, type TFile, type WorkspaceLeaf } from "obsidian";
@@ -568,8 +570,9 @@ function filterNeighborhoodForLenses(
   index: GraphIndex,
   predicate: CompiledGraphPredicate | null,
   lenses: CompiledGraphLensSet,
+  matchesOntology: (relation: Neighbour) => boolean,
 ): Neighborhood {
-  const filter = (items: Neighbour[], displayedRole: Role) => items.filter((item) => matchesVisibleCandidate(
+  const filter = (items: Neighbour[], displayedRole: Role) => items.filter((item) => matchesOntology(item) && matchesVisibleCandidate(
     engine,
     index,
     predicate,
@@ -723,7 +726,7 @@ function EdgeLabel({label,midpoint,style,background,opacity}:{label:string|null;
 
 /** Compose the deterministic Plex scene and publish gesture transitions to the independent hint strip.
  * Native-follow layouts land immediately while explicit navigation retains motion and central Open uses a main tab. */
-export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession, viewContributions, viewRevision = 0, plugin, index, settings: viewSettings, paintSettings, paintLenses, surface, hostLeaf, predicate, lenses, filterLayoutMode, predicateRevision, showCrossLinks, activePath, navigationOrigin = "user", onSemanticDemandAcquired, renderRevision, semanticRevision, findFocusRequest, footprintsControl, onExportBreadcrumbs, onToggleVisibility, onEditStyleLens, hasBreadcrumbs, areaSettingsMode, onAreaSettingsModeChange, onApplyFindFilter, appliedFindFilterQuery, onClearFindFilter, onActivate, onWanderActivate, onOpen, onOpenInSidecar, onCentralNodeEditorChange, onCentralNodeModeChange, onPropertiesFileChange, actionPorts, actionSurfaceId, displayState, fullscreenAvailable, sidecarOpen, publicScene, publicFrame, elastic, canvasEditMode, readOnly = false }: {
+export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession, viewContributions, viewRevision = 0, plugin, index, settings: viewSettings, paintSettings, paintLenses, surface, hostLeaf, predicate, lenses, filterLayoutMode, predicateRevision, showCrossLinks, activePath, navigationOrigin = "user", onSemanticDemandAcquired, renderRevision, semanticRevision, findFocusRequest, footprintsControl, onExportBreadcrumbs, graphViewMenu, onEditStyleLens, hasBreadcrumbs, areaSettingsMode, onAreaSettingsModeChange, onApplyFindFilter, appliedFindFilterQuery, onClearFindFilter, onActivate, onWanderActivate, onOpen, onOpenInSidecar, onCentralNodeEditorChange, onCentralNodeModeChange, onPropertiesFileChange, actionPorts, actionSurfaceId, displayState, fullscreenAvailable, sidecarOpen, publicScene, publicFrame, elastic, canvasEditMode, readOnly = false }: {
   viewDefinition?: PlexViewDefinition;
   viewSession?: PlexViewSession;
   viewContributions?: CanvasViewContributionController;
@@ -748,7 +751,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   findFocusRequest: number;
   footprintsControl?: ReactNode;
   onExportBreadcrumbs?: () => void;
-  onToggleVisibility?: (key: CanvasVisibilityKey) => Promise<void>;
+  graphViewMenu?: GraphViewMenu;
   onEditStyleLens?: (id: string) => void;
   hasBreadcrumbs?: () => boolean;
   areaSettingsMode: boolean;
@@ -1058,10 +1061,20 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     : projectedSectionExpansion, [projectedSectionExpansion, optimisticRelink, activePath]);
   const neighborhood = classic ? effectiveSectionExpansion?.centerNeighborhood ?? effectivePersistentNeighborhood : effectivePersistentNeighborhood;
   const predicateCenter = viewDefinition.hierarchy ? index.get(sceneScope) ?? neighborhood?.center : neighborhood?.center;
-  const globalFiltering = predicate !== null || lenses.lenses.some((lens) => lens.mode === "include" || lens.mode === "exclude");
+  const ontology = graphViewMenu?.autoLens.ontology ?? null;
+  const ontologyPairs = settings.ontologyPairingVersion === 1 ? ontologyConfiguration(settings).pairs : undefined;
+  const matchesOntology = useCallback((relation: Pick<PositionedNode, "relationType" | "typeDefinition">) =>
+    matchesAutoLensOntology(ontology, relation, ontologyPairs), [ontology, ontologyPairs]);
+  const globalFiltering = ontology !== null || predicate !== null || lenses.lenses.some((lens) => lens.mode === "include" || lens.mode === "exclude");
+  const matchesNodeFilters = (node: PositionedNode): boolean => (elastic || matchesOntology(node))
+    && matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter)
+    && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter);
+  const matchesOntologyEdge = (edge: PositionedEdge): boolean =>
+    !semanticSceneEdge(edge) || matchesOntology(edge);
   /** Elastic visibility is presentation only. The current attention remains as the camera and
    * native editor anchor when its category is hidden. Other cards keep their saved positions. */
-  const canPresentElasticPage = (page: GraphPage): boolean => page.path === activePath || index.isVisiblePage(page, settings)
+  const canDisplayElasticPage = (page: GraphPage): boolean => page.path === activePath || index.isVisiblePage(page, settings);
+  const canPresentElasticPage = (page: GraphPage): boolean => page.path === activePath || canDisplayElasticPage(page)
     && (!globalFiltering || matchesVisibleCandidate(predicateEngine, index, predicate, lenses, page, index.titleFor(page), undefined,
       predicateCenter, {role: "child", sourcePath: predicateCenter?.path, targetPath: page.path}));
   /** Read the same cached presentation for offscreen traversal during modified drags. */
@@ -1105,7 +1118,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (!settings.groupRelations && (!globalFiltering || filterLayoutMode !== "reflow")) return effectiveSectionExpansion;
     const contextCenter = effectiveSectionExpansion.centerNeighborhood.center;
     const project = (value: Neighborhood) => {const filtered = globalFiltering && (filterLayoutMode === "reflow" || settings.groupRelations)
-      ? filterNeighborhoodForLenses(value, contextCenter, predicateEngine, index, predicate, lenses) : value;
+      ? filterNeighborhoodForLenses(value, contextCenter, predicateEngine, index, predicate, lenses, matchesOntology) : value;
       return projectGroups(classic?.retainEditor(value, filtered, boundEditorBinding) ?? filtered);};
     return {
       ...effectiveSectionExpansion,
@@ -1115,19 +1128,20 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         neighborhood: project(section.neighborhood),
       })),
     };
-  }, [classic, boundEditorBinding, effectiveSectionExpansion, globalFiltering, filterLayoutMode, predicateEngine, index, predicate, lenses, predicateRevision, settings.groupRelations, settings.lateralArrangement, unfoldedGroups, activePath, sceneScope, translate]);
+  }, [classic, boundEditorBinding, effectiveSectionExpansion, globalFiltering, filterLayoutMode, predicateEngine, index, predicate, lenses, matchesOntology, predicateRevision, settings.groupRelations, settings.lateralArrangement, unfoldedGroups, activePath, sceneScope, translate]);
   const layoutNeighborhood = useMemo(() => {
     if (!neighborhood) return null;
     const filtered = globalFiltering && (filterLayoutMode === "reflow" || settings.groupRelations) && !layoutSectionExpansion
-      ? filterNeighborhoodForLenses(neighborhood, neighborhood.center, predicateEngine, index, predicate, lenses) : neighborhood;
+      ? filterNeighborhoodForLenses(neighborhood, neighborhood.center, predicateEngine, index, predicate, lenses, matchesOntology) : neighborhood;
     return projectGroups(classic?.retainEditor(neighborhood, filtered, boundEditorBinding) ?? filtered);
-  }, [boundEditorBinding, classic, neighborhood, globalFiltering, filterLayoutMode, layoutSectionExpansion, predicateEngine, index, predicate, lenses, predicateRevision, settings.groupRelations, settings.lateralArrangement, unfoldedGroups, activePath, sceneScope, translate]);
+  }, [boundEditorBinding, classic, neighborhood, globalFiltering, filterLayoutMode, layoutSectionExpansion, predicateEngine, index, predicate, lenses, matchesOntology, predicateRevision, settings.groupRelations, settings.lateralArrangement, unfoldedGroups, activePath, sceneScope, translate]);
   const scenePolicyKey = useMemo(/** Equivalent wrappers and paint-only updates retain the actual geometry policy. */ () => classic?.policyKey(settings) ?? viewDefinition.id, [classic, viewDefinition, settings]);
   const sceneGeometryKey = useMemo(/** Compare consumed values, never mutable page identity or source clocks alone. */ () =>
     classic?.geometryKey(layoutNeighborhood, classicRead, settings) ?? "", [classic, layoutNeighborhood, classicRead, settings]);
   /** Share exact current admission between rendering, restored intent and branch-removal preflight. */
   const touchBranchControls = readObsidianPresentationEnvironment(hostLeaf?.view?.containerEl?.ownerDocument.defaultView ?? undefined).inputModes.touch === true;
-  const prepareSelectedDefinition = (state: unknown, bindings: readonly PlexEditorBinding[] = viewSession?.editors.bindings ?? []): ReturnType<typeof prepareViewScene> => {
+  const prepareSelectedDefinition = (state: unknown, bindings: readonly PlexEditorBinding[] = viewSession?.editors.bindings ?? [],
+    unfiltered = false): ReturnType<typeof prepareViewScene> => {
     const current = viewSession?.capture() ?? (() => true);
     const propertyProvider = viewDefinition.capabilities.properties ? createLegacyPropertyProvider(plugin.app, current, node => index.get(node.id)?.file) : undefined;
     let viewDependencies;
@@ -1143,7 +1157,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const source: Parameters<typeof plexViewRead>[0] = elastic?.page ? {get,
       neighbours: (page, role) => index.neighbours(page, role), sortNeighbours: rows => index.sortNeighbours(rows),
       titleFor: page => index.titleFor(page), captureSemanticGateRead: () => index.captureSemanticGateRead(),
-      isVisiblePage: canPresentElasticPage, explainRelationship: (source, target) => index.explainRelationship(source, target),
+      isVisiblePage: canDisplayElasticPage, explainRelationship: (source, target) => index.explainRelationship(source, target),
       viewScopeCoverage: path => index.viewScopeCoverage(path), cachedViewRelation: (source, target, role) => index.cachedViewRelation(source, target, role),
     } : index;
     const read = plexViewRead(source, current, elastic ? Math.max(1024, settings.maxItemCount) : settings.maxItemCount, activePath, viewDefinition.hierarchy ? 256 : 0,
@@ -1152,11 +1166,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       ? effectiveSectionExpansion && createPlexSectionViewContext(effectiveSectionExpansion, `section-${sectionRevision.current.value}`, expandedSectionIds, index, current) : undefined;
     return prepareViewScene(viewDefinition, read, {get, titleFor: page => index.titleFor(page), detailsFor: readNodeProperties, thumbnailFor: readNodeThumbnail}, activePath, state, settings, current,
       bindings.length ? undefined : centralEditorSize,
-      node => !globalFiltering || Boolean(elastic) || filterLayoutMode === "keep" && !settings.groupRelations || (matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter)
-        && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter)),
+      node => unfiltered || !globalFiltering || Boolean(elastic) || filterLayoutMode === "keep" && !settings.groupRelations || matchesNodeFilters(node),
       {translate, unfolded: unfoldedGroups.center === sceneScope ? unfoldedGroups.keys : new Set(), areaHeights: viewSession?.getAreaHeights(), areaWidths: viewSession?.getAreaWidths(), layoutRoot: rooted ? nodeId(sceneScope) : undefined,
         retainedScopes: hierarchyDemand.held, touchControls: touchBranchControls, ...(sections !== undefined ? {sections} : {}),
-        ...(elastic ? {document: {...elastic.projection(findQuery.trim() ? undefined : spatialWindow, spatialSelection, canPresentElasticPage),
+        ...(elastic ? {document: {...elastic.projection(!unfiltered && findQuery.trim() ? undefined : spatialWindow, spatialSelection, unfiltered ? canDisplayElasticPage : canPresentElasticPage),
           showCrossLinks: elasticCrossLinks}} : {})},
       occurrenceEditorCapable && bindings.length ? {bindings, supports: supportsBoundEditor} : undefined);
   };
@@ -1165,12 +1178,13 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   useLayoutEffect(/** Refuse a branch-state mutation before it can remove the exact live editor occurrence. */ () =>
     viewSession?.guardState(state => branchPreflight.current(state)), [viewSession, viewLifetime]);
   const preparedDefinitionScene = useMemo(() => classic ? null : prepareSelectedDefinition(viewSession?.state),
-    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, webViewerAvailable, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties, elastic ? null : readNodeThumbnail, elastic, elasticCrossLinks, spatialWindow, spatialSelection, Boolean(findQuery.trim())]);
+    [classic, viewDefinition, viewRevision, viewSession, index, activePath, renderRevision, semanticRevision, settings, centralEditorSize, globalFiltering, filterLayoutMode, predicateEngine, predicate, lenses, matchesOntology, predicateRevision, unfoldedGroups, translate, rooted, sceneScope, occurrenceEditorPolicy, webViewerAvailable, predicateCenter, hierarchyDemand.revision, viewPropertyRevision, effectiveSectionExpansion, expandedSectionIds, sectionExpanded, touchBranchControls, readNodeProperties, elastic ? null : readNodeThumbnail, elastic, elasticCrossLinks, spatialWindow, spatialSelection, Boolean(findQuery.trim())]);
   useLayoutEffect(/** Only an actually admitted selected scene can request finite source frontiers or commit stable side/fold intent. */ () => {
     if (!viewDefinition.hierarchy || !viewSession) return;
     const current = viewSession.capture();
     const projection = preparedDefinitionScene && !preparedDefinitionScene.failure ? preparedDefinitionScene.projection : null;
-    hierarchyDemand.synchronize(projection);
+    // Filtering can hide an expanded branch without collapsing it or retiring its cached candidates.
+    hierarchyDemand.synchronize(preparedDefinitionScene?.unfilteredPreparation ?? projection);
     if (current() && viewSession.definition === viewDefinition && viewSession.layoutRoot(nodeId(activePath)) === sceneScope
       && projection?.stateSuggestion !== undefined) viewSession.updateState(projection.stateSuggestion);
   }, [preparedDefinitionScene, viewDefinition, viewSession, viewLifetime, hierarchyDemand.revision]);
@@ -1186,19 +1200,19 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   }, [pendingEditorIntent, viewSession, boundEditorBinding, renderRevision, semanticRevision, viewLifetime, settings, elastic?.documentKey, webViewerAvailable]);
   /** Share expanded child admission between actual strips and sibling duplicate suppression. */
   const expandedChildRelations = useCallback((page: GraphPage, center: GraphPage): Neighbour[] => {
-    const filtering = predicate !== null || lenses.lenses.some(lens => lens.mode === "include" || lens.mode === "exclude");
     return classicExpandedChildren(page, center, {identity: page => page.path, neighbours: (page, role) => index.neighbours(page, role)}, settings.maxItemCount,
-      child => !filtering || matchesVisibleCandidate(predicateEngine, index, predicate, lenses, child.page, index.titleFor(child.page), child.typeDefinition, center,
-        {role: child.role, relationType: child.relationType, linkDirection: child.linkDirection, sourcePath: page.path, targetPath: child.page.path}));
-  }, [index, settings.maxItemCount, predicateEngine, predicate, lenses, predicateRevision]);
+      child => !globalFiltering || matchesOntology(child)
+        && matchesVisibleCandidate(predicateEngine, index, predicate, lenses, child.page, index.titleFor(child.page), child.typeDefinition, center,
+          {role: child.role, relationType: child.relationType, linkDirection: child.linkDirection, sourcePath: page.path, targetPath: child.page.path}));
+  }, [index, settings.maxItemCount, predicateEngine, predicate, lenses, matchesOntology, globalFiltering, predicateRevision]);
   const classicLayoutRead = useMemo(() => ({...classicRead,
     /** Hidden direct witnesses have no displayed strips from which to suppress a sibling. */
     expandedChildren: (row: Neighbour, role: Role, center: GraphPage): Neighbour[] => {
-      if (globalFiltering && !matchesVisibleCandidate(predicateEngine, index, predicate, lenses, row.page, index.titleFor(row.page), row.typeDefinition, center,
-        {role, relationType: row.relationType, linkDirection: row.linkDirection, sourcePath: center.path, targetPath: row.page.path})) return [];
+      if (globalFiltering && (!matchesOntology(row) || !matchesVisibleCandidate(predicateEngine, index, predicate, lenses, row.page, index.titleFor(row.page), row.typeDefinition, center,
+        {role, relationType: row.relationType, linkDirection: row.linkDirection, sourcePath: center.path, targetPath: row.page.path}))) return [];
       return expandedChildRelations(row.page, center);
     },
-  }), [classicRead, index, expandedChildRelations, globalFiltering, predicateEngine, predicate, lenses, predicateRevision]);
+  }), [classicRead, index, expandedChildRelations, globalFiltering, predicateEngine, predicate, lenses, matchesOntology, predicateRevision]);
   const sceneGeometry = useMemo<HostPlexScene>(() => {
     try {
       if (preparedDefinitionScene) {
@@ -1220,11 +1234,44 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   }, [classic, preparedDefinitionScene, scenePolicyKey, sceneGeometryKey, semanticRevision, layoutSectionExpansion, layoutSectionExpansion ? settings : null,
     layoutSectionExpansion ? readNodeThumbnail : null,
     settings.graphDepth === 2 && globalFiltering ? predicate : null, settings.graphDepth === 2 && globalFiltering ? lenses : null,
+    settings.graphDepth === 2 ? matchesOntology : null,
     settings.graphDepth === 2 && globalFiltering ? predicateRevision : 0,
     expandedSectionIds, index, layoutRevision, showCrossLinks, globalFiltering, centralEditorSize, viewLifetime, boundEditorBinding, boundEditorPage, nodePropertyRevision]);
   const viewFailed = Boolean(sceneGeometry.failed);
   const scene = useMemo(() => viewFailed || layoutSectionExpansion || !classic ? sceneGeometry : classic.bind(sceneGeometry, layoutNeighborhood),
     [classic, viewFailed, sceneGeometry, layoutNeighborhood, layoutSectionExpansion]);
+  /** The menu asks the current layout for its bounded, unfiltered candidates. This read-only
+   * pass runs on menu launch and never publishes another scene or acquires new source demand. */
+  const collectAutoLensCatalog = (): ReturnType<typeof autoLensCatalog> => {
+    let baseline = scene;
+    if (globalFiltering || elastic && findQuery.trim()) {
+      if (!classic) baseline = prepareSelectedDefinition(viewSession?.state, undefined, true).scene;
+      else if (effectiveSectionExpansion) baseline = classic.sections({
+        ...effectiveSectionExpansion,
+        centerNeighborhood: projectGroups(effectiveSectionExpansion.centerNeighborhood),
+        sections: effectiveSectionExpansion.sections.map(section => ({...section, neighborhood: projectGroups(section.neighborhood)})),
+      }, classicRead, settings, expandedSectionIds, showCrossLinks, centralEditorSize, true);
+      else if (neighborhood) baseline = classic.layout(projectGroups(neighborhood), classicRead, settings, showCrossLinks, centralEditorSize, true);
+    }
+    const pages = baseline.nodes.map(node => node.page);
+    const edges = [...baseline.edges];
+    if (showCrossLinks && !elastic && neighborhood) {
+      if (classic) appendVisibleCrossLinks(baseline.nodes, edges, index, settings, neighborhood.center.path);
+      else appendOccurrenceCrossLinks(baseline.nodes, edges, index, settings);
+    }
+    const relations: Pick<Neighbour, "relationType" | "typeDefinition">[] = edges.filter(semanticSceneEdge);
+    for (const node of baseline.nodes) {
+      const members = node.page.transient?.groupMembers ?? [];
+      for (const member of members) {pages.push(member.page);relations.push(member);}
+      if (!classic || settings.graphDepth !== 2 || effectiveSectionExpansion || node.role === "center"
+        || node.page.transient || !neighborhood || node.page.path === boundEditorBinding?.target.nodeId) continue;
+      for (const child of classicExpandedChildren(node.page, neighborhood.center, {...classicRead, identity: page => page.path},
+        settings.maxItemCount, () => true)) {
+        pages.push(child.page);relations.push(child);
+      }
+    }
+    return autoLensCatalog(pages.filter(page => !page.transient), relations, ontologyPairs);
+  };
   useLayoutEffect(/** Local placement can reuse the last projected cards' measured envelopes. */ () => {
     elastic?.measurements?.(new Map(scene.nodes.map(node => [occurrenceKey(node), {width: node.width, height: node.height}])));
   }, [elastic?.documentKey, elastic?.measurements, scene.nodes]);
@@ -2713,19 +2760,26 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (!viewDefinition.hierarchy) return null;
     const matched = scene.nodes.filter(/** A live editor is pinned exactly; matching one same-note occurrence grants no authority to another path. */ node =>
       occurrenceKey(node) === boundEditorBinding?.occurrenceId || !globalFiltering || node.page.transient?.kind === "group"
-      || matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter) && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter));
+      || matchesNodeFilters(node));
     const keep = new Set(hierarchyPathClosure(scene.nodes.map(/** Reuse only the displayed, admitted parent identities. */ node => ({id: occurrenceKey(node), parent: node.branch?.parent})),
       matched.map(/** Selection and Find retain occurrence identity. */ occurrenceKey), scene.entryOccurrence, viewDefinition.hierarchy.maximumDepth));
     // Source-validated outline rows are structural presentation, not graph branches. They
     // remain available to the existing heading-fold/Find owners alongside the fixed root.
     for (const node of scene.nodes) if (node.page.transient?.kind === "section") keep.add(occurrenceKey(node));
     return keep;
-  }, [viewDefinition, scene.nodes, scene.entryOccurrence, boundEditorBinding?.id, globalFiltering, predicateEngine, predicate, predicateCenter, index, lenses, predicateRevision]);
+  }, [viewDefinition, scene.nodes, scene.entryOccurrence, boundEditorBinding?.id, globalFiltering, predicateEngine, predicate, predicateCenter, index, lenses, matchesOntology, predicateRevision]);
   const filterMatchedNodePaths = useMemo(() => {
     if (hierarchyMatchedOccurrences) return new Set(scene.nodes.filter(node => hierarchyMatchedOccurrences.has(occurrenceKey(node))).map(node => node.page.path));
+    const connected = new Set<string>(), selected = new Set<string>();
+    if (elastic && ontology !== null) for (const edge of scene.edges) {
+      if (!semanticSceneEdge(edge)) continue;
+      connected.add(edge.sourcePath);connected.add(edge.targetPath);
+      if (matchesOntologyEdge(edge)) {selected.add(edge.sourcePath);selected.add(edge.targetPath);}
+    }
     const matches = new Set<string>();
     for (const node of scene.nodes) {
-      if (!globalFiltering || node.role === "center" || node.canvasText || node.page.transient?.kind === "group" || (matchesGraphPredicateNode(predicateEngine, predicate, node, predicateCenter) && matchesVisibleLensNode(predicateEngine, index, lenses, node, predicateCenter))) matches.add(node.page.path);
+      if (!globalFiltering || node.role === "center" || occurrenceKey(node) === scene.entryOccurrence || node.canvasText
+        || node.page.transient?.kind === "group" || (matchesNodeFilters(node) && (!connected.has(node.page.path) || selected.has(node.page.path)))) matches.add(node.page.path);
     }
     // Section headings are structural containers. If a section-level relationship matches the
     // global filter, retain its heading node so the matching result is not visually orphaned.
@@ -2737,7 +2791,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       }
     }
     return matches;
-  }, [scene.nodes, scene.edges, globalFiltering, predicate, lenses, predicateRevision, predicateEngine, index, predicateCenter, sectionExpansion, hierarchyMatchedOccurrences]);
+  }, [scene.nodes, scene.edges, scene.entryOccurrence, elastic, globalFiltering, predicate, lenses, matchesOntology, predicateRevision, predicateEngine, index, predicateCenter, sectionExpansion, hierarchyMatchedOccurrences]);
 
   const nodeMatchesCurrentFilter = (node: PositionedNode): boolean =>
     hierarchyMatchedOccurrences ? hierarchyMatchedOccurrences.has(occurrenceKey(node))
@@ -2947,17 +3001,17 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const shownPeerTargets = useMemo(/** Retain filtered peer endpoints per displayed occurrence for its badge and tooltip. */ () => {
     const targets = new Map<string, Set<string>>();
     if (globalFiltering) for (const edge of scene.edges) {
-      if (!edge.sourceOccurrence || !edge.targetOccurrence || !["left", "right", "previous", "next"].includes(edge.role)
+      if (!matchesOntologyEdge(edge) || !edge.sourceOccurrence || !edge.targetOccurrence || !["left", "right", "previous", "next"].includes(edge.role)
         || !visibleOccurrenceIds.has(edge.sourceOccurrence) || !visibleOccurrenceIds.has(edge.targetOccurrence)) continue;
       const rows = targets.get(edge.sourceOccurrence) ?? new Set<string>(); rows.add(edge.targetPath); targets.set(edge.sourceOccurrence, rows);
     }
     return targets;
-  }, [scene.edges, globalFiltering, visibleOccurrenceIds]);
+  }, [scene.edges, globalFiltering, matchesOntology, visibleOccurrenceIds]);
 
   const filteredGateCounts = useMemo(/** Count surviving scene pairs by canonical endpoint membership, before viewport clipping. */ () => {
     if (!globalFiltering) return null;
-    return projectFilteredGateCounts(scene.nodes, scene.edges, filterMatchedNodePaths, index);
-  }, [globalFiltering, scene.nodes, scene.edges, filterMatchedNodePaths, index, renderRevision, semanticRevision, predicateRevision]);
+    return projectFilteredGateCounts(scene.nodes, scene.edges.filter(matchesOntologyEdge), filterMatchedNodePaths, index);
+  }, [globalFiltering, scene.nodes, scene.edges, filterMatchedNodePaths, index, matchesOntology, renderRevision, semanticRevision, predicateRevision]);
 
   const expandedClusters = useMemo<ExpandedCluster[]>(/** Project descendant strips with the original base node's captured scene identity. */ () => {
     if (!viewDefinition.capabilities.descendants || sectionExpansion || settings.graphDepth !== 2 || !neighborhood) return [];
@@ -3036,14 +3090,14 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
    * real document endpoints even when their section has folded out of the visible scene. */
   const connectionCaption = useCallback((definition:string|undefined,show:boolean|undefined,sourcePath:string,targetPath:string,
     sourcePage?:GraphPage,targetPage?:GraphPage):string|undefined=>{
-    const pairs=ontologyConfiguration(settings).pairs;
-    if(!show||!hasDirectionalCaption(definition,pairs))return definition;
+    const pairs=ontologyPairs;
+    if(!show||!pairs||!hasDirectionalCaption(definition,pairs))return definition;
     const explanation=sectionExpansion?.explanations.get(sourcePath+'\u0000'+targetPath)??index.explainRelationship(sourcePath,targetPath);
     const source=sourcePage??sectionExpansion?.sections.find(/** Folded section sources still carry their original document identity. */ section=>section.page.path===sourcePath)?.page;
     const physicalSource=source?.transient?.kind==='section'?source.transient.sourcePath:source?.transient?.actualPath??source?.path??sourcePath;
     const physicalTarget=targetPage?.transient?.kind==='section'?targetPage.transient.sourcePath:targetPage?.transient?.actualPath??targetPage?.path??targetPath;
     return directionalRelationCaption(definition,pairs,physicalSource,physicalTarget,explanation?.decisions);
-  },[index,sectionExpansion,settings.hierarchy,settings.ontologyPairingVersion]);
+  },[index,sectionExpansion,ontologyPairs]);
 
   const retainedPresentationDemand = useRef<Set<GraphPage>>(new Set());
   /** Retain exact visible page membership across unrelated scene renders; new page incarnations still repair. */
@@ -3349,7 +3403,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           },
         });
     }
-    return {limited: Boolean(scene.crossLinksLimited || crossLinks.limited), edges: edges.map((edge) => {
+    return {limited: Boolean(scene.crossLinksLimited || crossLinks.limited), edges: edges.filter(matchesOntologyEdge).map((edge) => {
       const target = renderedNodeMap.get(edgeOccurrence(edge, "target"));
       if (!target || !predicateCenter) return edge;
       const lensStyle = graphLensEdgeStyle(predicateEngine, index, lenses, {
@@ -3364,10 +3418,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       return Object.keys(lensStyle).length ? { ...edge, style: { ...edge.style, ...lensStyle } } : edge;
     })};
   }, [scene.edges, scene.nodes, scene.crossLinksLimited, admittedEdgeOccurrences, visibleNodePaths, visibleOccurrenceIds, renderedNodeMap, neighborhood, predicateEngine, index, settings, lenses,
-    predicateRevision, showCrossLinks, globalFiltering, layoutSectionExpansion, crossLinkPeek, connectDrag, nodeDrag, resizingArea, areaSettingsMode, predicateCenter]);
+    predicateRevision, showCrossLinks, globalFiltering, matchesOntology, layoutSectionExpansion, crossLinkPeek, connectDrag, nodeDrag, resizingArea, areaSettingsMode, predicateCenter]);
   const visibleEdges = visibleEdgeProjection.edges;
   const actionEdges = useMemo(/** Visible extra canonical links share the existing evidence/action owner; decorations remain excluded by each action gate. */ () =>
-    [...scene.edges, ...visibleEdges.filter(edge => edge.isCrossLink && !scene.edges.some(existing => existing.id === edge.id))], [scene.edges, visibleEdges]);
+    [...scene.edges.filter(matchesOntologyEdge), ...visibleEdges.filter(edge => edge.isCrossLink && !scene.edges.some(existing => existing.id === edge.id))], [scene.edges, visibleEdges, matchesOntology]);
 
   /** Native preview and public export share the merged exporter's exact filter/geometry capture.
    * This detaches the existing scene only; neither caller classifies, lays out or reads notes. */
@@ -5990,7 +6044,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const capturedFolderPath = persistent?.isFolder ? capturedNativeTarget?.path : null;
     const capturedRenameTarget = page.transient?.kind === "section" ? null : renameTargetFor(persistent);
     const capturedRenamePath = capturedRenameTarget?.path;
-    const tag = persistent?.isTag && plugin.canRenameTags?.() && canEditCanvas() && (!elastic || canEditElastic()) && !page.transient ? graphTagValue(persistent) : null;
+    const tagPath = persistent && !page.transient ? graphTagValue(persistent) : null;
+    const tag = plugin.canRenameTags?.() && canEditCanvas() && (!elastic || canEditElastic()) ? tagPath : null;
     /** Preserve menu-launch native identity even when a canonical graph page mutates while open. */
     const runCapturedNodeAction = (id: ActionId, target: GraphPage, role?: RelationshipRole): void => {
       if ((id === "node.copy-link" || id === "node.open" && page.transient?.kind === "section") && !menuCurrent()) return;
@@ -6039,6 +6094,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       return;
     }
 
+    if (graphViewMenu) {
+      appendGraphViewMenus(menu, translate, graphViewMenu, collectAutoLensCatalog(), menuCurrent, Boolean(elastic));
+      menu.addSeparator();
+    }
     const appearance = plugin.captureAppearanceOwner();
     const relation: Neighbour | null = !node || node.role === "center" ? null : {page, role: node.role, relationType: node.relationType ?? RelationType.DEFINED,
       typeDefinition: node.typeDefinition, linkDirection: node.linkDirection ?? null};
@@ -6047,7 +6106,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       edge: node.role === "center" ? undefined : {role: node.role, relationType: node.relationType, definition: node.typeDefinition, linkDirection: node.linkDirection,
         sourcePath: node.semanticSourceId ?? predicateCenter.path, targetPath: page.path}}, "node")
       .map(lens => ({kind: "lens" as const, id: lens.id, name: lens.name})));
-    addElementStyleMenu(menu, sources, translate, () => menuCurrent() && plugin.isAppearanceOwnerCurrent(appearance), source => openElementStyleSource(source, page.path));
+    addElementStyleMenu(menu, sources, translate, () => menuCurrent() && plugin.isAppearanceOwnerCurrent(appearance),
+      source => openElementStyleSource(source, page.path),
+      tagPath && !exactTagStyleKey(plugin.settings.tagNodeStyles, tagPath) ? () => {
+        const scope = viewport.current, currentTag = index.get(page.path);
+        if (scope && currentTag && graphTagValue(currentTag) === tagPath) plugin.openTagStyleEditor(tagPath, scope, page.path);
+      } : undefined);
     if (page.transient?.kind === "group") {
       menu.addItem(item => item.setTitle(translate("groups.unfold", { name: page.name, count: page.transient?.groupMembers?.length ?? 0 }))
         .setIcon("ungroup").onClick(() => { unfoldGroup(page); }));
@@ -7044,28 +7108,25 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       if (target.closest("[data-kplex-path], .kplex-edge-hit, button, input, .kplex-central-editor-overlay") || Date.now() < suppressActivateUntil.current) return;
       /** Report a failed visibility write without leaving an unhandled native menu callback. */
       const visibilitySaveFailed = (): void => {new Notice(translate("visibility.saveFailed"));};
-      const menuRoot = event.currentTarget, menuDocument = menuRoot.ownerDocument;
-      const appearance = onToggleVisibility && plugin.captureAppearanceOwner();
-      const labelsVisible = appearance ? plugin.settings.baseLinkStyle.showLabel ?? false : false;
+      const menuRoot = event.currentTarget;
       const menu = createPlexContextMenu({ translate, zen: displayState.zen, fullscreen: displayState.fullscreen, fullscreenAvailable,
+        graphViewMenu, autoLensCatalog: graphViewMenu && collectAutoLensCatalog(),
+        current: captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId), {checkInteraction: false}),
         readOnly: canvasEditMode && {active: canvasEditMode.getSnapshot(), toggle: () => {
           if (menuRoot.isConnected && viewport.current === menuRoot) plugin.setCanvasReadOnly(hostLeaf, !canvasEditMode.getSnapshot());
         }},
         contributions: viewContributions?.menus(), views: viewContributions?.selectionMenus(),
-        visibility: onToggleVisibility && {
-          values: plugin.settings,
+        visibility: {
+          get values() {return plugin.settings;},
           fixedDocumentLayout: Boolean(elastic),
-          toggle: /** Share individual writes with Views and lenses. */ key => {void onToggleVisibility(key).catch(visibilitySaveFailed);},
-          setAll: /** Share the bulk settings transaction with Views and lenses. */ enabled => {
-            void plugin.setContentVisibility(elastic ? "document" : "lenses", enabled).catch(visibilitySaveFailed);
+          set: async (enabled, key) => {
+            await plugin.setCanvasContentVisibility(elastic ? "document" : "lenses", enabled, key).catch(visibilitySaveFailed);
           },
-          relationshipLabels: appearance && {
-            checked: labelsVisible,
-            disabled: plugin.settings.appearanceThemesFuture !== undefined || plugin.settings.colorPreferencesFuture !== undefined,
-            toggle: () => {
-              if (!menuRoot.isConnected || viewport.current !== menuRoot || menuRoot.ownerDocument !== menuDocument
-                || !plugin.isAppearanceOwnerCurrent(appearance)) return;
-              void plugin.updateStyleSettings(draft => {draft.baseLinkStyle.showLabel = !labelsVisible;}, appearance).then(result => {
+          relationshipLabels: {
+            get checked() {return plugin.settings.baseLinkStyle.showLabel ?? false;},
+            get disabled() {return plugin.settings.appearanceThemesFuture !== undefined || plugin.settings.colorPreferencesFuture !== undefined;},
+            set: async enabled => {
+              await plugin.updateStyleSettings(draft => {draft.baseLinkStyle.showLabel = enabled;}).then(result => {
                 if (result.refreshPending) new Notice(translate("styles.operation.savedRefreshPending"));
               }).catch(visibilitySaveFailed);
             },
