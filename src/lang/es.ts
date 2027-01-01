@@ -9,6 +9,12 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 /** Construct the typed Spanish table only when selected; importing this module allocates no catalog. */
 export function createSpanishCatalog(): LocaleCatalog {
 const spanishTranslations = {
+  "selection.select": "Seleccionar",
+  "selection.friends": "Amigos",
+  "selection.challengers": "Retadores",
+  "selection.allRelations": "Todas las relaciones",
+  "selection.move": "Mover elementos seleccionados",
+  "selection.movePartial": "Se movieron {moved} de {total} elementos antes de que se detuviera la operación.",
   "actions.node.move": "Mover",
   "actions.node.daily.link-previous": "Conectar con la nota diaria anterior…",
   "actions.node.daily.link-next": "Conectar con la nota diaria siguiente…",

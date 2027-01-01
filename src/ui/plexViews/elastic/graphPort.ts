@@ -20,7 +20,8 @@ export type ElasticGraphPort = Readonly<{
   contentBounds?: () => ViewRect | undefined;
   measurements?: (rows: ReadonlyMap<string, Readonly<{width: number; height: number}>>) => void;
   isAnchored?: (occurrenceId: string) => boolean;
-  startMove: (occurrenceId: string, depth: ElasticMovementDepth, connections?: ElasticMovementConnections) => PlexSpatialMove | null;
+  startMove: (occurrenceId: string, depth: ElasticMovementDepth, connections?: ElasticMovementConnections,
+    selected?: ReadonlySet<string>) => PlexSpatialMove | null;
   setMovementPending?: (pending: boolean) => void;
   readOnly: boolean;
   isEditable?: () => boolean;

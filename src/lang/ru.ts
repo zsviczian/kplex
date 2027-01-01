@@ -9,6 +9,12 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 /** Construct the typed Russian table only when selected; importing this module allocates no catalog. */
 export function createRussianCatalog(): LocaleCatalog {
 const russianTranslations = {
+  "selection.select": "Выбрать",
+  "selection.friends": "Друзья",
+  "selection.challengers": "Оппоненты",
+  "selection.allRelations": "Все связи",
+  "selection.move": "Переместить выбранные элементы",
+  "selection.movePartial": "До остановки операции перемещено {moved} из {total} элементов.",
   "actions.node.move": "Переместить",
   "actions.node.daily.link-previous": "Связать с предыдущей ежедневной заметкой…",
   "actions.node.daily.link-next": "Связать со следующей ежедневной заметкой…",

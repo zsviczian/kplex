@@ -9,6 +9,12 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 /** Construct the typed Japanese table only when selected; importing this module allocates no catalog. */
 export function createJapaneseCatalog(): LocaleCatalog {
 const japaneseTranslations = {
+  "selection.select": "選択",
+  "selection.friends": "友人",
+  "selection.challengers": "挑戦者",
+  "selection.allRelations": "すべての関係",
+  "selection.move": "選択した項目を移動",
+  "selection.movePartial": "処理を停止するまでに、{total} 件中 {moved} 件を移動しました。",
   "actions.node.move": "移動",
   "actions.node.daily.link-previous": "前のデイリーノートに接続…",
   "actions.node.daily.link-next": "次のデイリーノートに接続…",

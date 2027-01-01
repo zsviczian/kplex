@@ -9,6 +9,12 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 /** Construct the typed Dutch table only when selected; importing this module allocates no catalog. */
 export function createDutchCatalog(): LocaleCatalog {
 const dutchTranslations = {
+  "selection.select": "Selecteren",
+  "selection.friends": "Vrienden",
+  "selection.challengers": "Uitdagers",
+  "selection.allRelations": "Alle relaties",
+  "selection.move": "Geselecteerde items verplaatsen",
+  "selection.movePartial": "{moved} van de {total} items zijn verplaatst voordat de bewerking stopte.",
   "actions.node.move": "Verplaatsen",
   "actions.node.daily.link-previous": "Verbinden met vorige dagelijkse notitie…",
   "actions.node.daily.link-next": "Verbinden met volgende dagelijkse notitie…",

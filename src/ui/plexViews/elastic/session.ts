@@ -11,7 +11,7 @@ import {elasticViewDefinition, type ElasticFrontierStatus, type ElasticProjectio
 import {decodeElasticCanvas, encodeElasticCanvas, ELASTIC_CANVAS_LIMITS, type ElasticCanvasDecoded, type ElasticCanvasCard} from "../../../core/plex/views/elastic/canvasCodec";
 import {createElasticDocument, elasticMemberByNodeId, elasticFrontier, elasticRoleFrontier, elasticVisibleMembers,
   elasticSpatialIndex, setElasticFrontierOpen, revealElasticMember, addElasticSeed, expandElasticFrontier, removeElasticMember,
-  moveElasticMembers, planElasticMovement, elasticMovementPositions, setElasticAnchor, addElasticLocalEdge, nearestElasticSurvivor,
+  moveElasticMembers, planElasticMovement, planElasticSelectionMovement, elasticMovementPositions, setElasticAnchor, addElasticLocalEdge, nearestElasticSurvivor,
   admitElasticGateTarget, ELASTIC_RELATION_ROLES, ELASTIC_LIMITS, type ElasticDocument, type ElasticRole,
   type ElasticMember, type ElasticExpansionPage, type ElasticMeasurements, type ElasticMovementConnections, type ElasticMovementDepth,
   removeElasticLocalEdge, setElasticEdgeSuppressed, remapElasticNode, addElasticTextCard, editElasticTextCard, promoteElasticTextCard, updateElasticTextCardLayout}
@@ -461,10 +461,12 @@ export class ElasticWorkspaceSession {
   }
 
   /** Commit the captured connected cards on release, after rechecking the document revision. */
-  startMove = (id: string, depth: ElasticMovementDepth, connections?: ElasticMovementConnections): PlexSpatialMove | null => {
+  startMove = (id: string, depth: ElasticMovementDepth, connections?: ElasticMovementConnections,
+    selected?: ReadonlySet<string>): PlexSpatialMove | null => {
     if (!this.isEditable()) return null;
     const captured = this.model, attenuation = this.config().attenuation;
-    const plan = planElasticMovement(captured, id, depth, typeof attenuation === "number" ? attenuation : 1, connections);
+    const plan = selected ? planElasticSelectionMovement(captured, id, selected)
+      : planElasticMovement(captured, id, depth, typeof attenuation === "number" ? attenuation : 1, connections);
     if (!plan.length) return null;
     return {weights: new Map(plan.map(row => [row.id, row.weight])),
       commit: delta => {

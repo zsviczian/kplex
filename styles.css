@@ -3850,6 +3850,9 @@ button.kplex-style-manager-row { height: fit-content; }
 .kplex-type-selection-query { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .kplex-type-selection-count { flex: 0 0 auto; white-space: nowrap; color: var(--text-muted); }
 /* Navigation, typing selection and local Find share one theme-accent ring and halo, including center and expanded nodes. */
+.kplex-thought.is-group-selected,
+.kplex-elastic-text-card.is-group-selected,
+.kplex-expanded-mini-thought.is-group-selected,
 .kplex-thought.is-keyboard-selected,
 .kplex-expanded-mini-thought.is-keyboard-selected,
 .kplex-thought.is-selected.is-keyboard-selected,

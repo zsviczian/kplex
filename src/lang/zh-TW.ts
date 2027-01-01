@@ -9,6 +9,12 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 /** Construct the typed Traditional Chinese table only when selected; importing this module allocates no catalog. */
 export function createTraditionalChineseCatalog(): LocaleCatalog {
 const traditionalChineseTranslations = {
+  "selection.select": "選取",
+  "selection.friends": "朋友",
+  "selection.challengers": "挑戰者",
+  "selection.allRelations": "所有關係",
+  "selection.move": "移動選取的項目",
+  "selection.movePartial": "作業停止前已移動 {total} 個項目中的 {moved} 個。",
   "actions.node.move": "移動",
   "actions.node.daily.link-previous": "連結到上一篇每日筆記…",
   "actions.node.daily.link-next": "連結到下一篇每日筆記…",

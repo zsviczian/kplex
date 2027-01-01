@@ -81,7 +81,8 @@ import { addNativeSubmenu } from "../adapters/obsidian/nativeSubmenu";
 import {addNodeLinkCopyMenu} from "../adapters/obsidian/nodeLinkClipboard";
 import { getDraggedFile, getDraggedFolder } from "../adapters/obsidian/fileExplorerDrag";
 import { graphFolder } from "../adapters/obsidian/graphFolder";
-import { prepareNativeMove } from "../adapters/obsidian/physicalNodeMove";
+import { prepareNativeMove, preparePhysicalMoves } from "../adapters/obsidian/physicalNodeMove";
+import {readCanvasGroupDrag, startCanvasGroupDrag} from "../adapters/obsidian/canvasGroupDrag";
 import { canDragCanvasNode, draggedGraphPage, draggedHttpUrl, finishNodeLinkDrag, isNodeLinkDragCurrent, nodeLinkDragSource, readFolderDropSource, startNodeLinkDrag, type NodeLinkDragRelationship, type NodeLinkDragSource } from "../adapters/obsidian/nodeLinkDrag";
 import { urlEmbed, youtubeEmbed } from "./features/urlEmbed";
 import { isWebViewerAvailable } from "../adapters/obsidian/externalUrl";
@@ -245,6 +246,7 @@ type SpatialPointer = {
   start: Point;
   scale: number;
   depth: ElasticMovementDepth;
+  selected?: ReadonlySet<string>;
   documentKey: string;
   hold: number | null;
   moved: boolean;
@@ -305,6 +307,12 @@ const EVIDENCE_ROLE_LABEL: Record<string, PlainTranslationKey> = {
   next: "role.next",
   hidden: "role.hidden",
 };
+const GROUP_SELECTION_ROLES = [
+  ["child", "graph.zoneChildren"], ["parent", "graph.zoneParents"], ["left", "selection.friends"],
+  ["right", "selection.challengers"], ["next", "role.next"], ["previous", "role.previous"],
+  ["sibling", "graph.zoneSiblings"],
+] as const satisfies readonly (readonly [Role, PlainTranslationKey])[];
+const EMPTY_GROUP: ReadonlySet<string> = new Set();
 const EVIDENCE_SOURCE_LABEL: Record<string, PlainTranslationKey> = {
   "obsidian-link": "graph.sourceResolvedLink",
   "unresolved-link": "graph.sourceUnresolvedLink",
@@ -1534,6 +1542,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const previousSpatialDocument = useRef<string | undefined>(undefined);
   const retainedSpatialDocument = useRef<string | null>(null);
   const nativeNodeDrag = useRef<NodeLinkDragSource | null>(null);
+  const releaseGroupDrag = useRef<(() => void) | null>(null);
   useEffect(/** Navigation and owner-document teardown retire only this view's accepted native drag. */ () => () => {
     finishNodeLinkDrag(plugin.app, nativeNodeDrag.current);
     nativeNodeDrag.current = null;
@@ -3123,6 +3132,72 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     retainedPresentationDemand.current = pages;
     return pages;
   }, [scene.nodes, visibleNodePaths, expandedClusters, index]);
+  // This is a separate occurrence selection. It owns neither attention nor keyboard navigation.
+  const groupScope = JSON.stringify([viewDefinition.id, viewLifetime, elastic?.documentKey ?? activePath]);
+  const [groupSelection, setGroupSelection] = useState<{scope: string; keys: ReadonlySet<string>}>(() => ({scope: groupScope, keys: EMPTY_GROUP}));
+  const groupKeys = groupSelection.scope === groupScope ? groupSelection.keys : EMPTY_GROUP;
+  const clearGroup = (): void => {
+    if (groupKeys.size) setGroupSelection({scope: groupScope, keys: EMPTY_GROUP});
+  };
+  const selectableOccurrences = useMemo(() => {
+    const visible = new Map<string, {page: GraphPage; spatialId?: string}>();
+    for (const node of scene.nodes) {
+      const key = sceneNodeKeys.get(node);
+      if (key !== undefined && visibleOccurrenceIds.has(occurrenceKey(node)) && (!node.page.transient || node.canvasText)) {
+        visible.set(key, {page: node.page, spatialId: elastic ? occurrenceKey(node) : undefined});
+      }
+    }
+    for (const cluster of expandedClusters) for (const child of cluster.children) {
+      if (rowIntersectsViewport(child.localY, child.height, cluster.scrollTop, cluster.viewportHeight)) visible.set(child.key, {page: child.relation.page});
+    }
+    return visible;
+  }, [scene.nodes, sceneNodeKeys, visibleOccurrenceIds, expandedClusters, Boolean(elastic)]);
+  const activeGroup = useRef({scope: groupScope, selectableOccurrences, groupKeys});
+  useLayoutEffect(/** Stale native drag payloads and menus can read only committed occurrences. */ () => {
+    activeGroup.current = {scope: groupScope, selectableOccurrences, groupKeys};
+  }, [groupScope, selectableOccurrences, groupKeys]);
+  useEffect(() => () => {releaseGroupDrag.current?.(); releaseGroupDrag.current = null;}, [groupScope]);
+  const groupModifier = (event: Pick<MouseEvent, "shiftKey" | "altKey" | "ctrlKey" | "metaKey">): boolean =>
+    event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+  const toggleGroup = (key: string | undefined, event: MouseEvent<HTMLDivElement>): boolean => {
+    if (!groupModifier(event) || !key || !selectableOccurrences.has(key)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.detail > 1 || Date.now() < suppressActivateUntil.current) return true;
+    setGroupSelection(previous => {
+      const keys = new Set(previous.scope === groupScope ? previous.keys : undefined);
+      if (keys.has(key)) keys.delete(key); else keys.add(key);
+      return {scope: groupScope, keys};
+    });
+    return true;
+  };
+  const relatedSelection = (key: string): Map<Role, Set<string>> => {
+    const result = new Map<Role, Set<string>>();
+    const origin = selectableOccurrences.get(key)?.page;
+    if (!origin || origin.transient) return result;
+    const source = index.get(origin.path) ?? origin;
+    const byPath = new Map<string, string[]>();
+    for (const [id, {page}] of selectableOccurrences) {
+      if (page.path === origin.path) continue;
+      const keys = byPath.get(page.path);
+      if (keys) keys.push(id); else byPath.set(page.path, [id]);
+    }
+    for (const [role] of GROUP_SELECTION_ROLES) {
+      const matches = new Set<string>();
+      const rows = role === "sibling" ? neighborhood?.center.path === origin.path ? neighborhood.siblings : [] : index.neighbours(source, role);
+      for (const row of rows) {
+        const keys = byPath.get(row.page.path);
+        if (!keys || !matchesOntology(row) || !matchesVisibleCandidate(predicateEngine, index, predicate, lenses, row.page,
+          index.titleFor(row.page), row.typeDefinition, predicateCenter, {role, relationType: row.relationType, linkDirection: row.linkDirection,
+            sourcePath: source.path, targetPath: row.page.path})) continue;
+        for (const id of keys) matches.add(id);
+      }
+      if (matches.size) result.set(role, matches);
+    }
+    return result;
+  };
+  const currentRelatedSelection = useRef(relatedSelection);
+  useLayoutEffect(() => {currentRelatedSelection.current = relatedSelection;});
   const presentationDemandCenters = useMemo(/** Keep recovery ownership stable across presentation-only renders. */ () => new Set([
     activePath, sceneScope, ...hierarchyDemand.held, ...(boundEditorBinding ? [boundEditorBinding.target.nodeId] : []),
   ]), [activePath, sceneScope, hierarchyDemand.revision, boundEditorBinding?.target.nodeId, viewDefinition.id, viewLifetime]);
@@ -3793,8 +3868,15 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const touch = event.pointerType === "touch";
       const start = {x: event.clientX, y: event.clientY};
       const depth = !touch && event.shiftKey ? event.ctrlKey || event.metaKey ? 2 : 1 : 0;
+      const key = sceneNodeKeys.get(node);
+      const group = key && groupKeys.has(key) && depth === 0
+        ? new Set([...groupKeys].flatMap(id => {
+          const spatialId = selectableOccurrences.get(id)?.spatialId;
+          return spatialId === undefined ? [] : [spatialId];
+        })) : undefined;
       const pointer: SpatialPointer = {node, root, owner, pointerId: event.pointerId, touch, start,
-        scale: camera.current.scale, depth, documentKey: elastic.documentKey, hold: null, moved: false, plan: null, preview: null};
+        scale: camera.current.scale, depth, selected: group && group.size > 1 ? group : undefined,
+        documentKey: elastic.documentKey, hold: null, moved: false, plan: null, preview: null};
       spatialPointer.current = pointer;
       elastic.setMovementPending?.(true);
       if (touch) {
@@ -3819,6 +3901,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       event.stopPropagation();
       return;
     }
+    if (groupModifier(event)) {event.stopPropagation(); return;}
     if (event.button !== 0 || (!normalizedRole(node.role) && node.role !== "sibling") || node.page.isFolder || node.page.isTag || node.page.transient || neighborhood?.center.isFolder || neighborhood?.center.isTag) return;
     const captureElement = viewport.current;
     if (!captureElement) return;
@@ -3885,7 +3968,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
           projected: scene.projection?.edges.filter(edge => edge.kind === "semantic") ?? [],
           presents: canPresentElasticMember,
         };
-        pointer.plan = currentElastic.current?.startMove(occurrenceKey(pointer.node), pointer.depth, connections) ?? null;
+        pointer.plan = currentElastic.current?.startMove(occurrenceKey(pointer.node), pointer.depth, connections, pointer.selected) ?? null;
       }
       if (pointer.plan) {
         hints.current?.moving(pointer.plan.weights.size);
@@ -4052,6 +4135,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     const target = e.target as Element;
     if (target.closest(graphControlSelector)) return;
     if (centralEditorMaximized) return;
+    if (e.button === 0 && !target.closest("[data-kplex-path], [data-kplex-spatial-id], .kplex-zone-scroll, .kplex-expanded-scroll")) clearGroup();
 
 
     armAreaSettingsDismiss(e, target);
@@ -4551,8 +4635,38 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     return true;
   };
 
+  /** Group drops have their own payload and never fall through to a single-node edit. */
+  const routeGroupDrop = (event: DragEvent<HTMLDivElement>, commit: boolean): boolean => {
+    const source = readCanvasGroupDrag(plugin.app, event.dataTransfer, commit);
+    if (!source) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const root = event.currentTarget;
+    const hit = root.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    const body = hit?.closest<HTMLElement>("[data-kplex-path]");
+    const area = hit && externalFileDropTarget(event.clientX, event.clientY, hit);
+    const folder = !hit || !root.contains(hit) || hit.closest("button, .kplex-central-editor-overlay")
+      || hit.closest("[data-kplex-gate]") && area !== "child"
+      ? undefined : body?.dataset.kplexPath ? index.get(body.dataset.kplexPath)
+        : area === "child" ? dropOriginAt(event.clientX, event.clientY, hit) : undefined;
+    const accepted = canEditCanvas() && !viewFailed && (!elastic || canEditElastic(elastic.documentKey))
+      && source.pages && folder?.isFolder && (commit || preparePhysicalMoves(plugin.app, source.pages, folder).ok);
+    event.dataTransfer.dropEffect = accepted ? "move" : "none";
+    if (commit && accepted && source.pages && folder) {
+      const current = captureCanvasMutation(), view = viewSession?.capture();
+      plugin.openCanvasGroupMove(source.pages, folder, () => root.isConnected && current() && view?.() !== false
+        && (!elastic || canEditElastic(elastic.documentKey)));
+    } else if (!commit) {
+      if (accepted && !body) externalDropPoint.current = toWorld(event.clientX, event.clientY);
+      setExternalDropZone(accepted && !body ? "child" : null, accepted ? "tips.dropFolder" : null,
+        accepted ? body?.dataset.kplexKeyboardId ?? null : null);
+    }
+    return true;
+  };
+
   /** Accept native files or captured Plex links; same-view node drags retain relinking semantics. */
   const dragExternalFileOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (routeGroupDrop(event, false)) return;
     if (!canEditCanvas()) return;
     // A bound occurrence editor owns its native text drop; changing dropEffect here can suppress
     // the browser's drop before the corresponding drop handler has a chance to yield ownership.
@@ -4654,6 +4768,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const dropExternalFile = (event: DragEvent<HTMLDivElement>): void => {
     setExternalDropZone(null);
     setPropertyDropArea(null);
+    if (routeGroupDrop(event, true)) return;
     if (!canEditCanvas() || (event.target as Element | null)?.closest(".kplex-central-editor-overlay")) return;
     if (routeTagDrop(event, true)) return;
     if (routeFolderDrop(event, true)) return;
@@ -4776,7 +4891,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const pointer = retireSpatialPointer();
       if (!pointer) return;
       if (pointer.moved) {
-        if (pointer.plan && canEditElastic(pointer.documentKey)) {
+        const visibleGroup = pointer.selected && new Set([...selectableOccurrences.values()].map(item => item.spatialId));
+        if (pointer.plan && canEditElastic(pointer.documentKey) && (!visibleGroup || [...pointer.plan.weights.keys()].every(id => visibleGroup.has(id)))) {
           preserveCameraOnNextLayout.current = true;
           pointer.plan.commit({x: (e.clientX - pointer.start.x) / pointer.scale, y: (e.clientY - pointer.start.y) / pointer.scale});
         }
@@ -5997,6 +6113,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Materialize a modified placeholder in place; ordinary clicks retain normal navigation. */
   const activateNode = (page: GraphPage, occurrenceId?: string, event?: MouseEvent<HTMLDivElement>): void => {
+    if (event && toggleGroup(occurrenceId, event)) return;
+    if (event && !event.shiftKey && Date.now() >= Math.max(suppressActivateUntil.current, suppressSyntheticClickUntil.current)) clearGroup();
     if (page.transient?.kind === "group") {
       if (Date.now() >= Math.max(suppressActivateUntil.current, suppressSyntheticClickUntil.current)) unfoldGroup(page);
       return;
@@ -6101,6 +6219,29 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     if (graphViewMenu) {
       appendGraphViewMenus(menu, translate, graphViewMenu, collectAutoLensCatalog(), menuCurrent, Boolean(elastic));
       menu.addSeparator();
+    }
+    const selectedKey = occurrenceId ?? (node && sceneNodeKeys.get(node));
+    if (selectedKey && selectableOccurrences.has(selectedKey) && !page.transient) {
+      const relationSets = relatedSelection(selectedKey);
+      const origin = actionNodeRef(page);
+      const select = (role?: Role): void => {
+        const live = activeGroup.current;
+        const latestPage = live.selectableOccurrences.get(selectedKey)?.page;
+        const currentPage = resolveActionPage(index, origin);
+        if (!menuCurrent() || live.scope !== groupScope || !latestPage || !currentPage || currentPage.path !== latestPage.path) return;
+        const latest = currentRelatedSelection.current(selectedKey);
+        const keys = role ? latest.get(role) : new Set([...latest.values()].flatMap(set => [...set]));
+        if (keys?.size) setGroupSelection(previous => ({
+          scope: groupScope, keys: new Set([...(previous.scope === groupScope ? previous.keys : []), selectedKey, ...keys]),
+        }));
+      };
+      addNativeSubmenu(menu, translate("selection.select"), "list-checks", submenu => {
+        for (const [role, label] of GROUP_SELECTION_ROLES) {
+          submenu.addItem(item => item.setTitle(translate(label)).setDisabled(!relationSets.has(role)).onClick(() => select(role)));
+        }
+        submenu.addSeparator();
+        submenu.addItem(item => item.setTitle(translate("selection.allRelations")).setDisabled(!relationSets.size).onClick(() => select()));
+      });
     }
     const appearance = plugin.captureAppearanceOwner();
     const relation: Neighbour | null = !node || node.role === "center" ? null : {page, role: node.role, relationType: node.relationType ?? RelationType.DEFINED,
@@ -6451,8 +6592,29 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
    */
   const beginNativeNodeDrag = (page: GraphPage, role: Role | "center", label: string, event: DragEvent<HTMLDivElement>): void => {
     const owner = viewport.current, element = event.currentTarget, id = element.dataset.kplexKeyboardId;
-    if (!owner) { event.preventDefault(); return; }
+    if (!owner || !canEditCanvas()) { event.preventDefault(); return; }
     clearHoverIntent(true);
+    const selected = id && groupKeys.has(id) ? [...groupKeys].flatMap(key => {
+      const occurrence = selectableOccurrences.get(key);
+      return occurrence ? [{key, node: actionNodeRef(occurrence.page), folder: graphFolder(plugin.app, occurrence.page)}] : [];
+    }) : [];
+    if (selected.length > 1) {
+      const current = captureCanvasMutation();
+      releaseGroupDrag.current?.();
+      releaseGroupDrag.current = startCanvasGroupDrag(plugin.app, event.dataTransfer, () => {
+        const live = activeGroup.current;
+        if (!owner.isConnected || !element.isConnected || !current() || live.scope !== groupScope) return null;
+        const pages: GraphPage[] = [];
+        for (const {key, node, folder} of selected) {
+          const currentPage = resolveActionPage(index, node);
+          if (!currentPage || currentPage.path !== live.selectableOccurrences.get(key)?.page.path || !live.groupKeys.has(key)
+            || currentPage.isFolder && (!folder || graphFolder(plugin.app, currentPage) !== folder)) return null;
+          pages.push(currentPage);
+        }
+        return pages;
+      });
+      return;
+    }
     const candidates = scene.nodes.filter(node => sceneNodeKeys.get(node) === id && node.page === page && node.role === role);
     const currentView = viewSession?.capture() ?? (() => true);
     const currentSurface = captureSurfaceContinuation(() => viewport.current, () => plugin.actionManager.readSnapshot(actionSurfaceId), {checkInteraction: false});
@@ -6474,6 +6636,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Native completion/cancellation releases this view's token and suppresses compatibility activation. */
   const endNativeNodeDrag = (): void => {
+    releaseGroupDrag.current?.();
+    releaseGroupDrag.current = null;
     finishNodeLinkDrag(plugin.app, nativeNodeDrag.current);
     nativeNodeDrag.current = null;
     suppressActivateUntil.current = Date.now() + 220;
@@ -6489,6 +6653,12 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       id={spatialId} bounds={displayNode} card={baseNode.canvasText} sourcePath={elastic.textSourcePath ?? ""} labels={translate}
       editing={elastic.editingTextCard === spatialId} editable={!elastic.readOnly} anchored={elastic.isAnchored?.(spatialId) ?? false}
       editorWritable={elastic.textEditorWritable ?? !elastic.readOnly}
+      groupSelected={groupKeys.has(spatialId)}
+      onSelect={event => {
+        const handled = toggleGroup(spatialId, event);
+        if (!handled && Date.now() >= suppressActivateUntil.current) clearGroup();
+        return handled;
+      }}
       alwaysShowGates={elastic.alwaysShowGates || scene.projection?.connectionPresentation !== "node-centers"}
       ports={connectedTextPorts.get(baseNode.page.path)} connecting={connectionStateFor(baseNode)}
       onGate={(side, event) => startGateDrag(baseNode, side, event)}
@@ -6585,9 +6755,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       selected={baseNode.page.path === activePath}
       keyboardId={sceneNodeKeys.get(baseNode)}
       keyboardSelected={keyboardSelection === sceneNodeKeys.get(baseNode)}
+      groupSelected={groupKeys.has(sceneNodeKeys.get(baseNode) ?? "")}
       highlighted={!connectDrag && (crossLinkPeek !== null && interaction.nodePaths.has(baseNode.page.path)
         || (finding ? findNodePaths.has(baseNode.page.path) : interaction.nodePaths.has(baseNode.page.path)))}
-      dimmed={!connectDrag && !finding && hover !== null && !interaction.nodePaths.has(baseNode.page.path)}
+      dimmed={!connectDrag && !finding && hover !== null && !groupKeys.has(sceneNodeKeys.get(baseNode) ?? "") && !interaction.nodePaths.has(baseNode.page.path)}
       highlightedGates={highlightedGates}
       hideGates={!elastic && scene.projection?.connectionPresentation === "node-centers"}
       contextualGates={Boolean(elastic && !elastic.alwaysShowGates && scene.projection?.connectionPresentation === "node-centers")}
@@ -6598,7 +6769,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       flair={activeNodeFlair === baseNode.page.path}
       connectionState={connectionStateFor(baseNode)}
       onActivate={/** Capture the clicked occurrence; explicit placeholder folder gestures retain their target. */ (_node, event) => {if (!viewFailed) activateNode(baseNode.page, sceneNodeKeys.get(baseNode), event);}}
-      onOpen={/** Explicit create/center gestures cannot also open a file on their double-click event. */ (_, event) => { if (!viewFailed && !isPlaceholderFolderGesture(baseNode.page, event) && !isCenterNodeGesture(event)) openNode(baseNode.page); }}
+      onOpen={/** Selection and explicit create/center gestures do not open a file on double click. */ (_, event) => { if (!viewFailed && !groupModifier(event) && !isPlaceholderFolderGesture(baseNode.page, event) && !isCenterNodeGesture(event)) openNode(baseNode.page); }}
       nativeDraggable={!elastic && !viewFailed && canDragCanvasNode(baseNode.page) && !hasCentralEditor}
       nativeExport={elastic && !viewFailed && canDragCanvasNode(baseNode.page) && !hasCentralEditor ? baseNode.page.isFolder ? {
         label: translate("actions.node.move"), icon: "folder-input",
@@ -6884,7 +7055,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
                 nodeStyleLayers(node.page, child.relation, node.role, paintSettings), trace.layers, paint));
             return <div
               key={child.key}
-              className={`kplex-expanded-mini-thought${cluster.parent.role === "sibling" ? " is-sibling-descendant" : ""}${findNodePaths.has(child.relation.page.path) ? " is-find-match" : ""}${keyboardSelection === child.key ? " is-keyboard-selected" : ""}${folderDropId === child.key ? " is-folder-drop-target" : ""}`}
+              className={`kplex-expanded-mini-thought${cluster.parent.role === "sibling" ? " is-sibling-descendant" : ""}${findNodePaths.has(child.relation.page.path) ? " is-find-match" : ""}${keyboardSelection === child.key ? " is-keyboard-selected" : ""}${groupKeys.has(child.key) ? " is-group-selected" : ""}${folderDropId === child.key ? " is-folder-drop-target" : ""}`}
+              data-kplex-group-selected={groupKeys.has(child.key) || undefined}
               data-kplex-keyboard-id={child.key}
               aria-current={keyboardSelection === child.key ? "true" : undefined}
               aria-labelledby={accessibleNameId}
@@ -6909,7 +7081,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
                   : (settings.baseFontSize ?? 12.4) / 12.4),
               }}
               onClick={(event: MouseEvent<HTMLDivElement>) => { event.stopPropagation(); activateNode(child.relation.page, child.key, event); }}
-              onDoubleClick={/** Explicit create/center gestures belong to single click, including expanded rows. */ (event: MouseEvent<HTMLDivElement>) => { event.stopPropagation(); if (!isPlaceholderFolderGesture(child.relation.page, event) && !isCenterNodeGesture(event)) openNode(child.relation.page); }}
+              onDoubleClick={/** Explicit create/center and selection gestures belong to single click. */ (event: MouseEvent<HTMLDivElement>) => { event.stopPropagation(); if (!groupModifier(event) && !isPlaceholderFolderGesture(child.relation.page, event) && !isCenterNodeGesture(event)) openNode(child.relation.page); }}
               onContextMenu={/** Mini occurrences reuse the same captured native node menu policy. */ (event: MouseEvent<HTMLDivElement>) => {
                 event.preventDefault(); event.stopPropagation(); runNodeAction("node.context-menu", child.relation.page, child.key);
               }}

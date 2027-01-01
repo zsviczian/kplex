@@ -9801,6 +9801,10 @@ export default class KplexPlugin extends Plugin {
     return !this.unloading && this.structuralDropOwner().openFolderMove(source, target, immediateMove, current);
   }
 
+  openCanvasGroupMove(pages: readonly GraphPage[], folder: GraphPage, current: () => boolean): boolean {
+    return !this.unloading && this.structuralDropOwner().openGroupMove(pages, folder, current);
+  }
+
   /** Reuse the structural assignment dialog for an explicit connector conversion. */
   changeTagAssignment(note: GraphPage, tag: GraphPage, toNoteType: boolean, current: () => boolean): boolean {
     return !this.unloading && this.structuralDropOwner().assign(note, tag, toNoteType ? "note-type" : "tag", true, current);

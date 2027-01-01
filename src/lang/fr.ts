@@ -9,6 +9,12 @@ import { buildLocaleCatalog, type LocaleCatalog, type LocaleTranslationMap } fro
 /** Construct the typed French table only when selected; importing this module allocates no catalog. */
 export function createFrenchCatalog(): LocaleCatalog {
 const frenchTranslations = {
+  "selection.select": "Sélectionner",
+  "selection.friends": "Amis",
+  "selection.challengers": "Challengers",
+  "selection.allRelations": "Toutes les relations",
+  "selection.move": "Déplacer les éléments sélectionnés",
+  "selection.movePartial": "{moved} éléments sur {total} ont été déplacés avant l’arrêt de l’opération.",
   "actions.node.move": "Déplacer",
   "actions.node.daily.link-previous": "Relier à la note quotidienne précédente…",
   "actions.node.daily.link-next": "Relier à la note quotidienne suivante…",

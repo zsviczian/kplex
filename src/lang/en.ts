@@ -561,6 +561,12 @@ export const englishCatalog = {
   "actions.node.add-properties.description": {"message":"Preview and add missing configured document properties. Existing values are kept.","context":"Tag-backed note types, optional node details and reviewed changes to document properties.","params":[],"referenceParams":[]},
   "actions.note-type.review": {"message":"Review note types","context":"Tag-backed note types, optional node details and reviewed changes to document properties.","params":[],"referenceParams":[]},
   "actions.note-type.review.description": {"message":"Check note-type document properties, matching tags and missing default properties.","context":"Tag-backed note types, optional node details and reviewed changes to document properties.","params":[],"referenceParams":[]},
+  "selection.select": {"message":"Select","context":"Visible node selection in the canvas context menu.","params":[]},
+  "selection.friends": {"message":"Friends","context":"Visible node selection in the canvas context menu.","params":[]},
+  "selection.challengers": {"message":"Challengers","context":"Visible node selection in the canvas context menu.","params":[]},
+  "selection.allRelations": {"message":"All relations","context":"Visible node selection in the canvas context menu.","params":[]},
+  "selection.move": {"message":"Move selected items","context":"Move a selected group to a vault folder.","params":[]},
+  "selection.movePartial": {"message":"Moved {moved} of {total} items before the operation stopped.","context":"Move a selected group to a vault folder.","params":["moved","total"]},
 
   "pins.edit": {"message":"Edit pins","context":"Pins editing and explicit Daily Notes calendar/gap navigation.","params":[],"referenceParams":[]},
   "daily.calendar": {"message":"Go to a daily note","context":"Pins editing and explicit Daily Notes calendar/gap navigation.","params":[],"referenceParams":[]},
