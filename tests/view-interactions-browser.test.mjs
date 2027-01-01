@@ -182,7 +182,7 @@ test('Elastic Shift-click and Select menu build a visible group that moves in on
   } finally {await host.cleanup();}
 });
 
-test('dragging a selected group onto a folder delivers all selected files to one confirmation', async () => {
+test('dragging a selected group exposes native files and preserves the K-Plex folder drop', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
   try {
     await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
@@ -195,6 +195,12 @@ test('dragging a selected group onto a folder delivers all selected files to one
       Object.assign(plugin.app.vault,{getRoot:()=>root,getFolderByPath:path=>path===folder.path?folder:null,getAbstractFileByPath:()=>null});
       settings.showFolderNodes=true;
       const requests=[];
+      const manager=plugin.app.dragManager={
+        draggable:null,
+        dragFiles(event,files,source){return {type:'files',files,source};},
+        onDragStart(event,drag){this.draggable=drag;},
+        onDragEnd(){this.draggable=null;},
+      };
       plugin.openCanvasGroupMove=(pages,target,current)=>{requests.push({paths:pages.map(page=>page.path),target:target.path,current:current()});return true;};
       const ui=await mount(M.builtInPlexViews.resolve('classic'));
       const card=path=>ui.container.querySelector('[data-kplex-path="'+path+'"]');
@@ -208,11 +214,21 @@ test('dragging a selected group onto a folder delivers all selected files to one
       const transfer=new DataTransfer();
       drag(source,'dragstart',transfer);
       check(transfer.types.includes('application/x-kplex-selected-nodes'),'Group has its own native payload');
+      check(manager.draggable?.type==='files','Group exports the same multi-file payload as File Explorer');
+      check(manager.draggable.files.length===2&&manager.draggable.files[0]===pages.get('A.md').file&&manager.draggable.files[1]===pages.get('B.md').file,
+        'The native drop target receives both exact vault files');
+      const editor=document.createElement('div');
+      editor.className='kplex-central-editor-overlay';
+      source.closest('.kplex-plex').append(editor);
+      check(drag(editor,'dragover',transfer)&&drag(editor,'drop',transfer),'An embedded editor keeps ownership of its native drop');
+      editor.remove();
+      manager.draggable.files.shift();
       drag(destination,'dragover',transfer);
       await wait();
       const highlighted=destination.classList.contains('is-folder-drop-target');
       drag(destination,'drop',transfer);
       drag(source,'dragend',transfer);
+      check(!manager.draggable,'Drag end releases the native multi-file payload');
       drag(destination,'drop',transfer);
       ui.close();
       return {requests,highlighted};

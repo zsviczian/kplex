@@ -4666,11 +4666,11 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
 
   /** Accept native files or captured Plex links; same-view node drags retain relinking semantics. */
   const dragExternalFileOver = (event: DragEvent<HTMLDivElement>): void => {
-    if (routeGroupDrop(event, false)) return;
-    if (!canEditCanvas()) return;
     // A bound occurrence editor owns its native text drop; changing dropEffect here can suppress
     // the browser's drop before the corresponding drop handler has a chance to yield ownership.
     if ((event.target as Element | null)?.closest(".kplex-central-editor-overlay")) {setExternalDropZone(null);setPropertyDropArea(null);setSpatialDropReady(false); return;}
+    if (routeGroupDrop(event, false)) return;
+    if (!canEditCanvas()) return;
     if (routeTagDrop(event, false)) return;
     if (routeFolderDrop(event, false)) return;
     if (routeSpatialDrop(event, false)) return;
@@ -4768,8 +4768,9 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const dropExternalFile = (event: DragEvent<HTMLDivElement>): void => {
     setExternalDropZone(null);
     setPropertyDropArea(null);
+    if ((event.target as Element | null)?.closest(".kplex-central-editor-overlay")) return;
     if (routeGroupDrop(event, true)) return;
-    if (!canEditCanvas() || (event.target as Element | null)?.closest(".kplex-central-editor-overlay")) return;
+    if (!canEditCanvas()) return;
     if (routeTagDrop(event, true)) return;
     if (routeFolderDrop(event, true)) return;
     if (routeSpatialDrop(event, true)) return;
@@ -6599,20 +6600,21 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       return occurrence ? [{key, node: actionNodeRef(occurrence.page), folder: graphFolder(plugin.app, occurrence.page)}] : [];
     }) : [];
     if (selected.length > 1) {
-      const current = captureCanvasMutation();
+      const current = captureCanvasMutation(), document = owner.ownerDocument;
       releaseGroupDrag.current?.();
-      releaseGroupDrag.current = startCanvasGroupDrag(plugin.app, event.dataTransfer, () => {
+      releaseGroupDrag.current = startCanvasGroupDrag(plugin.app, event.nativeEvent, () => {
         const live = activeGroup.current;
-        if (!owner.isConnected || !element.isConnected || !current() || live.scope !== groupScope) return null;
+        if (!owner.isConnected || !owner.contains(element) || owner.ownerDocument !== document || !current() || live.scope !== groupScope) return null;
         const pages: GraphPage[] = [];
         for (const {key, node, folder} of selected) {
-          const currentPage = resolveActionPage(index, node);
+          const currentPage = resolveActionPage({get: path => index.get(path) ?? currentElastic.current?.page?.(path) ?? undefined}, node);
           if (!currentPage || currentPage.path !== live.selectableOccurrences.get(key)?.page.path || !live.groupKeys.has(key)
             || currentPage.isFolder && (!folder || graphFolder(plugin.app, currentPage) !== folder)) return null;
           pages.push(currentPage);
         }
         return pages;
       });
+      if (!releaseGroupDrag.current) event.preventDefault();
       return;
     }
     const candidates = scene.nodes.filter(node => sceneNodeKeys.get(node) === id && node.page === page && node.role === role);
