@@ -1,19 +1,74 @@
-import type {App, CachedMetadata, FileSystemAdapter, TAbstractFile, TFile} from "obsidian";
-import {neverIndexMatcher} from "../../core/graph/neverIndexPaths";
+import type {App, CachedMetadata, EventRef, FileSystemAdapter, TAbstractFile, TFile, TFolder} from "obsidian";
+import {neverIndexMatcher, normalizeNeverIndexPaths} from "../../core/graph/neverIndexPaths";
 import {iterateLinkReferencesFromValue, type ParsedBodyMetadata} from "../../core/parser/metadata";
 
 /** One policy per native vault lifetime. Source adapters keep and publish native file identities. */
-const policies = new WeakMap<App, (path: string) => boolean>();
+const policies = new WeakMap<App, {eligible: (path: string) => boolean; hasObsidianRules: boolean}>();
+
+/** Offer only the enabled companion's configured vault folder. An invalid or root setting is never suggested. */
+export function excalidrawScriptFolder(app: App): string | undefined {
+  const host = app as App & {plugins?: {plugins?: Record<string, {settings?: {scriptFolderPath?: unknown}}>}};
+  const [path] = normalizeNeverIndexPaths([host.plugins?.plugins?.["obsidian-excalidraw-plugin"]?.settings?.scriptFolderPath]);
+  return path === "/" ? undefined : path;
+}
+
+/** Snapshot Obsidian's compiled Excluded files rules. Sort and deduplicate by meaning for cache ownership. */
+export function obsidianExcludedFilePatterns(app: App): RegExp[] {
+  const cache = app.metadataCache as App["metadataCache"] & {userIgnoreFilters?: unknown};
+  if (!Array.isArray(cache.userIgnoreFilters)) return [];
+  const patterns = new Map<string, RegExp>();
+  for (const value of cache.userIgnoreFilters) if (value instanceof RegExp) {
+    patterns.set(value.toString(), new RegExp(value.source, value.flags));
+  }
+  return [...patterns.keys()].sort().map(key => patterns.get(key)!);
+}
+
+/** Obsidian's metadata cache updates its compiled rules synchronously on this core Vault event. */
+export function watchObsidianExcludedFiles(app: App, changed: () => void): EventRef {
+  const vault = app.vault as App["vault"] & {on(name: "config-changed", listener: (key: string) => void): EventRef};
+  return vault.on("config-changed", key => {if (key === "userIgnoreFilters") changed();});
+}
 
 /** Install the captured rule set before admitting any source work. */
-export function installIndexPathPolicy(app: App, paths: readonly string[]): void {
-  if (paths.length) policies.set(app, neverIndexMatcher(paths));
-  else policies.delete(app);
+export function installIndexPathPolicy(app: App, paths: readonly string[], obsidian: readonly RegExp[] = []): void {
+  if (!paths.length && !obsidian.length) {
+    policies.delete(app);
+    return;
+  }
+  const explicit = neverIndexMatcher(paths);
+  const eligible = obsidian.length ? (path: string): boolean => explicit(path) && !obsidian.some(pattern => {
+    pattern.lastIndex = 0;
+    return pattern.test(path);
+  }) : explicit;
+  policies.set(app, {eligible, hasObsidianRules: obsidian.length > 0});
 }
 
 /** Physical coordinates use Obsidian's exact case and slash conventions. */
 export function canIndexPath(app: App, path: string): boolean {
-  return policies.get(app)?.(path) ?? true;
+  return policies.get(app)?.eligible(path) ?? true;
+}
+
+function hasVaultChildren(item: TAbstractFile): item is TFolder {
+  return "children" in item && Array.isArray(item.children);
+}
+
+/** Preserve explicit folder-boundary handling and examine only a moved subtree for pattern matches. */
+export function moveChangesIndexPathPolicy(app: App, item: TAbstractFile, oldPath: string, paths: readonly string[]): boolean {
+  const policy = policies.get(app);
+  if (!policy) return false;
+  const {eligible, hasObsidianRules} = policy;
+  const before = eligible(oldPath);
+  if (before !== eligible(item.path)) return true;
+  if (!hasVaultChildren(item)) return false;
+  if (before && paths.some(rule => rule.startsWith(oldPath + "/") || rule.startsWith(item.path + "/"))) return true;
+  if (!hasObsidianRules) return false;
+  const stack: TAbstractFile[] = [...item.children];
+  while (stack.length) {
+    const child = stack.pop()!;
+    if (eligible(oldPath + child.path.slice(item.path.length)) !== eligible(child.path)) return true;
+    if (hasVaultChildren(child)) for (const descendant of child.children) stack.push(descendant);
+  }
+  return false;
 }
 
 /** Never-index applies to folder coordinates and physical or unresolved node paths. */
@@ -25,7 +80,7 @@ export function canIndexNodePath(app: App, path: string): boolean {
 
 /** Filter the existing native inventory while preserving order and all surviving identities. */
 export function indexedFiles<T extends TAbstractFile>(app: App, files: T[]): T[] {
-  const eligible = policies.get(app);
+  const eligible = policies.get(app)?.eligible;
   return eligible ? files.filter(file => eligible(file.path)) : files;
 }
 
@@ -36,7 +91,7 @@ export function indexedFile(app: App, path: string): TFile | null {
 
 /** Handle both exact target identities and literal references that may still be unresolved. */
 export function canIndexReference(app: App, owner: string, raw: string): boolean {
-  const eligible = policies.get(app);
+  const eligible = policies.get(app)?.eligible;
   if (!eligible) return true;
   let link = raw.trim();
   if (/^obsidian:\/\//i.test(link)) {

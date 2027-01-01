@@ -89,7 +89,8 @@ import type KplexPlugin from "./main";
 import {builtInCanvasViewSettings, canvasViewControl, type CanvasViewSettingsRegistry} from "./ui/plexViews/settingsContributions";
 import {readViewConfiguration, readViewConfigurationAt, viewConfigurationUpdateDomain} from "./core/plex/views/configuration";
 import { RelationType, type Arrowhead, type Hierarchy, type LinkStyle, type NodeStyle, type Role, type GraphPage } from "./types";
-import { normalizeNeverIndexPaths } from "./core/graph/neverIndexPaths";
+import { neverIndexMatcher, normalizeNeverIndexPaths } from "./core/graph/neverIndexPaths";
+import {excalidrawScriptFolder} from "./adapters/obsidian/indexPathPolicy";
 import { sanitizeGraphLensDefinitions, type GraphLensDefinition } from "./lens/GraphLens";
 import { collectionWindow } from "./ui/components/collectionWindow";
 import { createObsidianTranslator } from "./adapters/obsidian/localization";
@@ -272,6 +273,7 @@ export interface KplexSettings extends StartupIndexPreferences {
   /** Retired global preference retained for older plugin versions; device fields own new sessions. */
   /** Restrict K-Plex's vault-content operations and managed native editors. */
   neverIndexPaths: string[];
+  skipObsidianExcludedFiles: boolean;
   indexingMode: IndexingMode;
   /** Legacy persisted compatibility field; web links always scan independently in the background. */
   urlIndexingMode: UrlIndexingMode;
@@ -510,6 +512,7 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   indexUpdateInterval: 60000,
   ...STARTUP_INDEX_DEFAULTS,
   neverIndexPaths: [],
+  skipObsidianExcludedFiles: false,
   indexingMode: "on-demand",
   urlIndexingMode: "background",
   indexingThrottle: "responsive",
@@ -867,6 +870,7 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     ...(colors.future !== undefined ? { colorPreferencesFuture: colors.future } : {}),
     showCrossLinks: typeof old.showCrossLinks === "boolean" ? old.showCrossLinks : DEFAULT_SETTINGS.showCrossLinks,
     neverIndexPaths: normalizeNeverIndexPaths(old.neverIndexPaths),
+    skipObsidianExcludedFiles: old.skipObsidianExcludedFiles === true,
     indexingMode: old.indexingMode === "eager" ? "eager" : "on-demand",
     ...sanitizeStartupIndexPreferences(old),
     urlIndexingMode: "background",
@@ -2946,11 +2950,18 @@ export class KplexSettingTab extends PluginSettingTab {
           },
           {
             type: "group",
-            items: [{
-              name: translate("vaultPolicy.neverIndex"),
-              desc: translate("vaultPolicy.neverIndexHelp"),
-              render: setting => this.renderNeverIndexPaths(setting, translate),
-            }],
+            items: [
+              {
+                name: translate("vaultPolicy.neverIndex"),
+                desc: translate("vaultPolicy.neverIndexHelp"),
+                render: setting => this.renderNeverIndexPaths(setting, translate),
+              },
+              {
+                name: translate("vaultPolicy.skipObsidianExcludedFiles"),
+                desc: translate("vaultPolicy.skipObsidianExcludedFilesHelp"),
+                control: {type: "toggle", key: "skipObsidianExcludedFiles", defaultValue: false},
+              },
+            ],
           },
           {
             type: "group",
@@ -3111,6 +3122,9 @@ export class KplexSettingTab extends PluginSettingTab {
     labelIconButton(add, translate("vaultPolicy.addPath"), "plus");
     const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": translate("vaultPolicy.neverIndex")}});
     const footer = formActions(editor);
+    const scripts = excalidrawScriptFolder(this.app) ? footer.controlEl.createEl("button", {
+      type: "button", text: translate("vaultPolicy.addExcalidrawScripts"),
+    }) : undefined;
     const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
     const saved = (): string[] => this.kplexPlugin.settings.neverIndexPaths;
     let paths = [...saved()], value = "", busy = false, active = true;
@@ -3121,6 +3135,10 @@ export class KplexSettingTab extends PluginSettingTab {
     const updateButtons = (): void => {
       const path = candidate();
       add.disabled = busy || path === undefined || paths.includes(path);
+      if (scripts) {
+        const folder = excalidrawScriptFolder(this.app);
+        scripts.disabled = busy || folder === undefined || !neverIndexMatcher(paths)(folder);
+      }
       apply.disabled = busy || !changed();
     };
     const syncRows = (): void => {
@@ -3142,8 +3160,7 @@ export class KplexSettingTab extends PluginSettingTab {
         };
       }
     };
-    const append = (): void => {
-      const path = candidate();
+    const append = (path: string | undefined): void => {
       if (!currentRow() || busy || path === undefined || paths.includes(path)) return;
       paths = normalizeNeverIndexPaths([...paths, path]);
       value = "";
@@ -3155,7 +3172,11 @@ export class KplexSettingTab extends PluginSettingTab {
       value, folders, translate, preserveEmpty: true, browse: true, openResultsOnFocus: false, ariaLabel: translate("vaultPolicy.neverIndex"), disabled: busy,
       onChange: next => {if (current() && !busy) {value = next;updateButtons();render();}},
     }));
-    add.onclick = append;
+    add.onclick = () => append(candidate());
+    if (scripts) scripts.onclick = () => {
+      const path = excalidrawScriptFolder(this.app);
+      if (path && neverIndexMatcher(paths)(path)) append(path);
+    };
     apply.onclick = async () => {
       if (!currentRow() || busy || !changed()) return;
       busy = true;
@@ -3502,6 +3523,10 @@ export class KplexSettingTab extends PluginSettingTab {
       this.kplexPlugin.settings.backgroundIndexingEffort = sanitizeBackgroundIndexingEffort(value);
       this.kplexPlugin.refreshIndexActivity(true);
       await this.kplexPlugin.saveSettings(false, false);
+      return;
+    }
+    if (key === "skipObsidianExcludedFiles") {
+      await this.kplexPlugin.setSkipObsidianExcludedFiles(value === true);
       return;
     }
     if (key === "removeOntologyLinksOnDelete" || key === "showRemainingReferencesOnDelete") {

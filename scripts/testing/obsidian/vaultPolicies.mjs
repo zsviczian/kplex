@@ -32,8 +32,9 @@ async function scenario(app, c) {
   const privateUrl = "https://excluded.example/policy-probe", goodUrl = "https://visible.example/policy-probe";
   const database = "k-plex-index-v1-" + [...new TextEncoder().encode(app.vault.getName())].map(byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 96);
   const originalLayout = app.workspace.getLayout();
+  const originalExcludedFiles = c.hostExclusions ? app.vault.getConfig("userIgnoreFilters") : undefined;
   const writeData = bytes => app.vault.adapter.write(c.dataPath, bytes);
-  let stored, disabled = false, folder, ownsSettings = false;
+  let stored, disabled = false, folder, ownsSettings = false, changedExcludedFiles = false;
   const restores = [], ownedLeaves = [], bytes = {};
   const disable = async () => {await app.plugins.disablePlugin("k-plex"); disabled = true;};
   const enable = async () => {
@@ -79,12 +80,14 @@ async function scenario(app, c) {
     }
     folder = await app.vault.createFolder(base);
     await app.vault.createFolder(privateFolder);
+    const movableFolder = c.hostExclusions ? await app.vault.createFolder(base + "/Movable folder") : null;
     bytes[origin] = "---\nPolicy child: " + JSON.stringify("[[" + secret + "]]") + "\n---\n[Good](" + goodUrl + ")";
     bytes[base + "/Movable.md"] = "Policy fixture";
+    if (movableFolder) bytes[movableFolder.path + "/Note.md"] = "A descendant that matches only after the folder moves";
     bytes[secret] = "---\naliases: [Policy private name]\n---\n[Secret](" + privateUrl + ")\n[[" + origin + "]]";
     for (const [path, content] of Object.entries(bytes)) await app.vault.create(path, content);
     const settings = JSON.parse(c.originalData);
-    Object.assign(settings, {neverIndexPaths: [legacy], navigateOnly: true, lastActivePath: origin,
+    Object.assign(settings, {neverIndexPaths: [legacy], skipObsidianExcludedFiles: false, navigateOnly: true, lastActivePath: origin,
       embedCentralNode: false, backgroundIndexingEffort: 100, indexBeforeViewDesktop: true, indexingModeDesktop: "eager", urlIndexingMode: "eager"});
     settings.hierarchy = {...settings.hierarchy, children: ["Policy child"]};
     await writeData(JSON.stringify(settings));
@@ -94,6 +97,79 @@ async function scenario(app, c) {
     await p.ensureIndexReady("vault-policy-test");
     await until(() => checkActive(p) && p.index.get(origin) && p.index.get(secret), "Unfiltered persisted baseline");
     const baseline = {pages: p.index.size, generation: p.index.activeSnapshotGeneration};
+
+    if (c.hostExclusions) {
+      const rule = "/^" + privateFolder + "/.*\\.md$/";
+      const applyHostRules = rules => {
+        changedExcludedFiles = true;
+        app.vault.setConfig("userIgnoreFilters", [...(originalExcludedFiles ?? []), ...rules]);
+      };
+      const settle = async message => {
+        await until(() => !p.pathPolicyChanging, message + " path policy");
+        await p.ensureIndexReady("obsidian-exclusions-test");
+        await until(() => checkActive(p) && p.index.get(origin), message + " cache");
+      };
+      c.progress = {phase: "native-exclusion-disabled", baseline};
+      const unrestricted = p.index;
+      applyHostRules([rule]);
+      assert(app.metadataCache.isUserIgnored(secret) && !app.metadataCache.isUserIgnored(privateFolder), "Native regex fixture must distinguish files from the folder");
+      await delay(150);
+      assert(p.index === unrestricted && p.index.get(secret), "Obsidian exclusions changed the default-off index");
+
+      const excludedReads = [];
+      for (const name of ["read", "cachedRead"]) {
+        const original = app.vault[name];
+        app.vault[name] = function(file, ...args) {
+          if (file.path.startsWith(privateFolder + "/") && get()?.settings.skipObsidianExcludedFiles
+              && app.metadataCache.isUserIgnored(file.path)) excludedReads.push(file.path);
+          return original.call(this, file, ...args);
+        };
+        restores.push(() => {app.vault[name] = original;});
+      }
+
+      c.progress = {phase: "native-exclusion-enabled", baseline};
+      await p.setSkipObsidianExcludedFiles(true);
+      await settle("Enabled native exclusion");
+      assert(p.index !== unrestricted && !p.index.get(secret) && !p.index.get(privateUrl), "Opt-in did not exclude the native-regex source");
+      assert((await p.loadData()).skipObsidianExcludedFiles === true, "Opt-in was not persisted");
+      const activated = {generation: p.index.activeSnapshotGeneration, pages: p.index.size,
+        builds: p.index.getSemanticPreparationDiagnostics().fullBuilds, reads: p.index.getSourceAcquisitionCounters().vaultReads};
+      assert(activated.builds === 1 && excludedReads.length === 0, "One policy change should admit one build and no excluded reads");
+      const unchanged = p.index;
+      applyHostRules([rule, rule]);
+      await delay(150);
+      assert(p.index === unchanged && !p.pathPolicyChanging, "An equivalent native list invalidated the cache");
+
+      const warm = [];
+      for (let pass = 0; pass < 2; pass++) {
+        c.progress = {phase: "native-exclusion-warm-reload", pass, baseline, activated, warm};
+        await p.settingsWriteQueue; await disable(); p = await enable();
+        await settle("Unchanged filtered restart");
+        assert(!p.index.get(secret) && excludedReads.length === 0, "Restart lost the native exclusion");
+        const result = {generation: p.index.activeSnapshotGeneration, builds: p.index.getSemanticPreparationDiagnostics().fullBuilds,
+          reads: p.index.getSourceAcquisitionCounters().vaultReads};
+        assert(result.generation === activated.generation && result.builds === 0 && result.reads === 0, "Unchanged native exclusions did not reuse the saved cache");
+        warm.push(result);
+      }
+
+      c.progress = {phase: "native-exclusion-folder-move", baseline, activated, warm};
+      const movedIndex = p.index, movedPath = privateFolder + "/Movable folder", movedNote = movedPath + "/Note.md";
+      await app.vault.rename(movableFolder, movedPath);
+      c.progress.retirement = recordRetirement(p, movedIndex);
+      await settle("Native-pattern folder move");
+      assert(p.index !== movedIndex && !p.index.get(movedNote) && excludedReads.length === 0, "A descendant crossed a native-pattern boundary without reconciliation");
+
+      c.progress = {...c.progress, phase: "native-exclusion-removed"};
+      const filtered = p.index;
+      applyHostRules([]);
+      await settle("Removed native rule");
+      assert(p.index !== filtered && p.index.get(secret) && p.index.get(movedNote), "Removing an active host rule did not restore the affected notes");
+      const allowed = p.index;
+      await p.setSkipObsidianExcludedFiles(false);
+      if (!(originalExcludedFiles ?? []).length) assert(p.index === allowed, "Disabling an empty rule set should not discard its cache");
+      assert((await p.loadData()).skipObsidianExcludedFiles === false, "Opt-out was not persisted");
+      return {baseline, activated, warm, excludedReads: excludedReads.length, movedDescendant: true};
+    }
 
     c.progress = {phase: "canvas-read-only", baseline};
     let nativeCalls = 0;
@@ -384,10 +460,18 @@ async function scenario(app, c) {
     return {baseline, candidate, warm, excludedReads: excludedReads.length, nativeCalls, vaultGateDrags: "editable, cancelled on lock, blocked while locked", readOnlySidecar: "open, retain, attach both ways, reuse, detach, move, close", exclusionEditor: "suggest, add, remove, discard, apply once", moves: 2};
   } finally {
     c.progress = {...c.progress, phase: "cleanup"};
+    let hostCleanupError;
     if (ownsSettings) app.setting.close();
     for (const leaf of ownedLeaves) {if (app.workspace.getLeafById(leaf.id) === leaf) leaf.detach();}
     for (const restore of restores.reverse()) restore();
     if (!disabled) await disable();
+    if (changedExcludedFiles) {
+      try {
+        app.vault.setConfig("userIgnoreFilters", originalExcludedFiles);
+        await app.vault.saveConfig();
+        assert(JSON.stringify(app.vault.getConfig("userIgnoreFilters")) === JSON.stringify(originalExcludedFiles), "Obsidian exclusions were not restored");
+      } catch (error) {hostCleanupError = error;}
+    }
     if (folder && app.vault.getAbstractFileByPath(base) === folder) await app.vault.delete(folder, true);
     try {
       if (stored?.exists) {
@@ -421,6 +505,7 @@ async function scenario(app, c) {
       await app.vault.adapter.write(c.enabledPath, c.originalEnabled);
     }
     assert(!app.vault.getAbstractFileByPath(base), "Fixture remained");
+    if (hostCleanupError) throw hostCleanupError;
   }
 }
 
@@ -458,6 +543,7 @@ try {
     originalData: readFileSync(join(target.pluginDir, "data.json"), "utf8"),
     originalEnabled: readFileSync(join(target.config, "community-plugins.json"), "utf8"),
     backupPath: join(reportDir, "original-cache.v8"),
+    hostExclusions: process.env.KPLEX_HOST_EXCLUSIONS === "true",
   };
   await runControlledProbe("vault-policies", scenario, "Object.assign(c," + JSON.stringify(setup) + ");",
     ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/application/CanvasEditMode.ts", "src/settings.ts", "src/ui/FolderPathInput.tsx", "styles.css"], {maximumMs: 480_000});

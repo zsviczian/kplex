@@ -4567,7 +4567,7 @@ body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
   padding: 8px 0 0;
 }
 .kplex-never-index-paths > .kplex-form-actions > .setting-item-info { display: none; }
-.setting-item.kplex-form-field .kplex-never-index-paths .kplex-form-actions > .setting-item-control { justify-content: flex-end; }
+.setting-item.kplex-form-field .kplex-never-index-paths .kplex-form-actions > .setting-item-control { justify-content: flex-end; flex-wrap: wrap; }
 .setting-item.kplex-form-field .kplex-never-index-paths .kplex-form-actions .setting-item-control > button { width: auto; }
 .kplex-form-field textarea { width: 100%; min-width: 0; resize: vertical; }
 .kplex-modal .kplex-form-field > .setting-item-control > select { max-width: none; }

@@ -6,6 +6,7 @@ import {centerGateSettings} from "./support/requestedCenterGateFixture.mjs";
 
 const bundle = await contributorBrowserBundle([
   "src/adapters/obsidian/indexPathPolicy.ts",
+  "src/adapters/obsidian/cachedNoteTypeChoices.ts",
   "src/application/CanvasEditMode.ts",
   "src/adapters/obsidian/relationshipMetadataWrite.ts",
   "src/application/ActionManager.ts",
@@ -24,9 +25,10 @@ async function runScenario(scenario, ...args) {
 }
 
 for (const mode of ["eager", "on-demand"]) {
-  test("Never index excludes native bodies, graph/search, links, URLs and stored source facts in " + mode, async () => {
-    await runScenario(async (mode, defaults) => {
-      const M = window.sourceModules, name = "never-index-" + mode, f = await fixture(name);
+  for (const fromObsidian of [false, true]) test((fromObsidian ? "Obsidian's Excluded files" : "Never index")
+    + " excludes native bodies, graph/search, links, URLs and stored source facts in " + mode, async () => {
+    await runScenario(async (mode, fromObsidian, defaults) => {
+      const M = window.sourceModules, name = "never-index-" + mode + "-" + fromObsidian, f = await fixture(name);
       const visible = f.add("Home.md", "Child:: [[Private/Secret]]\nChild:: [[Peer]]\n[Public](https://visible.example/)\n[Local](obsidian://open?file=Private%2FSecret.md)\n[Absolute](obsidian://open?path=C%3A%2FVault%2FPrivate%2FSecret.md)");
       f.add("Peer.md", "");
       f.add("Private/Secret.md", "[Private](https://excluded.example/)", {aliases: ["Hidden alias"]});
@@ -48,8 +50,10 @@ for (const mode of ["eager", "on-demand"]) {
       try {
         const paths = M.normalizeNeverIndexPaths("Private/\nPrivate\n../bad\n");
         equal(paths, ["Private"], "Canonical path list");
-        M.installIndexPathPolicy(f.app, paths);
-        ok(M.canIndexPath(f.app, "private/A.md") && M.canIndexPath(f.app, "Privateer.md"), "Case and segment boundaries");
+        f.app.metadataCache.userIgnoreFilters = [/^Private/i];
+        M.installIndexPathPolicy(f.app, fromObsidian ? [] : paths, fromObsidian ? M.obsidianExcludedFilePatterns(f.app) : []);
+        equal([M.canIndexPath(f.app, "private/A.md"), M.canIndexPath(f.app, "Privateer.md")], [!fromObsidian, !fromObsidian],
+          "Explicit folder rules use exact case and segments, while native patterns retain their prefix semantics");
         equal(M.indexedFiles(f.app, f.app.vault.getMarkdownFiles()).length, 2, "Two owners admitted out of 1003");
         index = makeIndex();
         await index.writeIndexPathPolicy("fixture-policy");
@@ -87,9 +91,45 @@ for (const mode of ["eager", "on-demand"]) {
         }
         return true;
       } finally {index?.destroy(); f.close();}
-    }, mode, centerGateSettings({showFolderNodes: true}));
+    }, mode, fromObsidian, centerGateSettings({showFolderNodes: true}));
   });
 }
+
+test("native path patterns are captured and moves reconcile only changed coordinates", async () => {
+  await runScenario(async () => {
+    const M = window.sourceModules, f = await fixture("host-ignore-boundaries");
+    try {
+      f.app.plugins = {plugins: {"obsidian-excalidraw-plugin": {settings: {scriptFolderPath: "Drawings\\Scripts/"}}}};
+      equal(M.excalidrawScriptFolder(f.app), "Drawings/Scripts", "Offer the configured companion folder");
+      f.app.plugins.plugins["obsidian-excalidraw-plugin"].settings.scriptFolderPath = "/";
+      equal(M.excalidrawScriptFolder(f.app) ?? null, null, "A root setting is never suggested");
+      f.app.plugins.plugins = {};
+      equal(M.excalidrawScriptFolder(f.app) ?? null, null, "An absent companion supplies no guessed folder");
+
+      const host = f.app.metadataCache;
+      host.userIgnoreFilters = [/^Archive\/Project\/.*\.md$/i, /^Ignore me/i, /^Ignore me/i];
+      const patterns = M.obsidianExcludedFilePatterns(f.app);
+      equal(patterns.length, 2, "Duplicate rules share one canonical signature entry");
+      M.installIndexPathPolicy(f.app, ["Manual"], patterns);
+      host.userIgnoreFilters.splice(0, 3, /^NeverUsed/i);
+      ok(!M.canIndexPath(f.app, "archive/project/Note.md") && M.canIndexPath(f.app, "NeverUsed/Note.md"), "The active policy does not borrow live mutable host state");
+      const note = {path: "Archive/Project/Note.md"}, folder = {path: "Archive/Project", children: [note]};
+      ok(M.moveChangesIndexPathPolicy(f.app, folder, "Work/Project", ["Manual"]), "A folder move can change a descendant match while both folder paths remain included");
+      ok(!M.moveChangesIndexPathPolicy(f.app, folder, "archive/project", ["Manual"]), "A same-policy subtree move does not trigger a rebuild");
+      ok(M.moveChangesIndexPathPolicy(f.app, {path: "Work", children: []}, "Manual", ["Manual"]), "The manual exclusion boundary remains active");
+      f.add("Archive/Project/Script.md", "", {"Note type": "scriptPrivateField"});
+      f.add("Manual/Script.md");
+      f.add("Visible.md", "", {"Note type": "public"});
+      f.metadata.get("Archive/Project/Script.md").hostTags = ["#scriptPrivateField"];
+      f.metadata.get("Manual/Script.md").hostTags = ["#manualPrivateField"];
+      f.metadata.get("Visible.md").hostTags = ["#public"];
+      const picker = await M.cachedNoteTypeChoices(f.app, "Note type", window, () => true);
+      equal([...picker.tags], ["#public"], "The picker skips tags found only in excluded owners");
+      equal([...picker.types], ["public"], "The picker skips types found only in excluded owners");
+      return true;
+    } finally {f.close();}
+  });
+});
 
 test("Read-only is scoped to one canvas and revokes queued native writes", async () => {
   await runScenario(async () => {

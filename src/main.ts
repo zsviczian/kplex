@@ -181,7 +181,8 @@ import { createObsidianTranslator } from "./adapters/obsidian/localization";
 import { createTranslator, type Translator } from "./lang";
 import { isGraphTabCommandAvailable, isGraphSplitCommandAvailable, isPopoutCommandAvailable, primaryOpenSurface } from "./core/plex/viewPresentation";
 import { createAdjacentFileLeaf } from "./adapters/obsidian/adjacentFileLeaf";
-import {canIndexPath, canIndexNodePath, indexedFiles as filterIndexFiles, installIndexPathPolicy} from "./adapters/obsidian/indexPathPolicy";
+import {canIndexPath, canIndexNodePath, indexedFiles as filterIndexFiles, installIndexPathPolicy, moveChangesIndexPathPolicy,
+  obsidianExcludedFilePatterns, watchObsidianExcludedFiles} from "./adapters/obsidian/indexPathPolicy";
 import {actionEditsCanvas} from "./application/CanvasEditMode";
 import { isEmbeddedMarkdownLeaf } from "./adapters/obsidian/embeddedMarkdownLeaf";
 import {CanvasPropertyAssignmentActions, type CanvasPropertyAssignmentRequest} from "./ui/CanvasPropertyAssignmentActions";
@@ -599,8 +600,15 @@ export default class KplexPlugin extends Plugin {
   private indexingHistory: IndexingHistory | null = null;
 
   /** The optional path policy owns cache admission independently of semantic presentation settings. */
-  private pathPolicySignature(paths: readonly string[]): string {
+  private pathPolicySignature(paths: readonly string[], obsidian: readonly RegExp[] = []): string {
+    if (obsidian.length) return JSON.stringify({paths, obsidian: obsidian.map(pattern => pattern.toString())});
     return paths.length ? JSON.stringify(paths) : "";
+  }
+
+  /** Capture the native matcher and its cache identity together. Opting out reads no host rules. */
+  private captureIndexPathPolicy(paths: readonly string[] = this.settings.neverIndexPaths) {
+    const obsidian = this.settings.skipObsidianExcludedFiles ? obsidianExcludedFilePatterns(this.app) : [];
+    return {paths, obsidian, signature: this.pathPolicySignature(paths, obsidian)};
   }
 
   /** Cache metadata keeps an opaque policy fingerprint rather than the authored path list. */
@@ -628,11 +636,19 @@ export default class KplexPlugin extends Plugin {
 
   /** Fence the prior runtime synchronously, then activate replacement storage through normal admission. */
   private async replaceIndexPathPolicy(paths: readonly string[], save: boolean, force = false): Promise<void> {
-    if (this.unloading || !force && !this.pathPolicyChanging && this.pathPolicySignature(paths) === this.indexPathSignature) return;
-    installIndexPathPolicy(this.app, paths);
+    if (this.unloading) return;
+    const policy = this.captureIndexPathPolicy(paths);
+    if (!force && !this.pathPolicyChanging && policy.signature === this.indexPathSignature) {
+      if (save) await this.saveSettings(false, false);
+      return;
+    }
+    installIndexPathPolicy(this.app, policy.paths, policy.obsidian);
     // A settings-sync delivery can replace the rules while the old owner is still retiring.
     // The existing transition will persist the newest fingerprint before admitting a new owner.
-    if (this.pathPolicyChanging) return;
+    if (this.pathPolicyChanging) {
+      if (save) await this.saveSettings(false, false);
+      return;
+    }
     this.pathPolicyChanging = true;
     this.retireVaultEditing();
     const previous = this.index;
@@ -661,13 +677,14 @@ export default class KplexPlugin extends Plugin {
       this.indexBacklogReasons.clear();
       this.dirtyMarkdownPaths.clear();
       const replacement = this.index = this.createVaultIndex();
-      let signature: string;
+      let latest: ReturnType<KplexPlugin["captureIndexPathPolicy"]>;
       do {
-        signature = this.pathPolicySignature(this.settings.neverIndexPaths);
-        await replacement.writeIndexPathPolicy(await this.cachePathPolicy(signature));
+        latest = this.captureIndexPathPolicy();
+        installIndexPathPolicy(this.app, latest.paths, latest.obsidian);
+        await replacement.writeIndexPathPolicy(await this.cachePathPolicy(latest.signature));
         if (this.unloading) return;
-      } while (signature !== this.pathPolicySignature(this.settings.neverIndexPaths));
-      this.indexPathSignature = signature;
+      } while (latest.signature !== this.captureIndexPathPolicy().signature);
+      this.indexPathSignature = latest.signature;
       this.pathPolicyChanging = false;
       this.prepareIndexIfRequested(true);
       this.rebindIndexViews();
@@ -684,6 +701,13 @@ export default class KplexPlugin extends Plugin {
     if (this.pathPolicyChanging) return;
     this.settings.neverIndexPaths = paths;
     await this.replaceIndexPathPolicy(paths, true);
+  }
+
+  /** Use the same cache transition as a manual exclusion change. */
+  async setSkipObsidianExcludedFiles(skip: boolean): Promise<void> {
+    if (this.unloading || this.settings.skipObsidianExcludedFiles === skip) return;
+    this.settings.skipObsidianExcludedFiles = skip;
+    await this.replaceIndexPathPolicy(this.settings.neverIndexPaths, true);
   }
 
   /** Register host resources; optional startup diagnostics observe this exact production path. */
@@ -751,27 +775,31 @@ export default class KplexPlugin extends Plugin {
 
     if (this.unloading) return;
     this.startupDiagnostics.mark("settings-loaded");
-    this.indexPathSignature = this.pathPolicySignature(this.settings.neverIndexPaths);
-    installIndexPathPolicy(this.app, this.settings.neverIndexPaths);
-    this.index = this.createVaultIndex();
-    if (this.indexPathSignature) {
-      this.pathPolicyChanging = true;
-      const current = this.index;
-      const signature = await this.cachePathPolicy(this.indexPathSignature);
-      const cached = await current.readIndexPathPolicy();
+    const initialPolicy = this.captureIndexPathPolicy();
+    this.indexPathSignature = initialPolicy.signature;
+    installIndexPathPolicy(this.app, initialPolicy.paths, initialPolicy.obsidian);
+    this.pathPolicyChanging = true;
+    const current = this.index = this.createVaultIndex();
+    this.registerEvent(watchObsidianExcludedFiles(this.app, () => {
+      if (this.settings.skipObsidianExcludedFiles) void this.replaceIndexPathPolicy(this.settings.neverIndexPaths, false);
+    }));
+    // An empty policy also needs the marker check if a prior session populated a filtered cache.
+    const [signature, cached] = await Promise.all([this.cachePathPolicy(initialPolicy.signature), current.readIndexPathPolicy()]);
+    if (this.unloading) return;
+    if ((cached ?? "") !== signature || initialPolicy.signature !== this.captureIndexPathPolicy().signature) {
+      if (!await current.retireIndexPathPolicy()) throw new Error("Index path policy cache retirement failed");
       if (this.unloading) return;
-      if (cached !== signature || this.indexPathSignature !== this.pathPolicySignature(this.settings.neverIndexPaths)) {
-        if (!await current.retireIndexPathPolicy()) throw new Error("Index path policy cache retirement failed");
+      this.index = this.createVaultIndex();
+      let latest: ReturnType<KplexPlugin["captureIndexPathPolicy"]>;
+      do {
+        latest = this.captureIndexPathPolicy();
+        installIndexPathPolicy(this.app, latest.paths, latest.obsidian);
+        await this.index.writeIndexPathPolicy(await this.cachePathPolicy(latest.signature));
         if (this.unloading) return;
-        this.index = this.createVaultIndex();
-        do {
-          this.indexPathSignature = this.pathPolicySignature(this.settings.neverIndexPaths);
-          await this.index.writeIndexPathPolicy(await this.cachePathPolicy(this.indexPathSignature));
-          if (this.unloading) return;
-        } while (this.indexPathSignature !== this.pathPolicySignature(this.settings.neverIndexPaths));
-      }
-      this.pathPolicyChanging = false;
+      } while (latest.signature !== this.captureIndexPathPolicy().signature);
+      this.indexPathSignature = latest.signature;
     }
+    this.pathPolicyChanging = false;
     if (this.unloading) return;
     // Observe completed ownership and visibility changes through their existing subscriptions.
     // Fold routing and native leaf management must stay independent of the graph.
@@ -791,10 +819,7 @@ export default class KplexPlugin extends Plugin {
     this.registerSavedPathListeners();
     this.registerEvent(this.app.vault.on("rename", (item, oldPath) => {
       const rules = this.settings.neverIndexPaths;
-      if (!rules.length) return;
-      const before = canIndexPath(this.app, oldPath), after = canIndexPath(this.app, item.path);
-      if (before !== after || before && item instanceof TFolder
-        && rules.some(rule => rule.startsWith(oldPath + "/") || rule.startsWith(item.path + "/"))) {
+      if (moveChangesIndexPathPolicy(this.app, item, oldPath, rules)) {
         void this.replaceIndexPathPolicy(rules, false, true);
       }
     }));
@@ -3105,7 +3130,7 @@ export default class KplexPlugin extends Plugin {
       || !appearanceThemes.themeValuesEqual(previous.appearanceThemesFuture, next.appearanceThemesFuture);
     const before = captureSettingsPolicy(previous), effects = classifySettingsChange(before, captureSettingsPolicy(next));
     this.settings = next;
-    if (this.index && changed.includes("neverIndexPaths")) void this.replaceIndexPathPolicy(next.neverIndexPaths, false);
+    if (this.index && (changed.includes("neverIndexPaths") || changed.includes("skipObsidianExcludedFiles"))) void this.replaceIndexPathPolicy(next.neverIndexPaths, false);
     const localVideoPreferenceChanged = this.localVideoThumbnails?.syncPreference();
     this.refreshPeriodicPins();
     this.savedSettingsPolicy = captureSettingsPolicy(next);

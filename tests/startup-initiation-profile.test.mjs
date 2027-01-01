@@ -101,7 +101,7 @@ for(const route of ['openActionSettings','openSettings'])test('explicit Settings
 function asyncInitializationFixture({layoutReady=true,nativeCss=false,pathCache}={}){
  const source=ts.createSourceFile('main.ts',readFileSync(new URL('../src/main.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true),plugin=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='KplexPlugin');
  const methods=new Set(['onload','initializePlugin','whenInitialized','finishInitialization','installPreRestoreChangeFence','onunload','scheduleSettingsTabRegistration','registerSettingsTab','onExternalSettingsChange','register','activateView','installExternalSettings','refreshPeriodicPins','stopPeriodicPinTimer','readSavedPins',
-  'subscribeSidecar','subscribeKplexVisibility','notifySidecar','pathPolicySignature','cachePathPolicy','createVaultIndex','replaceIndexPathPolicy']);
+  'subscribeSidecar','subscribeKplexVisibility','notifySidecar','pathPolicySignature','captureIndexPathPolicy','cachePathPolicy','createVaultIndex','replaceIndexPathPolicy','setSkipObsidianExcludedFiles']);
  const fields=plugin.members.filter(node=>ts.isPropertyDeclaration(node)&&node.initializer&&(node.initializer.kind===ts.SyntaxKind.NullKeyword||node.initializer.kind===ts.SyntaxKind.TrueKeyword||node.initializer.kind===ts.SyntaxKind.FalseKeyword||ts.isNumericLiteral(node.initializer)||ts.isNewExpression(node.initializer)&&['Map','Set','WeakMap','WeakSet','Promise','PublicationSitePreview'].includes(node.initializer.expression.getText(source))));
  const text='class InitializingPlugin extends NativePlugin {'+fields.map(node=>node.getText(source)).join('\n')+'\n'+plugin.members.filter(node=>ts.isMethodDeclaration(node)&&methods.has(node.name.getText(source))).map(node=>node.getText(source)).join('\n')+'\n}';
  let resolveData,rejectData;const data=new Promise((resolve,reject)=>{resolveData=resolve;rejectData=reject;}),calls=[],notices=[],errors=[],views=new Map(),jobs=new Map();let timer=0;
@@ -117,7 +117,7 @@ function asyncInitializationFixture({layoutReady=true,nativeCss=false,pathCache}
  let resolveCss,rejectCss,enteredCss,cssAttached=false;
  const css=new Promise((resolve,reject)=>{resolveCss=resolve;rejectCss=reject;}),cssEntered=new Promise(resolve=>{enteredCss=resolve;});
  if(nativeCss)Object.defineProperty(NativePlugin.prototype,'loadCSS',{configurable:true,writable:true,value:function(...args){calls.push(['css',this,args]);enteredCss();return css.then(value=>{cssAttached=true;this.register(()=>{cssAttached=false;});return value;});}});
- class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}observeSnapshotMarkdownEdit(file){calls.push(['snapshot-edit',file]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}readIndexPathPolicy(){return pathCache.read();}writeIndexPathPolicy(signature){return pathCache.write(signature);}async retireIndexPathPolicy(){calls.push('retire-path-cache');return true;}}
+ class Index{constructor(owner){this.owner=owner;calls.push(['index',owner.settings.lastActivePath]);}primeSavedNavigation(paths){calls.push(['prime',paths]);}invalidateHostStructure(){calls.push('structure');}observeDeferredHostChange(...args){calls.push(['observe',...args]);}observeSnapshotMarkdownEdit(file){calls.push(['snapshot-edit',file]);}async refreshUrlOwner(path){calls.push(['url',path]);}notifyPresentation(){calls.push('presentation');}destroy(){calls.push('index-dispose');}readIndexPathPolicy(){return pathCache?.read()??Promise.resolve("");}writeIndexPathPolicy(signature){return pathCache?.write(signature);}async retireIndexPathPolicy(){calls.push('retire-path-cache');return true;}}
  class Tab{disposeOntologySettings(){}disposeActionSettings(){}}
  const dependencies={...vaultPolicies,NativePlugin,window:mainWindow,installNativeStartupGate:nativeStartupGateFor(mainWindow),NodeLinkClipboard:class{dispose(){}},LocalVideoThumbnails,PublicationSitePreview,createObsidianTranslator:()=>key=>key,TFile:File,TFolder:Folder,savedNodeHistory,
   migrateAndMergeSettings:raw=>({neverIndexPaths:[],...structuredClone(raw)}),startupIndexPolicy:settings=>({device:'desktop',mode:settings.indexingMode,beforeView:false}),readObsidianPresentationEnvironment:()=>({device:'desktop',keyConvention:'windows'}),migrateActionPreferences:raw=>({preferences:raw.actionPreferences,migrated:false,issues:[],skippedDefaults:[]}),captureSettingsPolicy:()=>({}),classifySettingsChange:()=>({render:false,nodeVisuals:false,semanticInvalidation:false}),appearanceThemes:pinContracts,STYLE_SETTINGS_KEYS:pinContracts.STYLE_SETTINGS_KEYS,isPeriodicPin:pinContracts.isPeriodicPin,resolveSavedPins:pinContracts.resolveSavedPins,GraphIndex:Index,
@@ -136,7 +136,7 @@ for (const phase of ['startup marker read', 'replacement marker write']) {
   const {promise:markerRelease,resolve:releaseMarker} = Promise.withResolvers();
   const writes=[];
   const pathCache = {
-   async read(){enterMarker();return markerRelease;},
+   async read(){if(phase==='replacement marker write')return "";enterMarker();return markerRelease;},
    async write(signature){writes.push(signature);if(phase==='replacement marker write'&&writes.length===1){enterMarker();await markerRelease;}},
   };
   const f=asyncInitializationFixture({pathCache}), owner=f.owner;
@@ -173,6 +173,70 @@ for (const phase of ['startup marker read', 'replacement marker write']) {
   } finally {releaseMarker(firstMarker);owner.unload();f.jobs.clear();}
  });
 }
+
+test('Obsidian exclusions are opt-in and one effective list edit replaces the cache once',async()=>{
+ const writes=[];
+ const f=asyncInitializationFixture({pathCache:{read:async()=>"",write:async signature=>{writes.push(signature);}}}),owner=f.owner;
+ let saves=0;
+ owner.saveSettings=async()=>{saves++;};
+ const updatePatterns = patterns => {
+  owner.app.metadataCache.userIgnoreFilters=patterns;
+  f.vault.emit('config-changed','userIgnoreFilters');
+ };
+ try {
+  owner.app.metadataCache.userIgnoreFilters=[/^Muted\//i];
+  await owner.onload();
+  f.runStartup();
+  f.resolve({...f.saved,skipObsidianExcludedFiles:false});
+  assert.equal(await owner.whenInitialized(),true);
+  const baseline=owner.index;
+  updatePatterns([/^Private\//i]);
+  assert.equal(vaultPolicies.canIndexPath(owner.app,'private/Note.md'),true);
+  assert.equal(owner.index,baseline);
+  assert.deepEqual(writes,[]);
+
+  await owner.setSkipObsidianExcludedFiles(true);
+  const first=owner.index;
+  assert.notEqual(first,baseline);
+  assert.equal(vaultPolicies.canIndexPath(owner.app,'private/Note.md'),false);
+  assert.equal(writes.length,1);
+  assert.equal(saves,1);
+
+  updatePatterns([/^Private\//i,/^Private\//i]);
+  assert.equal(owner.index,first);
+  assert.equal(owner.pathPolicyChanging,false);
+  updatePatterns([/\/scratch\.md$/i]);
+  assert.equal(vaultPolicies.canIndexPath(owner.app,'private/Note.md'),true);
+  assert.equal(vaultPolicies.canIndexPath(owner.app,'Notes/Scratch.md'),false);
+  const deadline=Date.now()+2500;
+  while (owner.pathPolicyChanging && Date.now()<deadline) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(owner.pathPolicyChanging,false);
+  assert.notEqual(owner.index,first);
+  assert.equal(writes.length,2);
+  assert.notEqual(writes[0],writes[1]);
+  assert.equal(saves,1,"Core exclusion changes never write K-Plex settings");
+
+  await owner.setSkipObsidianExcludedFiles(false);
+  assert.equal(vaultPolicies.canIndexPath(owner.app,'Notes/Scratch.md'),true);
+  assert.equal(writes[2],"");
+  assert.equal(saves,2);
+  assert.deepEqual(f.errors,[]);
+ } finally {owner.unload();f.jobs.clear();}
+});
+
+for (const previouslyFiltered of [false,true]) test('startup admits the unrestricted cache only when its saved path marker matches: '+previouslyFiltered,async()=>{
+ const writes=[];
+ const f=asyncInitializationFixture({pathCache:{read:async()=>previouslyFiltered?"paths-v1:prior-filter":"",write:async signature=>{writes.push(signature);}}});
+ try {
+  await f.owner.onload();
+  f.runStartup();
+  f.resolve({...f.saved,skipObsidianExcludedFiles:false});
+  assert.equal(await f.owner.whenInitialized(),true);
+  assert.equal(f.calls.filter(call=>call==='retire-path-cache').length,previouslyFiltered?1:0);
+  assert.deepEqual(writes,previouslyFiltered?[""]:[]);
+  assert.deepEqual(f.errors,[]);
+ } finally {f.owner.unload();f.jobs.clear();}
+});
 
 test('already-ready startup waits for native CSS and yields past the host clock continuation before reading saved settings',async()=>{
  const f=asyncInitializationFixture({nativeCss:true}),argument={native:true},value={cssComplete:true};
