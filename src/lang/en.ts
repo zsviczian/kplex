@@ -566,7 +566,7 @@ export const englishCatalog = {
   "selection.challengers": {"message":"Challengers","context":"Visible node selection in the canvas context menu.","params":[]},
   "selection.allRelations": {"message":"All relations","context":"Visible node selection in the canvas context menu.","params":[]},
   "selection.move": {"message":"Move selected items","context":"Move a selected group to a vault folder.","params":[]},
-  "selection.movePartial": {"message":"Moved {moved} of {total} items before the operation stopped.","context":"Move a selected group to a vault folder.","params":["moved","total"]},
+  "selection.movePartial": {"message":"Moved {moved} of {total} items before the operation stopped.","context":"Move a selected group to a vault folder.","params":["moved","total"],"referenceParams":[]},
 
   "pins.edit": {"message":"Edit pins","context":"Pins editing and explicit Daily Notes calendar/gap navigation.","params":[],"referenceParams":[]},
   "daily.calendar": {"message":"Go to a daily note","context":"Pins editing and explicit Daily Notes calendar/gap navigation.","params":[],"referenceParams":[]},
