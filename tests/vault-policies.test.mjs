@@ -105,6 +105,18 @@ test("native path patterns are captured and moves reconcile only changed coordin
       equal(M.excalidrawScriptFolder(f.app) ?? null, null, "A root setting is never suggested");
       f.app.plugins.plugins = {};
       equal(M.excalidrawScriptFolder(f.app) ?? null, null, "An absent companion supplies no guessed folder");
+      f.app.vault.configDir = ".custom-config";
+      const reads = [];
+      f.app.vault.adapter = {read: async path => {
+        reads.push(path);
+        return JSON.stringify({scriptFolderPath: "Custom scripts"});
+      }};
+      const directory = ".custom-config/plugins/obsidian-excalidraw-plugin";
+      f.app.plugins.manifests = {"obsidian-excalidraw-plugin": {dir: directory}};
+      equal(await M.savedExcalidrawScriptFolder(f.app), "Custom scripts", "An installed disabled companion still offers its saved path");
+      f.app.plugins.manifests["obsidian-excalidraw-plugin"].dir = "Other folder";
+      equal(await M.savedExcalidrawScriptFolder(f.app) ?? null, null, "The fallback only reads within the native plugin directory");
+      equal(reads, [directory + "/data.json"], "No unrelated configuration read");
 
       const host = f.app.metadataCache;
       host.userIgnoreFilters = [/^Archive\/Project\/.*\.md$/i, /^Ignore me/i, /^Ignore me/i];

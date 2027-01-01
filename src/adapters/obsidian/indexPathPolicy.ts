@@ -4,12 +4,36 @@ import {iterateLinkReferencesFromValue, type ParsedBodyMetadata} from "../../cor
 
 /** One policy per native vault lifetime. Source adapters keep and publish native file identities. */
 const policies = new WeakMap<App, {eligible: (path: string) => boolean; hasObsidianRules: boolean}>();
+const EXCALIDRAW_ID = "obsidian-excalidraw-plugin";
 
-/** Offer only the enabled companion's configured vault folder. An invalid or root setting is never suggested. */
-export function excalidrawScriptFolder(app: App): string | undefined {
-  const host = app as App & {plugins?: {plugins?: Record<string, {settings?: {scriptFolderPath?: unknown}}>}};
-  const [path] = normalizeNeverIndexPaths([host.plugins?.plugins?.["obsidian-excalidraw-plugin"]?.settings?.scriptFolderPath]);
+function excalidrawRegistry(app: App) {
+  return (app as App & {plugins?: {plugins?: Record<string, {settings?: {scriptFolderPath?: unknown}}>;
+    manifests?: Record<string, {dir?: string}>}}).plugins;
+}
+
+function scriptFolder(value: unknown): string | undefined {
+  const [path] = normalizeNeverIndexPaths([value]);
   return path === "/" ? undefined : path;
+}
+
+/** A loaded companion exposes the current folder without any file reads. */
+export function excalidrawScriptFolder(app: App): string | undefined {
+  return scriptFolder(excalidrawRegistry(app)?.plugins?.[EXCALIDRAW_ID]?.settings?.scriptFolderPath);
+}
+
+/** When the companion is installed but disabled, read only its config in the vault's plugin directory. */
+export async function savedExcalidrawScriptFolder(app: App): Promise<string | undefined> {
+  const registry = excalidrawRegistry(app);
+  if (registry?.plugins?.[EXCALIDRAW_ID]) return;
+  const [directory] = normalizeNeverIndexPaths([registry?.manifests?.[EXCALIDRAW_ID]?.dir]);
+  if (!directory?.startsWith(app.vault.configDir + "/plugins/")) return;
+  let value: unknown;
+  try {
+    const saved: unknown = JSON.parse(await app.vault.adapter.read(directory + "/data.json"));
+    if (saved && typeof saved === "object") value = Reflect.get(saved, "scriptFolderPath");
+  } catch { /* An unsaved installation can still use the standard script folder. */ }
+  if (value != null) return scriptFolder(value);
+  return app.vault.getFolderByPath("Excalidraw/Scripts")?.path;
 }
 
 /** Snapshot Obsidian's compiled Excluded files rules. Sort and deduplicate by meaning for cache ownership. */

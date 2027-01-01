@@ -90,7 +90,7 @@ import {builtInCanvasViewSettings, canvasViewControl, type CanvasViewSettingsReg
 import {readViewConfiguration, readViewConfigurationAt, viewConfigurationUpdateDomain} from "./core/plex/views/configuration";
 import { RelationType, type Arrowhead, type Hierarchy, type LinkStyle, type NodeStyle, type Role, type GraphPage } from "./types";
 import { neverIndexMatcher, normalizeNeverIndexPaths } from "./core/graph/neverIndexPaths";
-import {excalidrawScriptFolder} from "./adapters/obsidian/indexPathPolicy";
+import {excalidrawScriptFolder, savedExcalidrawScriptFolder} from "./adapters/obsidian/indexPathPolicy";
 import { sanitizeGraphLensDefinitions, type GraphLensDefinition } from "./lens/GraphLens";
 import { collectionWindow } from "./ui/components/collectionWindow";
 import { createObsidianTranslator } from "./adapters/obsidian/localization";
@@ -3120,14 +3120,13 @@ export class KplexSettingTab extends PluginSettingTab {
     const host = picker.createDiv({cls: "kplex-never-index-input"});
     const add = picker.createEl("button", {type: "button", cls: "clickable-icon"});
     labelIconButton(add, translate("vaultPolicy.addPath"), "plus");
-    const scripts = excalidrawScriptFolder(this.app) ? editor.createEl("button", {
-      type: "button", cls: "kplex-never-index-scripts", text: translate("vaultPolicy.addExcalidrawScripts"),
-    }) : undefined;
     const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": translate("vaultPolicy.neverIndex")}});
     const footer = formActions(editor);
     const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
     const saved = (): string[] => this.kplexPlugin.settings.neverIndexPaths;
     let paths = [...saved()], value = "", busy = false, active = true;
+    let scripts: HTMLButtonElement | undefined, savedScriptFolder: string | undefined;
+    const findScriptFolder = (): string | undefined => excalidrawScriptFolder(this.app) ?? savedScriptFolder;
     const currentRow = (): boolean => active && setting.settingEl.isConnected;
     const candidate = (): string | undefined => normalizeNeverIndexPaths([value])[0];
     const changed = (): boolean => JSON.stringify(paths) !== JSON.stringify(saved());
@@ -3136,7 +3135,7 @@ export class KplexSettingTab extends PluginSettingTab {
       const path = candidate();
       add.disabled = busy || path === undefined || paths.includes(path);
       if (scripts) {
-        const folder = excalidrawScriptFolder(this.app);
+        const folder = findScriptFolder();
         scripts.disabled = busy || folder === undefined || !neverIndexMatcher(paths)(folder);
       }
       apply.disabled = busy || !changed();
@@ -3173,10 +3172,23 @@ export class KplexSettingTab extends PluginSettingTab {
       onChange: next => {if (current() && !busy) {value = next;updateButtons();render();}},
     }));
     add.onclick = () => append(candidate());
-    if (scripts) scripts.onclick = () => {
-      const path = excalidrawScriptFolder(this.app);
-      if (path && neverIndexMatcher(paths)(path)) append(path);
+    const offerScriptFolder = (): void => {
+      if (!active || !findScriptFolder()) return;
+      scripts = editor.createEl("button", {
+        type: "button", cls: "kplex-never-index-scripts", text: translate("vaultPolicy.addExcalidrawScripts"),
+      });
+      editor.insertBefore(scripts, list);
+      scripts.onclick = () => {
+        const path = findScriptFolder();
+        if (path && neverIndexMatcher(paths)(path)) append(path);
+      };
+      updateButtons();
     };
+    if (findScriptFolder()) offerScriptFolder();
+    else void savedExcalidrawScriptFolder(this.app).then(path => {
+      savedScriptFolder = path;
+      offerScriptFolder();
+    });
     apply.onclick = async () => {
       if (!currentRow() || busy || !changed()) return;
       busy = true;
