@@ -8,9 +8,10 @@ import type {DrawingTemplateChoices} from "./features/DrawingTemplateSelect";
 import {CreationTypeTabs, type CreationTypeTabControl} from "./features/CreationTypeTabs";
 import {ObsidianIcon} from "./ObsidianIcon";
 import { graphFolder } from "../adapters/obsidian/graphFolder";
+import {noteTypeAsTag} from "../adapters/obsidian/tagNoteType";
 import { SavedRelationshipPendingError } from "../adapters/obsidian/relationshipMetadataWrite";
 import {Notice, type ButtonComponent, type TFolder, type WorkspaceLeaf} from "obsidian";
-import { createElement } from "react";
+import {createElement, Fragment} from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type KplexPlugin from "../main";
 import type { GraphPage } from "../types";
@@ -19,6 +20,8 @@ import type { CompletionIntent } from "../core/plex/actions";
 import type { RelatedNoteInvocation } from "./NewRelatedNoteModal";
 import {resolveCreationAfterSaving, type CreationAfterSavingAction} from "../core/plex/createdNoteDestination";
 import { CreationCompletionSelect } from "./features/CreationCompletionSelect";
+import {FormField} from "./components/FormField";
+import {NoteTypePickerField} from "./NoteTypePickerField";
 
 import {Tabs} from "./components/Tabs";
 
@@ -26,6 +29,8 @@ let folderTabSequence = 0;
 
 export class CreateFolderNoteModal extends Modal {
   private noteName = "";
+  private noteType = "";
+  private noteTypeRoot: Root | null = null;
   private tabRoot: Root | null = null;
   private tabPanels: {note: HTMLElement; folder: HTMLElement} | null = null;
   private folderTab: "note" | "folder" = "note";
@@ -107,10 +112,23 @@ export class CreateFolderNoteModal extends Modal {
 
   /** Creation controls remain unavailable during writes and saved publication-pending states. */
   private refreshButtons(): void {
+    this.renderNoteType();
     this.renderCompletionControls();
     this.renderTemplate();
     this.folderButton?.setDisabled(this.creating || this.pending || !this.canComplete() || !this.folderName.trim());
     this.renderTabs();
+  }
+
+  /** Use the shared picker and keep its draft across file-kind and folder-tab switches. */
+  private renderNoteType(): void {
+    const id = this.tabPrefix + "-note-type";
+    const field = createElement(FormField, {label: this.plugin.translator("creation.noteType"), controlId: id, layout: "inline",
+      children: createElement(NoteTypePickerField, {plugin: this.plugin, id, ownerId: this.suggestionOwnerId, value: this.noteType,
+        disabled: this.creating || this.pending || this.folderTab === "folder",
+        onChange: value => {this.noteType = value; this.refreshButtons();}})});
+    const error = this.noteType.trim() && !noteTypeAsTag(this.noteType)
+      ? createElement("p", {className: "setting-item-description is-error", role: "alert"}, this.plugin.translator("noteType.invalidTag")) : null;
+    this.noteTypeRoot?.render(createElement(Fragment, null, field, error));
   }
 
   /** One after-saving choice owns navigation/opening; rendering never saves a fallback. */
@@ -129,7 +147,8 @@ export class CreateFolderNoteModal extends Modal {
   private renderTemplate(): void {
     if (!this.templateChoices) return;
     const validation = this.validateName();
-    const enabled = this.canComplete() && this.opened && !this.creating && !this.pending && validation.valid && !validation.existing;
+    const enabled = this.canComplete() && this.opened && !this.creating && !this.pending && validation.valid && !validation.existing
+      && (!this.noteType.trim() || Boolean(noteTypeAsTag(this.noteType)));
     this.templateRoot?.render(createElement(CreationTypeTabs, {
       value: this.selectedKind, types: this.plugin.isExcalidrawAvailable() ? ["markdown", "excalidraw"] : ["markdown"], translate: this.plugin.translator,
       disabled: this.creating || this.pending,
@@ -152,6 +171,8 @@ export class CreateFolderNoteModal extends Modal {
   /** Submit the validated creation request to the plugin and show localized failure feedback; the modal retains its existing busy/close lifecycle. */
   private async create(kind: GhostMaterializationKind, intent: CompletionIntent | CreationAfterSavingAction = this.continuation): Promise<void> {
     if (!this.canComplete() || this.creating || this.pending || this.templatePath && this.templateKind !== kind) return;
+    const noteType = noteTypeAsTag(this.noteType);
+    if (this.noteType.trim() && !noteType) return;
     const folder = this.nativeFolder;
     if (!folder || (folder === this.plugin.app.vault.getRoot() ? this.plugin.app.vault.getRoot() : this.plugin.app.vault.getFolderByPath(folder.path)) !== folder) {
       new Notice(this.plugin.translator("addRelated.endpointChanged")); return;
@@ -172,7 +193,7 @@ export class CreateFolderNoteModal extends Modal {
     try {
       if(this.templatePath)this.templateChoices?.validate?.(this.templatePath,kind);
       const folderPath = folder.path === "/" || folder.path === "" ? "folder:/" : `folder:${folder.path}`;
-      const page = await this.plugin.createNewNodeInFolder({ ...this.folder, path: folderPath }, this.noteName, kind, folder, this.templatePath);
+      const page = await this.plugin.createNewNodeInFolder({...this.folder, path: folderPath}, this.noteName, kind, folder, this.templatePath, noteType);
       if (!page) return;
       await this.plugin.rememberNewNodeDefaultType(kind);
       if (!this.canComplete()) return;
@@ -215,7 +236,7 @@ export class CreateFolderNoteModal extends Modal {
       onChange: /** An unavailable or retired tab cannot change the remembered preference. */ value => {
         if (!this.canComplete() || this.creating || this.pending || value !== "note" && value !== "folder") return;
         this.folderTab = value; this.plugin.settings.folderCreationTab = value;
-        void this.plugin.saveSettings(false, false); this.renderTabs();
+        void this.plugin.saveSettings(false, false); this.refreshButtons();
       }}));
   }
 
@@ -301,7 +322,9 @@ export class CreateFolderNoteModal extends Modal {
       });
     nameSetting.settingEl.addClass("kplex-create-folder-note-name-setting");
 
-    const completion = form.createDiv({cls: "kplex-creation-completion-row"});
+    const options = form.createDiv({cls: "kplex-folder-note-options"});
+    this.noteTypeRoot = createRoot(options.createDiv());
+    const completion = options.createDiv({cls: "kplex-creation-completion-row"});
     this.completionRoot = createRoot(completion);
 
     const availableTemplates = this.plugin.creationTemplateOptions();
@@ -318,7 +341,7 @@ export class CreateFolderNoteModal extends Modal {
         this.selectedKind = this.creationTabControl.value === "excalidraw" && excalidrawAvailable ? "excalidraw" : "markdown";
         this.templatePath = this.templatePaths[this.selectedKind];this.templateKind = this.templatePath ? this.selectedKind : undefined;
       }
-      this.templateRoot = createRoot(form.createDiv());
+      this.templateRoot = createRoot(options.createDiv());
       this.renderTemplate();
     }
 
@@ -350,6 +373,7 @@ export class CreateFolderNoteModal extends Modal {
     this.opened = false;
     if (!this.completing) this.invalidated = true;
     this.templateRoot?.unmount(); this.templateRoot = null;
+    this.noteTypeRoot?.unmount(); this.noteTypeRoot = null;
     this.completionRoot?.unmount(); this.completionRoot = null;
     this.tabRoot?.unmount(); this.tabRoot = null; this.tabPanels = null; this.folderButton = null;
     this.contentEl.empty();

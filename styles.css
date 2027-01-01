@@ -3293,6 +3293,11 @@ button.kplex-style-manager-row { height: fit-content; }
   width: 100%;
   max-width: none;
 }
+.kplex-folder-note-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--kplex-form-gap);
+}
 
 /* Scoped control hints own delay/placement; native warm hints must not bypass that owner. */
 [data-kplex-tooltip-scope] button[aria-label],

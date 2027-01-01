@@ -9651,7 +9651,8 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Create a child with exact destination collision checks and existing optimistic/index reconciliation. */
-  async createNewNodeInFolder(folder: GraphPage, rawName: string, kind: GhostMaterializationKind, capturedFolder?: TFolder, templatePath?: string): Promise<GraphPage | null> {
+  async createNewNodeInFolder(folder: GraphPage, rawName: string, kind: GhostMaterializationKind,
+    capturedFolder?: TFolder, templatePath?: string, noteType: string | null = null): Promise<GraphPage | null> {
     if (!folder.isFolder) return null;
     const folderPath = folder.path === "folder:/"
       ? ""
@@ -9678,6 +9679,7 @@ export default class KplexPlugin extends Plugin {
     // Foreign template execution must not hold P0 and preempt navigation or indexing.
     return this.index.withForegroundPriority(async () => {
       const displayName = await this.writeCreatedNodeDisplayName(file, rawName);
+      if (noteType !== null) await this.applyNewNoteCreationMetadata(file, {noteType, properties: []}, current);
       const displayField = this.configuredDisplayNameField();
       const normalizedDisplayField = displayField ? normalizeFieldName(displayField) : "";
       return this.index.insertCreatedFile(file, displayName && (normalizedDisplayField === "alias" || normalizedDisplayField === "aliases") ? [displayName] : []);

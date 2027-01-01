@@ -369,21 +369,32 @@ test('Template combobox exposes one labelled listbox and keyboard active option 
  `,{styles:true,width:420}),true);
 });
 
-test('folder Template choice keeps creation kind, primary action and native keyboard destination consistent',async()=>{
+test('folder Template choice keeps creation kind, note type, primary action and native keyboard destination consistent',async()=>{
  assert.equal(await authoringScenario(`
  p.isExcalidrawAvailable=()=>true;p.settings.newNodeDefaultType='markdown';const remembered='Drawings/Same.md',selected=[],validated=[];p.settings.lastDrawingTemplatePath=remembered;
  p.creationTemplateOptions=()=>({files:[{path:'Templates/Same.md',kind:'markdown'},{path:remembered,kind:'excalidraw'}],selected:remembered,root:'',validate:(...args)=>validated.push(args)});
  p.createNewNodeInFolder=async(...args)=>{selected.push(args);return page(addFile('Folder/Created.md'))};
- const modal=new M.CreateFolderNoteModal(p,{...origin,path:'folder:Folder',file:null,isFolder:true,name:'Folder'},leaf);modal.open();
+ const modal=new M.CreateFolderNoteModal(p,{...origin,path:'folder:Folder',file:null,isFolder:true,name:'Folder'},leaf,{},true);modal.open();
  await waitFor(()=>modal.contentEl.querySelector('.kplex-drawing-template input'));const nameInput=modal.contentEl.querySelector('.kplex-create-folder-note-name-setting input');reactInput(nameInput,'Created');
  const kindTab=kind=>modal.contentEl.querySelector('.kplex-creation-types [role=tab][id$="tab-'+kind+'"]'),picker=()=>modal.contentEl.querySelector('.kplex-drawing-template input');
  await waitFor(()=>button(modal,'addRelated.createExcalidraw')?.classList.contains('mod-cta'));check(picker().value===remembered&&kindTab('excalidraw').getAttribute('aria-selected')==='true','Remembered drawing path/type lost');
+ const typeInput=modal.contentEl.querySelector('.kplex-note-type-picker input'),filter=typeInput.parentElement.querySelector('button');
+ const completion=modal.contentEl.querySelector('.kplex-creation-completion-row select');
+ check((nameInput.compareDocumentPosition(typeInput)&Node.DOCUMENT_POSITION_FOLLOWING)
+   &&(typeInput.compareDocumentPosition(completion)&Node.DOCUMENT_POSITION_FOLLOWING),'Note type must sit between Note name and Action');
+ check(kindTab('markdown').getBoundingClientRect().top-completion.getBoundingClientRect().bottom>=16,'Action needs a full field gap before the creation tabs');
+ const filtered=p.settings.noteTypeSuggestionsOnly;
+ filter.click();
+ check(p.settings.noteTypeSuggestionsOnly===!filtered&&filter.getAttribute('aria-pressed')===String(!filtered),'Folder dialog did not use the shared filter');
+ reactInput(typeInput,'multiple words');await waitFor(()=>button(modal,'addRelated.createExcalidraw').disabled);
+ check(modal.contentEl.querySelector('[role=alert]').textContent===t('noteType.invalidTag'),'Invalid note type needs visible feedback');
+ reactInput(typeInput,'#media/book');
  check(modal.contentEl.querySelectorAll('.kplex-creation-type-panel:not([hidden]) .kplex-field-actions button').length===1&&!button(modal,'common.cancel'),'Multiple create actions or footer cancellation survived');
  kindTab('markdown').click();await waitFor(()=>picker().value===t('template.none'));picker().focus();reactInput(picker(),'Templates/Same');await waitFor(()=>document.querySelector('.kplex-search-results button'));check(!document.querySelector('.kplex-search-results').textContent.includes(remembered),'Markdown tab exposed a drawing');document.querySelector('.kplex-search-results button').click();
  await waitFor(()=>picker().value==='Templates/Same.md');kindTab('excalidraw').click();await waitFor(()=>picker().value===remembered);kindTab('markdown').click();await waitFor(()=>picker().value==='Templates/Same.md'&&!button(modal,'addRelated.createMarkdown').disabled);
- check(nameInput.value==='Created'&&selected.length===0&&validated.length===0&&p.settings.lastDrawingTemplatePath===remembered,'Tab/template selection changed common drafts or executed file work');
+ check(nameInput.value==='Created'&&typeInput.value==='#media/book'&&selected.length===0&&validated.length===0&&p.settings.lastDrawingTemplatePath===remembered,'Tab/template selection changed common drafts or executed file work');
  const event=new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true});for(const handler of [...modal.scope.handlers].filter(h=>h.key==='Enter'&&h.modifiers.join('+')==='Mod'))handler.callback(event);
- await waitFor(()=>selected.length===1);check(selected[0][2]==='markdown'&&selected[0][4]==='Templates/Same.md','Keyboard creation disagreed with selected template');check(validated.length===1&&validated[0][0]==='Templates/Same.md'&&validated[0][1]==='markdown','Save skipped captured template validation');modal.close();
+ await waitFor(()=>selected.length===1);check(selected[0][2]==='markdown'&&selected[0][4]==='Templates/Same.md'&&selected[0][5]==='media/book','Keyboard creation lost the chosen template or note type');check(validated.length===1&&validated[0][0]==='Templates/Same.md'&&validated[0][1]==='markdown','Save skipped captured template validation');modal.close();
  p.isExcalidrawAvailable=()=>false;const constrained=new M.CreateFolderNoteModal(p,{...origin,path:'folder:Folder',file:null,isFolder:true,name:'Folder'},leaf);constrained.open();
  await waitFor(()=>constrained.contentEl.querySelector('.kplex-drawing-template input'));reactInput(constrained.contentEl.querySelector('.kplex-create-folder-note-name-setting input'),'Plain');
  await waitFor(()=>!button(constrained,'addRelated.createMarkdown').disabled);check(!constrained.contentEl.querySelector('[role=tab][id$="tab-excalidraw"]')&&constrained.contentEl.querySelector('.kplex-drawing-template input').value===t('template.none'),'Markdown-only form silently retained drawing template');check(p.settings.lastDrawingTemplatePath===remembered,'Local fallback erased remembered drawing template');constrained.close();
