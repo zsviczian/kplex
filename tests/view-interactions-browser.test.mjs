@@ -188,6 +188,68 @@ test('Elastic Shift-click and Select menu build a visible group that moves in on
   } finally {await host.cleanup();}
 });
 
+test('Compass Select includes scrolled children and keeps area and lens exclusions out of the drag', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    assert(await host.evaluate(`(async()=>{${canvasSceneFixture}${register}
+      const expected=Array.from({length:30},(_,index)=>'Keep '+String(index).padStart(2,'0')+'.md');
+      const paths=[...expected,'Excluded by area.md','Keep excluded by lens.md'];
+      const base=pages.get('B.md');
+      for (const path of paths) pages.set(path,{...base,path,name:path,file:{...base.file,path,name:path}});
+      index.neighbours=(page,role)=>(page.path==='A.md'&&role==='child'?paths:[]).map(path=>({
+        page:pages.get(path),role,relationType:1,typeDefinition:'Related',linkDirection:1,
+      }));
+      index.getNeighborhood=path=>({center:pages.get(path),parents:[],children:index.neighbours(pages.get(path),'child'),leftFriends:[],rightFriends:[],siblings:[]});
+      Object.assign(settings,{childMaxHeight:140,childColumns:1,maxItemCount:40});
+      let shown;
+      plugin.showKplexMenuAtPosition=menu=>{shown=menu;};
+      plugin.captureAppearanceOwner=()=>({});plugin.isAppearanceOwnerCurrent=()=>true;
+      plugin.isPinned=()=>false;plugin.dailyNoteGapDirections=()=>[];plugin.ontologyFieldsForRole=()=>[];
+      plugin.getFileOpenMenuState=()=>({focusOpenTab:false,adjacentPane:false,popoutWindow:false});
+      plugin.canShowNodeProperties=()=>false;plugin.canInitializeNodeProperties=()=>false;
+      const manager=plugin.app.dragManager={
+        draggable:null,
+        dragFiles(event,files){return {type:'files',files};},
+        onDragStart(event,drag){this.draggable=drag;},
+        onDragEnd(){this.draggable=null;},
+      };
+      const ui=attach(await mount(M.builtInPlexViews.resolve('classic')));
+      try {
+        ui.props.lenses=M.compileGraphLensDefinitions([{id:'hide-child',name:'Hide child',enabled:true,scope:'node',mode:'exclude',expression:'node.path == "Keep excluded by lens.md"'}]);
+        ui.render();await wait();
+        const zone=ui.container.querySelector('.kplex-zone-panel.kplex-zone-child');
+        zone.querySelector('.kplex-zone-filter-button').click();await wait();
+        const input=zone.querySelector('.kplex-zone-filter-input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Keep');
+        input.dispatchEvent(new Event('input',{bubbles:true}));await wait();
+        const scroller=zone.querySelector('.kplex-zone-scroll');
+        const areaCards=[...scroller.querySelectorAll('.kplex-thought')];
+        check(JSON.stringify(areaCards.map(card=>card.dataset.kplexPath).sort())===JSON.stringify(expected),'Only area- and lens-admitted child rows belong to the area');
+        const scroll=top=>{scroller.scrollTop=top;scroller.dispatchEvent(new Event('scroll',{bubbles:true}));};
+        scroll(scroller.scrollHeight);await wait();
+        const aperture=scroller.getBoundingClientRect();
+        check(scroller.scrollTop>0&&areaCards.some(card=>card.getBoundingClientRect().bottom<aperture.top),'The area has admitted rows above its viewport');
+        const source=ui.container.querySelector('.kplex-role-center');
+        source.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:300,clientY:200}));await wait();
+        const children=shown?.items.find(row=>row.title==='Select')?.submenu?.items.find(row=>row.title==='Children');
+        check(children&&!children.disabled,'Select Children is available');
+        children.click();await wait();
+        const selected=[...ui.container.querySelectorAll('[data-kplex-group-selected]')].map(card=>card.dataset.kplexPath).sort();
+        check(JSON.stringify(selected)===JSON.stringify(expected),'Select Children includes all admitted rows, even above or below the viewport');
+        scroll(0);await wait();
+        const card=areaCards.find(card=>card.dataset.kplexPath===expected[0]);
+        const transfer=new DataTransfer();
+        card.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer}));
+        check(JSON.stringify(manager.draggable?.files.map(file=>file.path).sort())===JSON.stringify(expected),'A drag from any selected row keeps the entire admitted selection after scrolling');
+        card.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:transfer}));
+        check(work.body===0&&work.scans===0,'Selection does not read note bodies or acquire the vault inventory');
+        return true;
+      } finally {for(const release of releases)release();ui.close();}
+    })()`));
+  } finally {await host.cleanup();}
+});
+
 test('dragging a selected group exposes native files and preserves the K-Plex folder drop', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
   try {

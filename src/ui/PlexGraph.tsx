@@ -3139,19 +3139,24 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
   const clearGroup = (): void => {
     if (groupKeys.size) setGroupSelection({scope: groupScope, keys: EMPTY_GROUP});
   };
-  const selectableOccurrences = useMemo(() => {
-    const visible = new Map<string, {page: GraphPage; spatialId?: string}>();
+  const selectableSceneOccurrences = useMemo(/** Selection follows admitted area rows independently of scrolling. */ () => {
+    const occurrences = new Map<string, {page: GraphPage; spatialId?: string}>();
     for (const node of scene.nodes) {
       const key = sceneNodeKeys.get(node);
-      if (key !== undefined && visibleOccurrenceIds.has(occurrenceKey(node)) && (!node.page.transient || node.canvasText)) {
-        visible.set(key, {page: node.page, spatialId: elastic ? occurrenceKey(node) : undefined});
+      if (key !== undefined && admittedEdgeOccurrences.has(occurrenceKey(node)) && (!node.page.transient || node.canvasText)) {
+        occurrences.set(key, {page: node.page, spatialId: elastic ? occurrenceKey(node) : undefined});
       }
     }
+    return occurrences;
+  }, [scene.nodes, sceneNodeKeys, admittedEdgeOccurrences, Boolean(elastic)]);
+  const selectableOccurrences = useMemo(() => {
+    if (!expandedClusters.length) return selectableSceneOccurrences;
+    const occurrences = new Map(selectableSceneOccurrences);
     for (const cluster of expandedClusters) for (const child of cluster.children) {
-      if (rowIntersectsViewport(child.localY, child.height, cluster.scrollTop, cluster.viewportHeight)) visible.set(child.key, {page: child.relation.page});
+      occurrences.set(child.key, {page: child.relation.page});
     }
-    return visible;
-  }, [scene.nodes, sceneNodeKeys, visibleOccurrenceIds, expandedClusters, Boolean(elastic)]);
+    return occurrences;
+  }, [selectableSceneOccurrences, expandedClusters]);
   const activeGroup = useRef({scope: groupScope, selectableOccurrences, groupKeys});
   useLayoutEffect(/** Stale native drag payloads and menus can read only committed occurrences. */ () => {
     activeGroup.current = {scope: groupScope, selectableOccurrences, groupKeys};
@@ -4892,8 +4897,8 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
       const pointer = retireSpatialPointer();
       if (!pointer) return;
       if (pointer.moved) {
-        const visibleGroup = pointer.selected && new Set([...selectableOccurrences.values()].map(item => item.spatialId));
-        if (pointer.plan && canEditElastic(pointer.documentKey) && (!visibleGroup || [...pointer.plan.weights.keys()].every(id => visibleGroup.has(id)))) {
+        const admittedGroup = pointer.selected && new Set([...selectableOccurrences.values()].map(item => item.spatialId));
+        if (pointer.plan && canEditElastic(pointer.documentKey) && (!admittedGroup || [...pointer.plan.weights.keys()].every(id => admittedGroup.has(id)))) {
           preserveCameraOnNextLayout.current = true;
           pointer.plan.commit({x: (e.clientX - pointer.start.x) / pointer.scale, y: (e.clientY - pointer.start.y) / pointer.scale});
         }
