@@ -1165,7 +1165,7 @@ const frenchTranslations = {
   "index.retryIncomplete": "Tentative {pass} · La vérification précédente n’a pas abouti",
   "index.startupDependencyCompletion": "Finalisation des dépendances des notes",
   "index.startupResolution": "Finalisation de la résolution des liens",
-  "index.buildInterrupted": "Mise à jour de l’index interrompue. Lancez « Reconstruire l’index » pour réessayer.",
+  "index.buildInterrupted": "Mise à jour de l’index interrompue. Certaines connexions ou certains résultats de recherche peuvent manquer.",
   "index.changesQueued": "Modifications en attente d’indexation",
   "index.waitingValidation": "En attente de la validation des notes",
   "index.applyingChanges": "Application des modifications des notes",

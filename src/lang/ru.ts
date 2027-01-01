@@ -1165,7 +1165,7 @@ const russianTranslations = {
   "index.retryIncomplete": "Попытка {pass} · Предыдущая проверка не завершилась",
   "index.startupDependencyCompletion": "Завершение проверки зависимостей заметок",
   "index.startupResolution": "Завершение разрешения ссылок",
-  "index.buildInterrupted": "Обновление индекса прервано. Выполните команду «Перестроить индекс» для повтора.",
+  "index.buildInterrupted": "Обновление индекса прервано. Некоторые связи или результаты поиска могут отсутствовать.",
   "index.changesQueued": "Изменения в очереди на индексацию",
   "index.waitingValidation": "Ожидание проверки заметок",
   "index.applyingChanges": "Применение изменений в заметках",

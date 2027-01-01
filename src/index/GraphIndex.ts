@@ -10357,7 +10357,7 @@ export class GraphIndex {
             this.plugin.notifyStartupProgress?.(stageChanged);
           } });
         if (!next || !current()) {
-          failure = builder.bodyBatchFailure ?? failure;
+          failure = builder.wasNativeBindingRejected ? "native-binding-rejected" : builder.bodyBatchFailure ?? failure;
           return false;
         }
 

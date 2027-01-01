@@ -1165,7 +1165,7 @@ const spanishTranslations = {
   "index.retryIncomplete": "Intento {pass} · La comprobación anterior no terminó",
   "index.startupDependencyCompletion": "Finalizando las dependencias de las notas",
   "index.startupResolution": "Finalizando la resolución de enlaces",
-  "index.buildInterrupted": "Actualización del índice interrumpida. Ejecuta «Reconstruir índice» para reintentar.",
+  "index.buildInterrupted": "Actualización del índice interrumpida. Es posible que falten algunas conexiones o resultados de búsqueda.",
   "index.changesQueued": "Cambios en cola para indexar",
   "index.waitingValidation": "Esperando la validación de las notas",
   "index.applyingChanges": "Aplicando cambios en las notas",

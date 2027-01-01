@@ -1165,7 +1165,7 @@ const japaneseTranslations = {
   "index.retryIncomplete": "{pass} 回目 · 前回の確認が完了しませんでした",
   "index.startupDependencyCompletion": "ノートの依存関係を確定中",
   "index.startupResolution": "リンクの解決を確定中",
-  "index.buildInterrupted": "インデックスの更新が中断されました。「インデックスを再構築」で再試行できます。",
+  "index.buildInterrupted": "インデックスの更新が中断されました。一部の接続や検索結果が表示されない場合があります。",
   "index.changesQueued": "変更のインデックス登録待ち",
   "index.waitingValidation": "ノートの検証待ち",
   "index.applyingChanges": "ノートの変更を適用中",

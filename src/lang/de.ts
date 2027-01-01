@@ -1165,7 +1165,7 @@ const germanTranslations = {
   "index.retryIncomplete": "Durchlauf {pass} · Die vorherige Prüfung blieb unvollständig",
   "index.startupDependencyCompletion": "Notizabhängigkeiten werden abgeschlossen",
   "index.startupResolution": "Linkauflösung wird abgeschlossen",
-  "index.buildInterrupted": "Indexaktualisierung unterbrochen. Zum Wiederholen „Index neu aufbauen“ ausführen.",
+  "index.buildInterrupted": "Indexaktualisierung unterbrochen. Einige Verbindungen oder Suchergebnisse fehlen möglicherweise.",
   "index.changesQueued": "Änderungen zur Indexierung vorgemerkt",
   "index.waitingValidation": "Warten auf die Prüfung der Notizen",
   "index.applyingChanges": "Notizänderungen werden übernommen",

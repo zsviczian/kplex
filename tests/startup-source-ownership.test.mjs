@@ -740,6 +740,11 @@ function eventFixture(options = {}) {
     },
     /** Keep a genuine dirty Markdown owner for the dirty-path negative control. */
     changed() { metadataListeners.get('changed')(file); },
+    managedChanged() {
+      p.managedMetadataWrites.set(file.path, Date.now() + 15000);
+      file.stat.mtime++;
+      metadataListeners.get('changed')(file);
+    },
     /** A late notification for a different file which no longer exists in the vault. */
     staleChanged() { metadataListeners.get('changed')(new HostFile('Removed.md')); },
     /** A created source is owed until its native deletion retires that exact dirty path. */
@@ -751,6 +756,51 @@ function eventFixture(options = {}) {
     /** A root-only rename while the initial compiler owns the graph cannot use the live rename path. */
     folderRenamed(from, to) { vaultListeners.get('rename')(new HostFolder(to), from); },
   };
+}
+
+for (const timing of ['during binding', 'after interruption']) {
+  test('a managed relationship save ' + timing + ' wakes the interrupted startup writer once', async () => {
+    const f = eventFixture(), {p} = f;
+    let attempts = 0, hydrated = false;
+    p.metadataStabilized = true;
+    p.rebuildTimer = null;
+    Object.assign(p.index, {
+      hasPhysicalBaseline: () => true,
+      isFullSnapshotHydrated: () => hydrated,
+      hasSourceBackedStartup: () => !hydrated,
+      hasReusableSourceInventory: () => true,
+      isBuilding: () => false,
+      adoptStartupSources: async () => true,
+      rebuild: async options => {
+        if (++attempts === 1) {
+          if (timing === 'during binding') {
+            f.managedChanged();
+            assert.deepEqual([...options.startupChanges.owners.keys()], ['A.md']);
+          }
+          return false;
+        }
+        options.onCommitted('A.md');
+        hydrated = true;
+        return true;
+      },
+    });
+    try {
+      await p.ensureInitialIndex();
+      assert.equal(attempts, 1);
+      assert.equal(p.initialIndexComplete, false);
+      if (timing === 'after interruption') f.managedChanged();
+      await f.advance(1099);
+      assert.equal(attempts, 1, 'The same startup owner waits through the quiet window');
+      await f.advance(1);
+      assert.equal(attempts, 2);
+      assert.equal(p.initialIndexComplete, true);
+      assert.equal(p.indexDirty, false);
+      f.managedChanged();
+      await f.advance(4000);
+      assert.equal(attempts, 2, 'Settled managed writes still use exact pair publication');
+      assert.equal(p.indexDirty, false);
+    } finally {f.close();}
+  });
 }
 
 /** Existing Markdown files arrive as native creates before the stale snapshot is classified.

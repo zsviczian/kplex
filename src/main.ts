@@ -1629,9 +1629,16 @@ export default class KplexPlugin extends Plugin {
         this.settlePatchOnlyBacklogIfIdle();
         return;
       }
-      const until = this.managedMetadataWrites.get(file.path) ?? 0;
-      if (until > Date.now()) { refreshVisible(); return; }
-      this.managedMetadataWrites.delete(file.path);
+      const managed = (this.managedMetadataWrites.get(file.path) ?? 0) > Date.now();
+      // Exact-pair publication owns managed saves on a settled graph. During startup the
+      // private full build can already hold this file's old stats or host-link facts. Keep
+      // the native edit in its journal so a rejected build can retry and a successful build
+      // still reconciles this owner's input.
+      if (managed && !(file.extension === "md" && (this.initialIndexMarkdownChanges || this.isInterruptedGraphStartup()))) {
+        refreshVisible();
+        return;
+      }
+      if (!managed) this.managedMetadataWrites.delete(file.path);
       const renameSuppression = this.renameMetadataSuppressions.get(file.path);
       if (renameSuppression && renameSuppression.until > Date.now() &&
           renameSuppression.mtime === file.stat.mtime && renameSuppression.size === file.stat.size) {

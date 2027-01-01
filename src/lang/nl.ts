@@ -1165,7 +1165,7 @@ const dutchTranslations = {
   "index.retryIncomplete": "Poging {pass} · De vorige controle is niet voltooid",
   "index.startupDependencyCompletion": "Notitieafhankelijkheden afronden",
   "index.startupResolution": "Linkverwijzingen afronden",
-  "index.buildInterrupted": "Indexupdate onderbroken. Voer ‘Index opnieuw opbouwen’ uit om het opnieuw te proberen.",
+  "index.buildInterrupted": "Indexupdate onderbroken. Sommige verbindingen of zoekresultaten ontbreken mogelijk.",
   "index.changesQueued": "Wijzigingen wachten op indexering",
   "index.waitingValidation": "Wachten op controle van notities",
   "index.applyingChanges": "Wijzigingen in notities toepassen",

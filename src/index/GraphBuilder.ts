@@ -322,6 +322,7 @@ export type StartupMarkdownChanges = {
 export class GraphBuilder {
   private sliceStartedAt = perfNow();
   private batchFailure: BodyBatchFailure | null = null;
+  private nativeBindingRejected = false;
   private patchTouchedPagePaths: Set<string> | null = null;
   private readonly sourcePublications = new Map<string, SourceGraphPublication>();
   private readonly semanticFrontmatterFields: Set<string>;
@@ -331,6 +332,7 @@ export class GraphBuilder {
 
   /** Expose one anonymous failure reason for the last full build without retaining any file inputs. */
   get bodyBatchFailure(): BodyBatchFailure | null { return this.batchFailure; }
+  get wasNativeBindingRejected(): boolean { return this.nativeBindingRejected; }
 
   /** Fail closed on a changed or lost selection. Caller cancellation remains a separate outcome. */
   private abortBodyBatch(reason: BodyBatchFailure = "body-input-changed"): false {
@@ -801,6 +803,7 @@ export class GraphBuilder {
   async build(options: Readonly<{ acquireSources?: boolean; onProgress?: (processed: number, total: number) => void;
     onPhase?: (phase: "host-links" | "notes" | "verify-structure" | "relationships" | "bind-graph") => void }> = {}): Promise<GraphState | null> {
     this.batchFailure = null;
+    this.nativeBindingRejected = false;
     this.plugin.startupDiagnostics?.recordWork("fullBuildStarts");
     const compiler = this.createFullCompiler();
     const structuralRead = await this.collectStructuralSources(compiler);
@@ -1432,7 +1435,10 @@ export class GraphBuilder {
       let file: TFile | null = null;
       if (node.file) {
         file = structuralCollector.materializedFile(node.file);
-        if (!file || file.path !== node.physicalPath) return null;
+        if (!file || file.path !== node.physicalPath) {
+          this.nativeBindingRejected = true;
+          return null;
+        }
       }
       const page = this.createPage({
         path: node.semanticPath,

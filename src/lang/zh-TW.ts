@@ -1165,7 +1165,7 @@ const traditionalChineseTranslations = {
   "index.retryIncomplete": "第 {pass} 次檢查 · 上次檢查未完成",
   "index.startupDependencyCompletion": "正在完成筆記相依性檢查",
   "index.startupResolution": "正在完成連結解析",
-  "index.buildInterrupted": "索引更新中斷。請執行「重建索引」再試一次。",
+  "index.buildInterrupted": "索引更新中斷。部分連結或搜尋結果可能未顯示。",
   "index.changesQueued": "變更已排入索引佇列",
   "index.waitingValidation": "等待驗證筆記",
   "index.applyingChanges": "正在套用筆記變更",
