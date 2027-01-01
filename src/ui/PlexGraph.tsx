@@ -6233,7 +6233,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         const latest = currentRelatedSelection.current(selectedKey);
         const keys = role ? latest.get(role) : new Set([...latest.values()].flatMap(set => [...set]));
         if (keys?.size) setGroupSelection(previous => ({
-          scope: groupScope, keys: new Set([...(previous.scope === groupScope ? previous.keys : []), selectedKey, ...keys]),
+          scope: groupScope, keys: new Set([...(previous.scope === groupScope ? previous.keys : []), ...keys]),
         }));
       };
       addNativeSubmenu(menu, translate("selection.select"), "list-checks", submenu => {

@@ -151,10 +151,10 @@ test('Elastic Shift-click and Select menu build a visible group that moves in on
           check(target.contains(document.elementFromPoint(point.x,point.y)),'Card can be reached');return point;},
         async state(){await wait();return {shownC:Boolean(card('c')),selected:[...ui.container.querySelectorAll('[data-kplex-group-selected]')].map(node=>node.dataset.kplexSpatialId).sort(),
           moves,commits,positions:[...documentModel.members.values()].map(item=>item.position)};},
-        async selectChildren(){card('a').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:300,clientY:200}));await wait();
+        async select(id,label){shown=null;card(id).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:300,clientY:200}));await wait();
           const menu=shown?.items.find(row=>row.title==='Select')?.submenu;
           check(menu,'Select submenu is available');
-          const item=menu.items.find(row=>row.title==='Children');check(item&&!item.disabled,'Visible children can be selected');item.click();
+          const item=menu.items.find(row=>row.title===label);check(item&&!item.disabled,'Visible relations can be selected');item.click();
           return this.state();},
         close(){for(const release of releases)release();ui.close();},
       };return true;
@@ -162,8 +162,14 @@ test('Elastic Shift-click and Select menu build a visible group that moves in on
     assert.deepEqual((await click('a')).selected,['a']);
     assert.deepEqual((await click('b')).selected,['a','b']);
     assert.deepEqual((await click('b')).selected,['a']);
-    const before = await host.evaluate('window.groupProbe.selectChildren()');
-    assert.equal(before.shownC,false);
+    assert.deepEqual((await click('a')).selected,[]);
+    const children = await host.evaluate('window.groupProbe.select("a","Children")');
+    assert.equal(children.shownC,false);
+    assert.deepEqual(children.selected,['b']);
+    assert.deepEqual((await click('b')).selected,[]);
+    const all = await host.evaluate('window.groupProbe.select("a","All relations")');
+    assert.deepEqual(all.selected,['b']);
+    const before = await host.evaluate('window.groupProbe.select("b","Parents")');
     assert.deepEqual(before.selected,['a','b']);
     assert.deepEqual(before.moves,[]);
     const start = await host.evaluate('window.groupProbe.point("b")');
