@@ -99,9 +99,11 @@ export function createLegacyPropertyProvider(app: App, isCurrent: () => boolean 
 }
 
 /** Convert a legacy candidate to plain portable predicate inputs, retaining persisted suppression values and exposing stable codes separately. */
-export function predicateContextFromLegacy(context: LegacyPredicateContext): GraphPredicateContext {
+export function predicateContextFromLegacy(context: LegacyPredicateContext, readNodeTags?: (page: GraphPage) => readonly string[]): GraphPredicateContext {
+  const {page, label} = context.node;
+  const node = graphNodeViewFromLegacy(page);
   return {
-    node: { node: graphNodeViewFromLegacy(context.node.page), label: context.node.label },
+    node: { node: readNodeTags ? {...node, get tags() {return readNodeTags(page);}} : node, label },
     center: context.center ? graphNodeViewFromLegacy(context.center) : undefined,
     edge: context.edge,
     evidence: context.evidence ? {

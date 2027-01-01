@@ -73,6 +73,7 @@ import { nodeTooltipPath } from "./nodeTooltipPath";
 import { createPlexContextMenu } from "./plexContextMenu";
 import {appendGraphViewMenus, type GraphViewMenu} from "./graphViewMenu";
 import {autoLensCatalog, matchesAutoLensOntology} from "../lens/AutoLens";
+import {createAutoLensTagReader} from "../adapters/obsidian/autoLensTags";
 import { CameraMotion } from "./components/CameraMotion";
 import { ColorSourceModal } from "./ColorSourceModal";
 import { Keymap, Menu, Notice, Platform, type TFile, type WorkspaceLeaf } from "obsidian";
@@ -939,7 +940,10 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
     colorScope.current?.dispose(); colorScope.current = null;
     textContrastScope.current?.dispose(); textContrastScope.current = null;
   }, [plugin]);
-  const predicateEngine = useMemo(() => new GraphPredicateEngine(plugin.app), [plugin]);
+  const readAutoLensTags = useMemo(() => createAutoLensTagReader(plugin.app), [plugin]);
+  const autoLensTagsActive = graphViewMenu?.autoLens.tags != null;
+  const predicateEngine = useMemo(() => new GraphPredicateEngine(plugin.app, autoLensTagsActive ? readAutoLensTags : undefined),
+    [plugin, autoLensTagsActive, readAutoLensTags]);
   useEffect(/** Acquire before acknowledging App's preview handover so the center never loses its final live demand. */ () => {
     const release = index.acquireSemanticDemand(activePath);
     onSemanticDemandAcquired?.(activePath);
@@ -1270,7 +1274,7 @@ export function PlexGraph({ viewDefinition = classicViewDefinition, viewSession,
         pages.push(child.page);relations.push(child);
       }
     }
-    return autoLensCatalog(pages.filter(page => !page.transient), relations, ontologyPairs);
+    return autoLensCatalog(pages.filter(page => !page.transient), relations, ontologyPairs, readAutoLensTags);
   };
   useLayoutEffect(/** Local placement can reuse the last projected cards' measured envelopes. */ () => {
     elastic?.measurements?.(new Map(scene.nodes.map(node => [occurrenceKey(node), {width: node.width, height: node.height}])));
