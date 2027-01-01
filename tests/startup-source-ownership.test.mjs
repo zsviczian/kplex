@@ -803,6 +803,38 @@ for (const timing of ['during binding', 'after interruption']) {
   });
 }
 
+test('a late native binding rejection earns one retry without another metadata notification', async () => {
+  const f = eventFixture(), {p} = f;
+  const attempts = [];
+  p.metadataStabilized = true;
+  p.rebuildTimer = null;
+  Object.assign(p.index, {
+    hasPhysicalBaseline: () => true,
+    isFullSnapshotHydrated: () => false,
+    hasSourceBackedStartup: () => true,
+    hasReusableSourceInventory: () => true,
+    isBuilding: () => false,
+    adoptStartupSources: async () => true,
+    rebuild: async options => {
+      attempts.push(options.diagnostics.retryReason);
+      options.onNativeBindingRejected();
+      return false;
+    },
+  });
+  try {
+    await p.ensureInitialIndex();
+    assert.deepEqual(attempts, [undefined]);
+    await f.advance(1099);
+    assert.deepEqual(attempts, [undefined]);
+    await f.advance(1);
+    assert.deepEqual(attempts, [undefined, 'native-binding-rejected']);
+    await f.advance(8800);
+    await f.interval();
+    assert.equal(f.pendingTimers(), 0, 'Unchanged input cannot sustain a retry loop');
+    assert.equal(attempts.length, 2);
+  } finally {f.close();}
+});
+
 /** Existing Markdown files arrive as native creates before the stale snapshot is classified.
  * The repair receipt covers that startup inventory, never newer changes to the same path. */
 function repairFixture() {

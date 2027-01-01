@@ -444,7 +444,8 @@ export default class KplexPlugin extends Plugin {
   private indexDirtyRevision = 0;
   private rebuildTask: Promise<void> | null = null;
   private incompleteAutomaticBuild: Readonly<{ index: GraphIndex; revision: number; sourceReady: boolean; startupTopology: number | null;
-    warmTopology?: number; policyRevision?: number; maintenance?: number; quietMs?: number; processed?: number }> | null = null;
+    warmTopology?: number; policyRevision?: number; maintenance?: number; quietMs?: number; processed?: number;
+    retryNativeBinding?: boolean }> | null = null;
   private initialIndexMarkdownChanges: StartupMarkdownChanges | null = null;
   private initialIndexQuietMs = 0;
   private startupGraphQuietUntil = 0;
@@ -2301,10 +2302,13 @@ export default class KplexPlugin extends Plugin {
     const previous = this.incompleteAutomaticBuild;
     const retry = previous?.index === index && previous.startupTopology != null && startupTopology !== null ? previous : null;
     const retryReason: GraphBuildRequest["retryReason"] = !retry ? undefined : retry.startupTopology !== startupTopology
-      ? "topology-change" : !retry.sourceReady && sourceReady ? "source-ready" : "source-change";
+      ? "topology-change" : !retry.sourceReady && sourceReady ? "source-ready"
+        : retry.revision === revision && retry.retryNativeBinding ? "native-binding-rejected" : "source-change";
     const diagnostics = retry ? {...request, retryReason, retryQuietMs: this.initialIndexQuietMs} : request;
     const startupChanges: StartupMarkdownChanges = {count: 0, owners: new Map(), processed: 0};
+    let bindingRejected = false;
     const options = {diagnostics, startupChanges,
+      onNativeBindingRejected: () => {bindingRejected = true;},
       /** Only the exact receipt of a published source can retire a queued observation. */
       onCommitted: (path: string): void => {
         this.dirtyMarkdownPaths.delete(path);
@@ -2336,11 +2340,14 @@ export default class KplexPlugin extends Plugin {
       const repeated = retry && retryReason === "source-change" && retry.sourceReady === sourceReady
         && processed <= (retry.processed ?? 0) && startupTopology === index.getHostStructuralRevision();
       const quietMs = repeated ? Math.min((retry.quietMs ?? 1100) * 2, 8800) : 1100;
-      this.incompleteAutomaticBuild = published || !this.hasIndexMaintenanceDemand() ? null
-        : {index, revision, sourceReady, startupTopology, policyRevision, maintenance, quietMs, processed};
       const inputsChanged = revision !== this.indexDirtyRevision
         || maintenance !== undefined && maintenance !== index.getSourceMaintenanceRevision();
-      this.initialIndexQuietMs = !published && inputsChanged ? quietMs : 0;
+      // Binding can detect a native change before its metadata notification arrives. Give that
+      // exact failure one quiet retry for the captured inputs, without opening a rebuild loop.
+      const retryNativeBinding = bindingRejected && !inputsChanged && retryReason !== "native-binding-rejected";
+      this.incompleteAutomaticBuild = published || !this.hasIndexMaintenanceDemand() ? null
+        : {index, revision, sourceReady, startupTopology, policyRevision, maintenance, quietMs, processed, retryNativeBinding};
+      this.initialIndexQuietMs = !published && (inputsChanged || retryNativeBinding) ? quietMs : 0;
       this.startupGraphQuietUntil = this.initialIndexQuietMs ? perfNow() + this.initialIndexQuietMs : 0;
     }
     return published;
@@ -2367,7 +2374,7 @@ export default class KplexPlugin extends Plugin {
       && (previous.maintenance === undefined || previous.maintenance === index.getSourceMaintenanceRevision())
       && (previous.policyRevision === undefined || previous.policyRevision === index.getSemanticPolicyRevision());
     return index.hasActiveSourcePreparation() || startup && index.hasPendingSourceAuthority()
-      || sameInput && (previous.sourceReady || !index.hasReusableSourceInventory());
+      || sameInput && !previous.retryNativeBinding && (previous.sourceReady || !index.hasReusableSourceInventory());
   }
 
   private isStartupGraphRetryDeferred(index: GraphIndex): boolean {

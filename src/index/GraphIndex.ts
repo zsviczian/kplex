@@ -10290,7 +10290,7 @@ export class GraphIndex {
   /** Build a complete graph privately, then atomically publish it with its captured source epoch.
    * Later host events retain provisional read cover until the coordinator drains their patch backlog. */
   async rebuild(options: Readonly<{retainSourceInventory?: boolean; onCommitted?: (path: string) => void; diagnostics?: GraphBuildRequest;
-    startupChanges?: StartupMarkdownChanges}> = {}): Promise<boolean> {
+    startupChanges?: StartupMarkdownChanges; onNativeBindingRejected?: () => void}> = {}): Promise<boolean> {
     const releaseWork = this.workScheduler.begin(INDEX_WORK_PRIORITY.background);
     try {
       if (this.building) {
@@ -10358,6 +10358,7 @@ export class GraphIndex {
           } });
         if (!next || !current()) {
           failure = builder.wasNativeBindingRejected ? "native-binding-rejected" : builder.bodyBatchFailure ?? failure;
+          if (builder.wasNativeBindingRejected && current()) options.onNativeBindingRejected?.();
           return false;
         }
 

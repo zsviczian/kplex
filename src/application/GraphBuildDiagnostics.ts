@@ -3,7 +3,7 @@
 import type { ActivityOutcome } from "./IndexingActivity";
 
 export const GRAPH_BUILD_LIMIT = 6;
-export const GRAPH_BUILD_RETRY_REASONS = ["source-change", "source-ready", "topology-change"] as const;
+export const GRAPH_BUILD_RETRY_REASONS = ["source-change", "source-ready", "topology-change", "native-binding-rejected"] as const;
 export const GRAPH_BUILD_TRIGGERS = ["direct", "manual", "user-request", "settings", "interval", "coalesced-backlog",
   "view-open", "view-visible", "metadata:changed", "vault:create", "vault:create-markdown", "vault:delete",
   "vault:delete-folder-failed", "vault:rename-folder", "vault:rename-folder-failed", "vault:snapshot-structure", "kplex:create-during-rebuild",
