@@ -3120,11 +3120,11 @@ export class KplexSettingTab extends PluginSettingTab {
     const host = picker.createDiv({cls: "kplex-never-index-input"});
     const add = picker.createEl("button", {type: "button", cls: "clickable-icon"});
     labelIconButton(add, translate("vaultPolicy.addPath"), "plus");
+    const scripts = excalidrawScriptFolder(this.app) ? editor.createEl("button", {
+      type: "button", cls: "kplex-never-index-scripts", text: translate("vaultPolicy.addExcalidrawScripts"),
+    }) : undefined;
     const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": translate("vaultPolicy.neverIndex")}});
     const footer = formActions(editor);
-    const scripts = excalidrawScriptFolder(this.app) ? footer.controlEl.createEl("button", {
-      type: "button", text: translate("vaultPolicy.addExcalidrawScripts"),
-    }) : undefined;
     const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
     const saved = (): string[] => this.kplexPlugin.settings.neverIndexPaths;
     let paths = [...saved()], value = "", busy = false, active = true;

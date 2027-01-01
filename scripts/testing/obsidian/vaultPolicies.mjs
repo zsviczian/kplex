@@ -327,6 +327,17 @@ async function scenario(app, c) {
     let editor = await openEditor();
     assert(app.setting.isInPopoutWindow() && editor.ownerDocument !== document, "Folder settings did not mount in the native popout document");
     assert(rowCount(editor) === 1 && editor.textContent.includes(legacy), "Saved file path was not displayed");
+    const scripts = button(editor, "vaultPolicy.addExcalidrawScripts");
+    if (scripts) {
+      const configured = app.plugins.plugins["obsidian-excalidraw-plugin"].settings.scriptFolderPath
+        .trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+      scripts.click();
+      assert(scripts.disabled && rowCount(editor) === 2 && editor.textContent.includes(configured),
+        "The Excalidraw action did not add its configured folder to the draft");
+      assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "The Excalidraw offer applied the draft");
+      button(editor, "vaultPolicy.removePath", {path: configured}).click();
+      assert(!scripts.disabled && rowCount(editor) === 1, "Removing the staged scripts folder did not restore the offer");
+    }
     const settingsOwner = editor.ownerDocument.defaultView.require("@electron/remote").getCurrentWindow();
     const [openingWidth, openingHeight] = settingsOwner.getSize();
     const theme = editor.ownerDocument.body.classList;
@@ -347,11 +358,13 @@ async function scenario(app, c) {
         const removeBox = button(editor, "vaultPolicy.removePath", {path: legacy}).getBoundingClientRect();
         const applyBox = button(editor, "vaultPolicy.applyPaths").getBoundingClientRect();
         const browseBox = button(editor, "folderPicker.browse").getBoundingClientRect();
+        const scriptsBox = scripts?.getBoundingClientRect();
         const screenshot = await settingsOwner.webContents.capturePage();
         require("node:fs").writeFileSync(require("node:path").join(require("node:path").dirname(c.backupPath),
           "exclusions-" + name + ".png"), screenshot.toPNG());
         assert(browseBox.width <= 36 && browseBox.right <= fieldBox.right + 1
-          && applyBox.top - removeBox.bottom <= 40, "Folder disclosure or Apply is stretched in " + name);
+          && applyBox.top - removeBox.bottom <= 40 && (!scriptsBox || scriptsBox.right <= box.right + 1),
+        "Folder disclosure, scripts offer or Apply is stretched in " + name);
         assert(fieldBox.width >= box.width - addBox.width - 30 && addBox.width >= 24
           && removeBox.width >= 24 && Math.max(addBox.right, removeBox.right) <= box.right + 1
           && editor.scrollWidth <= editor.clientWidth + 1, "Exclusion controls at " + name + " " + JSON.stringify({
