@@ -89,7 +89,7 @@ async function scenario(app, c) {
     bytes[secret] = "---\naliases: [Policy private name]\ntags: [" + sharedTag + ", " + privateTag + "]\n---\n[Secret](" + privateUrl + ")\n[[" + origin + "]]";
     for (const [path, content] of Object.entries(bytes)) await app.vault.create(path, content);
     const settings = JSON.parse(c.originalData);
-    Object.assign(settings, {neverIndexPaths: [legacy], skipObsidianExcludedFiles: false, navigateOnly: true, lastActivePath: origin,
+    Object.assign(settings, {neverIndexPaths: [legacy], excludeFilepaths: [], skipObsidianExcludedFiles: false, navigateOnly: true, lastActivePath: origin,
       embedCentralNode: false, backgroundIndexingEffort: 100, indexBeforeViewDesktop: true, indexingModeDesktop: "eager", urlIndexingMode: "eager"});
     settings.hierarchy = {...settings.hierarchy, children: ["Policy child"]};
     await writeData(JSON.stringify(settings));
@@ -326,6 +326,8 @@ async function scenario(app, c) {
     };
     const button = (editor, key, params) => [...editor.querySelectorAll("button")]
       .find(el => (el.getAttribute("aria-label") ?? el.textContent) === p.translator(key, params));
+    const indexList = editor => editor.querySelector(".kplex-index-exclusion-list");
+    const canvasList = editor => editor.querySelector(".kplex-canvas-exclusion-list");
     const setInput = (editor, value) => {
       const field = editor.querySelector('input[role="combobox"]'), owner = field.ownerDocument.defaultView;
       const setter = Object.getOwnPropertyDescriptor(owner.HTMLInputElement.prototype, "value").set;
@@ -334,7 +336,7 @@ async function scenario(app, c) {
       field.dispatchEvent(new owner.Event("input", {bubbles: true}));
       return field;
     };
-    const rowCount = editor => editor.querySelectorAll(".kplex-never-index-list > li").length;
+    const rowCount = editor => indexList(editor).querySelectorAll(".kplex-never-index-list > li").length;
     const skipToggle = editor => editor.querySelector(".checkbox-container");
     const indexBeforeEdit = p.index;
     const settingsWindow = Object.getOwnPropertyDescriptor(app.setting, "shouldUsePopout");
@@ -365,9 +367,9 @@ async function scenario(app, c) {
     assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "The Excalidraw offer applied the draft");
     button(editor, "vaultPolicy.removePath", {path: configured}).click();
     assert(!scripts.hidden && rowCount(editor) === 1, "Removing the staged scripts folder did not restore the offer");
-    setInput(editor, base + "/Scripts");
-    await until(() => !button(editor, "vaultPolicy.addPath").disabled, "An ancestor path could not be added");
-    button(editor, "vaultPolicy.addPath").click();
+    setInput(indexList(editor), base + "/Scripts");
+    await until(() => !button(indexList(editor), "vaultPolicy.addPath").disabled, "An ancestor path could not be added");
+    button(indexList(editor), "vaultPolicy.addPath").click();
     assert(scripts.hidden, "An excluded ancestor did not hide the offer");
     button(editor, "vaultPolicy.removePath", {path: base + "/Scripts"}).click();
     assert(!scripts.hidden, "Removing the ancestor did not restore the offer");
@@ -386,11 +388,11 @@ async function scenario(app, c) {
         theme.remove("theme-light", "theme-dark");theme.add(name);
         await delay(50);
         const box = editor.getBoundingClientRect();
-        const fieldBox = editor.querySelector("input").getBoundingClientRect();
-        const addBox = button(editor, "vaultPolicy.addPath").getBoundingClientRect();
+        const fieldBox = indexList(editor).querySelector("input").getBoundingClientRect();
+        const addBox = button(indexList(editor), "vaultPolicy.addPath").getBoundingClientRect();
         const removeBox = button(editor, "vaultPolicy.removePath", {path: legacy}).getBoundingClientRect();
         const applyBox = button(editor, "vaultPolicy.applyPaths").getBoundingClientRect();
-        const browseBox = button(editor, "folderPicker.browse").getBoundingClientRect();
+        const browseBox = button(indexList(editor), "folderPicker.browse").getBoundingClientRect();
         const scriptsBox = scripts?.getBoundingClientRect();
         const screenshot = await settingsOwner.webContents.capturePage();
         require("node:fs").writeFileSync(require("node:path").join(require("node:path").dirname(c.backupPath),
@@ -414,8 +416,8 @@ async function scenario(app, c) {
     discard.click();
     assert(rowCount(editor) === 0, "Remove did not update the exclusion draft");
     const manual = base + "/Future attachment.svg";
-    setInput(editor, manual);
-    const addManual = button(editor, "vaultPolicy.addPath");
+    setInput(indexList(editor), manual);
+    const addManual = button(indexList(editor), "vaultPolicy.addPath");
     await until(() => !addManual?.disabled, "A literal file path could not be added");
     addManual.scrollIntoView({block: "nearest"});
     editor.ownerDocument.defaultView.require("@electron/remote").app.focus({steal: true});
@@ -438,14 +440,27 @@ async function scenario(app, c) {
 
     popout = false;
     editor = await openEditor();
+    const canvasEditor = canvasList(editor);
+    const canvasPrefix = base + "/";
+    setInput(canvasEditor, canvasPrefix);
+    const addCanvasPrefix = button(canvasEditor, "vaultPolicy.addPath");
+    await until(() => !addCanvasPrefix.disabled, "Canvas prefix could not be staged");
+    addCanvasPrefix.click();
+    assert(p.settings.excludeFilepaths.length === 0 && p.index === indexBeforeEdit, "Staging the canvas filter changed the live graph");
+    button(editor, "vaultPolicy.applyPaths").click();
+    await until(() => !findEditor(), "Canvas-only Apply did not close the editor");
+    assert(p.index === indexBeforeEdit && p.index.get(origin) && !p.index.isVisiblePage(p.index.get(origin))
+      && (await p.loadData()).excludeFilepaths.join() === canvasPrefix, "Canvas-only Apply rebuilt the index, lost the source, or changed prefix spelling");
+    await closeEditor();
+    editor = await openEditor();
     assert(!app.setting.isInPopoutWindow() && editor.ownerDocument === document, "Folder settings did not return to the main document");
     assert(rowCount(editor) === 1 && editor.textContent.includes(legacy), "Closing Settings changed the saved exclusions");
     assert(button(editor, "vaultPolicy.addExcalidrawScripts")?.hidden, "The offer is visible without Excalidraw");
     assert(!skipToggle(editor).classList.contains("is-enabled"), "Cancel persisted the draft toggle");
-    const apply = button(editor, "vaultPolicy.applyPaths"), add = button(editor, "vaultPolicy.addPath");
+    const apply = button(editor, "vaultPolicy.applyPaths"), add = button(indexList(editor), "vaultPolicy.addPath");
     assert(apply?.disabled && add?.disabled && add.querySelector("svg") && !add.hasAttribute("title"), "Unchanged paths must disable Apply and rendered Add has an accessible SVG");
     button(editor, "vaultPolicy.removePath", {path: legacy}).click();
-    const search = setInput(editor, privateFolder);
+    const search = setInput(indexList(editor), privateFolder);
     const option = () => [...editor.ownerDocument.querySelectorAll('.kplex-folder-path-results [role="option"]')]
       .find(el => el.getAttribute("aria-label") === privateFolder);
     await until(option, "Native Vault folder was not offered in the suggester");
@@ -455,14 +470,15 @@ async function scenario(app, c) {
     assert(rowCount(editor) === 1 && editor.textContent.includes(privateFolder), "Add did not append the selected folder");
     assert(search.ownerDocument.activeElement === search, "Add did not return focus to the folder field");
     await until(() => search.value === "", "Add did not clear the folder field");
-    setInput(editor, privateFolder);
+    setInput(indexList(editor), privateFolder);
     assert(add.disabled, "A duplicate rule could be added");
     assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "Add/Remove changed the active index before Apply");
 
     let submissions = 0, applied;
+    button(canvasList(editor), "vaultPolicy.removePath", {path: canvasPrefix}).click();
     skipToggle(editor).click();
     const setExclusions = p.setIndexExclusions;
-    p.setIndexExclusions = function(paths, skip) {submissions++;return (applied = setExclusions.call(this, paths, skip));};
+    p.setIndexExclusions = function(paths, skip, canvas) {submissions++;return (applied = setExclusions.call(this, paths, skip, canvas));};
     try {
       apply.click();
       assert(applied && submissions === 1, "Apply did not submit the whole exclusion list once");
@@ -470,7 +486,7 @@ async function scenario(app, c) {
       await applied;
       await p.settingsWriteQueue;
       assert(JSON.stringify((await p.loadData()).neverIndexPaths) === JSON.stringify([privateFolder]), "The applied folder was not saved in the path-list format");
-      assert((await p.loadData()).skipObsidianExcludedFiles === true, "Apply did not save both exclusion options");
+      assert((await p.loadData()).skipObsidianExcludedFiles === true && (await p.loadData()).excludeFilepaths.length === 0, "Apply did not save all exclusion options");
       await until(() => !findEditor(), "Applied draft did not close");
     } finally {p.setIndexExclusions = setExclusions;}
     await closeEditor();

@@ -7,60 +7,41 @@ import {neverIndexMatcher, normalizeNeverIndexPaths} from "../core/graph/neverIn
 import type KplexPlugin from "../main";
 import {FolderPathInput} from "./FolderPathInput";
 
-/** Both exclusions stay local to this dialog until one explicit Apply. */
+/** Canvas and index exclusions share one draft and one explicit Apply. */
 export class IndexExclusionsModal extends KplexModal {
-  private root: Root | undefined;
+  private readonly roots = new Set<Root>();
 
   constructor(private readonly plugin: KplexPlugin, private readonly onClosed: () => void) {
     super(plugin.app, "adaptive");
     this.contentEl.addClass("kplex-index-exclusions");
   }
 
-  onOpen(): void {
-    const app = this.plugin.app;
+  /** Both lists share the picker and controls. Only index rules normalize directory boundaries. */
+  private pathEditor(options: {
+    title: string; help: string;
+    saved: string[]; folders: readonly string[];
+    normalize?: (paths: string[]) => string[]; applying: () => boolean; onChange: () => void;
+  }) {
     const translate = this.plugin.translator;
-    const openingPaths = [...this.plugin.settings.neverIndexPaths];
-    const openingSkip = this.plugin.settings.skipObsidianExcludedFiles;
-    let paths = openingPaths, skip = openingSkip, value = "", applying = false;
-    let scriptFolder = excalidrawScriptFolder(app);
-    this.setTitle(translate("vaultPolicy.neverIndex"));
-    const field = formField(new FormSetting(this.contentEl))
-      .setName(translate("vaultPolicy.excludedPaths"))
-      .setDesc(translate("vaultPolicy.neverIndexHelp"));
-    const editor = field.controlEl.createDiv({cls: "kplex-never-index-paths"});
+    const title = options.title, opening = [...options.saved];
+    let paths = opening, value = "";
+    const field = formField(new FormSetting(this.contentEl)).setName(title).setDesc(options.help);
+    const editor = field.controlEl.createDiv({cls: options.normalize
+      ? "kplex-never-index-paths kplex-index-exclusion-list"
+      : "kplex-never-index-paths kplex-canvas-exclusion-list"});
     const picker = editor.createDiv({cls: "kplex-never-index-picker"});
     const host = picker.createDiv({cls: "kplex-never-index-input"});
     const add = picker.createEl("button", {type: "button", cls: "clickable-icon"});
     labelIconButton(add, translate("vaultPolicy.addPath"), "plus");
-    const scripts = editor.createEl("button", {
-      type: "button", cls: "kplex-never-index-scripts", text: translate("vaultPolicy.addExcalidrawScripts"),
-    });
-    const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": translate("vaultPolicy.excludedPaths")}});
-    const source = new FormSetting(this.contentEl)
-      .setName(translate("vaultPolicy.skipObsidianExcludedFiles"))
-      .setDesc(translate("vaultPolicy.skipObsidianExcludedFilesHelp"));
-    const footer = formActions(this.contentEl);
-    footer.setDesc(translate("vaultPolicy.applyHelp"));
-    const cancel = footer.controlEl.createEl("button", {type: "button", text: translate("common.cancel")});
-    const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
-    const root = this.root = createRoot(host);
-    const folders = app.vault.getAllFolders(true).map(folder => folder.path || "/");
-    const pathsChanged = (): boolean => JSON.stringify(paths) !== JSON.stringify(openingPaths);
-    const candidate = (): string | undefined => normalizeNeverIndexPaths([value])[0];
-    const focusInput = (): void => {host.querySelector("input")?.focus({preventScroll: true});};
-
-    const updateApply = (): void => {apply.disabled = applying || (!pathsChanged() && skip === openingSkip);};
+    const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": title}});
+    const root = createRoot(host);
+    this.roots.add(root);
+    const active = (): boolean => this.roots.has(root);
+    const focus = (): void => {host.querySelector("input")?.focus({preventScroll: true});};
+    const candidate = (): string | undefined => options.normalize ? options.normalize([value])[0] : value.trim() || undefined;
     const updateAdd = (): void => {
       const path = candidate();
-      add.disabled = applying || path === undefined || paths.includes(path);
-    };
-    const updateScripts = (): void => {
-      const folder = scriptFolder;
-      // A native folder prefix can include the trailing slash. Check the directory
-      // prefix so an exact file exclusion does not hide the folder shortcut.
-      scripts.hidden = !folder || !neverIndexMatcher(paths)(folder)
-        || (skip && obsidianExcludedFilePatterns(app).some(pattern => pattern.test(folder + "/")));
-      scripts.disabled = applying;
+      add.disabled = options.applying() || path === undefined || paths.includes(path);
     };
     const renderRows = (): void => {
       list.empty();
@@ -70,86 +51,103 @@ export class IndexExclusionsModal extends KplexModal {
         row.createSpan({text: path === "/" ? translate("common.vaultRoot") : path});
         const remove = row.createEl("button", {type: "button", cls: "clickable-icon"});
         labelIconButton(remove, translate("vaultPolicy.removePath", {path}), "x");
-        remove.disabled = applying;
+        remove.disabled = options.applying();
         remove.onclick = () => {
           paths = paths.filter(candidate => candidate !== path);
-          updateDraft();
+          renderRows(); updateAdd(); options.onChange();
           const next = list.querySelectorAll("button")[Math.min(index, paths.length - 1)];
           if (next) next.focus({preventScroll: true});
-          else focusInput();
+          else focus();
         };
       }
     };
-    const updateDraft = (): void => {
-      renderRows();
-      updateAdd();
-      updateScripts();
-      updateApply();
-    };
     const append = (path: string | undefined): void => {
-      if (applying || path === undefined || paths.includes(path)) return;
-      paths = normalizeNeverIndexPaths([...paths, path]);
+      if (!active() || options.applying() || path === undefined || paths.includes(path)) return;
+      paths = [...paths, path];
+      if (options.normalize) paths = options.normalize(paths);
       value = "";
-      updateDraft();
-      renderInput();
-      focusInput();
+      renderRows(); updateAdd(); renderInput(); options.onChange();
+      focus();
     };
     const renderInput = (): void => root.render(createElement(FolderPathInput, {
-      value, folders, translate, preserveEmpty: true, browse: true, openResultsOnFocus: false, disabled: applying,
-      ariaLabel: translate("vaultPolicy.excludedPaths"), resultsOwnerId: this.suggestionOwnerId,
-      onPlainEnter: () => append(candidate()),
+      value, folders: options.folders, translate, preserveEmpty: true, browse: true, openResultsOnFocus: false, disabled: options.applying(),
+      ariaLabel: title, resultsOwnerId: this.suggestionOwnerId, onPlainEnter: () => append(candidate()),
       onChange: next => {value = next; updateAdd(); renderInput();},
     }));
+    add.onclick = () => append(candidate());
+    const refresh = (): void => {renderRows(); updateAdd(); renderInput();};
+    refresh();
+    return {get paths() {return paths;}, changed: () => JSON.stringify(paths) !== JSON.stringify(opening),
+      append, active, refresh, insertShortcut: (button: HTMLButtonElement) => editor.insertBefore(button, list)};
+  }
 
+  onOpen(): void {
+    const app = this.plugin.app, translate = this.plugin.translator, opening = this.plugin.settings;
+    const openingSkip = opening.skipObsidianExcludedFiles;
+    let skip = openingSkip, applying = false, scriptFolder = excalidrawScriptFolder(app);
+    this.setTitle(translate("vaultPolicy.excludedFiles"));
+    const folders = app.vault.getAllFolders(true).map(folder => folder.path || "/");
+    const canvas = this.pathEditor({title: translate("vaultPolicy.canvasExcludedPaths"), help: translate("vaultPolicy.canvasExcludedPathsHelp"),
+      saved: opening.excludeFilepaths, folders: folders.filter(path => path !== "/"), applying: () => applying, onChange: () => updateApply()});
+    const indexed = this.pathEditor({title: translate("vaultPolicy.neverIndex"), help: translate("vaultPolicy.neverIndexHelp"),
+      saved: opening.neverIndexPaths, folders, normalize: normalizeNeverIndexPaths, applying: () => applying, onChange: () => {updateApply(); updateScripts();}});
+    const scripts = this.contentEl.createEl("button", {
+      type: "button", cls: "kplex-never-index-scripts", text: translate("vaultPolicy.addExcalidrawScripts"),
+    });
+    indexed.insertShortcut(scripts);
+    const source = new FormSetting(this.contentEl).setName(translate("vaultPolicy.skipObsidianExcludedFiles"))
+      .setDesc(translate("vaultPolicy.skipObsidianExcludedFilesHelp"));
+    const footer = formActions(this.contentEl);
+    footer.setDesc(translate("vaultPolicy.applyHelp"));
+    const cancel = footer.controlEl.createEl("button", {type: "button", text: translate("common.cancel")});
+    const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
+    const updateApply = (): void => {apply.disabled = applying || (!canvas.changed() && !indexed.changed() && skip === openingSkip);};
+    const updateScripts = (): void => {
+      const folder = scriptFolder;
+      scripts.hidden = !folder || !neverIndexMatcher(indexed.paths)(folder)
+        || (skip && obsidianExcludedFilePatterns(app).some(pattern => pattern.test(folder + "/")));
+      scripts.disabled = applying;
+    };
     source.addToggle(toggle => {
-      toggle.setValue(skip).setDisabled(applying).onChange(next => {
-        skip = next;
-        updateScripts();
-        updateApply();
-      });
+      toggle.setValue(skip).onChange(next => {skip = next; updateScripts(); updateApply();});
+      const setBusy = (busy: boolean): void => {
+        applying = busy;
+        cancel.disabled = busy; toggle.setDisabled(busy);
+        canvas.refresh(); indexed.refresh(); updateApply(); updateScripts();
+      };
       apply.onclick = async () => {
         if (apply.disabled) return;
-        applying = true;
-        cancel.disabled = true;
-        toggle.setDisabled(true);
-        updateDraft();
-        renderInput();
+        setBusy(true);
         try {
-          // Keep unrelated settings changes that arrived while this dialog was open.
           const current = this.plugin.settings;
           await this.plugin.setIndexExclusions(
-            pathsChanged() ? paths : current.neverIndexPaths,
+            indexed.changed() ? indexed.paths : current.neverIndexPaths,
             skip !== openingSkip ? skip : current.skipObsidianExcludedFiles,
+            canvas.changed() ? canvas.paths : current.excludeFilepaths,
           );
-          if (this.root === root) this.close();
+          if (indexed.active()) this.close();
         } catch (error) {
-          console.error("K-Plex could not apply indexing exclusions", error);
-          if (this.root === root) {
+          console.error("K-Plex could not apply exclusions", error);
+          if (indexed.active()) {
             new Notice(translate("vaultPolicy.pathChangeFailed"));
-            applying = false;
-            cancel.disabled = false;
-            toggle.setDisabled(false);
-            updateDraft();
-            renderInput();
+            setBusy(false);
           }
         }
       };
     });
     cancel.onclick = () => this.close();
-    add.onclick = () => append(candidate());
-    scripts.onclick = () => {if (!scripts.hidden) append(scriptFolder);};
-    updateDraft();
-    renderInput();
+    scripts.onclick = () => {if (!scripts.hidden) indexed.append(scriptFolder);};
+    updateApply(); updateScripts();
     if (!scriptFolder) void savedExcalidrawScriptFolder(app).then(folder => {
-      if (this.root !== root) return;
+      if (!indexed.active()) return;
       scriptFolder = excalidrawScriptFolder(app) ?? folder;
       updateScripts();
     });
   }
 
   onClose(): void {
-    this.root?.unmount();
-    this.root = undefined;
+    for (const root of this.roots) root.unmount();
+    this.roots.clear();
     this.contentEl.empty();
     this.onClosed();
   }

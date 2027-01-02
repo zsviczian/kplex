@@ -1745,7 +1745,6 @@ export type DeclarativeSettingKey =
   | "hierarchy.previous"
   | "hierarchy.next"
   | "hierarchy.hidden"
-  | "excludeFilepathsCsv"
   | "backgroundColorHex"
   | "baseLinkStyle.strokeColorHex"
   | "baseLinkStyle.strokeWidth"
@@ -2676,7 +2675,6 @@ export class KplexSettingTab extends PluginSettingTab {
               { name: translate("settings.ui.folders"), control: { type: "toggle", key: "showFolderNodes" } },
               { name: translate("settings.ui.tags"), control: { type: "toggle", key: "showTagNodes" } },
               { name: translate("settings.ui.markdown.pages"), control: { type: "toggle", key: "showPageNodes" } },
-              { name: translate("settings.ui.excluded.path.prefixes"), desc: translate("settings.ui.comma.separated.path.prefixes.that.stay.hidden.from.the"), control: { type: "textarea", key: "excludeFilepathsCsv", rows: 4 } },
               { name: translate("settings.ui.gate.counts"), desc: translate("settings.ui.show.the.number.of.currently.visible.relationships.besid"), control: { type: "toggle", key: "showNeighborCount" } },
             ]
           },
@@ -2952,7 +2950,7 @@ export class KplexSettingTab extends PluginSettingTab {
             type: "group",
             items: [
               {
-                name: translate("vaultPolicy.neverIndex"),
+                name: translate("vaultPolicy.excludedFiles"),
                 desc: translate("vaultPolicy.exclusionsSummary"),
                 render: setting => {
                   let dialog: IndexExclusionsModal | undefined;
@@ -3067,7 +3065,7 @@ export class KplexSettingTab extends PluginSettingTab {
       };
       if (control.key === "markdownTemplateFolder" && control.type === "text") return this.folderPathControl(item, control);
       if ((control.type === "textarea" || control.type === "text") && !control.validate && !control.disabled
-        && ["excludeFilepathsCsv", "nameFields", "noteTypeField", "thumbnailProperty", "nodeImageProperty"].includes(control.key))
+        && ["nameFields", "noteTypeField", "thumbnailProperty", "nodeImageProperty"].includes(control.key))
         return this.authoredTextControl(item, control);
       if (!/^(baseNodeStyle\.|centralNodeStyle\.|baseLinkStyle\.|backgroundColorHex$)/.test(control.key)
         || (control.type !== "slider" && control.type !== "toggle" && control.type !== "dropdown"))
@@ -3335,7 +3333,6 @@ export class KplexSettingTab extends PluginSettingTab {
     if (key.startsWith("hierarchy.")) return "hierarchy";
     if (key.startsWith("typography.")) return "typographyProfiles";
     if (key.startsWith("layout.")) return "layoutProfiles";
-    if (key === "excludeFilepathsCsv") return "excludeFilepaths";
     return key.split(".")[0];
   }
 
@@ -3376,7 +3373,6 @@ export class KplexSettingTab extends PluginSettingTab {
     }
     const hierarchyKey = HIERARCHY_KEY_MAP[key];
     if (hierarchyKey) return csv(this.kplexPlugin.settings.hierarchy[hierarchyKey]);
-    if (key === "excludeFilepathsCsv") return csv(this.kplexPlugin.settings.excludeFilepaths);
     if (key === "backgroundColorHex") return sixHex(this.kplexPlugin.settings.backgroundColor).toLowerCase();
     if (key === "baseLinkStyle.strokeColorHex") return sixHex(this.kplexPlugin.settings.baseLinkStyle.strokeColor, "#696969").toLowerCase();
     if (key === "baseLinkStyle.strokeWidth") return this.kplexPlugin.settings.baseLinkStyle.strokeWidth ?? DEFAULT_LINK_STYLE.strokeWidth ?? 1;
@@ -3474,12 +3470,6 @@ export class KplexSettingTab extends PluginSettingTab {
       // Programmatic explicit commits share the same atomic writer; only actual text controls
       // use the idle draft boundary. No caller mutates hierarchy before persistence anymore.
       await this.kplexPlugin.updateOntologyField(hierarchyKey, fromCsv(String(value)), [...this.kplexPlugin.settings.hierarchy[hierarchyKey]], this.kplexPlugin.receivedSettingsOwner("hierarchy"));
-      return;
-    }
-
-    if (key === "excludeFilepathsCsv") {
-      this.kplexPlugin.settings.excludeFilepaths = fromCsv(String(value));
-      await this.kplexPlugin.saveSettings(false);
       return;
     }
 

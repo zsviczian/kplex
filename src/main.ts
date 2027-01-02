@@ -697,9 +697,9 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Publish the whole submitted draft before the existing path-policy owner captures it. */
-  async setIndexExclusions(neverIndexPaths: string[], skipObsidianExcludedFiles: boolean): Promise<void> {
+  async setIndexExclusions(neverIndexPaths: string[], skipObsidianExcludedFiles: boolean, excludeFilepaths = this.settings.excludeFilepaths): Promise<void> {
     if (this.unloading) return;
-    Object.assign(this.settings, {neverIndexPaths, skipObsidianExcludedFiles});
+    Object.assign(this.settings, {neverIndexPaths, skipObsidianExcludedFiles, excludeFilepaths});
     await this.replaceIndexPathPolicy(neverIndexPaths, true);
   }
 
@@ -4091,7 +4091,7 @@ export default class KplexPlugin extends Plugin {
     const layoutOnly = effects.changedKeys.length > 0 && effects.changedKeys.every(key =>
       key === "layoutProfiles" || key === "groupRelations" || key === "canvasViewSettings" || key === "commonNodeProperties"
       || key === "noteTypeProperties" || key === "trackpadPinchSensitivity" || key === "graphLensesReflow"
-      || key === "nodeThumbnailSize" || key === "nodeThumbnailHoverSize");
+      || key === "nodeThumbnailSize" || key === "nodeThumbnailHoverSize" || key === "excludeFilepaths");
     const appearanceChanged = effects.changedKeys.some(/** Legacy imperative saves delegate appearance synchronization to the one queued owner. */ key => STYLE_SETTINGS_KEYS.some(/** This is the appearance-write inventory, not the theme schema. */ field => field === key));
     const queuedAppearance = appearanceChanged && (this.settings.appearanceThemes || this.settings.appearanceThemesFuture !== undefined);
     // The appearance queue owns its durable policy baseline. Advancing it here would make a
