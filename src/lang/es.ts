@@ -384,6 +384,8 @@ const spanishTranslations = {
   "hide.setup.staged": "Al guardar, se añade {field} a la ontología Hidden y se oculta esta conexión.",
   "relation.changeOntologyPairHelp": "Cambia la ontología en ambas notas conectadas. Se conservan las demás conexiones y el texto de las notas.",
   "relation.changeOntologyHelp": "Cambia la propiedad de documento de esta conexión. Se conservan las demás conexiones y el texto de la nota.",
+  "relation.createOntologyOnSave": "Al guardar, se creará una ontología nueva con el rol {role}.",
+  "relation.createPairedOntologyFirst": "Usa el lápiz para crear la ontología y definir su inversa antes de guardar la conexión.",
   "actions.relationship.relink.description": "Cambiar la ontología de una conexión en las propiedades del documento o su par recíproco correspondiente.",
   "actions.relationship.relink": "Cambiar ontología",
   "notice.linkedNodeHidden": "Se ha enlazado {name}, pero los filtros o las lentes actuales lo ocultan.",

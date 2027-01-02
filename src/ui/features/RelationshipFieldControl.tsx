@@ -37,7 +37,7 @@ export function RelationshipFieldControl({role, onRoleChange, search, canEdit, o
       onChange={/** Reject values outside the shared relationship-direction inventory. */ event => {
         const selected = RELATIONSHIP_ROLE_CHOICES.find(([value]) => value === event.currentTarget.value);
         if (selected && !disabled) onRoleChange(selected[0]);
-      }}>{RELATIONSHIP_ROLE_CHOICES.filter(/** A replacement always owns one explicit semantic direction. */ ([value]) => allowAllDirections || value !== "all").map(/** Native select values remain stable role IDs. */ ([value, key]) =>
+      }}>{RELATIONSHIP_ROLE_CHOICES.filter(/** Show cross-direction search when the caller can resolve a concrete role. */ ([value]) => allowAllDirections || value !== "all").map(/** Native select values remain stable role IDs. */ ([value, key]) =>
         <option key={value} value={value}>{translate(key)}</option>)}</select>}
     <FuzzySuggester {...search} icon={icons.tag} disabled={disabled || search.disabled}
       disclosure={search.disclosure ? {...search.disclosure, icon: null} : undefined}

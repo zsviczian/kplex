@@ -384,6 +384,8 @@ const russianTranslations = {
   "hide.setup.staged": "При сохранении {field} добавляется в онтологию Hidden, и эта связь скрывается.",
   "relation.changeOntologyPairHelp": "Изменяет онтологию в обеих связанных заметках. Другие связи и текст заметок сохраняются.",
   "relation.changeOntologyHelp": "Изменяет свойство документа для этой связи. Другие связи и текст заметки сохраняются.",
+  "relation.createOntologyOnSave": "При сохранении будет создана новая онтология с ролью {role}.",
+  "relation.createPairedOntologyFirst": "Перед сохранением связи нажмите значок карандаша, чтобы создать онтологию и задать обратное свойство.",
   "actions.relationship.relink.description": "Изменить онтологию одной связи в свойствах документа или соответствующую взаимную пару.",
   "actions.relationship.relink": "Изменить онтологию",
   "notice.linkedNodeHidden": "Узел {name} связан, но скрыт текущими фильтрами или линзами.",

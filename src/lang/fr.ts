@@ -384,6 +384,8 @@ const frenchTranslations = {
   "hide.setup.staged": "L’enregistrement ajoute {field} à l’ontologie Hidden et masque cette connexion.",
   "relation.changeOntologyPairHelp": "Modifie l’ontologie dans les deux notes connectées. Les autres connexions et le texte des notes sont conservés.",
   "relation.changeOntologyHelp": "Modifie la propriété de document de cette connexion. Les autres connexions et le texte de la note sont conservés.",
+  "relation.createOntologyOnSave": "L’enregistrement créera une nouvelle ontologie avec le rôle {role}.",
+  "relation.createPairedOntologyFirst": "Utilisez le crayon pour créer cette ontologie et définir son inverse avant d’enregistrer la connexion.",
   "actions.relationship.relink.description": "Modifier l’ontologie d’une connexion dans les propriétés du document ou sa paire réciproque correspondante.",
   "actions.relationship.relink": "Modifier l’ontologie",
   "notice.linkedNodeHidden": "Le nœud {name} a été lié, mais les filtres ou les lentilles actuels le masquent.",

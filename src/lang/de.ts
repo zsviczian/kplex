@@ -384,6 +384,8 @@ const germanTranslations = {
   "hide.setup.staged": "Beim Speichern wird {field} zur Hidden-Ontologie hinzugefügt und diese Verbindung ausgeblendet.",
   "relation.changeOntologyPairHelp": "Ändert die Ontologie in beiden verbundenen Notizen. Andere Verbindungen und der Notiztext bleiben erhalten.",
   "relation.changeOntologyHelp": "Ändert die Dokumenteigenschaft dieser Verbindung. Andere Verbindungen und der Notiztext bleiben erhalten.",
+  "relation.createOntologyOnSave": "Beim Speichern wird eine neue Ontologie mit der Rolle {role} erstellt.",
+  "relation.createPairedOntologyFirst": "Erstelle die Ontologie über das Stiftsymbol und lege ihre Gegenrichtung fest, bevor du die Verbindung speicherst.",
   "actions.relationship.relink.description": "Die Ontologie einer Verbindung in den Dokumenteigenschaften oder ihr passendes reziprokes Paar ändern.",
   "actions.relationship.relink": "Ontologie ändern",
   "notice.linkedNodeHidden": "Verknüpft mit {name}, aber der Knoten wird durch die aktuellen Filter oder Linsen ausgeblendet.",

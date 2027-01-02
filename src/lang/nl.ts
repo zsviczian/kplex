@@ -384,6 +384,8 @@ const dutchTranslations = {
   "hide.setup.staged": "Opslaan voegt {field} toe aan de Hidden-ontologie en verbergt deze verbinding.",
   "relation.changeOntologyPairHelp": "Wijzigt de ontologie in beide verbonden notities. Andere verbindingen en de notitietekst blijven behouden.",
   "relation.changeOntologyHelp": "Wijzigt de documenteigenschap van deze verbinding. Andere verbindingen en de notitietekst blijven behouden.",
+  "relation.createOntologyOnSave": "Bij het opslaan wordt een nieuwe ontologie met de rol {role} gemaakt.",
+  "relation.createPairedOntologyFirst": "Gebruik het potlood om deze ontologie te maken en de omgekeerde relatie in te stellen voordat je de verbinding opslaat.",
   "actions.relationship.relink.description": "Wijzig de ontologie van één verbinding in de documenteigenschappen of het bijbehorende wederkerige paar.",
   "actions.relationship.relink": "Ontologie wijzigen",
   "notice.linkedNodeHidden": "{name} is gekoppeld, maar wordt verborgen door de huidige filters of lenzen.",

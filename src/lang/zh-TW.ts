@@ -384,6 +384,8 @@ const traditionalChineseTranslations = {
   "hide.setup.staged": "儲存會將 {field} 加入 Hidden 本體，並隱藏此連線。",
   "relation.changeOntologyPairHelp": "變更兩份相連筆記中的本體關係。其他連線與筆記文字會保留。",
   "relation.changeOntologyHelp": "變更這條連線的文件屬性。其他連線與筆記文字會保留。",
+  "relation.createOntologyOnSave": "儲存時會以 {role} 角色建立新的本體關係。",
+  "relation.createPairedOntologyFirst": "請先使用鉛筆按鈕建立本體關係並設定其反向屬性，再儲存連線。",
   "actions.relationship.relink.description": "變更單一連線在文件屬性中的本體關係，或其對應的互惠關係配對。",
   "actions.relationship.relink": "變更本體關係",
   "notice.linkedNodeHidden": "已連結 {name}，但目前的篩選器或透鏡將此節點隱藏。",

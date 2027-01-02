@@ -11,6 +11,7 @@ import { SavedRelationshipPendingError } from "../adapters/obsidian/relationship
 import {hasIndependentFrontmatterDeclarations, reciprocalPreflight, ReciprocalRelationshipWriteError, type ReciprocalWriteReceipt} from "../adapters/obsidian/reciprocalRelationshipWrite";
 import {eligibleRelationshipOwner} from "../adapters/obsidian/relationshipOwner";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
+import {normalizeFieldName} from "../core/contracts/fieldName";
 import {Notice, type TFile, setIcon, type WorkspaceLeaf} from "obsidian";
 import type KplexPlugin from "../main";
 import type {ConnectionOntologyChange} from "../main";
@@ -79,7 +80,8 @@ function addIcon(el: HTMLElement, name: string): void {
 export class RelationModal extends Modal {
   private readonly selectedOntologyEditor: SelectedOntologyEditor;
   private selectedField: string;
-  private semanticRole: RelationshipRole;
+  private direction: RelationshipRole;
+  private searchAllDirections = false;
   private selectedPath: string | null = null;
   private query = "";
   private activeIndex = 0;
@@ -108,7 +110,7 @@ export class RelationModal extends Modal {
     const doc = this.modalEl.ownerDocument;
     this.selectedOntologyEditor = new SelectedOntologyEditor(plugin, /** A migrated or closed parent cannot accept vocabulary UI callbacks. */ () => this.opened && this.modalEl.isConnected && this.modalEl.ownerDocument === doc);
     this.options = { ...options, origin: captureRelatedEndpoint(options.origin), fixedTarget: options.fixedTarget ? captureRelatedEndpoint(options.fixedTarget) : undefined };
-    this.semanticRole = options.semanticRole;
+    this.direction = options.semanticRole;
     this.selectedField = options.initialField?.trim() || plugin.defaultOntologyField(this.semanticRole);
     if (options.mode === "relink" && options.fixedTarget) {
       const candidates = plugin.index.relationshipStorageCandidates(options.origin.path, options.fixedTarget.path);
@@ -138,6 +140,17 @@ export class RelationModal extends Modal {
     return file && this.plugin.app.vault.getFileByPath(file.path) === file ? file : null;
   }
 
+  /** All looks up an existing property's role. A new property uses the last explicit direction. */
+  private get semanticRole(): RelationshipRole {
+    const assigned = this.searchAllDirections ? this.plugin.ontologyRoleForField(this.selectedField) : null;
+    return assigned && assigned !== "hidden" && assigned !== "excluded" ? assigned : this.direction;
+  }
+
+  private newOntologyField(): string | null {
+    const field = this.selectedField.trim();
+    return this.options.purpose === "ontology-change" && field && !this.plugin.ontologyRoleForField(field) ? field : null;
+  }
+
   /** Add/specify is reciprocal authoring; a source-specific move never mirrors another declaration. */
   private reciprocalValidation(): ReturnType<typeof reciprocalPreflight> {
     if (this.options.purpose === "ontology-change") {
@@ -157,7 +170,8 @@ export class RelationModal extends Modal {
     return !this.pending && !this.ontologyDialog && !this.selectedOntologyEditor.active && this.options.current?.() !== false
       && (this.options.purpose !== "ontology-change" || Boolean(this.options.ontologyChange))
       && !this.reciprocalValidation().reasonKey
-      && this.plugin.ontologyRoleForField(this.selectedField) === this.semanticRole && Boolean(this.options.fixedTarget || this.selectedFile());
+      && (this.plugin.ontologyRoleForField(this.selectedField) === this.semanticRole || Boolean(this.newOntologyField()))
+      && Boolean(this.options.fixedTarget || this.selectedFile());
   }
 
   /** Keep native save availability aligned with the synchronous operation guard. */
@@ -166,7 +180,7 @@ export class RelationModal extends Modal {
     if (this.saveButton) this.saveButton.disabled = this.busy || !this.canSave();
     this.contentEl.querySelectorAll<HTMLSelectElement>("[data-kplex-relation-role], #kplex-relation-modal-storage").forEach(/** A retained partial receipt owns its original role and physical storage choice. */ (control: HTMLSelectElement) => {control.disabled = this.busy || this.pending;});
     if (this.reciprocalHint) {
-      const reason = this.reciprocalValidation().reasonKey;
+      const reason = this.newOntologyField() ? undefined : this.reciprocalValidation().reasonKey;
       this.reciprocalHint.hidden = !reason;
       this.reciprocalHint.setText(reason ? this.plugin.translator(reason) : "");
     }
@@ -215,10 +229,10 @@ export class RelationModal extends Modal {
 
   /** Define vocabulary in the shared editor before applying any connection change. The child
    * retains this connection's role; Cancel restores the selection and parent close retires it. */
-  private createOntologyField(invoker: HTMLElement, accept: (field: string) => void): void {
-    if (!this.opened || this.busy || this.pending || this.ontologyDialog) return;
+  private createOntologyField(invoker: HTMLElement, accept: (field: string) => void, draft = ""): void {
+    if (!this.opened || this.busy || this.pending || this.ontologyDialog || this.options.current?.() === false) return;
     const role = this.semanticRole;
-    const dialog = new AddToOntologyModal(this.plugin, "", /** Only the owning live picker accepts the saved physical field. */ field => {
+    const dialog = new AddToOntologyModal(this.plugin, draft, /** Only the owning live picker accepts the saved physical field. */ field => {
       if (this.opened && this.ontologyDialog === dialog && this.semanticRole === role && this.plugin.ontologyFieldsForRole(role).includes(field)) accept(field);
     }, /** Restore focus only while this exact parent and child still own the picker. */ () => {
       if (this.ontologyDialog !== dialog) return;
@@ -297,7 +311,8 @@ export class RelationModal extends Modal {
     if (!this.canSave()) {this.updateSaveButton(); return;}
     this.busy = true; this.updateSaveButton();
     let success = false;
-    this.options.onCommitStart?.(this.semanticRole === "previous" ? "left" : this.semanticRole === "next" ? "right" : this.semanticRole);
+    const role = this.semanticRole;
+    this.options.onCommitStart?.(role === "previous" ? "left" : role === "next" ? "right" : role);
     const capturedTarget = this.options.fixedTarget;
     try {
       if (!capturedTarget) return;
@@ -307,13 +322,26 @@ export class RelationModal extends Modal {
         if (this.plugin.app.vault.getFileByPath(this.storageIdentity.path) !== this.storageIdentity) throw new Error(this.plugin.translator("addRelated.endpointChanged"));
         this.selectedStoragePath = this.storageIdentity.path;
       }
-      const result = this.options.purpose === "ontology-change" && this.options.ontologyChange
-        ? await this.plugin.changeConnectionOntology(this.options.ontologyChange, this.semanticRole, this.selectedField,
-          /** Native writes cannot borrow a retired parent/menu or migrated view's approval. */ () => this.opened && this.modalEl.isConnected && this.options.current?.() !== false)
+      /** Both the vocabulary queue and the connection writer reauthorize the originating invocation. */
+      const current = () => this.opened && this.modalEl.isConnected && this.options.current?.() !== false;
+      const changing = this.options.purpose === "ontology-change" ? this.options.ontologyChange : undefined;
+      let field = this.selectedField;
+      if (changing) {
+        const draft = this.newOntologyField();
+        if (draft) {
+          await this.plugin.assignFieldToOntology(draft, role, undefined, undefined, current);
+          if (!current()) return;
+          field = draft;
+        } else {
+          const key = normalizeFieldName(field);
+          field = this.plugin.ontologyFieldsForRole(role).find(candidate => normalizeFieldName(candidate) === key) ?? field.trim();
+        }
+      }
+      const result = changing
+        ? await this.plugin.changeConnectionOntology(changing, role, field, current)
         : this.options.purpose === "ontology-add" || this.options.purpose === "ontology-specify"
-        ? await this.plugin.addOntologyToConnection(origin, target, this.semanticRole, this.selectedField, this.selectedStoragePath,
-          /** Define/add cannot outlive the exact native form or its originating inspector. */ () => this.opened && this.modalEl.isConnected && this.options.current?.() !== false)
-        : await this.plugin.relinkCentralNeighbour(origin, target, this.semanticRole, this.selectedField, this.options.existingDirection ?? null, this.selectedStoragePath);
+        ? await this.plugin.addOntologyToConnection(origin, target, role, field, this.selectedStoragePath, current)
+        : await this.plugin.relinkCentralNeighbour(origin, target, role, field, this.options.existingDirection ?? null, this.selectedStoragePath);
       if (result.state === "unavailable") return;
       success = true;
       this.options.onCommitted?.({ state: "saved-published", page: result.page });
@@ -510,6 +538,9 @@ export class RelationModal extends Modal {
     propertyRow.nameEl.id = "kplex-relation-modal-field-label";
     const picker = propertyRow.controlEl.createDiv({cls: "kplex-relation-ontology-picker", attr: {role: "group", "aria-labelledby": propertyRow.nameEl.id}});
     this.ontologyRoot = createRoot(picker);
+    const creationHint = propertyRow.controlEl.createDiv({
+      cls: "kplex-relation-new-ontology kplex-relationship-selection-detail setting-item-description", attr: {role: "status"},
+    });
 
     const hint = this.contentEl.createDiv({ cls: "kplex-relation-hint" });
     const updateInverseHint = () => {
@@ -520,24 +551,41 @@ export class RelationModal extends Modal {
     };
     this.renderOntologySelection = /** Re-render values without replacing the shared input or its local search state. */ () => {
       if (!this.opened) return;
+      const draft = this.newOntologyField();
+      creationHint.hidden = !draft;
+      creationHint.setText(!draft ? "" : this.options.ontologyChange?.selection.declarations.length === 2
+        ? this.plugin.translator("relation.createPairedOntologyFirst")
+        : this.plugin.translator("relation.createOntologyOnSave", {role: roleLabel(this.semanticRole)}));
       this.ontologyRoot?.render(createElement(RelationshipSelectionControl, {
-        plugin: this.plugin, role: this.semanticRole, field: this.selectedField, showDirection: true, allowAllDirections: false,
+        plugin: this.plugin, role: this.searchAllDirections ? "all" : this.direction, field: this.selectedField,
+        allowAllDirections: this.options.purpose === "ontology-change", canEditNew: Boolean(draft),
         disabled: this.busy || this.pending || Boolean(this.ontologyDialog) || this.selectedOntologyEditor.active,
         onChange: /** Replacement shares the six-role vocabulary; existing add/move storage controls retain their ownership. */ (role, field) => {
           if (this.busy || this.pending) return;
-          const selected = role === "all" ? this.plugin.ontologyRoleForField(field) : role;
-          if (selected && selected !== "hidden" && selected !== "excluded") {
-            this.semanticRole = selected;
-            this.contentEl.querySelector(".kplex-relation-direction")?.setText(roleLabel(selected));
-          }
-          this.selectedField = field; updateInverseHint(); updateStorageHint(); this.updateSaveButton();
+          this.searchAllDirections = role === "all";
+          if (role !== "all") this.direction = role;
+          this.selectedField = field;
+          this.contentEl.querySelector(".kplex-relation-direction")?.setText(roleLabel(this.semanticRole));
+          updateInverseHint(); updateStorageHint(); this.updateSaveButton();
         },
         onCreate: this.options.purpose !== "ontology-add" && this.options.purpose !== "ontology-specify" ? undefined : /** Saving vocabulary returns to this same connection draft without applying a property. */ invoker => this.createOntologyField(invoker, field => {
           repopulateFields(field); updateInverseHint(); updateStorageHint(); this.updateSaveButton();
         }),
         onEdit: /** The common editor retains target and storage drafts while changing vocabulary. */ invoker => {
+          const newField = this.newOntologyField();
+          if (newField) {
+            this.createOntologyField(invoker, field => {
+              repopulateFields(field); updateInverseHint(); updateStorageHint(); this.updateSaveButton();
+            }, newField);
+            return;
+          }
           this.selectedOntologyEditor.open(this.selectedField, invoker, () => {
-            repopulateFields(); updateInverseHint(); updateStorageHint(); this.updateSaveButton();
+            // The editor closes after its save callback. Render after it releases the parent.
+            invoker.ownerDocument.defaultView?.queueMicrotask(() => {
+              if (!this.opened) return;
+              this.contentEl.querySelector(".kplex-relation-direction")?.setText(roleLabel(this.semanticRole));
+              repopulateFields(); updateInverseHint(); updateStorageHint(); this.updateSaveButton();
+            });
           });
         },
       }));
@@ -561,7 +609,7 @@ export class RelationModal extends Modal {
       if (!origin || !target) return;
       this.options = {...this.options, purpose: "ontology-change", ontologyChange: approved,
         origin: captureRelatedEndpoint(origin), fixedTarget: captureRelatedEndpoint(target)};
-      this.semanticRole = primary.declaredRole; this.selectedField = primary.fieldName;
+      this.direction = primary.declaredRole; this.searchAllDirections = false; this.selectedField = primary.fieldName;
       this.selectedStoragePath = primary.declaredByPath; this.storageIdentity = origin.file;
       this.contentEl.querySelector(".kplex-relation-origin")?.setText(this.plugin.index.titleFor(origin));
       const label = this.contentEl.querySelector<HTMLElement>(".kplex-relation-target");

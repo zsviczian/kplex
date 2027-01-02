@@ -384,6 +384,8 @@ const japaneseTranslations = {
   "hide.setup.staged": "保存すると、{field} が Hidden オントロジーに追加され、この接続が非表示になります。",
   "relation.changeOntologyPairHelp": "接続された両方のノートのオントロジーを変更します。他の接続とノート本文は保持されます。",
   "relation.changeOntologyHelp": "この接続の文書プロパティを変更します。他の接続とノート本文は保持されます。",
+  "relation.createOntologyOnSave": "保存すると、{role} の役割で新しいオントロジーを作成します。",
+  "relation.createPairedOntologyFirst": "接続を保存する前に、鉛筆ボタンでオントロジーを作成し、逆方向のプロパティを設定してください。",
   "actions.relationship.relink.description": "文書プロパティに定義された接続のオントロジー、または対応する相互ペアを変更します。",
   "actions.relationship.relink": "オントロジーを変更",
   "notice.linkedNodeHidden": "{name} をリンクしましたが、現在のフィルターまたはレンズにより非表示になっています。",

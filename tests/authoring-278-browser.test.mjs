@@ -64,7 +64,7 @@ test('adding to an existing ontology explains retained declarations and switches
  `,{styles:true}),true);
 });
 
-test('Change ontology starts in its current direction, scopes suggestions and offers all six replacement directions',async()=>{
+test('Change ontology starts scoped and can search all six directions while preserving the chosen property role',async()=>{
  assert.equal(await authoringScenario(`
  p.settings.hierarchy.children=['Child','Child alternative'];
  const approved={selection:{declarations:[{}]}},changes=[];
@@ -73,15 +73,63 @@ test('Change ontology starts in its current direction, scopes suggestions and of
   origin,fixedTarget:target,semanticRole:'child',initialField:'Child',hostLeaf:leaf});modal.open();
  await waitFor(()=>field(modal));const direction=modal.contentEl.querySelector('.kplex-add-related-role-select');
  check(direction.value==='child'&&field(modal).value==='Child','Current direction and physical ontology were lost');
- equal([...direction.options].map(option=>option.value),['child','parent','left','right','previous','next'],'Replacement directions are incomplete');
+ equal([...direction.options].map(option=>option.value),['all','child','parent','left','right','previous','next'],'Replacement directions are incomplete');
  check(!modal.contentEl.querySelector('#kplex-relation-modal-storage'),'Replacement can redirect an approved property owner');
  modal.contentEl.querySelector('.kplex-fuzzy-disclosure').click();await waitFor(()=>document.querySelector('.kplex-ontology-results'));
  const choices=document.querySelector('.kplex-ontology-results').textContent;
  check(choices.includes('Child alternative')&&!choices.includes('Previous'),'Default ontology list is not scoped to Child');
  field(modal).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
- reactInput(direction,'previous');await waitFor(()=>field(modal).value==='Previous');
+ direction.focus();reactInput(direction,'all');await waitFor(()=>direction.value==='all');
+ check(field(modal).value==='Child','All discarded the existing choice');
+ field(modal).focus();reactInput(field(modal),'Prev');
+ const option=()=>[...document.querySelectorAll('.kplex-ontology-results button')].find(row=>row.textContent.includes('Previous'));
+ await waitFor(option);option().click();await waitFor(()=>field(modal).value==='Previous');
+ check(direction.value==='all','Choosing a result collapsed the cross-direction filter');
  button(modal,'actions.relationship.relink').click();await waitFor(()=>!modal.modalEl.isConnected);
  check(changes.length===1&&changes[0][0]===approved&&changes[0][1]==='previous'&&changes[0][2]==='Previous','Replacement bypassed its exact approval/role/field');
+ `,{styles:true}),true);
+});
+
+test('Change ontology creates a typed property on confirmation or through the prefilled pencil editor',async()=>{
+ assert.equal(await authoringScenario(`
+ const approved={selection:{declarations:[{}]}},changes=[];
+ p.changeConnectionOntology=async(...args)=>{
+  check(args[3]()&&p.ontologyRoleForField(args[2])===args[1],'Property was used before being configured or after the modal retired');
+  changes.push(args);return {state:'saved-published',page:target};
+ };
+ const open=()=>{const modal=new M.RelationModal(p,{mode:'relink',purpose:'ontology-change',ontologyChange:approved,
+  origin,fixedTarget:target,semanticRole:'left',initialField:'Friend',hostLeaf:leaf});modal.open();return modal};
+ let modal=open();await waitFor(()=>field(modal));
+ const direction=modal.contentEl.querySelector('.kplex-add-related-role-select');
+ reactInput(direction,'all');await waitFor(()=>direction.value==='all');
+ reactInput(field(modal),' New friend field ');
+ const notice=modal.contentEl.querySelector('.kplex-relation-new-ontology');
+ await waitFor(()=>!notice.hidden&&!button(modal,'actions.relationship.relink').disabled);
+ check(notice.textContent===t('relation.createOntologyOnSave',{role:t('role.friend')}),'The new field and its default direction were unexplained');
+ check(!p.ontologyRoleForField('New friend field'),'Typing committed a vocabulary change');
+ button(modal,'actions.relationship.relink').click();await waitFor(()=>!modal.modalEl.isConnected);
+ equal(changes.map(args=>[args[1],args[2]]),[['left','New friend field']],'Confirmation did not apply the new field');
+
+ modal=open();await waitFor(()=>field(modal));
+ reactInput(field(modal),'Another friend field');
+ const pencil=modal.contentEl.querySelector('.kplex-edit-selected-ontology');
+ await waitFor(()=>!pencil.disabled);
+ pencil.click();await waitFor(()=>modal.ontologyDialog?.modalEl.isConnected);
+ let editor=modal.ontologyDialog;
+ check(editor.contentEl.querySelector('input').value==='Another friend field','Pencil lost the new physical field');
+ button(editor,'common.cancel').click();await waitFor(()=>!modal.ontologyDialog&&!pencil.disabled);
+ check(!p.ontologyRoleForField('Another friend field')&&changes.length===1,'Cancelling the editor created the field or changed the connection');
+ pencil.click();await waitFor(()=>modal.ontologyDialog?.modalEl.isConnected);
+ editor=modal.ontologyDialog;
+ const description=editor.contentEl.querySelector('textarea');
+ Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(description,'Typed in the editor');
+ description.dispatchEvent(new Event('input',{bubbles:true}));
+ button(editor,'common.save').click();await waitFor(()=>!modal.ontologyDialog&&!button(modal,'actions.relationship.relink').disabled);
+ check(p.ontologyRoleForField('Another friend field')==='left'&&changes.length===1,'Pencil save did not create the field independently');
+ check(p.settings.ontologyDescriptions['Another friend field']==='Typed in the editor','Pencil save lost the edited description');
+ check(modal.contentEl.querySelector('.kplex-relation-new-ontology').hidden,'Already configured field still shows creation guidance');
+ button(modal,'actions.relationship.relink').click();await waitFor(()=>!modal.modalEl.isConnected);
+ equal(changes.map(args=>[args[1],args[2]]),[['left','New friend field'],['left','Another friend field']],'Editor save applied a duplicate connection change');
  `,{styles:true}),true);
 });
 
@@ -95,6 +143,9 @@ test('paired ontology replacement requires a valid inverse and Cancel never writ
  let modal=open();await waitFor(()=>field(modal));check(modal.contentEl.textContent.includes(t('relation.changeOntologyPairHelp')),'Two-owner mutation is unexplained');
  reactInput(field(modal),'Unpaired child');await waitFor(()=>button(modal,'actions.relationship.relink').disabled);
  check(modal.contentEl.textContent.includes(t('reciprocal.requiresInverse')),'Missing replacement inverse is unexplained');
+ reactInput(field(modal),'New paired child');
+ await waitFor(()=>modal.contentEl.textContent.includes(t('relation.createPairedOntologyFirst')));
+ check(button(modal,'actions.relationship.relink').disabled&&!modal.contentEl.querySelector('.kplex-edit-selected-ontology').disabled,'New paired replacement bypassed inverse validation or blocked the editor');
  button(modal,'common.cancel').click();check(!changes.length,'Cancel changed ontology');
  modal=open();await waitFor(()=>field(modal));reactInput(modal.contentEl.querySelector('.kplex-add-related-role-select'),'left');
  await waitFor(()=>field(modal).value==='Friend'&&!button(modal,'actions.relationship.relink').disabled);
