@@ -532,8 +532,20 @@ export function planElasticMovement(exploration: ElasticDocument, origin: string
   return planned;
 }
 
-/** Calculate a transient frame from the captured positions. A single shared bound retains
- * the relative displacement of a rigid branch at the world boundary. */
+/** Capture visible selected cards at full weight. Anchored cards remain fixed. */
+export function planElasticSelectionMovement(exploration: ElasticDocument, origin: string,
+  selected: ReadonlySet<string>): readonly ElasticMovementItem[] {
+  const visible = elasticVisibleMembers(exploration);
+  if (!selected.has(origin) || !visible.has(origin) || exploration.members.get(origin)?.anchored) return [];
+  const plan: ElasticMovementItem[] = [];
+  for (const id of selected) {
+    const member = exploration.members.get(id);
+    if (member && !member.anchored && visible.has(id)) plan.push({id, position: member.position, weight: 1});
+  }
+  return plan;
+}
+
+/** Calculate a transient frame from captured positions. One shared bound retains the group spacing. */
 export function elasticMovementPositions(plan: readonly ElasticMovementItem[], delta: ViewPoint): ReadonlyMap<string, ViewPoint> {
   if (!Number.isFinite(delta.x) || !Number.isFinite(delta.y)) return new Map();
   let factor = 1;

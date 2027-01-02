@@ -181,7 +181,8 @@ import { createObsidianTranslator } from "./adapters/obsidian/localization";
 import { createTranslator, type Translator } from "./lang";
 import { isGraphTabCommandAvailable, isGraphSplitCommandAvailable, isPopoutCommandAvailable, primaryOpenSurface } from "./core/plex/viewPresentation";
 import { createAdjacentFileLeaf } from "./adapters/obsidian/adjacentFileLeaf";
-import {canIndexPath, canIndexNodePath, indexedFiles as filterIndexFiles, installIndexPathPolicy} from "./adapters/obsidian/indexPathPolicy";
+import {canIndexPath, canIndexNodePath, indexedFiles as filterIndexFiles, installIndexPathPolicy, moveChangesIndexPathPolicy,
+  obsidianExcludedFilePatterns, watchObsidianExcludedFiles} from "./adapters/obsidian/indexPathPolicy";
 import {actionEditsCanvas} from "./application/CanvasEditMode";
 import { isEmbeddedMarkdownLeaf } from "./adapters/obsidian/embeddedMarkdownLeaf";
 import {CanvasPropertyAssignmentActions, type CanvasPropertyAssignmentRequest} from "./ui/CanvasPropertyAssignmentActions";
@@ -444,7 +445,8 @@ export default class KplexPlugin extends Plugin {
   private indexDirtyRevision = 0;
   private rebuildTask: Promise<void> | null = null;
   private incompleteAutomaticBuild: Readonly<{ index: GraphIndex; revision: number; sourceReady: boolean; startupTopology: number | null;
-    warmTopology?: number; policyRevision?: number; maintenance?: number; quietMs?: number; processed?: number }> | null = null;
+    warmTopology?: number; policyRevision?: number; maintenance?: number; quietMs?: number; processed?: number;
+    retryNativeBinding?: boolean }> | null = null;
   private initialIndexMarkdownChanges: StartupMarkdownChanges | null = null;
   private initialIndexQuietMs = 0;
   private startupGraphQuietUntil = 0;
@@ -598,8 +600,15 @@ export default class KplexPlugin extends Plugin {
   private indexingHistory: IndexingHistory | null = null;
 
   /** The optional path policy owns cache admission independently of semantic presentation settings. */
-  private pathPolicySignature(paths: readonly string[]): string {
+  private pathPolicySignature(paths: readonly string[], obsidian: readonly RegExp[] = []): string {
+    if (obsidian.length) return JSON.stringify({paths, obsidian: obsidian.map(pattern => pattern.toString())});
     return paths.length ? JSON.stringify(paths) : "";
+  }
+
+  /** Capture the native matcher and its cache identity together. Opting out reads no host rules. */
+  private captureIndexPathPolicy(paths: readonly string[] = this.settings.neverIndexPaths) {
+    const obsidian = this.settings.skipObsidianExcludedFiles ? obsidianExcludedFilePatterns(this.app) : [];
+    return {paths, obsidian, signature: this.pathPolicySignature(paths, obsidian)};
   }
 
   /** Cache metadata keeps an opaque policy fingerprint rather than the authored path list. */
@@ -627,11 +636,19 @@ export default class KplexPlugin extends Plugin {
 
   /** Fence the prior runtime synchronously, then activate replacement storage through normal admission. */
   private async replaceIndexPathPolicy(paths: readonly string[], save: boolean, force = false): Promise<void> {
-    if (this.unloading || !force && !this.pathPolicyChanging && this.pathPolicySignature(paths) === this.indexPathSignature) return;
-    installIndexPathPolicy(this.app, paths);
+    if (this.unloading) return;
+    const policy = this.captureIndexPathPolicy(paths);
+    if (!force && !this.pathPolicyChanging && policy.signature === this.indexPathSignature) {
+      if (save) await this.saveSettings(false, false);
+      return;
+    }
+    installIndexPathPolicy(this.app, policy.paths, policy.obsidian);
     // A settings-sync delivery can replace the rules while the old owner is still retiring.
     // The existing transition will persist the newest fingerprint before admitting a new owner.
-    if (this.pathPolicyChanging) return;
+    if (this.pathPolicyChanging) {
+      if (save) await this.saveSettings(false, false);
+      return;
+    }
     this.pathPolicyChanging = true;
     this.retireVaultEditing();
     const previous = this.index;
@@ -660,13 +677,14 @@ export default class KplexPlugin extends Plugin {
       this.indexBacklogReasons.clear();
       this.dirtyMarkdownPaths.clear();
       const replacement = this.index = this.createVaultIndex();
-      let signature: string;
+      let latest: ReturnType<KplexPlugin["captureIndexPathPolicy"]>;
       do {
-        signature = this.pathPolicySignature(this.settings.neverIndexPaths);
-        await replacement.writeIndexPathPolicy(await this.cachePathPolicy(signature));
+        latest = this.captureIndexPathPolicy();
+        installIndexPathPolicy(this.app, latest.paths, latest.obsidian);
+        await replacement.writeIndexPathPolicy(await this.cachePathPolicy(latest.signature));
         if (this.unloading) return;
-      } while (signature !== this.pathPolicySignature(this.settings.neverIndexPaths));
-      this.indexPathSignature = signature;
+      } while (latest.signature !== this.captureIndexPathPolicy().signature);
+      this.indexPathSignature = latest.signature;
       this.pathPolicyChanging = false;
       this.prepareIndexIfRequested(true);
       this.rebindIndexViews();
@@ -678,11 +696,11 @@ export default class KplexPlugin extends Plugin {
     }
   }
 
-  /** Apply only explicit submission of a complete path-list draft. */
-  async setNeverIndexPaths(paths: string[]): Promise<void> {
-    if (this.pathPolicyChanging) return;
-    this.settings.neverIndexPaths = paths;
-    await this.replaceIndexPathPolicy(paths, true);
+  /** Publish the whole submitted draft before the existing path-policy owner captures it. */
+  async setIndexExclusions(neverIndexPaths: string[], skipObsidianExcludedFiles: boolean, excludeFilepaths = this.settings.excludeFilepaths): Promise<void> {
+    if (this.unloading) return;
+    Object.assign(this.settings, {neverIndexPaths, skipObsidianExcludedFiles, excludeFilepaths});
+    await this.replaceIndexPathPolicy(neverIndexPaths, true);
   }
 
   /** Register host resources; optional startup diagnostics observe this exact production path. */
@@ -750,27 +768,31 @@ export default class KplexPlugin extends Plugin {
 
     if (this.unloading) return;
     this.startupDiagnostics.mark("settings-loaded");
-    this.indexPathSignature = this.pathPolicySignature(this.settings.neverIndexPaths);
-    installIndexPathPolicy(this.app, this.settings.neverIndexPaths);
-    this.index = this.createVaultIndex();
-    if (this.indexPathSignature) {
-      this.pathPolicyChanging = true;
-      const current = this.index;
-      const signature = await this.cachePathPolicy(this.indexPathSignature);
-      const cached = await current.readIndexPathPolicy();
+    const initialPolicy = this.captureIndexPathPolicy();
+    this.indexPathSignature = initialPolicy.signature;
+    installIndexPathPolicy(this.app, initialPolicy.paths, initialPolicy.obsidian);
+    this.pathPolicyChanging = true;
+    const current = this.index = this.createVaultIndex();
+    this.registerEvent(watchObsidianExcludedFiles(this.app, () => {
+      if (this.settings.skipObsidianExcludedFiles) void this.replaceIndexPathPolicy(this.settings.neverIndexPaths, false);
+    }));
+    // An empty policy also needs the marker check if a prior session populated a filtered cache.
+    const [signature, cached] = await Promise.all([this.cachePathPolicy(initialPolicy.signature), current.readIndexPathPolicy()]);
+    if (this.unloading) return;
+    if ((cached ?? "") !== signature || initialPolicy.signature !== this.captureIndexPathPolicy().signature) {
+      if (!await current.retireIndexPathPolicy()) throw new Error("Index path policy cache retirement failed");
       if (this.unloading) return;
-      if (cached !== signature || this.indexPathSignature !== this.pathPolicySignature(this.settings.neverIndexPaths)) {
-        if (!await current.retireIndexPathPolicy()) throw new Error("Index path policy cache retirement failed");
+      this.index = this.createVaultIndex();
+      let latest: ReturnType<KplexPlugin["captureIndexPathPolicy"]>;
+      do {
+        latest = this.captureIndexPathPolicy();
+        installIndexPathPolicy(this.app, latest.paths, latest.obsidian);
+        await this.index.writeIndexPathPolicy(await this.cachePathPolicy(latest.signature));
         if (this.unloading) return;
-        this.index = this.createVaultIndex();
-        do {
-          this.indexPathSignature = this.pathPolicySignature(this.settings.neverIndexPaths);
-          await this.index.writeIndexPathPolicy(await this.cachePathPolicy(this.indexPathSignature));
-          if (this.unloading) return;
-        } while (this.indexPathSignature !== this.pathPolicySignature(this.settings.neverIndexPaths));
-      }
-      this.pathPolicyChanging = false;
+      } while (latest.signature !== this.captureIndexPathPolicy().signature);
+      this.indexPathSignature = latest.signature;
     }
+    this.pathPolicyChanging = false;
     if (this.unloading) return;
     // Observe completed ownership and visibility changes through their existing subscriptions.
     // Fold routing and native leaf management must stay independent of the graph.
@@ -790,10 +812,7 @@ export default class KplexPlugin extends Plugin {
     this.registerSavedPathListeners();
     this.registerEvent(this.app.vault.on("rename", (item, oldPath) => {
       const rules = this.settings.neverIndexPaths;
-      if (!rules.length) return;
-      const before = canIndexPath(this.app, oldPath), after = canIndexPath(this.app, item.path);
-      if (before !== after || before && item instanceof TFolder
-        && rules.some(rule => rule.startsWith(oldPath + "/") || rule.startsWith(item.path + "/"))) {
+      if (moveChangesIndexPathPolicy(this.app, item, oldPath, rules)) {
         void this.replaceIndexPathPolicy(rules, false, true);
       }
     }));
@@ -1629,9 +1648,16 @@ export default class KplexPlugin extends Plugin {
         this.settlePatchOnlyBacklogIfIdle();
         return;
       }
-      const until = this.managedMetadataWrites.get(file.path) ?? 0;
-      if (until > Date.now()) { refreshVisible(); return; }
-      this.managedMetadataWrites.delete(file.path);
+      const managed = (this.managedMetadataWrites.get(file.path) ?? 0) > Date.now();
+      // Exact-pair publication owns managed saves on a settled graph. During startup the
+      // private full build can already hold this file's old stats or host-link facts. Keep
+      // the native edit in its journal so a rejected build can retry and a successful build
+      // still reconciles this owner's input.
+      if (managed && !(file.extension === "md" && (this.initialIndexMarkdownChanges || this.isInterruptedGraphStartup()))) {
+        refreshVisible();
+        return;
+      }
+      if (!managed) this.managedMetadataWrites.delete(file.path);
       const renameSuppression = this.renameMetadataSuppressions.get(file.path);
       if (renameSuppression && renameSuppression.until > Date.now() &&
           renameSuppression.mtime === file.stat.mtime && renameSuppression.size === file.stat.size) {
@@ -2294,10 +2320,13 @@ export default class KplexPlugin extends Plugin {
     const previous = this.incompleteAutomaticBuild;
     const retry = previous?.index === index && previous.startupTopology != null && startupTopology !== null ? previous : null;
     const retryReason: GraphBuildRequest["retryReason"] = !retry ? undefined : retry.startupTopology !== startupTopology
-      ? "topology-change" : !retry.sourceReady && sourceReady ? "source-ready" : "source-change";
+      ? "topology-change" : !retry.sourceReady && sourceReady ? "source-ready"
+        : retry.revision === revision && retry.retryNativeBinding ? "native-binding-rejected" : "source-change";
     const diagnostics = retry ? {...request, retryReason, retryQuietMs: this.initialIndexQuietMs} : request;
     const startupChanges: StartupMarkdownChanges = {count: 0, owners: new Map(), processed: 0};
+    let bindingRejected = false;
     const options = {diagnostics, startupChanges,
+      onNativeBindingRejected: () => {bindingRejected = true;},
       /** Only the exact receipt of a published source can retire a queued observation. */
       onCommitted: (path: string): void => {
         this.dirtyMarkdownPaths.delete(path);
@@ -2329,11 +2358,14 @@ export default class KplexPlugin extends Plugin {
       const repeated = retry && retryReason === "source-change" && retry.sourceReady === sourceReady
         && processed <= (retry.processed ?? 0) && startupTopology === index.getHostStructuralRevision();
       const quietMs = repeated ? Math.min((retry.quietMs ?? 1100) * 2, 8800) : 1100;
-      this.incompleteAutomaticBuild = published || !this.hasIndexMaintenanceDemand() ? null
-        : {index, revision, sourceReady, startupTopology, policyRevision, maintenance, quietMs, processed};
       const inputsChanged = revision !== this.indexDirtyRevision
         || maintenance !== undefined && maintenance !== index.getSourceMaintenanceRevision();
-      this.initialIndexQuietMs = !published && inputsChanged ? quietMs : 0;
+      // Binding can detect a native change before its metadata notification arrives. Give that
+      // exact failure one quiet retry for the captured inputs, without opening a rebuild loop.
+      const retryNativeBinding = bindingRejected && !inputsChanged && retryReason !== "native-binding-rejected";
+      this.incompleteAutomaticBuild = published || !this.hasIndexMaintenanceDemand() ? null
+        : {index, revision, sourceReady, startupTopology, policyRevision, maintenance, quietMs, processed, retryNativeBinding};
+      this.initialIndexQuietMs = !published && (inputsChanged || retryNativeBinding) ? quietMs : 0;
       this.startupGraphQuietUntil = this.initialIndexQuietMs ? perfNow() + this.initialIndexQuietMs : 0;
     }
     return published;
@@ -2360,7 +2392,7 @@ export default class KplexPlugin extends Plugin {
       && (previous.maintenance === undefined || previous.maintenance === index.getSourceMaintenanceRevision())
       && (previous.policyRevision === undefined || previous.policyRevision === index.getSemanticPolicyRevision());
     return index.hasActiveSourcePreparation() || startup && index.hasPendingSourceAuthority()
-      || sameInput && (previous.sourceReady || !index.hasReusableSourceInventory());
+      || sameInput && !previous.retryNativeBinding && (previous.sourceReady || !index.hasReusableSourceInventory());
   }
 
   private isStartupGraphRetryDeferred(index: GraphIndex): boolean {
@@ -3091,7 +3123,7 @@ export default class KplexPlugin extends Plugin {
       || !appearanceThemes.themeValuesEqual(previous.appearanceThemesFuture, next.appearanceThemesFuture);
     const before = captureSettingsPolicy(previous), effects = classifySettingsChange(before, captureSettingsPolicy(next));
     this.settings = next;
-    if (this.index && changed.includes("neverIndexPaths")) void this.replaceIndexPathPolicy(next.neverIndexPaths, false);
+    if (this.index && (changed.includes("neverIndexPaths") || changed.includes("skipObsidianExcludedFiles"))) void this.replaceIndexPathPolicy(next.neverIndexPaths, false);
     const localVideoPreferenceChanged = this.localVideoThumbnails?.syncPreference();
     this.refreshPeriodicPins();
     this.savedSettingsPolicy = captureSettingsPolicy(next);
@@ -4059,7 +4091,7 @@ export default class KplexPlugin extends Plugin {
     const layoutOnly = effects.changedKeys.length > 0 && effects.changedKeys.every(key =>
       key === "layoutProfiles" || key === "groupRelations" || key === "canvasViewSettings" || key === "commonNodeProperties"
       || key === "noteTypeProperties" || key === "trackpadPinchSensitivity" || key === "graphLensesReflow"
-      || key === "nodeThumbnailSize" || key === "nodeThumbnailHoverSize");
+      || key === "nodeThumbnailSize" || key === "nodeThumbnailHoverSize" || key === "excludeFilepaths");
     const appearanceChanged = effects.changedKeys.some(/** Legacy imperative saves delegate appearance synchronization to the one queued owner. */ key => STYLE_SETTINGS_KEYS.some(/** This is the appearance-write inventory, not the theme schema. */ field => field === key));
     const queuedAppearance = appearanceChanged && (this.settings.appearanceThemes || this.settings.appearanceThemesFuture !== undefined);
     // The appearance queue owns its durable policy baseline. Advancing it here would make a
@@ -9637,7 +9669,8 @@ export default class KplexPlugin extends Plugin {
   }
 
   /** Create a child with exact destination collision checks and existing optimistic/index reconciliation. */
-  async createNewNodeInFolder(folder: GraphPage, rawName: string, kind: GhostMaterializationKind, capturedFolder?: TFolder, templatePath?: string): Promise<GraphPage | null> {
+  async createNewNodeInFolder(folder: GraphPage, rawName: string, kind: GhostMaterializationKind,
+    capturedFolder?: TFolder, templatePath?: string, noteType: string | null = null): Promise<GraphPage | null> {
     if (!folder.isFolder) return null;
     const folderPath = folder.path === "folder:/"
       ? ""
@@ -9664,6 +9697,7 @@ export default class KplexPlugin extends Plugin {
     // Foreign template execution must not hold P0 and preempt navigation or indexing.
     return this.index.withForegroundPriority(async () => {
       const displayName = await this.writeCreatedNodeDisplayName(file, rawName);
+      if (noteType !== null) await this.applyNewNoteCreationMetadata(file, {noteType, properties: []}, current);
       const displayField = this.configuredDisplayNameField();
       const normalizedDisplayField = displayField ? normalizeFieldName(displayField) : "";
       return this.index.insertCreatedFile(file, displayName && (normalizedDisplayField === "alias" || normalizedDisplayField === "aliases") ? [displayName] : []);
@@ -9785,6 +9819,10 @@ export default class KplexPlugin extends Plugin {
   /** Move an explicitly dropped native folder using the existing structural confirmation. */
   openCanvasFolderDrop(source: TFolder, target: TFolder, immediateMove: boolean, current?: () => boolean): boolean {
     return !this.unloading && this.structuralDropOwner().openFolderMove(source, target, immediateMove, current);
+  }
+
+  openCanvasGroupMove(pages: readonly GraphPage[], folder: GraphPage, current: () => boolean): boolean {
+    return !this.unloading && this.structuralDropOwner().openGroupMove(pages, folder, current);
   }
 
   /** Reuse the structural assignment dialog for an explicit connector conversion. */

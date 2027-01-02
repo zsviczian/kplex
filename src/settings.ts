@@ -90,6 +90,7 @@ import {builtInCanvasViewSettings, canvasViewControl, type CanvasViewSettingsReg
 import {readViewConfiguration, readViewConfigurationAt, viewConfigurationUpdateDomain} from "./core/plex/views/configuration";
 import { RelationType, type Arrowhead, type Hierarchy, type LinkStyle, type NodeStyle, type Role, type GraphPage } from "./types";
 import { normalizeNeverIndexPaths } from "./core/graph/neverIndexPaths";
+import {IndexExclusionsModal} from "./ui/IndexExclusionsModal";
 import { sanitizeGraphLensDefinitions, type GraphLensDefinition } from "./lens/GraphLens";
 import { collectionWindow } from "./ui/components/collectionWindow";
 import { createObsidianTranslator } from "./adapters/obsidian/localization";
@@ -272,6 +273,7 @@ export interface KplexSettings extends StartupIndexPreferences {
   /** Retired global preference retained for older plugin versions; device fields own new sessions. */
   /** Restrict K-Plex's vault-content operations and managed native editors. */
   neverIndexPaths: string[];
+  skipObsidianExcludedFiles: boolean;
   indexingMode: IndexingMode;
   /** Legacy persisted compatibility field; web links always scan independently in the background. */
   urlIndexingMode: UrlIndexingMode;
@@ -510,6 +512,7 @@ const LEGACY_DEFAULT_SETTINGS: KplexSettings = {
   indexUpdateInterval: 60000,
   ...STARTUP_INDEX_DEFAULTS,
   neverIndexPaths: [],
+  skipObsidianExcludedFiles: false,
   indexingMode: "on-demand",
   urlIndexingMode: "background",
   indexingThrottle: "responsive",
@@ -867,6 +870,7 @@ export function migrateAndMergeSettings(raw: unknown): KplexSettings {
     ...(colors.future !== undefined ? { colorPreferencesFuture: colors.future } : {}),
     showCrossLinks: typeof old.showCrossLinks === "boolean" ? old.showCrossLinks : DEFAULT_SETTINGS.showCrossLinks,
     neverIndexPaths: normalizeNeverIndexPaths(old.neverIndexPaths),
+    skipObsidianExcludedFiles: old.skipObsidianExcludedFiles === true,
     indexingMode: old.indexingMode === "eager" ? "eager" : "on-demand",
     ...sanitizeStartupIndexPreferences(old),
     urlIndexingMode: "background",
@@ -1741,7 +1745,6 @@ export type DeclarativeSettingKey =
   | "hierarchy.previous"
   | "hierarchy.next"
   | "hierarchy.hidden"
-  | "excludeFilepathsCsv"
   | "backgroundColorHex"
   | "baseLinkStyle.strokeColorHex"
   | "baseLinkStyle.strokeWidth"
@@ -2672,7 +2675,6 @@ export class KplexSettingTab extends PluginSettingTab {
               { name: translate("settings.ui.folders"), control: { type: "toggle", key: "showFolderNodes" } },
               { name: translate("settings.ui.tags"), control: { type: "toggle", key: "showTagNodes" } },
               { name: translate("settings.ui.markdown.pages"), control: { type: "toggle", key: "showPageNodes" } },
-              { name: translate("settings.ui.excluded.path.prefixes"), desc: translate("settings.ui.comma.separated.path.prefixes.that.stay.hidden.from.the"), control: { type: "textarea", key: "excludeFilepathsCsv", rows: 4 } },
               { name: translate("settings.ui.gate.counts"), desc: translate("settings.ui.show.the.number.of.currently.visible.relationships.besid"), control: { type: "toggle", key: "showNeighborCount" } },
             ]
           },
@@ -2946,11 +2948,25 @@ export class KplexSettingTab extends PluginSettingTab {
           },
           {
             type: "group",
-            items: [{
-              name: translate("vaultPolicy.neverIndex"),
-              desc: translate("vaultPolicy.neverIndexHelp"),
-              render: setting => this.renderNeverIndexPaths(setting, translate),
-            }],
+            items: [
+              {
+                name: translate("vaultPolicy.excludedFiles"),
+                desc: translate("vaultPolicy.exclusionsSummary"),
+                render: setting => {
+                  let dialog: IndexExclusionsModal | undefined;
+                  setting.addButton(button => {
+                    button.setButtonText(translate("vaultPolicy.editExclusions"));
+                    button.buttonEl.addClass("kplex-edit-index-exclusions");
+                    button.onClick(() => {
+                      if (dialog) return;
+                      dialog = new IndexExclusionsModal(this.kplexPlugin, () => {dialog = undefined;});
+                      dialog.open();
+                    });
+                  });
+                  return () => dialog?.close();
+                },
+              },
+            ],
           },
           {
             type: "group",
@@ -3049,7 +3065,7 @@ export class KplexSettingTab extends PluginSettingTab {
       };
       if (control.key === "markdownTemplateFolder" && control.type === "text") return this.folderPathControl(item, control);
       if ((control.type === "textarea" || control.type === "text") && !control.validate && !control.disabled
-        && ["excludeFilepathsCsv", "nameFields", "noteTypeField", "thumbnailProperty", "nodeImageProperty"].includes(control.key))
+        && ["nameFields", "noteTypeField", "thumbnailProperty", "nodeImageProperty"].includes(control.key))
         return this.authoredTextControl(item, control);
       if (!/^(baseNodeStyle\.|centralNodeStyle\.|baseLinkStyle\.|backgroundColorHex$)/.test(control.key)
         || (control.type !== "slider" && control.type !== "toggle" && control.type !== "dropdown"))
@@ -3099,81 +3115,6 @@ export class KplexSettingTab extends PluginSettingTab {
         }, /** A closed/migrated settings window cannot retain scalar handlers. */ () => {active = false;mounted?.dispose();});
         return release;
       }};
-  }
-
-  /** Edit a complete exclusion draft locally so one Apply submits one policy change. */
-  private renderNeverIndexPaths(setting: Setting, translate: Translator): () => void {
-    formField(setting);
-    const editor = setting.controlEl.createDiv({cls: "kplex-never-index-paths"});
-    const picker = editor.createDiv({cls: "kplex-never-index-picker"});
-    const host = picker.createDiv({cls: "kplex-never-index-input"});
-    const add = picker.createEl("button", {type: "button", cls: "clickable-icon"});
-    labelIconButton(add, translate("vaultPolicy.addPath"), "plus");
-    const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": translate("vaultPolicy.neverIndex")}});
-    const footer = formActions(editor);
-    const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
-    const saved = (): string[] => this.kplexPlugin.settings.neverIndexPaths;
-    let paths = [...saved()], value = "", busy = false, active = true;
-    const currentRow = (): boolean => active && setting.settingEl.isConnected;
-    const candidate = (): string | undefined => normalizeNeverIndexPaths([value])[0];
-    const changed = (): boolean => JSON.stringify(paths) !== JSON.stringify(saved());
-    const focusInput = (): void => {host.querySelector("input")?.focus({preventScroll: true});};
-    const updateButtons = (): void => {
-      const path = candidate();
-      add.disabled = busy || path === undefined || paths.includes(path);
-      apply.disabled = busy || !changed();
-    };
-    const syncRows = (): void => {
-      list.empty();
-      list.hidden = paths.length === 0;
-      for (const [index, path] of paths.entries()) {
-        const row = list.createEl("li");
-        row.createSpan({text: path === "/" ? translate("common.vaultRoot") : path});
-        const remove = row.createEl("button", {type: "button", cls: "clickable-icon"});
-        labelIconButton(remove, translate("vaultPolicy.removePath", {path}), "x");
-        remove.disabled = busy;
-        remove.onclick = () => {
-          if (!currentRow() || busy) return;
-          paths = paths.filter(candidate => candidate !== path);
-          syncRows();updateButtons();
-          const next = list.querySelectorAll("button")[Math.min(index, paths.length - 1)];
-          if (next) next.focus({preventScroll: true});
-          else focusInput();
-        };
-      }
-    };
-    const append = (): void => {
-      const path = candidate();
-      if (!currentRow() || busy || path === undefined || paths.includes(path)) return;
-      paths = normalizeNeverIndexPaths([...paths, path]);
-      value = "";
-      syncRows();updateButtons();input.render();
-      focusInput();
-    };
-    const folders = this.app.vault.getAllFolders(true).map(folder => folder.path || "/");
-    const input = this.mountFolderSetting(setting, host, (current, render) => ({
-      value, folders, translate, preserveEmpty: true, browse: true, openResultsOnFocus: false, ariaLabel: translate("vaultPolicy.neverIndex"), disabled: busy,
-      onChange: next => {if (current() && !busy) {value = next;updateButtons();render();}},
-    }));
-    add.onclick = append;
-    apply.onclick = async () => {
-      if (!currentRow() || busy || !changed()) return;
-      busy = true;
-      syncRows();updateButtons();input.render();
-      try {await this.kplexPlugin.setNeverIndexPaths(paths);}
-      catch (error) {
-        console.error("K-Plex could not apply the exclusion list", error);
-        if (currentRow()) new Notice(translate("vaultPolicy.pathChangeFailed"));
-      }
-      finally {
-        if (currentRow()) {
-          busy = false;
-          syncRows();updateButtons();input.render();
-        }
-      }
-    };
-    syncRows();updateButtons();
-    return () => {active = false;input.dispose();};
   }
 
   /** Reuse the destination suggester for optional folder sources and their existing writer. */
@@ -3392,7 +3333,6 @@ export class KplexSettingTab extends PluginSettingTab {
     if (key.startsWith("hierarchy.")) return "hierarchy";
     if (key.startsWith("typography.")) return "typographyProfiles";
     if (key.startsWith("layout.")) return "layoutProfiles";
-    if (key === "excludeFilepathsCsv") return "excludeFilepaths";
     return key.split(".")[0];
   }
 
@@ -3433,7 +3373,6 @@ export class KplexSettingTab extends PluginSettingTab {
     }
     const hierarchyKey = HIERARCHY_KEY_MAP[key];
     if (hierarchyKey) return csv(this.kplexPlugin.settings.hierarchy[hierarchyKey]);
-    if (key === "excludeFilepathsCsv") return csv(this.kplexPlugin.settings.excludeFilepaths);
     if (key === "backgroundColorHex") return sixHex(this.kplexPlugin.settings.backgroundColor).toLowerCase();
     if (key === "baseLinkStyle.strokeColorHex") return sixHex(this.kplexPlugin.settings.baseLinkStyle.strokeColor, "#696969").toLowerCase();
     if (key === "baseLinkStyle.strokeWidth") return this.kplexPlugin.settings.baseLinkStyle.strokeWidth ?? DEFAULT_LINK_STYLE.strokeWidth ?? 1;
@@ -3531,12 +3470,6 @@ export class KplexSettingTab extends PluginSettingTab {
       // Programmatic explicit commits share the same atomic writer; only actual text controls
       // use the idle draft boundary. No caller mutates hierarchy before persistence anymore.
       await this.kplexPlugin.updateOntologyField(hierarchyKey, fromCsv(String(value)), [...this.kplexPlugin.settings.hierarchy[hierarchyKey]], this.kplexPlugin.receivedSettingsOwner("hierarchy"));
-      return;
-    }
-
-    if (key === "excludeFilepathsCsv") {
-      this.kplexPlugin.settings.excludeFilepaths = fromCsv(String(value));
-      await this.kplexPlugin.saveSettings(false);
       return;
     }
 

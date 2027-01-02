@@ -24,6 +24,8 @@ type Props = Readonly<{
   connecting: "normal" | "origin" | "candidate" | "blocked";
   onEdit: () => void; onDone: () => void; onChange: (markdown: string) => void; onFold: (folded: boolean) => void;
   onDrag: (event: PointerEvent<HTMLDivElement>) => void;
+  groupSelected?: boolean;
+  onSelect?: (event: MouseEvent<HTMLDivElement>) => boolean;
   onHover?: (active: boolean) => void;
   onGate: (side: PhysicalPort, event: PointerEvent<HTMLSpanElement>) => void;
   onMenu: (event: MouseEvent<HTMLElement>) => void;
@@ -147,14 +149,17 @@ export function ElasticTextCardView(props: Props) {
 
   return <PlexNodeCard bounds={resizePreview ?? bounds} semanticRole="child"
     className={["kplex-elastic-text-card", "is-spatial-card", anchored && "is-spatial-anchored", editing && "is-selected",
-      folded && "is-text-folded", !props.alwaysShowGates && props.connecting === "normal" && "has-contextual-gates",
+      folded && "is-text-folded", props.groupSelected && "is-group-selected", !props.alwaysShowGates && props.connecting === "normal" && "has-contextual-gates",
       props.connecting !== "normal" && `is-connect-${props.connecting}`].filter(Boolean).join(" ")}
     data-kplex-spatial-id={id} role="group" aria-label={labels("elastic.textCard")}
+    data-kplex-group-selected={props.groupSelected || undefined}
     onPointerEnter={/** Touch taps must not leave sticky hover instructions. */ event => {
       if (event.pointerType !== "touch") props.onHover?.(true);
     }}
     onPointerLeave={/** Return to the current tool's hint. */ () => props.onHover?.(false)}
-    onPointerDown={onDrag} onContextMenu={event => {
+    onPointerDown={onDrag}
+    onClick={event => {if (!editing && !(event.target as Element).closest("a, button, [data-kplex-gate]")) props.onSelect?.(event);}}
+    onContextMenu={event => {
       if (editorHost.current?.contains(event.target as Node)) {event.stopPropagation(); return;}
       onMenu(event);
     }}>
@@ -187,7 +192,11 @@ export function ElasticTextCardView(props: Props) {
       : <div className="kplex-elastic-text-content kplex-elastic-text-preview" tabIndex={0}
         aria-label={labels(editable ? "elastic.editText" : "elastic.textCard")}
         onPointerDown={event => {if (event.pointerType === "touch" || (event.target as Element).closest("a")) event.stopPropagation();}}
-        onClick={event => {if (!(event.target as Element).closest("a") && editable) props.onEdit();}}
+        onClick={event => {
+          if ((event.target as Element).closest("a")) return;
+          event.stopPropagation();
+          if (!props.onSelect?.(event) && editable) props.onEdit();
+        }}
         onKeyDown={event => {
           if (!editable || event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
           event.preventDefault(); event.stopPropagation(); props.onEdit();

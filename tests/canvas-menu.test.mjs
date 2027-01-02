@@ -22,9 +22,36 @@ writeFileSync(stub,`exports.Menu=class{
  runItemAction(row,event,action){action?.(event);this.hide();for(let menu=this.ownerItem?.menu;menu;menu=menu.ownerItem?.menu)menu.hide();}
  onEnter(event){this.items[this.selected]?.handleEvent?.(event);this.hide();return false;}
 };
+exports.getAllTags=cache=>cache.tags;
 `);
-await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/ui/plexContextMenu';export * from './src/lens/AutoLens';export {GraphPredicateEngine} from './src/core/plex/predicate';export {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';export{Menu}from'obsidian';`},outfile:join(dir,'suite.cjs'),bundle:true,platform:'node',format:'cjs',alias:{obsidian:stub}});
-const{createPlexContextMenu,Menu,autoLensCatalog,matchesAutoLensOntology,compileAutoLens,isAutoLensActive,EMPTY_AUTO_LENS,GraphPredicateEngine,ontologyConfiguration}=(await import(pathToFileURL(join(dir,'suite.cjs')))).default;
+await build({stdin:{resolveDir:process.cwd(),contents:`export * from './src/ui/plexContextMenu';export * from './src/lens/AutoLens';export {GraphPredicateEngine} from './src/core/plex/predicate';export {GraphPredicateEngine as HostPredicateEngine} from './src/lens/GraphPredicate';export {createAutoLensTagReader} from './src/adapters/obsidian/autoLensTags';export {ontologyConfiguration} from './src/core/contracts/ontologyConfiguration';export{Menu}from'obsidian';`},outfile:join(dir,'suite.cjs'),bundle:true,platform:'node',format:'cjs',alias:{obsidian:stub}});
+const{createPlexContextMenu,Menu,autoLensCatalog,matchesAutoLensOntology,compileAutoLens,isAutoLensActive,EMPTY_AUTO_LENS,GraphPredicateEngine,HostPredicateEngine,createAutoLensTagReader,ontologyConfiguration}=(await import(pathToFileURL(join(dir,'suite.cjs')))).default;
+
+test('Autolens keeps tagged chapters hidden through a sparse graph publication',()=>{
+  const path='Chapters/Tagged.md';
+  const file={path,extension:'md',stat:{mtime:1}};
+  let currentFile=file;
+  let cache={tags:['#chapter']};
+  const app={vault:{getFileByPath:()=>currentFile},metadataCache:{getFileCache:()=>cache}};
+  const readTags=createAutoLensTagReader(app);
+  const engine=new HostPredicateEngine(app,readTags);
+  const predicate=compileAutoLens(null,{...EMPTY_AUTO_LENS,tags:new Set()});
+  const page={path,file,aliases:[],tags:['#chapter']};
+  const sparse={...page,tags:[]};
+  const matches=candidate=>engine.matches(predicate,{node:{page:candidate}});
+
+  assert.equal(matches(page),false);
+  assert.equal(matches(sparse),false);
+  assert.deepEqual(autoLensCatalog([sparse],[],undefined,readTags).tags,[['chapter','#chapter']]);
+  cache=null;
+  assert.equal(matches(sparse),false,'a temporary metadata gap keeps the exact file’s last observed tags');
+  cache={tags:[]};
+  assert.equal(matches(sparse),true,'an observed removal of the last tag is applied');
+  currentFile={...file};
+  cache={tags:['#other']};
+  assert.equal(matches(sparse),true,'a replacement file does not lend tags to an old occurrence');
+  assert.equal(matches({...sparse,file:currentFile}),false);
+});
 
 test('desktop canvas menu routes settings/display/playback/background and ends with support',/** Checked states belong to the caller and support is invoked synchronously. */()=>{
  const calls=[];const menu=createPlexContextMenu({translate:key=>key,zen:true,fullscreen:false,fullscreenAvailable:true,runAction:id=>calls.push(id),reportBug:()=>calls.push('report'),breadcrumbsAvailable:true,publishAvailable:true});

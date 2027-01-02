@@ -105,6 +105,206 @@ test('trusted Compass card input commits the clicked canonical destination', asy
   } finally { await host.cleanup(); }
 });
 
+test('Elastic Shift-click and Select menu build a visible group that moves in one drag', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  const mouse = (type, point, extra = {}) => host.command('Input.dispatchMouseEvent',{type,...point,...extra});
+  const click = async id => {
+    const point = await host.evaluate(`window.groupProbe.point(${JSON.stringify(id)})`);
+    await mouse('mousePressed',point,{button:'left',clickCount:1,modifiers:8});
+    await mouse('mouseReleased',point,{button:'left',clickCount:1,modifiers:8});
+    return host.evaluate('window.groupProbe.state()');
+  };
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    await host.evaluate(`(async()=>{${canvasSceneFixture}${register}
+      const ui=attach(await mount(M.builtInPlexViews.resolve('elastic'))), moves=[], commits=[];
+      let shown;
+      plugin.captureAppearanceOwner=()=>({});plugin.isAppearanceOwnerCurrent=()=>true;
+      plugin.showKplexMenuAtPosition=menu=>{shown=menu;};
+      plugin.isPinned=()=>false;plugin.dailyNoteGapDirections=()=>[];plugin.ontologyFieldsForRole=()=>[];
+      plugin.getFileOpenMenuState=()=>({focusOpenTab:false,adjacentPane:false,popoutWindow:false});
+      plugin.canShowNodeProperties=()=>false;plugin.canInitializeNodeProperties=()=>false;
+      ui.props.onActivate=page=>{moves.push(page.path);return true;};
+      let documentModel={members:new Map([['a',{id:'a',nodeId:'A.md',position:{x:-220,y:-40}}],
+        ['b',{id:'b',nodeId:'B.md',position:{x:10,y:145}}],['c',{id:'c',nodeId:'C.md',position:{x:260,y:-42}}]]),
+        seeds:new Set(['a','b','c']),frontiers:new Map(),suppressed:new Set(),localEdges:new Map(),suppressedEdges:new Set()};
+      ui.props.elastic={documentKey:'selection-fixture',readOnly:false,alwaysShowGates:true,
+        labels:{exportHandle:'Drag or copy link',expand:'Expand',collapse:'Fold',expandRole:'By relationship'},
+        projection:(_bounds,_selected,accepts)=>({document:documentModel,accepts}),admit:()=>{},toggle:()=>{},
+        startMove:(origin,depth,_connections,selected)=>{
+          const weights=new Map([...(selected??[origin])].map(id=>[id,1]));
+          return {weights,commit:delta=>{
+            commits.push({origin,depth,selected:[...weights.keys()],delta});
+            const members=new Map(documentModel.members);
+            for(const id of weights.keys()){
+              const card=members.get(id);
+              members.set(id,{...card,position:{x:card.position.x+delta.x,y:card.position.y+delta.y}});
+            }
+            documentModel={...documentModel,members};ui.props.elastic={...ui.props.elastic};ui.render();
+          }};
+        }};
+      ui.props.lenses=M.compileGraphLensDefinitions([{id:'hide-c',name:'Hide C',enabled:true,scope:'node',mode:'exclude',expression:'node.path == "C.md"'}]);
+      ui.render();await wait();
+      const card=id=>ui.container.querySelector('[data-kplex-spatial-id="'+id+'"]');
+      window.groupProbe={
+        point(id){const target=card(id),box=target.getBoundingClientRect();const point={x:Math.round(box.left+box.width/2),y:Math.round(box.top+box.height/2)};
+          check(target.contains(document.elementFromPoint(point.x,point.y)),'Card can be reached');return point;},
+        async state(){await wait();return {shownC:Boolean(card('c')),selected:[...ui.container.querySelectorAll('[data-kplex-group-selected]')].map(node=>node.dataset.kplexSpatialId).sort(),
+          moves,commits,positions:[...documentModel.members.values()].map(item=>item.position)};},
+        async select(id,label){shown=null;card(id).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:300,clientY:200}));await wait();
+          const menu=shown?.items.find(row=>row.title==='Select')?.submenu;
+          check(menu,'Select submenu is available');
+          const item=menu.items.find(row=>row.title===label);check(item&&!item.disabled,'Visible relations can be selected');item.click();
+          return this.state();},
+        close(){for(const release of releases)release();ui.close();},
+      };return true;
+    })()`);
+    assert.deepEqual((await click('a')).selected,['a']);
+    assert.deepEqual((await click('b')).selected,['a','b']);
+    assert.deepEqual((await click('b')).selected,['a']);
+    assert.deepEqual((await click('a')).selected,[]);
+    const children = await host.evaluate('window.groupProbe.select("a","Children")');
+    assert.equal(children.shownC,false);
+    assert.deepEqual(children.selected,['b']);
+    assert.deepEqual((await click('b')).selected,[]);
+    const all = await host.evaluate('window.groupProbe.select("a","All relations")');
+    assert.deepEqual(all.selected,['b']);
+    const before = await host.evaluate('window.groupProbe.select("b","Parents")');
+    assert.deepEqual(before.selected,['a','b']);
+    assert.deepEqual(before.moves,[]);
+    const start = await host.evaluate('window.groupProbe.point("b")');
+    const end = {x:start.x+64,y:start.y-30};
+    await mouse('mousePressed',start,{button:'left',clickCount:1});
+    await mouse('mouseMoved',end,{button:'left',buttons:1});
+    await mouse('mouseReleased',end,{button:'left',clickCount:1});
+    const after = await host.evaluate('window.groupProbe.state()');
+    assert.equal(after.commits.length,1);
+    assert.deepEqual(after.commits[0].selected.sort(),['a','b']);
+    assert.deepEqual(after.selected,['a','b']);
+    assert.deepEqual(after.moves,[]);
+    const {x,y}=after.commits[0].delta;
+    assert.deepEqual(after.positions,[...before.positions.slice(0,2).map(p=>({x:p.x+x,y:p.y+y})),before.positions[2]]);
+    await host.evaluate('window.groupProbe.close()');
+  } finally {await host.cleanup();}
+});
+
+test('Compass Select includes scrolled children and keeps area and lens exclusions out of the drag', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    assert(await host.evaluate(`(async()=>{${canvasSceneFixture}${register}
+      const expected=Array.from({length:30},(_,index)=>'Keep '+String(index).padStart(2,'0')+'.md');
+      const paths=[...expected,'Excluded by area.md','Keep excluded by lens.md'];
+      const base=pages.get('B.md');
+      for (const path of paths) pages.set(path,{...base,path,name:path,file:{...base.file,path,name:path}});
+      index.neighbours=(page,role)=>(page.path==='A.md'&&role==='child'?paths:[]).map(path=>({
+        page:pages.get(path),role,relationType:1,typeDefinition:'Related',linkDirection:1,
+      }));
+      index.getNeighborhood=path=>({center:pages.get(path),parents:[],children:index.neighbours(pages.get(path),'child'),leftFriends:[],rightFriends:[],siblings:[]});
+      Object.assign(settings,{childMaxHeight:140,childColumns:1,maxItemCount:40});
+      let shown;
+      plugin.showKplexMenuAtPosition=menu=>{shown=menu;};
+      plugin.captureAppearanceOwner=()=>({});plugin.isAppearanceOwnerCurrent=()=>true;
+      plugin.isPinned=()=>false;plugin.dailyNoteGapDirections=()=>[];plugin.ontologyFieldsForRole=()=>[];
+      plugin.getFileOpenMenuState=()=>({focusOpenTab:false,adjacentPane:false,popoutWindow:false});
+      plugin.canShowNodeProperties=()=>false;plugin.canInitializeNodeProperties=()=>false;
+      const manager=plugin.app.dragManager={
+        draggable:null,
+        dragFiles(event,files){return {type:'files',files};},
+        onDragStart(event,drag){this.draggable=drag;},
+        onDragEnd(){this.draggable=null;},
+      };
+      const ui=attach(await mount(M.builtInPlexViews.resolve('classic')));
+      try {
+        ui.props.lenses=M.compileGraphLensDefinitions([{id:'hide-child',name:'Hide child',enabled:true,scope:'node',mode:'exclude',expression:'node.path == "Keep excluded by lens.md"'}]);
+        ui.render();await wait();
+        const zone=ui.container.querySelector('.kplex-zone-panel.kplex-zone-child');
+        zone.querySelector('.kplex-zone-filter-button').click();await wait();
+        const input=zone.querySelector('.kplex-zone-filter-input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Keep');
+        input.dispatchEvent(new Event('input',{bubbles:true}));await wait();
+        const scroller=zone.querySelector('.kplex-zone-scroll');
+        const areaCards=[...scroller.querySelectorAll('.kplex-thought')];
+        check(JSON.stringify(areaCards.map(card=>card.dataset.kplexPath).sort())===JSON.stringify(expected),'Only area- and lens-admitted child rows belong to the area');
+        const scroll=top=>{scroller.scrollTop=top;scroller.dispatchEvent(new Event('scroll',{bubbles:true}));};
+        scroll(scroller.scrollHeight);await wait();
+        const aperture=scroller.getBoundingClientRect();
+        check(scroller.scrollTop>0&&areaCards.some(card=>card.getBoundingClientRect().bottom<aperture.top),'The area has admitted rows above its viewport');
+        const source=ui.container.querySelector('.kplex-role-center');
+        source.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:300,clientY:200}));await wait();
+        const children=shown?.items.find(row=>row.title==='Select')?.submenu?.items.find(row=>row.title==='Children');
+        check(children&&!children.disabled,'Select Children is available');
+        children.click();await wait();
+        const selected=[...ui.container.querySelectorAll('[data-kplex-group-selected]')].map(card=>card.dataset.kplexPath).sort();
+        check(JSON.stringify(selected)===JSON.stringify(expected),'Select Children includes all admitted rows, even above or below the viewport');
+        scroll(0);await wait();
+        const card=areaCards.find(card=>card.dataset.kplexPath===expected[0]);
+        const transfer=new DataTransfer();
+        card.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer}));
+        check(JSON.stringify(manager.draggable?.files.map(file=>file.path).sort())===JSON.stringify(expected),'A drag from any selected row keeps the entire admitted selection after scrolling');
+        card.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:transfer}));
+        check(work.body===0&&work.scans===0,'Selection does not read note bodies or acquire the vault inventory');
+        return true;
+      } finally {for(const release of releases)release();ui.close();}
+    })()`));
+  } finally {await host.cleanup();}
+});
+
+test('dragging a selected group exposes native files and preserves the K-Plex folder drop', async () => {
+  const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
+  try {
+    await host.command('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+    const result = await host.evaluate(`(async()=>{${canvasSceneFixture}
+      const root={name:'',path:'/',parent:null}, folder={name:'Destination',path:'Destination',parent:root};
+      const target=pages.get('C.md');
+      Object.assign(target,{file:null,isFolder:true,path:'folder:Destination',name:'Destination'});
+      pages.set(target.path,target);
+      for (const page of pages.values()) if (page.file) page.file.parent=root;
+      Object.assign(plugin.app.vault,{getRoot:()=>root,getFolderByPath:path=>path===folder.path?folder:null,getAbstractFileByPath:()=>null});
+      settings.showFolderNodes=true;
+      const requests=[];
+      const manager=plugin.app.dragManager={
+        draggable:null,
+        dragFiles(event,files,source){return {type:'files',files,source};},
+        onDragStart(event,drag){this.draggable=drag;},
+        onDragEnd(){this.draggable=null;},
+      };
+      plugin.openCanvasGroupMove=(pages,target,current)=>{requests.push({paths:pages.map(page=>page.path),target:target.path,current:current()});return true;};
+      const ui=await mount(M.builtInPlexViews.resolve('classic'));
+      const card=path=>ui.container.querySelector('[data-kplex-path="'+path+'"]');
+      for (const path of ['A.md','B.md']) {
+        card(path).dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true,detail:1}));await wait();
+      }
+      const source=card('B.md'), destination=card(target.path), box=destination.getBoundingClientRect();
+      const point={clientX:Math.round(box.left+box.width/2),clientY:Math.round(box.top+box.height/2)};
+      check(destination.contains(document.elementFromPoint(point.clientX,point.clientY)),'Folder is a reachable drop target');
+      const drag=(node,type,dataTransfer)=>node.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer,...point}));
+      const transfer=new DataTransfer();
+      drag(source,'dragstart',transfer);
+      check(transfer.types.includes('application/x-kplex-selected-nodes'),'Group has its own native payload');
+      check(manager.draggable?.type==='files','Group exports the same multi-file payload as File Explorer');
+      check(manager.draggable.files.length===2&&manager.draggable.files[0]===pages.get('A.md').file&&manager.draggable.files[1]===pages.get('B.md').file,
+        'The native drop target receives both exact vault files');
+      const editor=document.createElement('div');
+      editor.className='kplex-central-editor-overlay';
+      source.closest('.kplex-plex').append(editor);
+      check(drag(editor,'dragover',transfer)&&drag(editor,'drop',transfer),'An embedded editor keeps ownership of its native drop');
+      editor.remove();
+      manager.draggable.files.shift();
+      drag(destination,'dragover',transfer);
+      await wait();
+      const highlighted=destination.classList.contains('is-folder-drop-target');
+      drag(destination,'drop',transfer);
+      drag(source,'dragend',transfer);
+      check(!manager.draggable,'Drag end releases the native multi-file payload');
+      drag(destination,'drop',transfer);
+      ui.close();
+      return {requests,highlighted};
+    })()`);
+    assert.deepEqual(result,{requests:[{paths:['A.md','B.md'],target:'folder:Destination',current:true}],highlighted:true});
+  } finally {await host.cleanup();}
+});
+
 test('canvas gate analytics use the same visible endpoints as the filtered badge', async () => {
   const host = await chromiumHarness(output.outputFiles[0].text+';window.sourceModules=sourceModules;');
   try {

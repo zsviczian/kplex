@@ -1,12 +1,16 @@
 /**
- * Obsidian host adapter for reading active single-file and resolved internal-link drags.
+ * Obsidian host adapter for reading active single-file drags and exporting native file selections.
  * The host's drag manager is not part of the public typed API, so this module owns the narrow,
  * guarded compatibility bridge and returns current Vault files of any type to host-bound UI.
  */
 import type { App, TFile, TFolder } from "obsidian";
 
+type NativeFilesDrag = {type: string};
 type DragManagerBridge = {
   draggable?: unknown;
+  dragFiles?: (event: DragEvent, files: TFile[]) => NativeFilesDrag | null;
+  onDragStart?: (event: DragEvent, draggable: NativeFilesDrag) => void;
+  onDragEnd?: () => void;
 };
 
 type AppDragBridge = {
@@ -16,6 +20,27 @@ type AppDragBridge = {
 type FileDragCandidate = {
   path?: unknown;
 };
+
+/** Use File Explorer's multi-file drag constructor and release only the exact native payload we started. */
+export function startFileExplorerDrag(app: App, event: DragEvent, files: readonly TFile[]): (() => void) | null {
+  const manager = (app as App & AppDragBridge).dragManager;
+  if (!event.dataTransfer || files.length < 2 || !manager || manager.draggable || typeof manager.dragFiles !== "function"
+    || typeof manager.onDragStart !== "function" || typeof manager.onDragEnd !== "function") return null;
+  let draggable: NativeFilesDrag | null = null;
+  const finish = (): void => {
+    if (draggable && manager.draggable === draggable) manager.onDragEnd?.();
+  };
+  try {
+    // Targets can update the native list during a drag. K-Plex keeps its own captured group.
+    draggable = manager.dragFiles(event, [...files]);
+    if (draggable?.type !== "files") return null;
+    manager.onDragStart(event, draggable);
+    return manager.draggable === draggable ? finish : null;
+  } catch {
+    finish();
+    return null;
+  }
+}
 
 /** Narrow an untrusted drag value to an object that exposes a path for Vault resolution. */
 function hasFilePath(value: unknown): value is FileDragCandidate {

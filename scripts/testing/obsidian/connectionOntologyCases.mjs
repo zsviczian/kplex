@@ -1,5 +1,5 @@
 /** Exact-build native Change ontology acceptance. Uses real connector menus, six-direction
- * controls and document-property writes; the shared fixture owns independent restoration. */
+ * controls, creation of typed ontology and document-property writes. The shared fixture owns restoration. */
 export async function connectionOntologyCases(app, c) {
   const f = c.fixture(app, c), cases = [];
   try {
@@ -62,7 +62,7 @@ export async function connectionOntologyCases(app, c) {
     const capture = async (doc, name) => {
       if (c.captureRoot) require('node:fs').writeFileSync(c.captureRoot + '/' + name + '.png', (await f.owner(doc).webContents.capturePage()).toPNG());
     };
-    for (const [mode, role, replacement, inverse] of [['single', 'previous', 'ChangePrevious', null], ['paired', 'left', 'ChangeFriend', 'ChangeFriend'], ['popout', 'right', 'ChangeChallenger', 'ChangeChallenger'], ['attachment', 'previous', 'ChangePrevious', null]]) {
+    for (const [mode, role, replacement, inverse] of [['single', 'previous', 'ChangePrevious', null], ['paired', 'left', 'ChangeFriend', 'ChangeFriend'], ['popout', 'right', 'ChangeChallenger', 'ChangeChallenger'], ['attachment', 'previous', 'ChangeNewAttachment', null]]) {
       c.pinState = {mode, completed: cases};
       const aPath = f.folder + '/Source ' + mode + '.md';
       const b = mode === 'attachment'
@@ -104,15 +104,27 @@ export async function connectionOntologyCases(app, c) {
       const active = doc.querySelector('.kplex-relation-modal'), select = active.querySelector('.kplex-add-related-role-select');
       f.owner(doc).setContentSize(mode === 'single' ? 1450 : 700, 950);
       await f.wait(200);
-      f.check(select.options.length === 6, 'Six explicit directions');
+      f.check(select.options.length === 7 && select.options[0].value === 'all', 'All and six explicit directions');
       const choices = [];
-      await choose(doc, select, role, () => {
+      await choose(doc, select, mode === 'single' ? 'all' : role, () => {
         choices.push({direction: select.value, field: active.querySelector('.kplex-add-related-ontology-search input')?.value});
       });
+      if (mode === 'single') {
+        await f.click(active.querySelector('.kplex-fuzzy-disclosure'));
+        const result = () => [...doc.querySelectorAll('.kplex-ontology-results button')].find(row => row.textContent.includes(replacement));
+        await f.until(result, 'All shows a property in a different direction');
+        await f.click(result());
+      } else if (mode === 'attachment') {
+        const input = active.querySelector('.kplex-add-related-ontology-search input'), native = await f.focus(doc);
+        await f.key(doc, 'A', [process.platform === 'darwin' ? 'meta' : 'control'], input);
+        await native.webContents.insertText(replacement);
+        await f.until(() => active.querySelector('.kplex-relation-new-ontology')?.textContent === t('relation.createOntologyOnSave', {role: t('role.previous')}), 'New ontology guidance');
+        f.check(!p.ontologyRoleForField(replacement) && !active.querySelector('.kplex-edit-selected-ontology').disabled, 'Typed draft has an enabled pencil and no saved assignment');
+      }
       await f.until(() => {
         const field = active.querySelector('.kplex-add-related-ontology-search input')?.value;
         c.pinState.control = {direction: select.value, field, choices};
-        return select.value === role && field === replacement;
+        return select.value === (mode === 'single' ? 'all' : role) && field === replacement;
       }, 'Native direction and remembered ontology');
       f.check(active.scrollWidth <= active.clientWidth + 1, 'Replacement dialog has no horizontal overflow');
       if (c.captureRoot) {
@@ -122,6 +134,7 @@ export async function connectionOntologyCases(app, c) {
       const save = [...active.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === t('actions.relationship.relink') || button.textContent === t('actions.relationship.relink'));
       await f.click(save);
       await f.until(() => !active.isConnected, 'Replacement saved and dialog closed');
+      f.check(p.ontologyRoleForField(replacement) === role, 'Selected property owns the expected direction');
       const source = app.metadataCache.getFileCache(a)?.frontmatter, target = app.metadataCache.getFileCache(b)?.frontmatter;
       f.check(!source.ChangeChild && source[replacement]?.some(value => value.includes(b.basename)), 'Only selected source ontology changed');
       f.check(source.Keep === 'source-value' && (await app.vault.read(a)).endsWith(body), 'Other source properties and body reference preserved');

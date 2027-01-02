@@ -6,7 +6,7 @@
  * Supplemental frontmatter URL labels reuse current native metadata during live and cached reads;
  * the neutral source format and its strict persisted lexical facts remain unchanged.
  */
-import {canIndexPath, indexedFile} from "./indexPathPolicy";
+import {canIndexPath, indexedFile, indexLinkDestination} from "./indexPathPolicy";
 import { TFile, type App } from "obsidian";
 import { canonicalWebUrl, webUrlOrigin } from "./urlIdentity";
 import {readDailyNotesSettings} from "./dailyNotes";
@@ -114,7 +114,7 @@ export function createObsidianMetadataSourceHost(app: App): ObsidianMetadataSour
   return {
     includesPath: path => canIndexPath(app, path),
     getFileByPath: path => indexedFile(app, path),
-    resolveLinkpath: (linkpath, sourcePath) => app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath),
+    resolveLinkpath: (linkpath, sourcePath) => indexLinkDestination(app, linkpath, sourcePath),
     resolvedLinkCount: (sourcePath, targetPath) => app.metadataCache.resolvedLinks[sourcePath]?.[targetPath] ?? 0,
     datePropertyAssignment,
     isDateProperty: (fieldName, value) => {

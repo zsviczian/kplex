@@ -3293,6 +3293,11 @@ button.kplex-style-manager-row { height: fit-content; }
   width: 100%;
   max-width: none;
 }
+.kplex-folder-note-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--kplex-form-gap);
+}
 
 /* Scoped control hints own delay/placement; native warm hints must not bypass that owner. */
 [data-kplex-tooltip-scope] button[aria-label],
@@ -3850,6 +3855,9 @@ button.kplex-style-manager-row { height: fit-content; }
 .kplex-type-selection-query { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .kplex-type-selection-count { flex: 0 0 auto; white-space: nowrap; color: var(--text-muted); }
 /* Navigation, typing selection and local Find share one theme-accent ring and halo, including center and expanded nodes. */
+.kplex-thought.is-group-selected,
+.kplex-elastic-text-card.is-group-selected,
+.kplex-expanded-mini-thought.is-group-selected,
 .kplex-thought.is-keyboard-selected,
 .kplex-expanded-mini-thought.is-keyboard-selected,
 .kplex-thought.is-selected.is-keyboard-selected,
@@ -4525,11 +4533,21 @@ body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
 .kplex-form-field > .setting-item-control > textarea,
 .kplex-form-field > .setting-item-control > div { width: 100%; min-width: 0; flex: 1 1 100%; }
 .kplex-never-index-paths { display: grid; gap: 8px; }
+.kplex-never-index-paths > .kplex-never-index-scripts {
+  justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--input-height);
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kplex-never-index-scripts[hidden] { display: none; }
 .kplex-never-index-picker,
 .kplex-never-index-list > li { display: flex; align-items: center; gap: 8px; }
 .kplex-never-index-input,
 .kplex-never-index-list > li > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.kplex-never-index-list { list-style: none; margin: 0; padding: 0; max-block-size: 15rem; overflow: auto; }
+.kplex-never-index-list { list-style: none; margin: 0; padding: 0; }
 .kplex-never-index-paths button.kplex-icon-action {
   flex: 0 0 auto;
   width: var(--input-height, 32px);
@@ -4539,8 +4557,7 @@ body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
 }
 .kplex-never-index-input .kplex-folder-path-input { width: 100%; min-width: 0; max-width: none; }
 .kplex-never-index-input .kplex-search { padding-inline-end: 36px; }
-/* Narrow Settings expands ordinary buttons, including disclosure controls. */
-.setting-item.kplex-form-field .kplex-never-index-paths .kplex-never-index-input button.kplex-fuzzy-disclosure {
+.kplex-never-index-input button.kplex-fuzzy-disclosure {
   inset-inline: auto 4px;
   inset-block-start: 50%;
   transform: translateY(-50%);
@@ -4552,15 +4569,9 @@ body.kplex-status-bar-hidden > .app-container > .status-bar { display: none; }
   background: transparent;
   box-shadow: none;
 }
-.kplex-never-index-paths > .setting-item.kplex-form-actions {
-  flex-direction: row;
-  min-height: 0;
-  margin: 0;
-  padding: 8px 0 0;
+.modal.kplex-modal .kplex-index-exclusions .kplex-form-actions > .setting-item-info {
+  flex-basis: 100%;
 }
-.kplex-never-index-paths > .kplex-form-actions > .setting-item-info { display: none; }
-.setting-item.kplex-form-field .kplex-never-index-paths .kplex-form-actions > .setting-item-control { justify-content: flex-end; }
-.setting-item.kplex-form-field .kplex-never-index-paths .kplex-form-actions .setting-item-control > button { width: auto; }
 .kplex-form-field textarea { width: 100%; min-width: 0; resize: vertical; }
 .kplex-modal .kplex-form-field > .setting-item-control > select { max-width: none; }
 /* Source editors share field geometry while retaining readable code typography. */

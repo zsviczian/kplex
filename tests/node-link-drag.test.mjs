@@ -11,7 +11,7 @@ import { buildSync } from "esbuild";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const temp = mkdtempSync(join(tmpdir(), "kplex-node-link-drag-"));
 const output = join(temp, "adapter.cjs");
-buildSync({ stdin: { contents: `export * from './src/adapters/obsidian/nodeLinkDrag'; export {validActionArguments} from './src/core/plex/actions';`, resolveDir: root }, outfile: output, bundle: true, platform: "node", format: "cjs", logLevel: "silent" });
+buildSync({ stdin: { contents: `export * from './src/adapters/obsidian/nodeLinkDrag'; export * from './src/adapters/obsidian/canvasGroupDrag'; export {validActionArguments} from './src/core/plex/actions';`, resolveDir: root }, outfile: output, bundle: true, platform: "node", format: "cjs", logLevel: "silent" });
 const api = createRequire(import.meta.url)(output);
 after(() => rmSync(temp, { recursive: true, force: true }));
 
@@ -52,6 +52,45 @@ test('native tag links and plain tag text resolve existing tag facets without tr
 function page(overrides = {}) {
   return { path: "Project/Missing", file: null, name: "Missing", isFolder: false, isTag: false, url: null, ...overrides };
 }
+
+test("native group drags expose every live distinct file and release only their own drag", () => {
+  const f = fixture();
+  f.manager.dragFiles = (event, files) => {
+    assert.equal(event, f.event);
+    return {type: "files", files};
+  };
+  const pages = ["A.excalidraw.md", "B.excalidraw.md"].map(path => {
+    const file = {path, extension: "md"};
+    f.files.set(path, file);
+    return page({path, file});
+  });
+  const release = api.startCanvasGroupDrag(f.app, f.event, () => [...pages, pages[0]]);
+  assert(release);
+  assert.equal(f.event.dataTransfer.effectAllowed, "all");
+  assert.deepEqual(f.manager.draggable.files, pages.map(page => page.file));
+  assert.equal(f.manager.draggable.files[0], pages[0].file);
+  const laterDrag = {type: "file", file: pages[0].file};
+  f.manager.draggable = laterDrag;
+  release();
+  assert.equal(f.manager.draggable, laterDrag);
+  assert.equal(api.readCanvasGroupDrag(f.app, f.event.dataTransfer, true).pages, null);
+});
+
+test("groups with a stale file or mixed node types stay private", () => {
+  const f = fixture();
+  f.manager.dragFiles = () => assert.fail("A partial selection must not be sent to a native drop target");
+  const file = {path: "Live.excalidraw.md", extension: "md"};
+  f.files.set(file.path, file);
+  for (const invalid of [page(), page({path: file.path, file: {...file}})]) {
+    const pages = [page({path: file.path, file}), invalid];
+    const release = api.startCanvasGroupDrag(f.app, f.event, () => pages);
+    assert(release);
+    assert.equal(f.manager.draggable, null);
+    assert.equal(f.event.dataTransfer.effectAllowed, "move");
+    assert.equal(api.readCanvasGroupDrag(f.app, f.event.dataTransfer, true).pages, pages);
+    release();
+  }
+});
 
 for (const extension of ["md", "png", "pdf", "canvas"]) {
   test(`native ${extension} node drag uses the Bases link contract and current native file`, () => {

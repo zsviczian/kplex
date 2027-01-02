@@ -8,6 +8,7 @@
  * changes neither persisted fields nor the signature. Callers own storage and publication.
  */
 import {canIndexPath} from "../adapters/obsidian/indexPathPolicy";
+import {isDetachedVaultFile} from "../adapters/obsidian/vaultFileIdentity";
 import { TFile, TFolder, type App } from "obsidian";
 import { encodeIndexSettingsSignature } from "../core/graph/settingsPolicy";
 import { RESOLVED_DIRECTION_POLICY_VERSION } from "../core/graph/relations";
@@ -310,7 +311,7 @@ export function resolvePersistedPageFile(app: App, page: PersistedPage): TFile |
   const path = page.filePath ?? (!page.isFolder && !page.isTag && !page.url ? page.path : null);
   if (!path) return null;
   const candidate = app.vault.getAbstractFileByPath(path);
-  return candidate instanceof TFile ? candidate : null;
+  return candidate instanceof TFile && !isDetachedVaultFile(app.vault, candidate) ? candidate : null;
 }
 
 /** Only a restore guarded by the same physical inventory may skip probing known absent targets. */

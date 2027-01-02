@@ -140,6 +140,12 @@ test("movement uses the requested connection depth, current visibility, and capt
   assert(weights(elastic.planElasticMovement(document, "card-C", 1, 1)).some(([id]) => id === "card-X"), "Local links work in both directions");
   document = elastic.setElasticAnchor(document, "card-B", true);
   document = elastic.setElasticAnchor(document, "card-X", true);
+  const selected = new Set(["card-A", "card-B", "card-C", "missing"]);
+  const group = elastic.planElasticSelectionMovement(document, "card-A", selected);
+  assert.deepEqual(weights(group), [["card-A", 1], ["card-C", 1]]);
+  assert.deepEqual(elastic.planElasticSelectionMovement(document, "card-B", selected), []);
+  const groupPositions = elastic.elasticMovementPositions(group, {x: 24, y: -16});
+  for (const {id, position} of group) assert.deepEqual(groupPositions.get(id), {x: position.x + 24, y: position.y - 16});
   assert.deepEqual(elastic.planElasticMovement(document, "card-B", 2, 1), []);
   assert.deepEqual(weights(elastic.planElasticMovement(document, "card-A", 2, 1, connections)), [["card-A", 1]]);
   document = elastic.setElasticAnchor(document, "card-B", false);

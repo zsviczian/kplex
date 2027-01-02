@@ -781,6 +781,32 @@ function fullBatchBuilder(f, hot, current) {
   return new sourceModules.GraphBuilder(plugin, f.app, hot, parser, f.cache, current, new Map(), f.acquisition);
 }
 
+test("full compiler rejects a native file changed between verification and binding", async () => {
+  const browser = await chromiumHarness(bundle);
+  try {
+    assert(await browser.evaluate(contributorBrowserInitialize));
+    assert(await browser.evaluate(`(async () => {
+      const f = await fixture('native-binding-after-edit');
+      try {
+        const file = f.add('A.md');
+        const body = sourceModules.parseBodyMetadata('');
+        ok(await f.cache.putBody(file.path, file.stat.mtime, body), 'Seed a reusable body');
+        const builder = (${fullBatchBuilder.toString()})(f, new Map(), () => true);
+        const first = await builder.build({acquireSources: false, onPhase: phase => {
+          if (phase === 'bind-graph') file.stat.mtime++;
+        }});
+        equal(first, null, 'Do not publish an occurrence bound to changed native input');
+        equal(builder.wasNativeBindingRejected, true, 'Distinguish a binding rejection from a compiler failure');
+        ok(await f.cache.putBody(file.path, file.stat.mtime, body), 'Store the replacement body');
+        const retry = await builder.build({acquireSources: false});
+        ok(retry?.pages.get(file.path)?.file === file, 'Retry binds the current native file');
+        equal(builder.wasNativeBindingRejected, false, 'The reason belongs to the rejected run');
+      } finally {f.close();}
+      return true;
+    })()`));
+  } finally {await browser.cleanup();}
+});
+
 /** The desktop hot set spans 1,200 files. Interrupt an otherwise fully durable build
  * after the 1,236th entry is remembered but before progress advances from 1,235.
  * Its retry must survive the first 36 insertions evicting later hits in that batch. */

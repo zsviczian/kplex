@@ -636,6 +636,7 @@ test("visible metadata preview captures the event's new source revision", async 
   const handlers = new Map(), file = { path: "Visible.md", extension: "md", stat: { mtime: 2, size: 20 } };
   const captures = [], visible = [], presentation = [];
   const context = { reactiveIndexListenersRegistered: false, indexDirtyRevision: 0,
+    isInterruptedGraphStartup: () => false,
     app: { vault: { on: () => ({}), getFileByPath: path => path === file.path ? file : null },
       metadataCache: { on: (kind, callback) => { handlers.set(kind, callback); return {}; } } },
     registerEvent: () => {}, pruneManagedMetadataWrites: () => {}, managedMetadataWrites: new Map(),

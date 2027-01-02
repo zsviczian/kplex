@@ -60,6 +60,7 @@ export function ThoughtNode({
   settings,
   selected,
   keyboardSelected = false,
+  groupSelected = false,
   keyboardId,
   highlighted,
   dimmed,
@@ -104,6 +105,7 @@ export function ThoughtNode({
   settings: KplexSettings;
   selected: boolean;
   keyboardSelected?: boolean;
+  groupSelected?: boolean;
   keyboardId?: string;
   highlighted: boolean;
   dimmed: boolean;
@@ -219,6 +221,7 @@ export function ThoughtNode({
   const classes = [
     selected ? "is-selected" : "",
     keyboardSelected ? "is-keyboard-selected" : "",
+    groupSelected ? "is-group-selected" : "",
     contextualGates ? "has-contextual-gates" : "",
     spatialId ? "is-spatial-card" : "",
     spatialAnchored ? "is-spatial-anchored" : "",
@@ -272,6 +275,7 @@ export function ThoughtNode({
     aria-label={group ? translate("groups.unfold", { name: node.label, count: group.groupMembers?.length ?? 0 }) : undefined}
     data-kplex-keyboard-id={keyboardId}
     aria-current={keyboardSelected ? "true" : undefined}
+    data-kplex-group-selected={groupSelected || undefined}
     draggable={nativeDraggable}
     onDragStart={/** Legacy bodies and explicit export handles delegate the same exact occurrence. */ (event: ReactDragEvent<HTMLDivElement>) => {
       const target = event.target as Element;

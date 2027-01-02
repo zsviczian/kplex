@@ -8,7 +8,10 @@ import ts from "typescript";
 import test from "node:test";
 import {loadPortableModules} from "./support/portableTypeScript.mjs";
 const {exports: creationOwners}=loadPortableModules(["src/application/creationProperties.ts", "src/adapters/obsidian/creationProperties.ts", "src/adapters/obsidian/tagNoteType.ts", "src/core/plex/nodeProperties.ts", "src/core/contracts/fieldName.ts", "src/core/graph/relations.ts", "src/adapters/obsidian/indexPathPolicy.ts"],{
-  obsidian:'exports.parseFrontMatterTags=()=>{throw Error("Native tag parsing is outside this finite composer fixture")};',
+  obsidian:`exports.parseFrontMatterTags=({tags})=>{
+    if (!Array.isArray(tags) || tags.some(tag=>typeof tag!=="string")) throw Error("Only native tag lists are covered by this fixture");
+    return tags.map(tag=>tag.startsWith("#")?tag:"#"+tag);
+  };`,
 });
 
 /** Compile the actual callback or method with injected capabilities, keeping production control flow intact. */
@@ -580,6 +583,39 @@ test("folder-child creation permits a parent's basename but rejects an exact des
   assert.equal(await create.call(context, {isFolder:true, path:"folder:A/B"}, "test file", "markdown"), null);
   assert.equal(requests.length, 1, "The same-folder collision must not reach creation");
   assert.equal(files.get(parent.path), parent, "The original parent's file is untouched");
+});
+
+test("folder-child creation writes the selected note type after template completion and before publication", async () => {
+  const create = production("createNewNodeInFolder", {normalizePath: path => path}, "src/main.ts");
+  const applyNewNoteCreationMetadata = production("applyNewNoteCreationMetadata", {}, "src/main.ts");
+  const folder = {path: "Books"}, graphFolder = {isFolder: true, path: "folder:Books"};
+  const child = {path: "Books/New.md", extension: "md"};
+  const automation = deferred(), frontmatter = {"Note Type": "template", tags: ["template", "existing"], status: "draft"};
+  const observed = [];
+  const context = {
+    settings: {noteTypeField: "Note type"}, translator: key => key, unloading: false,
+    app: {vault: {getRoot: () => ({}), getFolderByPath: () => folder, getFileByPath: path => path === child.path ? child : null}},
+    validateRelatedNoteName: () => ({valid: true, existing: null, stem: "New"}),
+    createNewFileInFolder: async () => {await automation.promise; return child;},
+    applyNewNoteCreationMetadata,
+    writeCreatedNodeDisplayName: async () => "", configuredDisplayNameField: () => null,
+    mutateCreatedNodeMetadata: async (file, fields, mutate) => {
+      assert.equal(file, child);
+      assert.deepEqual([...fields], ["note-type", "tags"]);
+      mutate(frontmatter);
+      observed.push("metadata");
+    },
+    index: {withForegroundPriority: work => work(), insertCreatedFile: file => {observed.push("published");return file;}},
+  };
+  const result = create.call(context, graphFolder, "New", "excalidraw", folder, "Templates/Draw.md", "media/book");
+  assert.deepEqual(observed, []);
+  automation.resolve();
+  assert.equal(await result, child);
+  assert.deepEqual(observed, ["metadata", "published"]);
+  assert.deepEqual(frontmatter, {"Note Type": "media/book", tags: ["template", "existing", "media/book"], status: "draft"});
+  observed.length = 0;
+  assert.equal(await create.call(context, graphFolder, "New", "markdown", folder), child);
+  assert.deepEqual(observed, ["published"], "An empty draft must preserve template metadata");
 });
 
 /** A pathful unresolved reference preserves its exact folder and explicit/default display alias without creating files. */
@@ -1246,7 +1282,7 @@ test("Placeholder support projects policy and endpoint changes onto the physical
 
 for(const surface of ["folder","ghost"])test(`${surface} creation tabs preserve independent templates and remember only explicit unlocked tab selections`, () => {
   let rendered;const effects=[],preferences=[],choices={files:[{path:"Templates/Note.md",kind:"markdown"},{path:"Drawings/Note.md",kind:"excalidraw"}],root:"",selected:"",validate:assert.fail};
-  const context={templateChoices:choices,templateRoot:{render:tree=>{rendered=tree;}},selectedKind:"markdown",templatePath:"",templateKind:undefined,
+  const context={templateChoices:choices,templateRoot:{render:tree=>{rendered=tree;}},selectedKind:"markdown",templatePath:"",templateKind:undefined,noteType:"",
     creationTabControl:{value:null,onChange:kind=>preferences.push(kind)},
     templatePaths:{markdown:"",excalidraw:""},opened:true,creating:false,pending:false,partialFile:null,partialKind:null,partialDaily:false,
     excalidrawAvailable:true,translate:key=>key,plugin:{isExcalidrawAvailable:()=>context.excalidrawAvailable,translator:key=>key},

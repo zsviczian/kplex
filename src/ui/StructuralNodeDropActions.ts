@@ -3,7 +3,7 @@ import { Notice, type App, type TFile, type TFolder, type Modal, type TAbstractF
 import type { GraphPage, RelationshipRole } from "../types";
 import type { Translator } from "../lang";
 import { graphTagValue, hasYamlTagMembership } from "../adapters/obsidian/tagMembership";
-import { preparePhysicalMove, prepareNativeMove, commitPhysicalMove, type PhysicalMovePreparation } from "../adapters/obsidian/physicalNodeMove";
+import { preparePhysicalMove, preparePhysicalMoves, prepareNativeMove, commitPhysicalMove, type PhysicalMovePreparation } from "../adapters/obsidian/physicalNodeMove";
 import { assignTag, demoteNoteType, noteTypeSelection, unlinkTagAssignment, setNoteType, ensureNoteTypeMembership, NoteTypeChangedError, type NoteTypeSelection, type TagAssignment } from "../adapters/obsidian/tagNoteType";
 import {initializeNoteProperties} from "../adapters/obsidian/noteTypeProperties";
 import type {NodeProperty} from "../core/plex/nodeProperties";
@@ -70,6 +70,22 @@ export class StructuralNodeDropActions {
   /** Files and canvas folder drags carry native endpoints even while the source graph is cold. */
   openFolderMove(source: TFolder, target: TFolder, immediateMove: boolean, current?: () => boolean): boolean {
     return !this.disposed && this.openMove(prepareNativeMove(this.app, source, target), immediateMove, current);
+  }
+
+  /** One review lists every physical source before the group can move. */
+  openGroupMove(pages: readonly GraphPage[], folder: GraphPage, current: () => boolean): boolean {
+    if (this.disposed || !current()) return false;
+    const result = preparePhysicalMoves(this.app, pages, folder);
+    if (!result.ok) {new Notice(this.translate(`moveNode.${result.reason}`)); return true;}
+    if (result.plans.some(plan => this.moving.has(plan.source))) return false;
+    for (const plan of result.plans) this.moving.add(plan.source);
+    const modal = new MoveToFolderModal(this.app, result.plans, this.translate, () => !this.disposed && current(), () => {
+      this.dialogs.delete(modal);
+      for (const plan of result.plans) this.moving.delete(plan.source);
+    });
+    this.dialogs.add(modal);
+    modal.open();
+    return true;
   }
 
   /** Share confirmation, preference handling and guarded native rename across all physical drops. */

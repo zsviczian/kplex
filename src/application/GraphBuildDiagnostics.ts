@@ -3,7 +3,7 @@
 import type { ActivityOutcome } from "./IndexingActivity";
 
 export const GRAPH_BUILD_LIMIT = 6;
-export const GRAPH_BUILD_RETRY_REASONS = ["source-change", "source-ready", "topology-change"] as const;
+export const GRAPH_BUILD_RETRY_REASONS = ["source-change", "source-ready", "topology-change", "native-binding-rejected"] as const;
 export const GRAPH_BUILD_TRIGGERS = ["direct", "manual", "user-request", "settings", "interval", "coalesced-backlog",
   "view-open", "view-visible", "metadata:changed", "vault:create", "vault:create-markdown", "vault:delete",
   "vault:delete-folder-failed", "vault:rename-folder", "vault:rename-folder-failed", "vault:snapshot-structure", "kplex:create-during-rebuild",
@@ -11,7 +11,7 @@ export const GRAPH_BUILD_TRIGGERS = ["direct", "manual", "user-request", "settin
   "startup:post-initial-backlog", "startup:source-adoption", "unknown"] as const;
 export const GRAPH_BUILD_PHASES = ["structure", "host-links", "foreground-preview", "body-prewarm", "notes", "verify-structure",
   "relationships", "bind-graph", "presentation", "publication"] as const;
-export const GRAPH_BUILD_FAILURES = ["compiler-incomplete", "body-input-changed", "body-unavailable", "presentation-incomplete", "presentation-changed", "semantic-policy-changed", "exception"] as const;
+export const GRAPH_BUILD_FAILURES = ["compiler-incomplete", "body-input-changed", "body-unavailable", "native-binding-rejected", "presentation-incomplete", "presentation-changed", "semantic-policy-changed", "exception"] as const;
 export const GRAPH_BUILD_CANCELLATIONS = ["folder-create", "attachment-create", "folder-delete", "folder-rename", "view-closed", "view-hidden",
   "semantic-policy-changed", "cache-purge", "placeholder-materialized", "unload", "unspecified"] as const;
 

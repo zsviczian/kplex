@@ -30,6 +30,14 @@ export class Setting {constructor(parent){this.settingEl=element(parent,'div');t
  addDropdown(callback){const input=element(this.settingEl,'select');callback({addOption(value,label){element(input,'option',{text:label,attr:{value}});return this},setValue(value){input.value=value;return this},onChange(callback){input.addEventListener('change',()=>callback(input.value));return this}});return this}
  addButton(callback){const input=element(this.settingEl,'button');callback({buttonEl:input,setButtonText(value){input.textContent=value;return this},setIcon(){return this},setCta(){return this},setDisabled(value){input.disabled=value;return this},onClick(callback){input.addEventListener('click',callback);return this}});return this}}
 export function getIcon(){return null;}
+export function getAllTags(){return [];}
+export function parseFrontMatterTags(){return [];}
+export class AbstractInputSuggest {
+ constructor(app,input){this.app=app;this.input=input}
+ setValue(value){this.input.value=value}
+ open(){}
+ close(){}
+}
 export class FuzzySuggestModal {
  constructor(app){this.app=app;this.closed=false;this.inputEl=document.createElement('input');this.modalEl=element(document.createElement('div'),'div')}
  setPlaceholder(value){this.placeholder=value}

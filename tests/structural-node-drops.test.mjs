@@ -386,6 +386,27 @@ test('move planning handles files, attachments and folders, root destinations an
  for(const collision of [()=>f.file('B/Note.md',f.b),()=>f.folder('B/Note.md',f.b)]){collision();assert.equal(api.prepareNativeMove(f.app,f.source,f.b).reason,'conflict');f.nodes.delete('B/Note.md')}
  const attachment=f.file('A/Picture.png',f.a);assert.equal(api.preparePhysicalMove(f.app,page({file:attachment}),page({path:'folder:B',isFolder:true})).ok,true);
 });
+test('group moves collapse nested sources and reject collisions before moving any member',async()=>{
+ const f=fixture(), folder=value=>page({path:'folder:'+value.path,isFolder:true}), note=value=>page({path:value.path,file:value});
+ const outside=f.file('Outside.md'), destination=folder(f.b);
+ const prepared=api.preparePhysicalMoves(f.app,[note(f.source),folder(f.child),folder(f.a),note(outside)],destination);
+ assert(prepared.ok);
+ assert.deepEqual(prepared.plans.map(plan=>plan.destination),['B/A','B/Outside.md']);
+ const duplicate=f.file('A/Outside.md',f.a);
+ assert.deepEqual(api.preparePhysicalMoves(f.app,[note(outside),note(duplicate)],destination),{ok:false,reason:'conflict'});
+ const renamed=[];
+ f.app.fileManager.renameFile=async (source,path)=>renamed.push([source.path,path]);
+ const modal=new api.MoveToFolderModal(f.app,prepared.plans,translate,()=>true,()=>{});
+ modal.opened=true;
+ modal.feedback={};
+ f.file('B/Outside.md',f.b);
+ await modal.submit();
+ assert.deepEqual(renamed,[]);
+ assert.match(modal.feedback.textContent,/moveNode.conflict/);
+ f.nodes.delete('B/Outside.md');
+ await modal.submit();
+ assert.deepEqual(renamed,[['A','B/A'],['Outside.md','B/Outside.md']]);
+});
 test('confirmation rejects replaced/renamed source or destination and newly occupied names',()=>{
  for(const change of [f=>f.file(f.source.path,f.a),f=>{f.source.path='A/Renamed.md'},f=>f.folder('B'),f=>{f.b.path='C'},f=>f.file('B/Note.md',f.b)]){
   const f=fixture(),prepared=api.prepareNativeMove(f.app,f.source,f.b);change(f);assert.equal(api.revalidatePhysicalMove(f.app,prepared.plan).ok,false);

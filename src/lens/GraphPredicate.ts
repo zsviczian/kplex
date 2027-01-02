@@ -1,4 +1,5 @@
 import type { App } from "obsidian";
+import type { GraphPage } from "../types";
 import {
   createLegacyPropertyProvider,
   predicateContextFromLegacy,
@@ -17,12 +18,12 @@ export type GraphPredicateNodeContext = LegacyPredicateContext["node"];
 export class GraphPredicateEngine {
   readonly portable: CoreGraphPredicateEngine;
 
-  constructor(app: App) {
+  constructor(app: App, private readonly readNodeTags?: (page: GraphPage) => readonly string[]) {
     this.portable = new CoreGraphPredicateEngine(createLegacyPropertyProvider(app));
   }
 
   matches(predicate: CompiledGraphPredicate | null, context: LegacyPredicateContext): boolean {
     if (!predicate) return true;
-    return this.portable.matches(predicate, predicateContextFromLegacy(context));
+    return this.portable.matches(predicate, predicateContextFromLegacy(context, this.readNodeTags));
   }
 }

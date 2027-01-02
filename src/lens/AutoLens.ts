@@ -47,8 +47,8 @@ export function matchesAutoLensOntology(selection: AutoLensSelection, relation: 
 }
 
 /** Only projected pages and represented relationships contribute choices. */
-export function autoLensCatalog(pages: Iterable<Readonly<{path: string; tags: readonly string[]; isTag: boolean}>>,
-  relations: Iterable<LensRelation>, pairs?: ReadonlyMap<string, OntologyPair>): AutoLensCatalog {
+export function autoLensCatalog<Page extends Readonly<{path: string; tags: readonly string[]; isTag: boolean}>>(pages: Iterable<Page>,
+  relations: Iterable<LensRelation>, pairs?: ReadonlyMap<string, OntologyPair>, readTags: (page: Page) => readonly string[] = page => page.tags): AutoLensCatalog {
   const tags = new Map<string, string>(), ontology = new Map<string, string>();
   const addTag = (raw: string): void => {
     const tag = raw.trim().replace(/^#/, "");
@@ -56,7 +56,7 @@ export function autoLensCatalog(pages: Iterable<Readonly<{path: string; tags: re
   };
   for (const page of pages) {
     if (page.isTag && page.path !== TAG_ROOT_PATH) addTag(page.path.slice(4));
-    for (const tag of page.tags) addTag(tag);
+    for (const tag of readTags(page)) addTag(tag);
   }
   for (const relation of relations) for (const [key, name] of ontologyChoices(relation, pairs)) ontology.set(key, name);
   const compare = (a: readonly [string, string], b: readonly [string, string]) => a[1].localeCompare(b[1], undefined, {sensitivity: "base", numeric: true});

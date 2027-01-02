@@ -4263,7 +4263,7 @@ export class ObsidianSourceAcquisition {
   /** Resolve a lexical stream using exactly the established Obsidian reference resolver. */
   private resolution(metadata: ParsedFileMetadata, file: TFile, cache: CachedMetadata, inspection: SourceInspection,
     reuseValues: boolean, reuseMetadata: boolean, current: () => boolean): SourceFamilyProducer {
-    const referenceHost = { metadataCache: this.app.metadataCache, includesTarget: (source: string, target: string) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataHost.resolvedLinkCount };
+    const referenceHost = { metadataCache: this.app.metadataCache, resolveLinkpath: this.metadataHost.resolveLinkpath, includesTarget: (source: string, target: string) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataHost.resolvedLinkCount };
     return async (emit) => {
       const resolve = async (record: StoredSourceFact | null): Promise<boolean> => {
         if (record?.kind === "reference-candidate") {

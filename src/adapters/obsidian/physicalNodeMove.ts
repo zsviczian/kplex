@@ -13,6 +13,33 @@ export type PhysicalMovePlan = Readonly<{
 }>;
 export type PhysicalMovePreparation = { ok: true; plan: PhysicalMovePlan } | { ok: false; reason: PhysicalMoveFailure };
 
+/** Validate every destination before a group move can begin. A selected folder already owns its descendants. */
+export function preparePhysicalMoves(app: App, pages: readonly GraphPage[], target: GraphPage):
+  {ok: true; plans: readonly PhysicalMovePlan[]} | {ok: false; reason: PhysicalMoveFailure} {
+  const paths = new Set(pages.filter(page => page.isFolder).map(page => graphFolder(app, page)));
+  const plans = new Map<TAbstractFile, PhysicalMovePlan>(), destinations = new Set<string>();
+  for (const page of pages) {
+    const source = page.isFolder ? graphFolder(app, page) : page.file;
+    let covered = false;
+    for (let parent = source?.parent; parent; parent = parent.parent) {
+      if (paths.has(parent)) {covered = true; break;}
+    }
+    if (covered) continue;
+    const prepared = preparePhysicalMove(app, page, target);
+    if (!prepared.ok) {
+      if (prepared.reason === "same") continue;
+      return prepared;
+    }
+    const {plan} = prepared;
+    if (plans.has(plan.source)) continue;
+    const key = plan.destination.toLowerCase();
+    if (destinations.has(key)) return {ok: false, reason: "conflict"};
+    destinations.add(key);
+    plans.set(plan.source, plan);
+  }
+  return plans.size ? {ok: true, plans: [...plans.values()]} : {ok: false, reason: "same"};
+}
+
 /** Accept only exact physical endpoints; no name rewriting, auto-created destination or overwrite. */
 export function preparePhysicalMove(app: App, origin: GraphPage, target: GraphPage): PhysicalMovePreparation {
   if (origin.transient || target.transient || !target.isFolder || origin.isTag || origin.url || (!origin.file && !origin.isFolder)) return { ok: false, reason: "unsupported" };
