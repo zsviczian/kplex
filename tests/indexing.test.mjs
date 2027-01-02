@@ -39,6 +39,7 @@ const deleteNodeModalSource = readFileSync(join(root, "src/ui/DeleteNodeModal.ts
 const createFolderNoteModalSource = readFileSync(join(root, "src/ui/CreateFolderNoteModal.ts"), "utf8");
 const gateTooltipSource = readFileSync(join(root, "src/ui/gateTooltipPresentation.ts"), "utf8");
 const plexFilterSource = readFileSync(join(root, "src/ui/PlexFilter.tsx"), "utf8");
+const nodeSortOrderSource = readFileSync(join(root, "src/core/plex/nodeSortOrder.ts"), "utf8");
 const simpleFilterSource = readFileSync(join(root, "src/lens/SimplePlexFilter.ts"), "utf8");
 const longPressTooltipSource = readFileSync(join(root, "src/ui/LongPressTooltip.ts"), "utf8");
 const graphBuilderSource = readFileSync(join(root, "src/index/GraphBuilder.ts"), "utf8");
@@ -381,7 +382,8 @@ assert(appSource.includes("plugin.isManagedCreatedFile(trackedFile)"), "A select
 assert(mainSource.includes('if (file.extension !== "md") this.scheduleRebuild("kplex:create-during-rebuild")'), "Only a managed non-Markdown creation retains the structural catch-up reason");
 assert(!appSource.includes("plugin.settings.toolbarExpanded ?"), "Visibility controls must no longer depend on an expanded-toolbar overflow state");
 assert(plexFilterSource.includes("kplex-filter-visibility-grid"), "Node-type visibility controls must live in the Filter / Graph Lenses popover");
-assert(plexFilterSource.includes('option value="connections-desc"'), "Filter panel must expose connection-count sorting");
+assert(plexFilterSource.includes("{NODE_SORT_OPTIONS.map(") && nodeSortOrderSource.includes('["connections-desc", "filter.sortConnectionsDesc"]'),
+  "Filter panel must expose connection-count sorting through the shared node-order options");
 assert(simpleFilterSource.includes("buildGraphLensSimpleConditionExpression"), "Quick filter must compile through the same field/operator model as Graph Lenses");
 assert(plexFilterSource.includes('label: translate("filter.operatorDoesNotHaveTag")'), "Quick lens must expose an explicit localized negative tag filter");
 assert(!appSource.includes('translate("toolbar.refreshKplex")'), "Manual full-index rebuild must stay out of the always-visible toolbar");
