@@ -161,7 +161,8 @@
  * close subtree/native inputs independently of unrelated graph publications. Per-file commit
  * receipts retire coordinator backlog before subscriber notifications can deliver later edits.
  */
-import {canIndexPath, indexedFile, indexedFiles, canIndexNodePath, indexableBody, indexableFrontmatter} from "../adapters/obsidian/indexPathPolicy";
+import {canIndexPath, indexedFile, indexedFiles, canIndexNodePath, indexableBody, indexableFrontmatter, indexedLinkCoordinate} from "../adapters/obsidian/indexPathPolicy";
+import {isDetachedVaultFile, recoverVaultLinkCase} from "../adapters/obsidian/vaultFileIdentity";
 import {captureAttachmentVisibility, isAttachmentVisible, attachmentVisibilitySignature} from "../core/plex/attachmentVisibility";
 import {GATE_ANALYTICS_ROLES, summarizeGateAnalytics, type GateAnalytics, type GateAnalyticsRole, type GateAnalyticsRow, type GateAnalyticsTarget} from "../core/plex/gateAnalytics";
 import {CLASSIC_NEIGHBOR_ROLES, classicSiblingCandidateLimit, projectClassicNeighborhood} from "../core/plex/views/classic/projection";
@@ -5537,6 +5538,11 @@ export class GraphIndex {
    * update at the same synchronous publication boundary without granting semantic authority.
    */
   get(path: string): GraphPage | undefined {
+    const saved = this.state.pages.get(path);
+    if (saved && !saved.isFolder && !saved.isTag && !saved.url) {
+      if (saved.file ? isDetachedVaultFile(this.app.vault, saved.file) : path.includes("/"))
+        path = indexedLinkCoordinate(this.app, path, !saved.file);
+    }
     if (!canIndexNodePath(this.app, path)) return undefined;
     if (path === TAG_ROOT_PATH) return this.tagRootPage();
     if (/^(?:https?|obsidian):\/\//i.test(path)) {
@@ -7372,7 +7378,7 @@ export class GraphIndex {
           for (const path of [...missingFileBindings]) {
             const page = next.pages.get(path);
             const file = this.app.vault.getAbstractFileByPath(path);
-            if (!page || !(file instanceof TFile)) continue;
+            if (!page || !(file instanceof TFile) || isDetachedVaultFile(this.app.vault, file)) continue;
             page.file = file;
             if (file.extension === "md" && typeof page.mtime === "number" && file.stat.mtime !== page.mtime) modifiedMarkdownPaths.add(file.path);
             missingFileBindings.delete(path);
@@ -12737,6 +12743,8 @@ export class GraphIndex {
     if (!canIndexNodePath(this.app, page.path)) return false;
     if (settings.excludeFilepaths.some((prefix) => page.path.startsWith(prefix))) return false;
     const isVirtual = !page.file && !page.isFolder && !page.isTag && !page.url;
+    if (page.file ? isDetachedVaultFile(this.app.vault, page.file)
+      : isVirtual && recoverVaultLinkCase(this.app.vault, page.path, true)) return false;
     const isAttachment = Boolean(page.file && page.file.extension !== "md");
     if (!settings.showVirtualNodes && isVirtual) return false;
     if (isAttachment && !isAttachmentVisible(page.file?.extension ?? "", settings)) return false;

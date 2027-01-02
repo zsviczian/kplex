@@ -1,6 +1,7 @@
 import type {App, CachedMetadata, EventRef, FileSystemAdapter, TAbstractFile, TFile, TFolder} from "obsidian";
 import {neverIndexMatcher, normalizeNeverIndexPaths} from "../../core/graph/neverIndexPaths";
 import {iterateLinkReferencesFromValue, type ParsedBodyMetadata} from "../../core/parser/metadata";
+import {currentVaultFile, isDetachedVaultFile, recoverVaultLinkCase} from "./vaultFileIdentity";
 
 /** One policy per native vault lifetime. Source adapters keep and publish native file identities. */
 const policies = new WeakMap<App, {eligible: (path: string) => boolean; hasObsidianRules: boolean}>();
@@ -110,7 +111,18 @@ export function indexedFiles<T extends TAbstractFile>(app: App, files: T[]): T[]
 
 /** Registered paths are authoritative for all physical node and source lookups. */
 export function indexedFile(app: App, path: string): TFile | null {
-  return canIndexPath(app, path) ? app.vault.getFileByPath(path) : null;
+  const file = canIndexPath(app, path) ? app.vault.getFileByPath(path) : null;
+  return file && isDetachedVaultFile(app.vault, file) ? null : file;
+}
+
+/** Preserve every ordinary host binding and repair a detached case alias before using it. */
+export function indexLinkDestination(app: App, link: string, owner: string): TFile | null {
+  return currentVaultFile(app.vault, app.metadataCache.getFirstLinkpathDest?.(link, owner) ?? null);
+}
+
+/** Reverse indexing and source selection use the same coordinate as aggregate link compilation. */
+export function indexedLinkCoordinate(app: App, path: string, unresolved = false): string {
+  return recoverVaultLinkCase(app.vault, path, unresolved)?.path ?? path;
 }
 
 /** Handle both exact target identities and literal references that may still be unresolved. */
@@ -140,9 +152,11 @@ export function canIndexReference(app: App, owner: string, raw: string): boolean
     try {link = decodeURIComponent(link);} catch { /* The host also accepts undecodable names. */ }
   }
   link = link.split("#", 1)[0].replaceAll("\\", "/");
-  const dest = app.metadataCache.getFirstLinkpathDest?.(link, owner);
+  const dest = indexLinkDestination(app, link, owner);
   if (dest) return eligible(dest.path);
   const direct = link.replace(/^\/+/, "");
+  const recovered = recoverVaultLinkCase(app.vault, direct, true);
+  if (recovered && !eligible(recovered.path)) return false;
   if (!eligible(direct) || !eligible(direct + ".md")) return false;
   if (link.startsWith("/")) return true;
   const segments = owner.split("/").slice(0, -1);

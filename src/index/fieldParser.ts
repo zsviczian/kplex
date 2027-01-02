@@ -9,7 +9,7 @@
  * Mutation checks may retain occurrence multiplicity through the same resolver stream; legacy
  * extraction still deduplicates targets and never creates a competing reference grammar.
  */
-import {canIndexReference} from "../adapters/obsidian/indexPathPolicy";
+import {canIndexReference, indexLinkDestination} from "../adapters/obsidian/indexPathPolicy";
 import { yieldToHostTask } from "../adapters/obsidian/yieldToHostTask";
 import { canonicalWebUrl } from "../adapters/obsidian/urlIdentity";
 import type { App, CachedMetadata, TFile } from "obsidian";
@@ -157,7 +157,7 @@ function resolveLink(app: App, raw: string, hostPath: string): string {
   try { candidate = decodeURIComponent(candidate); } catch { /* keep raw */ }
   const hash = candidate.indexOf("#");
   if (hash >= 0) candidate = candidate.slice(0, hash);
-  const dest = app.metadataCache.getFirstLinkpathDest(candidate, hostPath);
+  const dest = indexLinkDestination(app, candidate, hostPath);
   return dest?.path ?? candidate;
 }
 

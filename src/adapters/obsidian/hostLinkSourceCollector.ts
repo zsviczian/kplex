@@ -3,7 +3,8 @@
  * Markdown occurrences. Cached replay shares the same record constructor; no semantic role is
  * selected here, and the caller owns host revisions and publication.
  */
-import { TFile } from "obsidian";
+import { TFile, type Vault } from "obsidian";
+import {currentVaultFile, isCaseInsensitiveVault, isDetachedVaultFile, recoverVaultLinkCase} from "./vaultFileIdentity";
 import { nodeId, type GraphNodeKind } from "../../core/graph/model";
 import {
   MAX_NORMALIZED_SOURCE_RECORDS_PER_BATCH,
@@ -23,9 +24,7 @@ export type HostLinkMap = Readonly<Record<string, Readonly<Record<string, number
 export type HostLinkSourceCollectorHost = Readonly<{
   includes?(path: string): boolean;
   includesTarget?(source: string, target: string): boolean;
-  vault: Readonly<{
-    getFileByPath(path: string): TFile | null;
-  }>;
+  vault: Pick<Vault, "getFileByPath"> & Partial<Pick<Vault, "getRoot" | "adapter">>;
   metadataCache: Readonly<{
     resolvedLinks: HostLinkMap;
     unresolvedLinks: HostLinkMap;
@@ -127,7 +126,7 @@ function sourceRef(host: HostLinkSourceCollectorHost, path: string): SourceEntit
 }
 
 function resolvedTargetRef(host: HostLinkSourceCollectorHost, path: string): SourceEntityRef {
-  const file = host.vault.getFileByPath(path);
+  const file = currentVaultFile(host.vault, host.vault.getFileByPath(path));
   return file instanceof TFile ? materializedFileRef(file) : missingFileRef(path);
 }
 
@@ -144,9 +143,11 @@ export function hostLinkRecord(
   occurrenceCount: number,
   kind: HostLinkOccurrence["kind"],
 ): HostLinkOccurrence {
-  const targetEntity = kind === "obsidian-link" ? resolvedTargetRef(host, targetPath) : unresolvedRef(targetPath);
+  const recovered = kind === "unresolved-link" ? recoverVaultLinkCase(host.vault, targetPath, true) : null;
+  const targetEntity = recovered ? materializedFileRef(recovered)
+    : kind === "obsidian-link" ? resolvedTargetRef(host, targetPath) : unresolvedRef(targetPath);
   return {
-    kind,
+    kind: recovered ? "obsidian-link" : kind,
     source,
     sourceRevision: revision,
     provenance: { surface: "host", definition: kind === "obsidian-link" ? "resolvedLinks" : "unresolvedLinks" },
@@ -155,7 +156,7 @@ export function hostLinkRecord(
       // MetadataCache maps expose the selected target identity/count, not the literal Markdown
       // spelling, heading, or physical location. Do not fabricate information the host map lacks.
       rawTarget: targetPath,
-      resolvedBy: kind === "obsidian-link" ? "host" : "unresolved",
+      resolvedBy: recovered || kind === "obsidian-link" ? "host" : "unresolved",
     },
     occurrenceCount,
   };
@@ -317,6 +318,10 @@ export class ObsidianHostLinkSourceCollector {
       const phase = ownerOrder ? kind === "obsidian-link" ? ownerOrder.resolved : ownerOrder.unresolved : undefined;
       for (const [sourcePath, targets] of this.sourceEntries(map)) {
         if (this.host.includes?.(sourcePath) === false) continue;
+        if (isCaseInsensitiveVault(this.host.vault)) {
+          const owner = this.host.vault.getFileByPath(sourcePath);
+          if (owner && isDetachedVaultFile(this.host.vault, owner)) continue;
+        }
         if (phase) {
           capturedOwners += 1;
           capturedBytes += encodedBytes(JSON.stringify(sourcePath)) + (phase.length ? 1 : 0);

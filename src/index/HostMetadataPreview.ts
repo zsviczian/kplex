@@ -28,7 +28,7 @@
  * Per-subtree observations survive unrelated host waves, while exact selected metadata closes again
  * at publication. Removed tags retire their revision entries; monotonic tokens prevent resurrection ABA.
  */
-import {canIndexPath, indexedFile, indexedFiles, canIndexReference, indexableMetadata} from "../adapters/obsidian/indexPathPolicy";
+import {canIndexPath, indexedFile, indexedFiles, canIndexReference, indexableMetadata, indexedLinkCoordinate} from "../adapters/obsidian/indexPathPolicy";
 import {ontologyConfiguration} from "../core/contracts/ontologyConfiguration";
 import { getAllTags, TFile, TFolder, type App } from "obsidian";
 import { NormalizedGraphCompiler, type GraphCompilerRuntime, type GraphCompilerSettings, type PortableGraphCompilation } from "../core/graph/compiler";
@@ -129,6 +129,8 @@ export class HostMetadataPreview {
   private readonly incoming = new Map<string, Set<string>>();
   private readonly unresolvedOutgoing = new Map<string, Set<string>>();
   private readonly unresolvedIncoming = new Map<string, Set<string>>();
+  /** Only corrected coordinates need an extra lookup when selecting a reverse link. */
+  private readonly correctedSpellings = new Map<string, Set<string>>();
   /** Metadata-only lookup acceleration; facts/roles remain owned by the structural collector/compiler. */
   private readonly tagsByFile = new Map<string, ReadonlySet<string>>();
   private readonly tagMembers = new Map<string, Set<string>>();
@@ -147,6 +149,16 @@ export class HostMetadataPreview {
     private readonly settings: () => KplexSettings,
     private readonly runtime: GraphCompilerRuntime,
   ) {}
+
+  private linkCoordinate(path: string, unresolved: boolean): string {
+    const current = indexedLinkCoordinate(this.app, path, unresolved);
+    if (current !== path) {
+      let spellings = this.correctedSpellings.get(current);
+      if (!spellings) this.correctedSpellings.set(current, spellings = new Set());
+      spellings.add(path);
+    }
+    return current;
+  }
 
   /** Build the lightweight reverse map once, yielding between host edges without reading note text. */
   initializeBacklinks(): Promise<void> {
@@ -201,7 +213,7 @@ export class HostMetadataPreview {
         if (this.disposed || !this.runtime.isCurrent()) return;
         let targets: Set<string> | undefined;
         for (const target in links[source]) {
-          if (links[source]?.[target] > 0 && canIndexReference(this.app, source, target)) (targets ??= new Set<string>()).add(target);
+          if (links[source]?.[target] > 0 && canIndexReference(this.app, source, target)) (targets ??= new Set<string>()).add(this.linkCoordinate(target, unresolved));
           if ((++processed & 255) === 0 && this.runtime.now() - startedAt >= this.runtime.sliceBudgetMs) {
             await this.runtime.yield();
             startedAt = this.runtime.now();
@@ -301,8 +313,11 @@ export class HostMetadataPreview {
   refreshSource(path: string): ReadonlySet<string> {
     if (this.disposed || !canIndexPath(this.app, path)) return new Set();
     this.revision += 1;
-    const targets = new Set(Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).filter(target => canIndexReference(this.app, path, target)));
-    const unresolved = new Set(Object.keys(this.app.metadataCache.unresolvedLinks?.[path] ?? {}).filter(target => this.app.metadataCache.unresolvedLinks?.[path][target] > 0 && canIndexReference(this.app, path, target)));
+    const targets = new Set(Object.keys(this.app.metadataCache.resolvedLinks[path] ?? {}).filter(target => canIndexReference(this.app, path, target))
+      .map(target => this.linkCoordinate(target, false)));
+    const unresolved = new Set(Object.keys(this.app.metadataCache.unresolvedLinks?.[path] ?? {})
+      .filter(target => this.app.metadataCache.unresolvedLinks?.[path][target] > 0 && canIndexReference(this.app, path, target))
+      .map(target => this.linkCoordinate(target, true)));
     const file = indexedFile(this.app, path);
     const affected = new Set([...(this.outgoing.get(path) ?? []), ...targets,
       ...(file ? this.observeTagSource(file) : this.removeTagSource(path)),
@@ -383,7 +398,8 @@ export class HostMetadataPreview {
     let inspected = 0;
     for (const target in this.app.metadataCache.resolvedLinks[path] ?? {}) {
       if (++inspected > MAX_PREVIEW_TARGETS) return null;
-      if (this.app.metadataCache.resolvedLinks[path][target] > 0 && canIndexReference(this.app, path, target) && !add(target)) return null;
+      if (this.app.metadataCache.resolvedLinks[path][target] > 0 && canIndexReference(this.app, path, target)
+        && !add(this.linkCoordinate(target, false))) return null;
     }
     for (const name in frontmatter) {
       if (!Object.prototype.hasOwnProperty.call(frontmatter, name) || !fields.has(normalizeFieldName(name))) continue;
@@ -428,6 +444,7 @@ export class HostMetadataPreview {
     this.incoming.clear();
     this.unresolvedOutgoing.clear();
     this.unresolvedIncoming.clear();
+    this.correctedSpellings.clear();
     this.tagsByFile.clear(); this.tagMembers.clear(); this.tagChildren.clear(); this.tagParents.clear(); this.tagRevisions.clear();
   }
 
@@ -574,7 +591,7 @@ export class HostMetadataPreview {
     // Direct neighbours also contribute frontmatter overrides for the center pair.
     for (const path in this.app.metadataCache.resolvedLinks[centerPath] ?? {}) {
       if (!options.completeHostCover && sources.size >= MAX_PREVIEW_SOURCES) break;
-      sources.add(path);
+      sources.add(this.linkCoordinate(path, false));
       if (sources.size > MAX_PREVIEW_RECORDS) { options.onUnavailable?.(); return null; }
     }
     if (options.completeHostCover) {
@@ -625,7 +642,7 @@ export class HostMetadataPreview {
         const metadata = mergeFileMetadata(indexableMetadata(this.app, path, cache), body ?? { inlineFields: {}, inlineFieldOccurrences: [], urls: [] });
         const host = metadataHost;
         if (!(await consume(new ObsidianMetadataSourceCollector(host, collectorRuntime, file, metadata, metadataSettings, "metadata")))) return null;
-        if (!(await consume(new ObsidianReferenceSourceCollector({ metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target),
+        if (!(await consume(new ObsidianReferenceSourceCollector({ metadataCache: this.app.metadataCache, resolveLinkpath: host.resolveLinkpath, includesTarget: (source, target) => canIndexReference(this.app, source, target),
           resolvedLinkCount: host.resolvedLinkCount }, collectorRuntime, file, metadata)))) return null;
         if (options.completeHostCover && !(await consume(new ObsidianMetadataSourceCollector(host, collectorRuntime,
           file, metadata, metadataSettings, "relations")))) return null;
@@ -642,18 +659,25 @@ export class HostMetadataPreview {
           // including zero and malformed counts, for the ordinary collector's validation.
           if (links && Object.prototype.propertyIsEnumerable.call(links, centerPath)) resolved[centerPath] = links[centerPath];
           if (missing && Object.prototype.propertyIsEnumerable.call(missing, centerPath)) unresolved[centerPath] = missing[centerPath];
+          for (const spelling of this.correctedSpellings.get(centerPath) ?? []) {
+            if (links && Object.prototype.propertyIsEnumerable.call(links, spelling)
+              && this.linkCoordinate(spelling, false) === centerPath) resolved[spelling] = links[spelling];
+            if (missing && Object.prototype.propertyIsEnumerable.call(missing, spelling)
+              && this.linkCoordinate(spelling, true) === centerPath) unresolved[spelling] = missing[spelling];
+          }
         } else {
           // The tiny initial preview retains its shared ordered prefix across both map families.
           let inspectedTargets = 0;
           for (const target in links ?? {}) {
             if (!options.completeHostCover && ++inspectedTargets > MAX_PREVIEW_TARGETS) break;
-            if (path === centerPath && !sources.has(target) && indexedFile(this.app, target)?.extension === "md") continue;
-            if (path !== centerPath && target !== centerPath) continue;
+            const current = this.linkCoordinate(target, false);
+            if (path === centerPath && !sources.has(current) && indexedFile(this.app, current)?.extension === "md") continue;
+            if (path !== centerPath && current !== centerPath) continue;
             resolved[target] = links[target];
           }
           for (const target in missing ?? {}) {
             if (!options.completeHostCover && ++inspectedTargets > MAX_PREVIEW_TARGETS) break;
-            if (path !== centerPath && target !== centerPath) continue;
+            if (path !== centerPath && this.linkCoordinate(target, true) !== centerPath) continue;
             unresolved[target] = missing[target];
           }
         }

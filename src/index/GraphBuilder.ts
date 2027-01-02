@@ -940,7 +940,7 @@ export class GraphBuilder {
       const cache = this.app.metadataCache.getFileCache(file) ?? (cachedFrontmatter ? { frontmatter: cachedFrontmatter } : null);
       if (this.mayHaveUrlProperties(cache?.frontmatter, body)) {
         const references = new ObsidianReferenceSourceCollector(
-          { metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
+          { metadataCache: this.app.metadataCache, resolveLinkpath: this.metadataSourceHost.resolveLinkpath, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount },
           { isCurrent: this.isCurrent, checkpoint: () => this.yieldToHost(), sourceRevision: () => 0 }, file,
           mergeFileMetadata(indexableMetadata(this.app, file.path, cache), body), { externalOnly: true });
         if (!(await this.collectPatchFinalSource(preparer, references))) return null;
@@ -1252,7 +1252,7 @@ export class GraphBuilder {
     );
     if (!(await this.collectPatchFinalSource(preparer, metadata))) return { outcome: "cancelled" };
     const references = new ObsidianReferenceSourceCollector(
-      { metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
+      { metadataCache: this.app.metadataCache, resolveLinkpath: this.metadataSourceHost.resolveLinkpath, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
     );
     if (!(await this.collectPatchFinalSource(preparer, references))) return { outcome: "cancelled" };
     const relations = new ObsidianMetadataSourceCollector(
@@ -1406,7 +1406,7 @@ export class GraphBuilder {
     if (!(await this.collectFinalCompilerSource(compiler, metadata))) return false;
 
     const references = new ObsidianReferenceSourceCollector(
-      { metadataCache: this.app.metadataCache, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
+      { metadataCache: this.app.metadataCache, resolveLinkpath: this.metadataSourceHost.resolveLinkpath, includesTarget: (source, target) => canIndexReference(this.app, source, target), resolvedLinkCount: this.metadataSourceHost.resolvedLinkCount }, runtime, file, meta,
     );
     if (!(await this.collectFinalCompilerSource(compiler, references))) return false;
 

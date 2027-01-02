@@ -103,6 +103,56 @@ for (const mode of ["eager", "on-demand"]) {
   });
 }
 
+test("a detached case-only path does not split a note or interrupt rebuilding relationships", async () => {
+  await runScenario(async defaults => {
+    const M = window.sourceModules, f = await fixture("stale-case-coordinate");
+    const actor = f.add("Actor.md");
+    const daily = f.add("Daily.md", "", {Attended: "[[input/Event]]"});
+    const event = f.add("Input/Event.md", "", {Earlier: "[[Actor]]"});
+    const root = new ContributorFolder(), input = new ContributorFolder(), detached = new ContributorFolder();
+    Object.assign(input, {path: "Input", name: "Input", parent: root, children: [event]});
+    Object.assign(detached, {path: "input", name: "input", children: []});
+    const stale = new ContributorFile("input/Event.md");
+    stale.parent = detached;
+    detached.children.push(stale);
+    event.parent = input; actor.parent = daily.parent = root; root.children = [input, actor, daily];
+    f.app.vault.getRoot = () => root;
+    f.app.vault.getName = () => "stale-case-coordinate";
+    f.app.vault.adapter = {insensitive: true};
+    f.app.vault.getFileByPath = path => path === stale.path ? stale : f.files.get(path) ?? null;
+    f.app.vault.getAbstractFileByPath = path => path === input.path ? input : f.app.vault.getFileByPath(path);
+    f.app.vault.getFolderByPath = path => path === input.path ? input : path === "" || path === "/" ? root : null;
+    f.app.metadataCache.getFirstLinkpathDest = raw => raw === "Actor" ? actor : raw === "input/Event" || raw === stale.path ? stale : null;
+    f.app.metadataCache.resolvedLinks = {[stale.path]: {[actor.path]: 1}, [event.path]: {[actor.path]: 1}, [daily.path]: {[stale.path]: 1}};
+    f.app.metadataCache.unresolvedLinks = {[daily.path]: {"input/Event": 1}};
+    f.metadata.get(daily.path).frontmatterLinks = [{link: "input/Event", original: "[[input/Event]]", key: "Attended"}];
+    const settings = {...defaults, hierarchy: {parents: ["Earlier"], children: [], leftFriends: ["Attended"], rightFriends: [],
+      previous: [], next: [], hidden: [], exclusions: []}, pinnedNodes: [], tagStyleList: [], excludeFilepaths: [],
+      indexingMode: "eager", indexingThrottle: "faster", backgroundIndexingEffort: 100};
+    const plugin = {app: f.app, settings, getIndexSourceRevision: () => 0};
+    const index = new M.GraphIndex(plugin, f.app);
+    try {
+      ok(await index.rebuild(), "A detached path could not abort a complete rebuild");
+      equal(index.getNeighborhood(actor.path)?.children.map(row => row.page.path), [event.path], "The actor has one physical child");
+      ok(index.evidenceBetween(event.path, daily.path).some(row => row.declaredByPath === daily.path
+        && row.declaredTargetPath === event.path && row.fieldName === "Attended"), "The daily note retained its exact ontology on the current spelling");
+      ok(!index.state.pages.has(stale.path) && !index.state.pages.has("input/Event"), "No stale physical or ghost copy was published");
+      const preview = await index.hostPreview.build(event.path, {completeHostCover: true});
+      ok(preview?.state.pages.has(daily.path), "The host preview finds reverse links using the old spelling");
+      f.app.vault.adapter.insensitive = false;
+      detached.parent = root;
+      root.children.push(detached);
+      f.files.set(stale.path, stale);
+      f.metadata.set(stale.path, {frontmatter: {Earlier: "[[Actor]]"}});
+      f.texts.set(stale.path, "");
+      ok(await index.rebuild(), "Case-sensitive vault can build both real notes");
+      equal(new Set(index.getNeighborhood(actor.path)?.children.map(row => row.page.path)).size, 2,
+        "Two real case-distinct files remain separate");
+    } finally {index.destroy(); f.close();}
+    return true;
+  }, centerGateSettings({showFolderNodes: true, showInferredNodes: true}));
+});
+
 test("native path patterns are captured and moves reconcile only changed coordinates", async () => {
   await runScenario(async () => {
     const M = window.sourceModules, f = await fixture("host-ignore-boundaries");

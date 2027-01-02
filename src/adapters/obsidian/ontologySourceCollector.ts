@@ -34,6 +34,7 @@ import {
 } from "../../core/parser/referenceValues";
 
 export type ReferenceSourceCollectorHost = Readonly<{
+  resolveLinkpath?(linkpath: string, sourcePath: string): TFile | null;
   metadataCache: Readonly<{
     getFirstLinkpathDest(linkpath: string, sourcePath: string): TFile | null;
   }>;
@@ -87,7 +88,8 @@ export function resolveObsidianReferenceTarget(host: ReferenceSourceCollectorHos
   // Preserve older nullable bindings for other trimmed/decoded-empty spellings.
   if (!candidate && reference.rawTarget !== "") return null;
   if (host.includesTarget?.(sourcePath, candidate) === false) return null;
-  const destination = host.metadataCache.getFirstLinkpathDest(candidate, sourcePath);
+  const destination = host.resolveLinkpath ? host.resolveLinkpath(candidate, sourcePath)
+    : host.metadataCache.getFirstLinkpathDest(candidate, sourcePath);
   // Ask the host for this genuine empty literal, but never fabricate an empty unresolved node.
   if (!candidate && !(destination instanceof TFile)) return null;
   return {
