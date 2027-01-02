@@ -252,12 +252,12 @@ test('a live retry explains why the pass restarted without replacing the activit
   progress:/** Comparison phase numbering is independent from a retry of the full check. */ ()=>({phase:'host-metadata-comparison',pass:1,processed:1,total:4}),
   sourceRetry:/** Missing native metadata ended the preceding attempt. */ ()=>({pass:2,reason:'metadata'}),
  };
- const states=['en','de','es','fr','nl','ja','zh-TW','ru'].map(/** Project the host's actual translated text. */ language=>{
+ const states=['en','de','es','fr','nl','ja','zh-TW','zh-CN','ru'].map(/** Project the host's actual translated text. */ language=>{
   owner.translator=createTranslator(language);
   return owner.getIndexStatus();
  });
  assert.equal(states[0].label,'Validating note metadata — 1 / 4 notes (25%)\nPass 2 · Note metadata was unavailable');
- assert.equal(new Set(states.map(/** Distinguish each translated retry explanation. */ state=>state.label.split('\n')[1])).size,8);
+ assert.equal(new Set(states.map(/** Distinguish each translated retry explanation. */ state=>state.label.split('\n')[1])).size,9);
  const host=await chromiumHarness(bundle.outputFiles[0].text);
  try{
   assert(await host.evaluate(`(()=>{

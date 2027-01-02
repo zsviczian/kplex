@@ -443,6 +443,7 @@ for (const file of [
   "src/lang/nl.ts",
   "src/lang/ru.ts",
   "src/lang/zh-TW.ts",
+  "src/lang/zh-CN.ts",
   "src/lang/index.ts",
   "src/types.ts",
   "src/core/contracts/videoUrl.ts",
