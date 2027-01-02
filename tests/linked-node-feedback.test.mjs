@@ -11,7 +11,7 @@ function fixture() {
   for (const page of [origin, target]) page.file.stat = {mtime: 1, ctime: 1, size: 0};
   let rows = [{page: target, role: "child", relationType: 1, typeDefinition: "children", linkDirection: null}], predicate = null;
   let lenses = M.EMPTY_GRAPH_LENS_SET, reads = 0;
-  const index = {plugin: {settings}, isVisiblePage: M.GraphIndex.prototype.isVisiblePage,
+  const index = {app: {vault: {getFileByPath: () => null}}, plugin: {settings}, isVisiblePage: M.GraphIndex.prototype.isVisiblePage,
     neighbours: (page, role) => {assert.equal(page, origin); reads++; return rows.filter(row => row.role === role);},
     titleFor: page => page.name, explainRelationship: () => ({decisions: []})};
   const engine = new M.GraphPredicateEngine({vault: {getFileByPath: path => path === target.path ? target.file : origin.file},

@@ -92,7 +92,7 @@ test('bound occurrence dimensions reach shared layout independently of attention
  const B1=result.scene.nodes.find(row=>row.occurrenceId==='repeat-above'),B2=result.scene.nodes.find(row=>row.occurrenceId==='repeat-below');
  assert.equal(B1.page,B2.page);assert.equal(B1.width,660);assert.equal(B1.height,370);assert.notEqual(B2.width,660);
  assert.equal(measurements[0].find(row=>row.id==='repeat-above').editor,true);assert.equal(measurements[0].find(row=>row.id==='repeat-below').editor,undefined);assert.deepEqual(legacyModes,[false]);
- const pinned=prepare([binding],()=>false);assert.equal(pinned.failure,false);assert.deepEqual(pinned.scene.nodes.map(row=>row.occurrenceId),['repeat-above'],'Lens filtering pins the exact live occurrence, not both note copies');
+ const pinned=prepare([binding],()=>false);assert.equal(pinned.failure,false);assert.deepEqual(pinned.scene.nodes.map(row=>row.occurrenceId),['look-here','repeat-above'],'Lens filtering keeps the required entry and pins only the exact live duplicate occurrence');
  const resized=prepare([{...binding,dimensions:{width:710,height:420}}]);assert.equal(resized.scene.boundEditors[0].binding.id,binding.id);assert.equal(resized.scene.nodes.find(row=>row.occurrenceId==='repeat-above').width,710);
  const collapsed=prepare([]);assert.equal(collapsed.failure,false);assert.equal(collapsed.scene.boundEditors,undefined);assert(measurements.at(-1).every(row=>row.editor===undefined));
 });

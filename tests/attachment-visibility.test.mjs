@@ -16,7 +16,7 @@ test('old attachment preferences migrate to all four groups and explicit nondefa
  const importedOn=M.importExcaliBrainGraphSettings({showAttachments:true},mixed);assert(keys.every(key=>importedOn[key]===true));
 });
 test('actual GraphIndex visibility separates categories, Markdown, URLs and the legacy gate',()=>{
- const settings=M.migrateAndMergeSettings({}),index={plugin:{settings}},visible=page=>M.GraphIndex.prototype.isVisiblePage.call(index,page,settings);
+ const settings=M.migrateAndMergeSettings({}),index={app:{vault:{getFileByPath:()=>null}},plugin:{settings}},visible=page=>M.GraphIndex.prototype.isVisiblePage.call(index,page,settings);
  for(let i=0;i<keys.length;i++){
   for(let j=0;j<keys.length;j++)settings[keys[j]]=i===j;
   for(const[category,extensions]of Object.entries(groups))for(const extension of extensions){

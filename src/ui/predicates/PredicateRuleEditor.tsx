@@ -1,6 +1,7 @@
 /** Bounded rule authoring using the same controlled condition rows as Graph Lenses. The native
  * parent retains its draft/save/lifetime; this component never reads metadata or writes settings. */
 import {useEffect, useId, useState} from "react";
+import type {ReactNode} from "react";
 import type {Translator} from "../../lang";
 import {buildGraphLensSimpleExpression, defaultGraphLensSimpleModel, tryParseLosslessGraphLensSimpleExpression, type GraphLensSimpleCondition, type GraphLensSimpleField} from "../../lens/GraphLensSimple";
 import {tryParseGraphPredicateExpression} from "../../core/plex/predicateParser";
@@ -10,11 +11,12 @@ import {defaultOperator, fieldOptions, simpleValidation, finiteValueChoices} fro
 import {graphLensValidationMessage} from "./predicateMessages";
 import {ObsidianIcon} from "../ObsidianIcon";
 
-export type PredicateSuggestions = Readonly<{properties: readonly string[]; tags: readonly string[]; folders: readonly string[]}>;
+export type PredicateSuggestions = Readonly<{properties: readonly string[]; tags: readonly string[]; folders: readonly string[]; noteTypes?: readonly string[]}>;
 /** Each mounted category retains input focus while updating the owning native draft. */
-export function PredicateRuleEditor({initial, onChange, onValidityChange, translate, suggestions, allowedFields}: {
+export function PredicateRuleEditor({initial, onChange, onValidityChange, translate, suggestions, allowedFields, noteTypePicker}: {
   initial: string; onChange: (source: string) => void; onValidityChange?: (valid: boolean) => void; translate: Translator;
   suggestions?: PredicateSuggestions; allowedFields?: readonly GraphLensSimpleField[];
+  noteTypePicker?: (value: string, onChange: (value: string) => void) => ReactNode;
 }) {
   const defaultField = allowedFields?.[0];
   /** Scoped consumers use only their available data and retain other expressions in advanced mode. */
@@ -51,7 +53,8 @@ export function PredicateRuleEditor({initial, onChange, onValidityChange, transl
     </div>
     {mode === "simple" && simple ? <PredicateConditions model={simple} onChange={model => {setSimple(model);update(buildGraphLensSimpleExpression(model));}}
       scope="node" fields={options} translate={translate} propertyListId={`${id}-properties`} valueChoices={valueChoices}
-      maximumConditions={32} defaultField={defaultField} datalistForField={field => field === "file.tags" ? `${id}-tags` : field === "file.folder" ? `${id}-folders` : field === "evidence.fieldName" ? `${id}-properties` : undefined} />
+      maximumConditions={32} defaultField={defaultField} noteTypePicker={noteTypePicker}
+      datalistForField={field => field === "file.tags" ? `${id}-tags` : field === "file.folder" ? `${id}-folders` : field === "evidence.fieldName" ? `${id}-properties` : undefined} />
       : <PredicateExpressionField label={translate("filter.expression")} maxLength={2048} value={expression} onChange={update} />}
     <datalist id={`${id}-properties`}>{suggestions?.properties.map(value => <option key={value} value={value} />)}</datalist>
     <datalist id={`${id}-tags`}>{suggestions?.tags.map(value => <option key={value} value={value} />)}</datalist>

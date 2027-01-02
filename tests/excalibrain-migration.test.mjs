@@ -43,6 +43,7 @@ await build({
       export const parseLinktext=link=>{const hash=link.indexOf('#');return hash<0?{path:link,subpath:''}:{path:link.slice(0,hash),subpath:link.slice(hash)};};
       export const normalizePath=path=>path.replaceAll('\\\\','/');
       export const Platform = {};
+      export const getAllTags=()=>[];
       export const parseFrontMatterTags=fm=>{const value=fm.tags;return Array.isArray(value)?value.map(tag=>'#'+tag.replace(/^#/,'')):typeof value==='string'?value.split(/[ ,]+/).filter(Boolean).map(tag=>'#'+tag.replace(/^#/,'')):null};
       /** Narrow form-shell double: production modal fields, listeners and save callbacks remain real. */
       class FormElement {

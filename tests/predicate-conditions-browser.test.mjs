@@ -10,7 +10,8 @@ test('rule Code preserves strict equality and typing focus; shared Simple rows e
  const M=sourceModules,t=M.createTranslator('en'),check=(value,message)=>{if(!value)throw Error(message)},updates=[];
  const host=document.createElement('div');host.className='kplex-app';document.body.append(host);const root=M.createRoot(host);
  M.flushSync(()=>root.render(M.React.createElement(M.PredicateRuleEditor,{initial:'note.phase == "Wood"',onChange:value=>updates.push(value),translate:t,
-  suggestions:{properties:[],tags:[],folders:[],noteTypes:['Project','Person']}})));
+  suggestions:{properties:[],tags:[],folders:[],noteTypes:['Project','Person']},
+  noteTypePicker:(value,onChange)=>M.React.createElement('select',{className:'kplex-lens-condition-value',value,onChange:event=>onChange(event.currentTarget.value)},['',...'Project Person'.split(' ')].map(option=>M.React.createElement('option',{key:option,value:option},option||'Choose')))})));
  const button=label=>[...host.querySelectorAll('button')].find(row=>row.textContent.trim()===label),type=(control,value)=>{
   Object.getOwnPropertyDescriptor(control.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(control,value);
   M.flushSync(()=>control.dispatchEvent(new Event('input',{bubbles:true})));

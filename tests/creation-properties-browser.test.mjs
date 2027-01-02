@@ -260,8 +260,8 @@ test('Add relationship uses the native tag suggester and applies its selection t
   const input=noteTypeInput(modal);input.focus();
   input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
   check(picker instanceof M.TagNameSuggest,'Arrow Down did not open the shared native tag suggester');
-  equal(picker.getSuggestions('#pers'),['person'],'Configured type must be browsable before any note uses it');
-  picker.selectSuggestion('person');await waitFor(()=>property(modal,'email'));
+  equal((await picker.getSuggestions('#pers')).map(option=>option.choice.name),['person'],'Configured type must be browsable before any note uses it');
+  picker.selectSuggestion((await picker.getSuggestions('#pers'))[0]);await waitFor(()=>property(modal,'email'));
   check(input.value==='person','Native selection did not update the Note type field');
  }finally{modal.close();proto.open=open;proto.dispose=dispose;}
  check(retired,'Modal close did not dispose the native tag picker');
