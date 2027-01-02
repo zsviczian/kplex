@@ -371,7 +371,7 @@ assert(newRelatedSource.includes('import {interpretRelatedTarget} from "../adapt
   && newRelatedSource.includes("interpretRelatedTarget(plugin.app,")
   && relatedTargetSource.includes("iterateMarkdownLinkSteps(value)")
   && newRelatedSource.includes('const webUrl = interpretedTarget.kind === "web" ? interpretedTarget.url : null;')
-  && newRelatedSource.includes("plugin.createWebLinkRelatedPage(refreshCapturedPage(plugin, origin), role, webUrl, effectiveAlias, field)"),
+  && /plugin\.createWebLinkRelatedPage\(refreshCapturedPage\(plugin, origin\), role, webUrl,\s*effectiveAlias, field,\s*\(\) => session\.isSessionOpen\(\)\)/.test(newRelatedSource),
 "Create-related UI must use canonical complete-link interpretation and persist the recognized URL with the effective authored alias");
 assert(newRelatedSource.includes("const effectiveAlias = aliasEdited ? alias : alias || creationAliasDraft || targetAlias;"),
   "Explicit Alias edits must override labels extracted from complete links");
