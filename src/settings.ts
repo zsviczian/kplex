@@ -89,8 +89,8 @@ import type KplexPlugin from "./main";
 import {builtInCanvasViewSettings, canvasViewControl, type CanvasViewSettingsRegistry} from "./ui/plexViews/settingsContributions";
 import {readViewConfiguration, readViewConfigurationAt, viewConfigurationUpdateDomain} from "./core/plex/views/configuration";
 import { RelationType, type Arrowhead, type Hierarchy, type LinkStyle, type NodeStyle, type Role, type GraphPage } from "./types";
-import { neverIndexMatcher, normalizeNeverIndexPaths } from "./core/graph/neverIndexPaths";
-import {excalidrawScriptFolder, savedExcalidrawScriptFolder} from "./adapters/obsidian/indexPathPolicy";
+import { normalizeNeverIndexPaths } from "./core/graph/neverIndexPaths";
+import {IndexExclusionsModal} from "./ui/IndexExclusionsModal";
 import { sanitizeGraphLensDefinitions, type GraphLensDefinition } from "./lens/GraphLens";
 import { collectionWindow } from "./ui/components/collectionWindow";
 import { createObsidianTranslator } from "./adapters/obsidian/localization";
@@ -2953,13 +2953,20 @@ export class KplexSettingTab extends PluginSettingTab {
             items: [
               {
                 name: translate("vaultPolicy.neverIndex"),
-                desc: translate("vaultPolicy.neverIndexHelp"),
-                render: setting => this.renderNeverIndexPaths(setting, translate),
-              },
-              {
-                name: translate("vaultPolicy.skipObsidianExcludedFiles"),
-                desc: translate("vaultPolicy.skipObsidianExcludedFilesHelp"),
-                control: {type: "toggle", key: "skipObsidianExcludedFiles", defaultValue: false},
+                desc: translate("vaultPolicy.exclusionsSummary"),
+                render: setting => {
+                  let dialog: IndexExclusionsModal | undefined;
+                  setting.addButton(button => {
+                    button.setButtonText(translate("vaultPolicy.editExclusions"));
+                    button.buttonEl.addClass("kplex-edit-index-exclusions");
+                    button.onClick(() => {
+                      if (dialog) return;
+                      dialog = new IndexExclusionsModal(this.kplexPlugin, () => {dialog = undefined;});
+                      dialog.open();
+                    });
+                  });
+                  return () => dialog?.close();
+                },
               },
             ],
           },
@@ -3110,103 +3117,6 @@ export class KplexSettingTab extends PluginSettingTab {
         }, /** A closed/migrated settings window cannot retain scalar handlers. */ () => {active = false;mounted?.dispose();});
         return release;
       }};
-  }
-
-  /** Edit a complete exclusion draft locally so one Apply submits one policy change. */
-  private renderNeverIndexPaths(setting: Setting, translate: Translator): () => void {
-    formField(setting);
-    const editor = setting.controlEl.createDiv({cls: "kplex-never-index-paths"});
-    const picker = editor.createDiv({cls: "kplex-never-index-picker"});
-    const host = picker.createDiv({cls: "kplex-never-index-input"});
-    const add = picker.createEl("button", {type: "button", cls: "clickable-icon"});
-    labelIconButton(add, translate("vaultPolicy.addPath"), "plus");
-    const list = editor.createEl("ul", {cls: "kplex-never-index-list", attr: {"aria-label": translate("vaultPolicy.neverIndex")}});
-    const footer = formActions(editor);
-    const apply = footer.controlEl.createEl("button", {type: "button", cls: "mod-cta", text: translate("vaultPolicy.applyPaths")});
-    const saved = (): string[] => this.kplexPlugin.settings.neverIndexPaths;
-    let paths = [...saved()], value = "", busy = false, active = true;
-    let scripts: HTMLButtonElement | undefined, savedScriptFolder: string | undefined;
-    const findScriptFolder = (): string | undefined => excalidrawScriptFolder(this.app) ?? savedScriptFolder;
-    const currentRow = (): boolean => active && setting.settingEl.isConnected;
-    const candidate = (): string | undefined => normalizeNeverIndexPaths([value])[0];
-    const changed = (): boolean => JSON.stringify(paths) !== JSON.stringify(saved());
-    const focusInput = (): void => {host.querySelector("input")?.focus({preventScroll: true});};
-    const updateButtons = (): void => {
-      const path = candidate();
-      add.disabled = busy || path === undefined || paths.includes(path);
-      if (scripts) {
-        const folder = findScriptFolder();
-        scripts.disabled = busy || folder === undefined || !neverIndexMatcher(paths)(folder);
-      }
-      apply.disabled = busy || !changed();
-    };
-    const syncRows = (): void => {
-      list.empty();
-      list.hidden = paths.length === 0;
-      for (const [index, path] of paths.entries()) {
-        const row = list.createEl("li");
-        row.createSpan({text: path === "/" ? translate("common.vaultRoot") : path});
-        const remove = row.createEl("button", {type: "button", cls: "clickable-icon"});
-        labelIconButton(remove, translate("vaultPolicy.removePath", {path}), "x");
-        remove.disabled = busy;
-        remove.onclick = () => {
-          if (!currentRow() || busy) return;
-          paths = paths.filter(candidate => candidate !== path);
-          syncRows();updateButtons();
-          const next = list.querySelectorAll("button")[Math.min(index, paths.length - 1)];
-          if (next) next.focus({preventScroll: true});
-          else focusInput();
-        };
-      }
-    };
-    const append = (path: string | undefined): void => {
-      if (!currentRow() || busy || path === undefined || paths.includes(path)) return;
-      paths = normalizeNeverIndexPaths([...paths, path]);
-      value = "";
-      syncRows();updateButtons();input.render();
-      focusInput();
-    };
-    const folders = this.app.vault.getAllFolders(true).map(folder => folder.path || "/");
-    const input = this.mountFolderSetting(setting, host, (current, render) => ({
-      value, folders, translate, preserveEmpty: true, browse: true, openResultsOnFocus: false, ariaLabel: translate("vaultPolicy.neverIndex"), disabled: busy,
-      onChange: next => {if (current() && !busy) {value = next;updateButtons();render();}},
-    }));
-    add.onclick = () => append(candidate());
-    const offerScriptFolder = (): void => {
-      if (!active || !findScriptFolder()) return;
-      scripts = editor.createEl("button", {
-        type: "button", cls: "kplex-never-index-scripts", text: translate("vaultPolicy.addExcalidrawScripts"),
-      });
-      editor.insertBefore(scripts, list);
-      scripts.onclick = () => {
-        const path = findScriptFolder();
-        if (path && neverIndexMatcher(paths)(path)) append(path);
-      };
-      updateButtons();
-    };
-    if (findScriptFolder()) offerScriptFolder();
-    else void savedExcalidrawScriptFolder(this.app).then(path => {
-      savedScriptFolder = path;
-      offerScriptFolder();
-    });
-    apply.onclick = async () => {
-      if (!currentRow() || busy || !changed()) return;
-      busy = true;
-      syncRows();updateButtons();input.render();
-      try {await this.kplexPlugin.setNeverIndexPaths(paths);}
-      catch (error) {
-        console.error("K-Plex could not apply the exclusion list", error);
-        if (currentRow()) new Notice(translate("vaultPolicy.pathChangeFailed"));
-      }
-      finally {
-        if (currentRow()) {
-          busy = false;
-          syncRows();updateButtons();input.render();
-        }
-      }
-    };
-    syncRows();updateButtons();
-    return () => {active = false;input.dispose();};
   }
 
   /** Reuse the destination suggester for optional folder sources and their existing writer. */
@@ -3535,10 +3445,6 @@ export class KplexSettingTab extends PluginSettingTab {
       this.kplexPlugin.settings.backgroundIndexingEffort = sanitizeBackgroundIndexingEffort(value);
       this.kplexPlugin.refreshIndexActivity(true);
       await this.kplexPlugin.saveSettings(false, false);
-      return;
-    }
-    if (key === "skipObsidianExcludedFiles") {
-      await this.kplexPlugin.setSkipObsidianExcludedFiles(value === true);
       return;
     }
     if (key === "removeOntologyLinksOnDelete" || key === "showRemainingReferencesOnDelete") {

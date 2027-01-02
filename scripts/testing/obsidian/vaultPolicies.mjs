@@ -128,7 +128,7 @@ async function scenario(app, c) {
       }
 
       c.progress = {phase: "native-exclusion-enabled", baseline};
-      await p.setSkipObsidianExcludedFiles(true);
+      await p.setIndexExclusions(p.settings.neverIndexPaths, true);
       await settle("Enabled native exclusion");
       assert(p.index !== unrestricted && !p.index.get(secret) && !p.index.get(privateUrl), "Opt-in did not exclude the native-regex source");
       assert((await p.loadData()).skipObsidianExcludedFiles === true, "Opt-in was not persisted");
@@ -165,7 +165,7 @@ async function scenario(app, c) {
       await settle("Removed native rule");
       assert(p.index !== filtered && p.index.get(secret) && p.index.get(movedNote), "Removing an active host rule did not restore the affected notes");
       const allowed = p.index;
-      await p.setSkipObsidianExcludedFiles(false);
+      await p.setIndexExclusions(p.settings.neverIndexPaths, false);
       if (!(originalExcludedFiles ?? []).length) assert(p.index === allowed, "Disabling an empty rule set should not discard its cache");
       assert((await p.loadData()).skipObsidianExcludedFiles === false, "Opt-out was not persisted");
       return {baseline, activated, warm, excludedReads: excludedReads.length, movedDescendant: true};
@@ -286,17 +286,21 @@ async function scenario(app, c) {
     }
     c.progress = {phase: "exclusion-settings", baseline, nativeCalls};
     assert(!app.setting.isOpen, "Close Settings in the disposable Small vault before running this probe");
-    const findEditor = () => app.setting.getCurrentPageEl()?.querySelector(".kplex-never-index-paths");
+    const findEditor = () => app.setting.getCurrentPageEl()?.ownerDocument.querySelector(".kplex-index-exclusions");
     const openEditor = async () => {
       p.openSettings();ownsSettings = true;
       await until(() => app.setting.isOpen && app.setting.isInPopoutWindow() === popout
         && app.setting.getCurrentPageEl()?.isConnected, "Native Settings did not open in the expected window");
       await app.setting.openPagePath("k-plex", [p.translator("indexing.pageTitle")]);
-      await until(() => findEditor()?.querySelector('input[role="combobox"]'), "Folder suggester did not mount in Settings");
-      const owner = findEditor().ownerDocument.defaultView.require("@electron/remote").getCurrentWindow();
+      const open = await until(() => {
+        const page = app.setting.getCurrentPageEl();
+        return !page?.classList.contains("is-sliding") && page?.querySelector(".kplex-edit-index-exclusions");
+      }, "The exclusions entry point did not mount in Settings");
+      const owner = open.ownerDocument.defaultView.require("@electron/remote").getCurrentWindow();
       owner.show();owner.focus();owner.webContents.focus();
-      await until(() => !app.setting.getCurrentPageEl()?.classList.contains("is-sliding")
-        && findEditor()?.getBoundingClientRect().width > 0, "The native Settings page transition did not finish");
+      await until(() => open.ownerDocument.hasFocus(), "The Settings document did not gain focus");
+      open.click();
+      await until(() => findEditor()?.querySelector('input[role="combobox"]'), "Folder suggester did not mount in the native dialog");
       return findEditor();
     };
     const closeEditor = async () => {
@@ -316,6 +320,7 @@ async function scenario(app, c) {
       return field;
     };
     const rowCount = editor => editor.querySelectorAll(".kplex-never-index-list > li").length;
+    const skipToggle = editor => editor.querySelector(".checkbox-container");
     const indexBeforeEdit = p.index;
     const settingsWindow = Object.getOwnPropertyDescriptor(app.setting, "shouldUsePopout");
     let popout = true;
@@ -324,20 +329,33 @@ async function scenario(app, c) {
       if (settingsWindow) Object.defineProperty(app.setting, "shouldUsePopout", settingsWindow);
       else delete app.setting.shouldUsePopout;
     });
+    const companionId = "obsidian-excalidraw-plugin";
+    const companion = app.plugins.plugins[companionId];
+    const manifest = app.plugins.manifests[companionId];
+    const configured = base + "/Scripts/Child";
+    app.plugins.plugins[companionId] = {settings: {scriptFolderPath: configured}};
+    restores.push(() => {
+      if (companion) app.plugins.plugins[companionId] = companion;
+      else delete app.plugins.plugins[companionId];
+      if (manifest) app.plugins.manifests[companionId] = manifest;
+    });
     let editor = await openEditor();
-    assert(app.setting.isInPopoutWindow() && editor.ownerDocument !== document, "Folder settings did not mount in the native popout document");
+    assert(app.setting.isInPopoutWindow() && editor.ownerDocument !== document, "Exclusions did not mount in the native popout document");
     assert(rowCount(editor) === 1 && editor.textContent.includes(legacy), "Saved file path was not displayed");
     const scripts = button(editor, "vaultPolicy.addExcalidrawScripts");
-    if (scripts) {
-      const configured = app.plugins.plugins["obsidian-excalidraw-plugin"].settings.scriptFolderPath
-        .trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
-      scripts.click();
-      assert(scripts.disabled && rowCount(editor) === 2 && editor.textContent.includes(configured),
-        "The Excalidraw action did not add its configured folder to the draft");
-      assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "The Excalidraw offer applied the draft");
-      button(editor, "vaultPolicy.removePath", {path: configured}).click();
-      assert(!scripts.disabled && rowCount(editor) === 1, "Removing the staged scripts folder did not restore the offer");
-    }
+    assert(scripts && !scripts.hidden, "Installed Excalidraw folder offer is missing");
+    scripts.click();
+    assert(scripts.hidden && rowCount(editor) === 2 && editor.textContent.includes(configured),
+      "The Excalidraw action did not add its folder and hide the offer");
+    assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "The Excalidraw offer applied the draft");
+    button(editor, "vaultPolicy.removePath", {path: configured}).click();
+    assert(!scripts.hidden && rowCount(editor) === 1, "Removing the staged scripts folder did not restore the offer");
+    setInput(editor, base + "/Scripts");
+    await until(() => !button(editor, "vaultPolicy.addPath").disabled, "An ancestor path could not be added");
+    button(editor, "vaultPolicy.addPath").click();
+    assert(scripts.hidden, "An excluded ancestor did not hide the offer");
+    button(editor, "vaultPolicy.removePath", {path: base + "/Scripts"}).click();
+    assert(!scripts.hidden, "Removing the ancestor did not restore the offer");
     const settingsOwner = editor.ownerDocument.defaultView.require("@electron/remote").getCurrentWindow();
     const [openingWidth, openingHeight] = settingsOwner.getSize();
     const theme = editor.ownerDocument.body.classList;
@@ -363,7 +381,7 @@ async function scenario(app, c) {
         require("node:fs").writeFileSync(require("node:path").join(require("node:path").dirname(c.backupPath),
           "exclusions-" + name + ".png"), screenshot.toPNG());
         assert(browseBox.width <= 36 && browseBox.right <= fieldBox.right + 1
-          && applyBox.top - removeBox.bottom <= 40 && (!scriptsBox || scriptsBox.right <= box.right + 1),
+          && applyBox.right <= box.right + 1 && (!scriptsBox || scriptsBox.right <= box.right + 1),
         "Folder disclosure, scripts offer or Apply is stretched in " + name);
         assert(fieldBox.width >= box.width - addBox.width - 30 && addBox.width >= 24
           && removeBox.width >= 24 && Math.max(addBox.right, removeBox.right) <= box.right + 1
@@ -393,12 +411,22 @@ async function scenario(app, c) {
     settingsOwner.webContents.sendInputEvent({type: "keyUp", keyCode: "Space"});
     await until(() => rowCount(editor) === 1 && editor.textContent.includes(manual), "Keyboard Add did not append the typed path to the draft");
     assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "Draft edits published a path policy");
+    skipToggle(editor).click();
+    assert(skipToggle(editor).classList.contains("is-enabled"), "The host toggle did not update its draft");
+    assert((await p.loadData()).skipObsidianExcludedFiles === false && p.index === indexBeforeEdit,
+      "Changing the draft toggle wrote settings or replaced the index");
+    button(editor, "common.cancel").click();
+    await until(() => !findEditor(), "Cancel did not close the exclusions dialog");
     await closeEditor();
+    delete app.plugins.plugins[companionId];
+    delete app.plugins.manifests[companionId];
 
     popout = false;
     editor = await openEditor();
     assert(!app.setting.isInPopoutWindow() && editor.ownerDocument === document, "Folder settings did not return to the main document");
     assert(rowCount(editor) === 1 && editor.textContent.includes(legacy), "Closing Settings changed the saved exclusions");
+    assert(button(editor, "vaultPolicy.addExcalidrawScripts")?.hidden, "The offer is visible without Excalidraw");
+    assert(!skipToggle(editor).classList.contains("is-enabled"), "Cancel persisted the draft toggle");
     const apply = button(editor, "vaultPolicy.applyPaths"), add = button(editor, "vaultPolicy.addPath");
     assert(apply?.disabled && add?.disabled && add.querySelector("svg") && !add.hasAttribute("title"), "Unchanged paths must disable Apply and rendered Add has an accessible SVG");
     button(editor, "vaultPolicy.removePath", {path: legacy}).click();
@@ -417,8 +445,9 @@ async function scenario(app, c) {
     assert(p.index === indexBeforeEdit && p.settings.neverIndexPaths.join() === legacy, "Add/Remove changed the active index before Apply");
 
     let submissions = 0, applied;
-    const setPaths = p.setNeverIndexPaths;
-    p.setNeverIndexPaths = function(paths) {submissions++;return (applied = setPaths.call(this, paths));};
+    skipToggle(editor).click();
+    const setExclusions = p.setIndexExclusions;
+    p.setIndexExclusions = function(paths, skip) {submissions++;return (applied = setExclusions.call(this, paths, skip));};
     try {
       apply.click();
       assert(applied && submissions === 1, "Apply did not submit the whole exclusion list once");
@@ -426,12 +455,14 @@ async function scenario(app, c) {
       await applied;
       await p.settingsWriteQueue;
       assert(JSON.stringify((await p.loadData()).neverIndexPaths) === JSON.stringify([privateFolder]), "The applied folder was not saved in the path-list format");
-      assert(apply.disabled, "Applied draft should match committed paths");
-    } finally {p.setNeverIndexPaths = setPaths;}
+      assert((await p.loadData()).skipObsidianExcludedFiles === true, "Apply did not save both exclusion options");
+      await until(() => !findEditor(), "Applied draft did not close");
+    } finally {p.setIndexExclusions = setExclusions;}
     await closeEditor();
 
     await p.ensureIndexReady("vault-policy-test");
     await until(() => checkActive(p) && p.index.get(origin) && !p.index.get(secret), "Filtered persisted index did not settle");
+    assert(p.index.getSemanticPreparationDiagnostics().fullBuilds === 1, "One Apply should admit exactly one rebuild");
     assert(!p.index.search("Policy private name", 30, "vault").some(page => page.path === secret), "Excluded alias in search");
     assert(!p.index.get(privateUrl), "Excluded URL in graph");
     assert(p.index.getNeighborhood(origin)?.children.every(item => item.page.path !== secret), "Excluded relationship");

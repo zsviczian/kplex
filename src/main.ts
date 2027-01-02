@@ -696,18 +696,11 @@ export default class KplexPlugin extends Plugin {
     }
   }
 
-  /** Apply only explicit submission of a complete path-list draft. */
-  async setNeverIndexPaths(paths: string[]): Promise<void> {
-    if (this.pathPolicyChanging) return;
-    this.settings.neverIndexPaths = paths;
-    await this.replaceIndexPathPolicy(paths, true);
-  }
-
-  /** Use the same cache transition as a manual exclusion change. */
-  async setSkipObsidianExcludedFiles(skip: boolean): Promise<void> {
-    if (this.unloading || this.settings.skipObsidianExcludedFiles === skip) return;
-    this.settings.skipObsidianExcludedFiles = skip;
-    await this.replaceIndexPathPolicy(this.settings.neverIndexPaths, true);
+  /** Publish the whole submitted draft before the existing path-policy owner captures it. */
+  async setIndexExclusions(neverIndexPaths: string[], skipObsidianExcludedFiles: boolean): Promise<void> {
+    if (this.unloading) return;
+    Object.assign(this.settings, {neverIndexPaths, skipObsidianExcludedFiles});
+    await this.replaceIndexPathPolicy(neverIndexPaths, true);
   }
 
   /** Register host resources; optional startup diagnostics observe this exact production path. */

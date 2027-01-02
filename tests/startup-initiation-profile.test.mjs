@@ -101,7 +101,7 @@ for(const route of ['openActionSettings','openSettings'])test('explicit Settings
 function asyncInitializationFixture({layoutReady=true,nativeCss=false,pathCache}={}){
  const source=ts.createSourceFile('main.ts',readFileSync(new URL('../src/main.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true),plugin=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='KplexPlugin');
  const methods=new Set(['onload','initializePlugin','whenInitialized','finishInitialization','installPreRestoreChangeFence','onunload','scheduleSettingsTabRegistration','registerSettingsTab','onExternalSettingsChange','register','activateView','installExternalSettings','refreshPeriodicPins','stopPeriodicPinTimer','readSavedPins',
-  'subscribeSidecar','subscribeKplexVisibility','notifySidecar','pathPolicySignature','captureIndexPathPolicy','cachePathPolicy','createVaultIndex','replaceIndexPathPolicy','setSkipObsidianExcludedFiles']);
+  'subscribeSidecar','subscribeKplexVisibility','notifySidecar','pathPolicySignature','captureIndexPathPolicy','cachePathPolicy','createVaultIndex','replaceIndexPathPolicy','setIndexExclusions']);
  const fields=plugin.members.filter(node=>ts.isPropertyDeclaration(node)&&node.initializer&&(node.initializer.kind===ts.SyntaxKind.NullKeyword||node.initializer.kind===ts.SyntaxKind.TrueKeyword||node.initializer.kind===ts.SyntaxKind.FalseKeyword||ts.isNumericLiteral(node.initializer)||ts.isNewExpression(node.initializer)&&['Map','Set','WeakMap','WeakSet','Promise','PublicationSitePreview'].includes(node.initializer.expression.getText(source))));
  const text='class InitializingPlugin extends NativePlugin {'+fields.map(node=>node.getText(source)).join('\n')+'\n'+plugin.members.filter(node=>ts.isMethodDeclaration(node)&&methods.has(node.name.getText(source))).map(node=>node.getText(source)).join('\n')+'\n}';
  let resolveData,rejectData;const data=new Promise((resolve,reject)=>{resolveData=resolve;rejectData=reject;}),calls=[],notices=[],errors=[],views=new Map(),jobs=new Map();let timer=0;
@@ -195,10 +195,11 @@ test('Obsidian exclusions are opt-in and one effective list edit replaces the ca
   assert.equal(owner.index,baseline);
   assert.deepEqual(writes,[]);
 
-  await owner.setSkipObsidianExcludedFiles(true);
+  await owner.setIndexExclusions(['Manual'],true);
   const first=owner.index;
   assert.notEqual(first,baseline);
   assert.equal(vaultPolicies.canIndexPath(owner.app,'private/Note.md'),false);
+  assert.equal(vaultPolicies.canIndexPath(owner.app,'Manual/Note.md'),false);
   assert.equal(writes.length,1);
   assert.equal(saves,1);
 
@@ -216,10 +217,17 @@ test('Obsidian exclusions are opt-in and one effective list edit replaces the ca
   assert.notEqual(writes[0],writes[1]);
   assert.equal(saves,1,"Core exclusion changes never write K-Plex settings");
 
-  await owner.setSkipObsidianExcludedFiles(false);
+  await owner.setIndexExclusions([],false);
   assert.equal(vaultPolicies.canIndexPath(owner.app,'Notes/Scratch.md'),true);
   assert.equal(writes[2],"");
   assert.equal(saves,2);
+
+  updatePatterns([]);
+  const unchanged=owner.index;
+  await owner.setIndexExclusions([],true);
+  assert.equal(owner.index,unchanged,"Opting in with no active host rules should reuse the cache");
+  assert.equal(writes.length,3);
+  assert.equal(saves,3);
   assert.deepEqual(f.errors,[]);
  } finally {owner.unload();f.jobs.clear();}
 });
