@@ -1,0 +1,2267 @@
+{
+  "scene": {
+    "edges": [
+      {
+        "direction": 1,
+        "id": "parent:folder:/:0",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "folder:/",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "parent:tag:body-tag:1",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "tag:body-tag",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "parent:Note B.md:2",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note B.md",
+        "typeDefinition": "parent"
+      },
+      {
+        "direction": 2,
+        "id": "parent:tag:fixture:3",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "tag:fixture",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "parent:tag:project:4",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {
+          "strokeWidth": 2.4
+        },
+        "targetPath": "tag:project",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "parent:https://source.com/ontology-full-line:5",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "https://source.com/ontology-full-line",
+        "typeDefinition": "source"
+      },
+      {
+        "direction": 2,
+        "id": "parent:https://source.com/ontology-inline:6",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "https://source.com/ontology-inline",
+        "typeDefinition": "source"
+      },
+      {
+        "direction": 2,
+        "id": "parent:tag:taxonomy/body/leaf:7",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "tag:taxonomy/body/leaf",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "child:https://youtu.be/excalibrain-fixture-video:0",
+        "relationType": 2,
+        "role": "child",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "https://youtu.be/excalibrain-fixture-video"
+      },
+      {
+        "direction": 2,
+        "id": "child:Note C.md:1",
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note C.md",
+        "typeDefinition": "child"
+      },
+      {
+        "direction": 2,
+        "id": "child:Note F.md:2",
+        "relationType": 2,
+        "role": "child",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note F.md"
+      },
+      {
+        "direction": 2,
+        "id": "child:Note Y.md:3",
+        "relationType": 2,
+        "role": "child",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note Y.md"
+      },
+      {
+        "direction": 2,
+        "id": "child:https://source.com/inferred:4",
+        "relationType": 2,
+        "role": "child",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "https://source.com/inferred"
+      },
+      {
+        "direction": 2,
+        "id": "left:Note D.md:0",
+        "relationType": 1,
+        "role": "left",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note D.md",
+        "typeDefinition": "friend"
+      },
+      {
+        "direction": 2,
+        "id": "left:Note G.md:1",
+        "relationType": 1,
+        "role": "left",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note G.md"
+      },
+      {
+        "direction": 3,
+        "id": "left:Note H.md:2",
+        "relationType": 2,
+        "role": "left",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note H.md"
+      },
+      {
+        "direction": 2,
+        "id": "left:Note X.md:3",
+        "relationType": 1,
+        "role": "left",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note X.md",
+        "typeDefinition": "friend"
+      },
+      {
+        "direction": 2,
+        "id": "right:Note E.md:0",
+        "relationType": 1,
+        "role": "right",
+        "sourcePath": "Note A.md",
+        "style": {},
+        "targetPath": "Note E.md",
+        "typeDefinition": "challenger"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:folder:/:folder:Daily",
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "folder:Daily",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:folder:/:Section Tree.md",
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Section Tree.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 1,
+        "id": "sibling-parent:tag:body-tag:tag:#",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "tag:body-tag",
+        "style": {},
+        "targetPath": "tag:#",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:Note B.md:tag:person",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note B.md",
+        "style": {
+          "strokeWidth": 2.4
+        },
+        "targetPath": "tag:person",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:Note B.md:Daily/2026/09/20260918.md",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note B.md",
+        "style": {},
+        "targetPath": "Daily/2026/09/20260918.md",
+        "typeDefinition": "date"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:Note B.md:Daily/2026/09/20260919.md",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note B.md",
+        "style": {},
+        "targetPath": "Daily/2026/09/20260919.md",
+        "typeDefinition": "review-date"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:Note B.md:Daily/2026/09/20260920.md",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note B.md",
+        "style": {},
+        "targetPath": "Daily/2026/09/20260920.md",
+        "typeDefinition": "follow-up-date"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:Note B.md:https://source.com/frontmatter",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note B.md",
+        "style": {},
+        "targetPath": "https://source.com/frontmatter",
+        "typeDefinition": "source"
+      },
+      {
+        "direction": 1,
+        "id": "sibling-parent:tag:fixture:Daily/2026/09/20260918.md",
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Daily/2026/09/20260918.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "sibling-parent:tag:fixture:Daily/2026/09/20260919.md",
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Daily/2026/09/20260919.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "sibling-parent:tag:fixture:tag:#",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "tag:#",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "sibling-parent:tag:project:tag:#",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "tag:project",
+        "style": {},
+        "targetPath": "tag:#",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:https://source.com/ontology-full-line:https://source.com",
+        "relationType": 2,
+        "role": "parent",
+        "sourcePath": "https://source.com/ontology-full-line",
+        "style": {},
+        "targetPath": "https://source.com",
+        "typeDefinition": "url-origin"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:https://source.com/ontology-inline:https://source.com",
+        "relationType": 2,
+        "role": "parent",
+        "sourcePath": "https://source.com/ontology-inline",
+        "style": {},
+        "targetPath": "https://source.com",
+        "typeDefinition": "url-origin"
+      },
+      {
+        "direction": 1,
+        "id": "sibling-parent:tag:taxonomy/body/leaf:tag:taxonomy/body",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "tag:taxonomy/body/leaf",
+        "style": {},
+        "targetPath": "tag:taxonomy/body",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:https://youtu.be/excalibrain-fixture-video:https://youtu.be",
+        "relationType": 2,
+        "role": "parent",
+        "sourcePath": "https://youtu.be/excalibrain-fixture-video",
+        "style": {},
+        "targetPath": "https://youtu.be",
+        "typeDefinition": "url-origin"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:Note C.md:Daily/2026/10/20261001.md",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note C.md",
+        "style": {},
+        "targetPath": "Daily/2026/10/20261001.md",
+        "typeDefinition": "milestone-date"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:https://source.com/inferred:https://source.com",
+        "relationType": 2,
+        "role": "parent",
+        "sourcePath": "https://source.com/inferred",
+        "style": {},
+        "targetPath": "https://source.com",
+        "typeDefinition": "url-origin"
+      },
+      {
+        "direction": 2,
+        "id": "sibling-parent:Note D.md:tag:taxonomy/frontmatter/leaf",
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note D.md",
+        "style": {},
+        "targetPath": "tag:taxonomy/frontmatter/leaf",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note B.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note B.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note C.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note C.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note D.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note D.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note E.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note E.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note F.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note F.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note G.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note G.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note H.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note H.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note X.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note X.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:folder:/:Note Y.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "folder:/",
+        "style": {},
+        "targetPath": "Note Y.md",
+        "typeDefinition": "file-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:Note B.md:tag:fixture:parent",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "parent",
+        "sourcePath": "Note B.md",
+        "style": {},
+        "targetPath": "tag:fixture",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:Note B.md:Note C.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "Note B.md",
+        "style": {},
+        "targetPath": "Note C.md",
+        "typeDefinition": "children"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note C.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note C.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note D.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note D.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note E.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note E.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note F.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note F.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note G.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note G.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note H.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note H.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note X.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note X.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:fixture:Note Y.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:fixture",
+        "style": {},
+        "targetPath": "Note Y.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:tag:project:Note C.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:project",
+        "style": {
+          "strokeWidth": 2.4
+        },
+        "targetPath": "Note C.md",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 2,
+        "id": "cross:Note C.md:Note D.md:left",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "left",
+        "sourcePath": "Note C.md",
+        "style": {},
+        "targetPath": "Note D.md",
+        "typeDefinition": "friend"
+      },
+      {
+        "direction": 2,
+        "id": "cross:Note F.md:Note D.md:previous",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "previous",
+        "sourcePath": "Note F.md",
+        "style": {},
+        "targetPath": "Note D.md",
+        "typeDefinition": "previous"
+      },
+      {
+        "direction": 2,
+        "id": "cross:Note F.md:Note E.md:next",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "next",
+        "sourcePath": "Note F.md",
+        "style": {},
+        "targetPath": "Note E.md",
+        "typeDefinition": "next"
+      },
+      {
+        "direction": 1,
+        "id": "cross:Note Y.md:Note X.md:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "Note Y.md",
+        "style": {},
+        "targetPath": "Note X.md",
+        "typeDefinition": "parent"
+      },
+      {
+        "direction": 1,
+        "id": "cross:Note X.md:Note F.md:parent",
+        "isCrossLink": true,
+        "relationType": 2,
+        "role": "parent",
+        "sourcePath": "Note X.md",
+        "style": {},
+        "targetPath": "Note F.md"
+      },
+      {
+        "direction": 2,
+        "id": "cross:tag:#:tag:person:child",
+        "isCrossLink": true,
+        "relationType": 1,
+        "role": "child",
+        "sourcePath": "tag:#",
+        "style": {},
+        "targetPath": "tag:person",
+        "typeDefinition": "tag-tree"
+      },
+      {
+        "direction": 1,
+        "id": "cross:https://source.com:https://source.com/frontmatter:child",
+        "isCrossLink": true,
+        "relationType": 2,
+        "role": "child",
+        "sourcePath": "https://source.com",
+        "style": {},
+        "targetPath": "https://source.com/frontmatter",
+        "typeDefinition": "url-origin"
+      }
+    ],
+    "nodes": [
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 5
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 4
+          },
+          "right": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 8
+          }
+        },
+        "height": 53,
+        "label": "Alpha Hub",
+        "neighbourCount": 18,
+        "path": "Note A.md",
+        "role": "center",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 30,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "width": 180,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 12
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": false,
+            "visibleCount": 0
+          }
+        },
+        "height": 30,
+        "label": "/",
+        "linkDirection": 1,
+        "neighbourCount": 12,
+        "path": "folder:/",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "file-tree",
+        "width": 112,
+        "x": -75.07499999999999,
+        "y": -86.05000000000001
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 30,
+        "label": "body-tag",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "tag:body-tag",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 116.4,
+        "x": 72.87500000000001,
+        "y": -86.05000000000001
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 2
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 7
+          }
+        },
+        "height": 30,
+        "label": "Bravo",
+        "linkDirection": 2,
+        "neighbourCount": 9,
+        "path": "Note B.md",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "parent",
+        "width": 112,
+        "x": -72.875,
+        "y": -140.35000000000002
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 12
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 30,
+        "label": "fixture",
+        "linkDirection": 2,
+        "neighbourCount": 13,
+        "path": "tag:fixture",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 112,
+        "x": 72.875,
+        "y": -140.35000000000002
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 2
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 30,
+        "label": "project",
+        "linkDirection": 2,
+        "neighbourCount": 3,
+        "path": "tag:project",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 112,
+        "x": -138.875,
+        "y": -194.65000000000003
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 30,
+        "label": "Source URL full-line ontology alias",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "https://source.com/ontology-full-line",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "source",
+        "width": 244,
+        "x": 72.875,
+        "y": -194.65000000000003
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 30,
+        "label": "Source URL inline ontology alias",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "https://source.com/ontology-inline",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "source",
+        "width": 244,
+        "x": -104.07499999999999,
+        "y": -248.95000000000005
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 30,
+        "label": "taxonomy/body/leaf",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "tag:taxonomy/body/leaf",
+        "relationType": 1,
+        "role": "parent",
+        "style": {
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 174.39999999999998,
+        "x": 138.875,
+        "y": -248.95000000000005
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 2
+          }
+        },
+        "height": 30,
+        "label": "https://youtu.be/excalibrain-fixture-video",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "https://youtu.be/excalibrain-fixture-video",
+        "relationType": 2,
+        "role": "child",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "width": 244,
+        "x": -343,
+        "y": 128.05
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 6
+          }
+        },
+        "height": 30,
+        "label": "Note C",
+        "linkDirection": 2,
+        "neighbourCount": 7,
+        "path": "Note C.md",
+        "relationType": 1,
+        "role": "child",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "child",
+        "width": 112,
+        "x": -131.25,
+        "y": 128.05
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "right": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 3
+          }
+        },
+        "height": 30,
+        "label": "Note F",
+        "linkDirection": 2,
+        "neighbourCount": 5,
+        "path": "Note F.md",
+        "relationType": 2,
+        "role": "child",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "width": 112,
+        "x": 14.5,
+        "y": 128.05
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 3
+          }
+        },
+        "height": 30,
+        "label": "Note Y",
+        "linkDirection": 2,
+        "neighbourCount": 4,
+        "path": "Note Y.md",
+        "relationType": 2,
+        "role": "child",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "width": 112,
+        "x": 160.25,
+        "y": 128.05
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 2
+          }
+        },
+        "height": 30,
+        "label": "Source URL inferred alias",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "https://source.com/inferred",
+        "relationType": 2,
+        "role": "child",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "width": 215,
+        "x": 357.5,
+        "y": 128.05
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 2
+          },
+          "right": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 3
+          }
+        },
+        "height": 30,
+        "label": "Note D",
+        "linkDirection": 2,
+        "neighbourCount": 6,
+        "path": "Note D.md",
+        "relationType": 1,
+        "role": "left",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "friend",
+        "width": 112,
+        "x": -413.075,
+        "y": -63.224999999999994
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 2
+          }
+        },
+        "height": 30,
+        "label": "Note G",
+        "linkDirection": 2,
+        "neighbourCount": 3,
+        "path": "Note G.md",
+        "relationType": 1,
+        "role": "left",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "width": 112,
+        "x": -413.075,
+        "y": -21.074999999999996
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 2
+          }
+        },
+        "height": 30,
+        "label": "Note H",
+        "linkDirection": 3,
+        "neighbourCount": 3,
+        "path": "Note H.md",
+        "relationType": 2,
+        "role": "left",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "width": 112,
+        "x": -413.075,
+        "y": 21.075000000000003
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 4
+          }
+        },
+        "height": 30,
+        "label": "Note X",
+        "linkDirection": 2,
+        "neighbourCount": 5,
+        "path": "Note X.md",
+        "relationType": 1,
+        "role": "left",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "friend",
+        "width": 112,
+        "x": -413.075,
+        "y": 63.22500000000001
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "right": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 2
+          }
+        },
+        "height": 30,
+        "label": "Note E",
+        "linkDirection": 2,
+        "neighbourCount": 4,
+        "path": "Note E.md",
+        "relationType": 1,
+        "role": "right",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 20,
+          "gateRadius": 5,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "challenger",
+        "width": 112,
+        "x": 413.075,
+        "y": 0
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 6
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": false,
+            "visibleCount": 0
+          }
+        },
+        "height": 27,
+        "label": "#",
+        "linkDirection": 1,
+        "neighbourCount": 6,
+        "path": "tag:#",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 95.2,
+        "x": 703.7750000000001,
+        "y": -211.45
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 3
+          }
+        },
+        "height": 27,
+        "label": "20260918",
+        "linkDirection": 2,
+        "neighbourCount": 4,
+        "path": "Daily/2026/09/20260918.md",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "date",
+        "width": 98.94,
+        "x": 703.7750000000001,
+        "y": -172.29999999999998
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 3
+          }
+        },
+        "height": 27,
+        "label": "20260919",
+        "linkDirection": 2,
+        "neighbourCount": 4,
+        "path": "Daily/2026/09/20260919.md",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "review-date",
+        "width": 98.94,
+        "x": 703.7750000000001,
+        "y": -133.15
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": false,
+            "visibleCount": 0
+          }
+        },
+        "height": 27,
+        "label": "20260920",
+        "linkDirection": 2,
+        "neighbourCount": 1,
+        "path": "Daily/2026/09/20260920.md",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "follow-up-date",
+        "width": 98.94,
+        "x": 703.7750000000001,
+        "y": -93.99999999999999
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": false,
+            "visibleCount": 0
+          }
+        },
+        "height": 27,
+        "label": "20261001",
+        "linkDirection": 2,
+        "neighbourCount": 1,
+        "path": "Daily/2026/10/20261001.md",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "milestone-date",
+        "width": 98.94,
+        "x": 703.7750000000001,
+        "y": -54.849999999999994
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 27,
+        "label": "Daily",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "folder:Daily",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "file-tree",
+        "width": 95.2,
+        "x": 703.7750000000001,
+        "y": -15.699999999999989
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 4
+          },
+          "left": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          }
+        },
+        "height": 27,
+        "label": "https://source.com",
+        "linkDirection": 2,
+        "neighbourCount": 4,
+        "path": "https://source.com",
+        "relationType": 2,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "url-origin",
+        "width": 148.23999999999998,
+        "x": 703.7750000000001,
+        "y": 23.450000000000017
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 27,
+        "label": "https://source.com/frontmatter",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "https://source.com/frontmatter",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "source",
+        "width": 207.4,
+        "x": 703.7750000000001,
+        "y": 62.60000000000002
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "complete": true,
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "complete": true,
+            "hasAny": false,
+            "visibleCount": 0
+          }
+        },
+        "height": 27,
+        "label": "https://youtu.be",
+        "linkDirection": 2,
+        "neighbourCount": 1,
+        "path": "https://youtu.be",
+        "relationType": 2,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "url-origin",
+        "width": 138.38,
+        "x": 703.7750000000001,
+        "y": 101.75
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 27,
+        "label": "person",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "tag:person",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 95.2,
+        "x": 703.7750000000001,
+        "y": 140.89999999999998
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "right": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 3
+          }
+        },
+        "height": 27,
+        "label": "Section Tree",
+        "linkDirection": 2,
+        "neighbourCount": 6,
+        "path": "Section Tree.md",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "embedHeight": 700,
+          "embedWidth": 550,
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "file-tree",
+        "width": 118.66,
+        "x": 703.7750000000001,
+        "y": 180.04999999999995
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 27,
+        "label": "taxonomy/body",
+        "linkDirection": 1,
+        "neighbourCount": 2,
+        "path": "tag:taxonomy/body",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 123.58999999999997,
+        "x": 703.7750000000001,
+        "y": 219.19999999999993
+      },
+      {
+        "gateStats": {
+          "bottom": {
+            "hasAny": true,
+            "visibleCount": 1
+          },
+          "left": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "right": {
+            "hasAny": false,
+            "visibleCount": 0
+          },
+          "top": {
+            "hasAny": true,
+            "visibleCount": 1
+          }
+        },
+        "height": 27,
+        "label": "taxonomy/frontmatter/leaf",
+        "linkDirection": 2,
+        "neighbourCount": 2,
+        "path": "tag:taxonomy/frontmatter/leaf",
+        "relationType": 1,
+        "role": "sibling",
+        "style": {
+          "fontSize": 17,
+          "gateRadius": 4.25,
+          "maxLabelLength": 30,
+          "padding": 10,
+          "textContrast": "automatic"
+        },
+        "typeDefinition": "tag-tree",
+        "width": 182.75,
+        "x": 703.7750000000001,
+        "y": 258.3499999999999
+      }
+    ],
+    "zoneViewports": {
+      "sibling": {
+        "contentHeight": 528.8,
+        "contentTop": -240.95,
+        "height": 250,
+        "initialScrollTop": 16,
+        "key": "sibling",
+        "left": 576.075,
+        "top": -224.95,
+        "width": 255.4000000000001
+      }
+    }
+  },
+  "neighborhoods": {
+    "Note A.md": {
+      "parents": [
+        {
+          "linkDirection": 1,
+          "path": "folder:/",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "file-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:body-tag",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note B.md",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "parent"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:fixture",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:project",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://source.com/ontology-full-line",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "source"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://source.com/ontology-inline",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "source"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:taxonomy/body/leaf",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "tag-tree"
+        }
+      ],
+      "siblings": [
+        {
+          "linkDirection": 1,
+          "path": "tag:#",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Daily/2026/09/20260918.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "date"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Daily/2026/09/20260919.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "review-date"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Daily/2026/09/20260920.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "follow-up-date"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Daily/2026/10/20261001.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "milestone-date"
+        },
+        {
+          "linkDirection": 2,
+          "path": "folder:Daily",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "file-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://source.com",
+          "relationType": 2,
+          "role": "sibling",
+          "typeDefinition": "url-origin"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://source.com/frontmatter",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "source"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://youtu.be",
+          "relationType": 2,
+          "role": "sibling",
+          "typeDefinition": "url-origin"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:person",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Section Tree.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "file-tree"
+        },
+        {
+          "linkDirection": 1,
+          "path": "tag:taxonomy/body",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:taxonomy/frontmatter/leaf",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        }
+      ]
+    },
+    "tag:project": {
+      "parents": [
+        {
+          "linkDirection": 1,
+          "path": "tag:#",
+          "relationType": 1,
+          "role": "parent",
+          "typeDefinition": "tag-tree"
+        }
+      ],
+      "siblings": [
+        {
+          "linkDirection": 1,
+          "path": "folder:/",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "file-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Daily/2026/10/20261001.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "milestone-date"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:body-tag",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note B.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "parent"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:daily-note",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:fixture",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://youtu.be/excalibrain-fixture-video",
+          "relationType": 2,
+          "role": "sibling"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note D.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "friend"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note E.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "challenger"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note F.md",
+          "relationType": 2,
+          "role": "sibling"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note G.md",
+          "relationType": 1,
+          "role": "sibling"
+        },
+        {
+          "linkDirection": 3,
+          "path": "Note H.md",
+          "relationType": 2,
+          "role": "sibling"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note X.md",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "friend"
+        },
+        {
+          "linkDirection": 2,
+          "path": "Note Y.md",
+          "relationType": 2,
+          "role": "sibling"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:person",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://source.com/ontology-full-line",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "source"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://source.com/inferred",
+          "relationType": 2,
+          "role": "sibling"
+        },
+        {
+          "linkDirection": 2,
+          "path": "https://source.com/ontology-inline",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "source"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:taxonomy",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        },
+        {
+          "linkDirection": 2,
+          "path": "tag:taxonomy/body/leaf",
+          "relationType": 1,
+          "role": "sibling",
+          "typeDefinition": "tag-tree"
+        }
+      ]
+    }
+  }
+}

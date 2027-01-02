@@ -545,6 +545,9 @@ for (const file of [
   "src/core/plex/periodicPins.ts",
   "src/ui/savedPinPresentation.ts",
   "src/ui/nodeListPresentation.ts",
+  "src/ui/nodeTextContrast.ts",
+  "src/application/CanvasEditMode.ts",
+  "src/adapters/obsidian/cachedNoteTypeChoices.ts",
   "src/ui/features/searchResultPresentation.ts",
   "src/core/plex/nodeImagePolicy.ts",
   "src/core/plex/shortcutPresentation.ts",
@@ -660,6 +663,7 @@ for (const file of [
   "src/adapters/obsidian/sampledColorValue.ts",
   "src/core/plex/colorCounterpart.ts",
   "src/core/plex/colorContrast.ts",
+  "src/core/plex/nodeSortOrder.ts",
   "src/adapters/obsidian/rgbColorControl.ts",
   "src/adapters/obsidian/colorScope.ts",
   "src/adapters/obsidian/colorSample.ts",
@@ -985,6 +989,18 @@ exports.readObsidianPresentationEnvironment = () => ({
 writeRuntimeStub("src/adapters/obsidian/localization.js", `
 const { createTranslator } = require("../../lang");
 exports.createObsidianTranslator = () => createTranslator("en");
+`);
+writeRuntimeStub("src/adapters/obsidian/nativeTagRename.js", `
+exports.nativeTagRename = () => undefined;
+`);
+writeRuntimeStub("src/ui/TagRenameActions.js", `
+exports.TagRenameActions = class {};
+`);
+writeRuntimeStub("src/ui/IndexExclusionsModal.js", `
+exports.IndexExclusionsModal = class {};
+`);
+writeRuntimeStub("src/core/plex/tagRenameSettings.js", `
+exports.tagRenameSettings = () => ({});
 `);
 
 const { GraphIndex } = require(join(temp, "src/index/GraphIndex.js"));
@@ -2555,6 +2571,17 @@ try {
   if (secondOrder.siblingViewport) frozenBaseline.scene.zoneViewports.sibling = secondOrder.siblingViewport;
   else delete frozenBaseline.scene.zoneViewports.sibling;
   }
+  // The host-backed # root is navigation-only: it adds parents/siblings and a new scene
+  // projection, while leaving persisted graph pages, declarations and source counts unchanged.
+  const tagRootPresentation = JSON.parse(readFileSync(join(root, "tests/fixtures/excalibrain-indexing/tag-root-presentation.json"), "utf8"));
+  const tagRootNeighborhood = index.getNeighborhood("tag:#");
+  assert(tagRootNeighborhood, "The tag hierarchy exposes its # navigation root");
+  assert(tagRootNeighborhood.children.some(item => item.page.path === "tag:project"), "Top-level tags appear below the # root");
+  assert(index.getNeighborhood("tag:project")?.parents.some(item => item.page.path === "tag:#"), "Top-level tags navigate back to the # root");
+  frozenBaseline.neighborhoods["Note A.md"].siblings = tagRootPresentation.neighborhoods["Note A.md"].siblings;
+  frozenBaseline.neighborhoods["tag:project"].parents = tagRootPresentation.neighborhoods["tag:project"].parents;
+  frozenBaseline.neighborhoods["tag:project"].siblings = tagRootPresentation.neighborhoods["tag:project"].siblings;
+  frozenBaseline.scene = tagRootPresentation.scene;
   // The archived scene contains only aggregate gates. Independently validate the new
   // per-role values before comparing the legacy projection against the unmodified archive.
   const sceneWithAggregateGates = {...baseline.scene, nodes: baseline.scene.nodes.map(node => {
@@ -2571,7 +2598,7 @@ try {
     }
     return {...node, gateStats};
   })};
-  assert.deepEqual({...baseline, scene: sceneWithAggregateGates}, frozenBaseline, "Exact compatibility except the documented presentation deltas, including second-order siblings");
+  assert.deepEqual({...baseline, scene: sceneWithAggregateGates}, frozenBaseline, "Exact legacy graph compatibility plus the explicit # tag-root navigation projection");
 
   // A new Markdown file may arrive after the last complete snapshot and before the five-minute
   // edit idle write. Warm startup must reuse that snapshot and ingest only the new source.
