@@ -32,6 +32,7 @@ for (const mode of ["eager", "on-demand"]) {
       const visible = f.add("Home.md", "Child:: [[Private/Secret]]\nChild:: [[Peer]]\n[Public](https://visible.example/)\n[Local](obsidian://open?file=Private%2FSecret.md)\n[Absolute](obsidian://open?path=C%3A%2FVault%2FPrivate%2FSecret.md)");
       f.add("Peer.md", "");
       f.add("Private/Secret.md", "[Private](https://excluded.example/)", {aliases: ["Hidden alias"]});
+      f.metadata.get(visible.path).hostTags = ["#shared/nested"];
       f.metadata.get(visible.path).frontmatter = {Friend: "[[Private/Secret]]", Due: "2026-12-25"};
       f.app.daily.folder = "Private";
       f.app.dateFields.add("Due");
@@ -57,8 +58,12 @@ for (const mode of ["eager", "on-demand"]) {
         equal(M.indexedFiles(f.app, f.app.vault.getMarkdownFiles()).length, 2, "Two owners admitted out of 1003");
         index = makeIndex();
         await index.writeIndexPathPolicy("fixture-policy");
-        if (mode === "eager") ok(await index.rebuild(), "Complete Eager graph");
-        else {
+        if (mode === "eager") ok(await index.rebuild(), "Complete Eager graph before excluded tag metadata arrives");
+        f.metadata.get("Private/Secret.md").hostTags = ["#excluded/tag", "#shared/nested"];
+        if (mode === "eager") {
+          ok(await index.rebuild(), "Excluded tag metadata cannot invalidate the next complete Eager graph");
+          ok(index.get("tag:shared/nested")?.neighbours.has(visible.path), "Included nested tag membership survives");
+        } else {
           ok(await index.initializeOnDemandBaseline(), "On-demand baseline");
           const release = index.acquireSemanticDemand(visible.path);
           try {while (index.onDemandTasks.size) await Promise.all([...index.onDemandTasks.values()]);}
@@ -73,6 +78,8 @@ for (const mode of ["eager", "on-demand"]) {
         equal(index.search("Secret", 20, "vault").map(page => page.path), [], "No private search hit");
         ok(!JSON.stringify(index.allPages().map(page => page.path)).includes("Private"), "No private file, folder or ghost");
         ok(!index.get("https://excluded.example/"), "Excluded source URL does not publish");
+        ok(!index.get("tag:excluded/tag"), "Excluded-only tag does not publish");
+        ok(!index.get("tag:shared/nested")?.neighbours.has("Private/Secret.md"), "Shared tag omits the excluded note");
         ok(!(index.get("Home.md").neighbours.has("Private/Secret.md")), "Excluded target has no relationship");
         ok(index.get("Home.md").neighbours.has("Peer.md"), "Included relationship remains");
         const cached = await index.sourceAcquisition.readBody(visible);
@@ -82,7 +89,8 @@ for (const mode of ["eager", "on-demand"]) {
         for (const store of db.objectStoreNames) {
           const values = await value(db.transaction(store).objectStore(store).getAll());
           const serialized = JSON.stringify(values);
-          ok(!serialized.includes("Private/") && !serialized.includes("excluded.example") && !serialized.includes("Hidden alias"), "No excluded payload in " + store);
+          ok(!serialized.includes("Private/") && !serialized.includes("excluded.example") && !serialized.includes("Hidden alias")
+            && !serialized.includes("excluded/tag"), "No excluded payload in " + store);
         }
         for (let pass = 0; pass < 2; pass++) {
           index.destroy();

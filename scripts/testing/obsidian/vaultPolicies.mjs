@@ -29,6 +29,8 @@ async function scenario(app, c) {
   const base = "KplexPolicyProbe-" + Date.now();
   const origin = base + "/Origin.md", privateFolder = base + "/Never", secret = privateFolder + "/Secret.md";
   const legacy = base + "/Legacy exclusion.md";
+  const sharedTag = base.toLowerCase() + "/shared", privateTag = base.toLowerCase() + "/private";
+  const sharedTagPath = "tag:" + sharedTag, privateTagPath = "tag:" + privateTag;
   const privateUrl = "https://excluded.example/policy-probe", goodUrl = "https://visible.example/policy-probe";
   const database = "k-plex-index-v1-" + [...new TextEncoder().encode(app.vault.getName())].map(byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 96);
   const originalLayout = app.workspace.getLayout();
@@ -81,10 +83,10 @@ async function scenario(app, c) {
     folder = await app.vault.createFolder(base);
     await app.vault.createFolder(privateFolder);
     const movableFolder = c.hostExclusions ? await app.vault.createFolder(base + "/Movable folder") : null;
-    bytes[origin] = "---\nPolicy child: " + JSON.stringify("[[" + secret + "]]") + "\n---\n[Good](" + goodUrl + ")";
+    bytes[origin] = "---\nPolicy child: " + JSON.stringify("[[" + secret + "]]") + "\ntags: [" + sharedTag + "]\n---\n[Good](" + goodUrl + ")";
     bytes[base + "/Movable.md"] = "Policy fixture";
     if (movableFolder) bytes[movableFolder.path + "/Note.md"] = "A descendant that matches only after the folder moves";
-    bytes[secret] = "---\naliases: [Policy private name]\n---\n[Secret](" + privateUrl + ")\n[[" + origin + "]]";
+    bytes[secret] = "---\naliases: [Policy private name]\ntags: [" + sharedTag + ", " + privateTag + "]\n---\n[Secret](" + privateUrl + ")\n[[" + origin + "]]";
     for (const [path, content] of Object.entries(bytes)) await app.vault.create(path, content);
     const settings = JSON.parse(c.originalData);
     Object.assign(settings, {neverIndexPaths: [legacy], skipObsidianExcludedFiles: false, navigateOnly: true, lastActivePath: origin,
@@ -101,6 +103,12 @@ async function scenario(app, c) {
       return checkActive(p) && c.progress.index.origin && c.progress.index.secret;
     }, "Unfiltered persisted baseline");
     const baseline = {pages: p.index.size, generation: p.index.activeSnapshotGeneration};
+    assert(p.index.get(privateTagPath)?.neighbours.has(secret), "Unfiltered baseline includes the private tag membership");
+    const assertFilteredTags = () => {
+      const shared = p.index.get(sharedTagPath);
+      assert(!p.index.get(privateTagPath) && shared?.neighbours.has(origin) && !shared.neighbours.has(secret),
+        "Excluded note contributed tags or an included tag membership was lost");
+    };
 
     if (c.hostExclusions) {
       const rule = "/^" + privateFolder + "/.*\\.md$/";
@@ -135,6 +143,7 @@ async function scenario(app, c) {
       await p.setIndexExclusions(p.settings.neverIndexPaths, true);
       await settle("Enabled native exclusion");
       assert(p.index !== unrestricted && !p.index.get(secret) && !p.index.get(privateUrl), "Opt-in did not exclude the native-regex source");
+      assertFilteredTags();
       assert((await p.loadData()).skipObsidianExcludedFiles === true, "Opt-in was not persisted");
       const activated = {generation: p.index.activeSnapshotGeneration, pages: p.index.size,
         builds: p.index.getSemanticPreparationDiagnostics().fullBuilds, reads: p.index.getSourceAcquisitionCounters().vaultReads};
@@ -150,6 +159,7 @@ async function scenario(app, c) {
         await p.settingsWriteQueue; await disable(); p = await enable();
         await settle("Unchanged filtered restart");
         assert(!p.index.get(secret) && excludedReads.length === 0, "Restart lost the native exclusion");
+        assertFilteredTags();
         const result = {generation: p.index.activeSnapshotGeneration, builds: p.index.getSemanticPreparationDiagnostics().fullBuilds,
           reads: p.index.getSourceAcquisitionCounters().vaultReads};
         assert(result.generation === activated.generation && result.builds === 0 && result.reads === 0, "Unchanged native exclusions did not reuse the saved cache");
@@ -168,6 +178,7 @@ async function scenario(app, c) {
       applyHostRules([]);
       await settle("Removed native rule");
       assert(p.index !== filtered && p.index.get(secret) && p.index.get(movedNote), "Removing an active host rule did not restore the affected notes");
+      assert(p.index.get(privateTagPath)?.neighbours.has(secret), "Removing the exclusion did not restore the note's tag membership");
       const allowed = p.index;
       await p.setIndexExclusions(p.settings.neverIndexPaths, false);
       if (!(originalExcludedFiles ?? []).length) assert(p.index === allowed, "Disabling an empty rule set should not discard its cache");
@@ -467,6 +478,7 @@ async function scenario(app, c) {
     await p.ensureIndexReady("vault-policy-test");
     await until(() => checkActive(p) && p.index.get(origin) && !p.index.get(secret), "Filtered persisted index did not settle");
     assert(p.index.getSemanticPreparationDiagnostics().fullBuilds === 1, "One Apply should admit exactly one rebuild");
+    assertFilteredTags();
     assert(!p.index.search("Policy private name", 30, "vault").some(page => page.path === secret), "Excluded alias in search");
     assert(!p.index.get(privateUrl), "Excluded URL in graph");
     assert(p.index.getNeighborhood(origin)?.children.every(item => item.page.path !== secret), "Excluded relationship");
@@ -475,7 +487,8 @@ async function scenario(app, c) {
     for (const name of db.objectStoreNames) {
       const rows = await request(db.transaction(name).objectStore(name).getAll());
       const serialized = JSON.stringify(rows);
-      assert(!serialized.includes(secret) && !serialized.includes(privateUrl) && !serialized.includes("Policy private name"), "Excluded payload in " + name);
+      assert(!serialized.includes(secret) && !serialized.includes(privateUrl) && !serialized.includes("Policy private name")
+        && !serialized.includes(privateTag), "Excluded payload in " + name);
     }
     const candidate = {pages: p.index.size, generation: p.index.activeSnapshotGeneration};
     const warm = [];
@@ -485,6 +498,7 @@ async function scenario(app, c) {
       await p.ensureIndexReady("vault-policy-test");
       await until(() => checkActive(p) && p.index.get(origin), "Filtered warm index did not settle");
       assert(!p.index.get(secret) && excludedReads.length === 0, "Never index lost on reload");
+      assertFilteredTags();
       assert(!app.workspace.getLeavesOfType("k-plex-react-view").some(leaf => p.isCanvasReadOnly(leaf)), "Read-only persisted on reload");
       const build = {generation: p.index.activeSnapshotGeneration, builds: p.index.getSemanticPreparationDiagnostics().fullBuilds,
         reads: p.index.getSourceAcquisitionCounters().vaultReads};
@@ -594,7 +608,7 @@ try {
     hostExclusions: process.env.KPLEX_HOST_EXCLUSIONS === "true",
   };
   await runControlledProbe("vault-policies", scenario, "Object.assign(c," + JSON.stringify(setup) + ");",
-    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/application/CanvasEditMode.ts", "src/settings.ts", "src/ui/IndexExclusionsModal.ts", "src/ui/FolderPathInput.tsx", "styles.css"], {maximumMs: 480_000});
+    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/adapters/obsidian/structuralSourceCollector.ts", "src/application/CanvasEditMode.ts", "src/settings.ts", "src/ui/IndexExclusionsModal.ts", "src/ui/FolderPathInput.tsx", "styles.css"], {maximumMs: 480_000});
 } finally {
   try {
     if (staged) {

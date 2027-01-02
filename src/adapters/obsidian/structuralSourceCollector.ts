@@ -426,6 +426,8 @@ export class ObsidianStructuralSourceCollector {
 
     for (const file of this.host.vault.getMarkdownFiles()) {
       if (!this.isCurrent()) return null;
+      // Tag memberships require a materialized file from the same structural scan.
+      if (this.host.includes?.(file.path) === false) continue;
       const cache = this.host.metadataCache.getFileCache(file);
       const rawTags = cache ? (getAllTags(cache) ?? []) : [];
       const contributionRevision = emit ? tagContributionRevision(file, rawTags) : null;
