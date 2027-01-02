@@ -501,7 +501,7 @@ test("persisted layout keys and node-open leaf modes remain stable with canonica
       viewDefinition: {hierarchy: undefined, capabilities: {}}, elastic: undefined,
       touchDoubleTap: {current: {reset() {}}}, persistentPageFor: () => page,
       neighborhood: null, activePath: "Other.md", canExpandCentralSections: () => false,
-      Menu: MenuDouble, captureSurfaceContinuation: continuationModule.exports.captureSurfaceContinuation, actionNodeRef: nodeModule.exports.actionNodeRef, actionSurfaceId: "owning-surface", sceneNodeKeys: new Map(),
+      Menu: MenuDouble, captureSurfaceContinuation: continuationModule.exports.captureSurfaceContinuation, actionNodeRef: nodeModule.exports.actionNodeRef, graphTagValue: value => value?.isTag ? value.path : null, graphViewMenu: undefined, selectableOccurrences: new Set(), actionSurfaceId: "owning-surface", sceneNodeKeys: new Map(),
       plugin: {app: {}, captureAppearanceOwner: () => ({}), getFileOpenMenuState: () => ({focusOpenTab: true, adjacentPane: true, popoutWindow: false}), isPinned: () => false,
         canShowNodeProperties: () => false, canInitializeNodeProperties: () => false,
         dailyNoteGapDirections: target => {assert.equal(target, page); return [];},
@@ -870,7 +870,7 @@ test('actual folder context menu offers Files/Finder and refuses a same-path rep
  const show=productionArrow('src/ui/PlexGraph.tsx','showNodeContextMenuAt',{
   nodeStyleLayers:()=>[],addElementStyleMenu(){},paintSettings:{},predicateCenter:null,RelationType:{DEFINED:1},
   viewDefinition:{capabilities:{}},elastic:undefined,touchDoubleTap:{current:{reset(){}}},persistentPageFor:()=>page,neighborhood:null,activePath:'Other.md',
-  Menu:MenuDouble,captureSurfaceContinuation:continuation.exports.captureSurfaceContinuation,actionNodeRef:value=>({identity:value.path,path:value.path,kind:'folder'}),actionSurfaceId:'own',sceneNodeKeys:new Map(),
+  Menu:MenuDouble,captureSurfaceContinuation:continuation.exports.captureSurfaceContinuation,actionNodeRef:value=>({identity:value.path,path:value.path,kind:'folder'}),graphTagValue:value=>value?.isTag?value.path:null,graphViewMenu:undefined,selectableOccurrences:new Set(),actionSurfaceId:'own',sceneNodeKeys:new Map(),
   plugin:{app:{vault:{getFolderByPath:path=>path==='Projects'?live:null}},captureAppearanceOwner:()=>({}),getFileOpenMenuState:assert.fail,isPinned:()=>false,
    actionManager:{readSnapshot:()=>({mounted:true}),dispatch:request=>{requests.push(request);return Promise.resolve({status:'completed'})}},showKplexMenuAtPosition(){}},
   addNativeSubmenu:(menu,_title,_icon,populate)=>populate(menu),translate:key=>key,nativeRevealTarget:fileReveal.nativeRevealTarget,renameTargetFor:()=>live,

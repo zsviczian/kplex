@@ -25,7 +25,7 @@ test('long declarative text settings share stacked fields, preserve their writer
  assert.equal(await colorEditorScenario(`(async()=>{${setup}
  const p=await createAppearanceHost({});p.viewSettingsRegistry=M.builtInCanvasViewSettings;p.manifest={id:'k-plex'};
  const tab=new M.KplexSettingTab({workspace:{on:()=>({}),offref:()=>{}}},p),all=[];const walk=items=>{for(const row of items){all.push(row);walk(row.items??[])}};walk(tab.getSettingDefinitions());
- const fields=all.filter(row=>row.render?.name==='renderAuthoredTextSetting');check(fields.length===5,'Finite long native fields');
+ const fields=all.filter(row=>row.render?.name==='renderAuthoredTextSetting');check(JSON.stringify(fields.map(row=>row.name))===JSON.stringify(['Name fields','Note type property','Thumbnail property','Node image property']),'Current long native fields');
  const writes=[];tab.setControlValue=async(key,value)=>writes.push({key,value});
  for(const definition of fields){const host=document.body.createDiv(),row=new M.Setting(host),release=definition.render(row),input=host.querySelector('input,textarea');
  check(row.settingEl.classList.contains('kplex-form-field')&&input.getAttribute('aria-label')===definition.name,'Shared full-width labelled field');check(!input.hasAttribute('title'),'No duplicate native tooltip');

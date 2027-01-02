@@ -286,7 +286,7 @@ function productionGraphSession() {
   };
   visit(source); assert(callback, "Plex graph session key policy must remain explicit");
   return `import {acceptPlexKeyEvent} from './src/ui/actionKeyboardOwnership';import {actionNodeRef} from './src/adapters/obsidian/actionNode';
-    export function createGraphSession({typeSelection,plugin,selection,keyboardConnectRef,setKeyboardConnect,visibleConnectSession,scene,sceneNodeKeys,index,actionSurfaceId}){return ${callback}}`;
+    export function createGraphSession({typeSelection,plugin,selection,keyboardConnectRef,setKeyboardConnect,visibleConnectSession,scene,sceneNodeKeys,index,actionSurfaceId,canEditCanvas=()=>true}){return ${callback}}`;
 }
 
 /** Extract the actual App policy and graph focus callback; native host reveal remains an explicit controllable port. */

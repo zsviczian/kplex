@@ -12,7 +12,7 @@ const page=overrides=>({path:'A.md',file:{extension:'md'},url:null,isFolder:fals
 test('node sources retain exact type/prefix precedence and folder/tag early inheritance',()=>{
  const s=settings(),p=page({noteType:'work/project'}),layers=m.nodeStyleLayers(p,null,'center',s);
  assert.deepEqual(plain(layers.flatMap(x=>x.sources)),[{kind:'standard',key:'baseNodeStyle'},{kind:'standard',key:'centralNodeStyle'},{kind:'tag',key:'#work'},{kind:'note-type',key:'#work'},{kind:'note-type',key:'#work/project'}]);
- assert.deepEqual(plain(m.resolveNodeStyle(p,null,'center',s)),{fontSize:18,backgroundColor:'#222',prefix:'W ',embedHeight:300,embedWidth:400});
+ assert.deepEqual(plain(m.resolveNodeStyle(p,null,'center',s)),{fontSize:18,backgroundColor:'#222',prefix:'W ',embedHeight:300,embedWidth:400,textContrast:'automatic'});
  for(const kind of ['isFolder','isTag']){const p=page({[kind]:true});assert.deepEqual(plain(m.nodeStyleLayers(p,null,'sibling',s).flatMap(x=>x.sources).map(x=>x.key)),['baseNodeStyle','siblingNodeStyle',kind==='isFolder'?'folderNodeStyle':'tagNodeStyle']);assert.equal(m.resolveNodeStyle(p,null,'sibling',s).embedWidth,undefined);}
  const inferred=page({file:null,url:'https://example.com'});assert.deepEqual(plain(m.nodeStyleLayers(inferred,{relationType:m.RelationType.INFERRED},'child',s).flatMap(x=>x.sources).filter(x=>x.kind==='standard').map(x=>x.key)),['baseNodeStyle','inferredNodeStyle','urlNodeStyle']);
 });

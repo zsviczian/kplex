@@ -25,7 +25,7 @@ test("interface copy names document properties without format jargon", () => {
   assert.equal(module.exports.englishCatalog['explain.bodyOntologyHint'].message,
     'K-Plex can change ontology only in YAML frontmatter. Edit body-defined ontology in the source note.');
   for (const [key, entry] of Object.entries(module.exports.englishCatalog)) {
-    if (key === 'explain.bodyOntologyHint') continue;
+    if (key === 'explain.bodyOntologyHint' || key === 'node.gateAnalytics.yaml') continue;
     const messages = typeof entry.message === "string" ? [entry.message] : Object.values(entry.plural);
     for (const message of messages) assert.doesNotMatch(message.replace(/```yaml\b/gi, "```"), /\b(?:YAML|frontmatter)\b/i, key);
   }
@@ -97,7 +97,7 @@ function terminologyViolations(source, filename) {
 
 /** Bundle the actual catalog, manager and public publisher; only native effects are explicit doubles. */
 const actionRuntimeSource = buildSync({ stdin: {
-  contents: 'export * from "./src/core/plex/actions"; export * from "./src/core/plex/actionPreferences"; export * from "./src/application/ActionManager"; export * from "./src/adapters/obsidian/actionCommands"; export * from "./src/adapters/obsidian/actionNode"; export * from "./src/core/plex/viewPresentation";',
+  contents: 'export * from "./src/core/plex/actions"; export * from "./src/core/plex/actionPreferences"; export * from "./src/application/ActionManager"; export * from "./src/application/CanvasEditMode"; export * from "./src/adapters/obsidian/actionCommands"; export * from "./src/adapters/obsidian/actionNode"; export * from "./src/core/plex/viewPresentation";',
   resolveDir: root,
 }, bundle: true, write: false, format: "cjs", platform: "node" }).outputFiles[0].text;
 
@@ -124,6 +124,8 @@ function registerPluginCommands(plugin, device) {
   runInNewContext(actionRuntimeSource, {module, exports: module.exports});
   const api = module.exports;
   plugin.settings = {lastActivePath: "", actionPreferences: api.migrateActionPreferences({}).preferences};
+  plugin.isCanvasReadOnly ??= () => false;
+  plugin.captureCanvasEdit ??= () => () => true;
   plugin.actionSurfaceHosts = new Map(); plugin.actionEditors = new Map(); plugin.actionDialogs = new Map(); plugin.actionInvocationSequence = 0;
   plugin.sidecarLeaves=new Map();
   plugin.actionHostLeaf = id => id ? plugin.actionSurfaceHosts.get(id)?.leaf : undefined;

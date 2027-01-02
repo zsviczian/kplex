@@ -138,7 +138,7 @@ for(const mode of ['single','multiple','unavailable','stale','read-error','retir
   if(mode==='read-error')throw Error('unavailable');if(mode==='retired-surface')alive=false;
   return mode==='multiple'||mode==='unavailable'?null:{path:'A.md',line:2,current:()=>mode!=='stale'};
  },openRelationshipEvidenceLocation:async(...args)=>navigated.push(args)};
- const dependencies={semanticSceneEdge:()=>true,viewSession:undefined,viewLifetime:0,plugin,actionSurfaceId:'graph',scene:{nodes:[{page:a},{page:b}]},
+ const dependencies={semanticSceneEdge:()=>true,viewSession:undefined,viewLifetime:0,plugin,actionSurfaceId:'graph',captureCanvasMutation:()=>()=>true,scene:{nodes:[{page:a},{page:b}]},
   index:{get:path=>path==='A.md'?a:b,explainRelationship:()=>({decisions:[decision('one')]})},connectionActionAllowed:()=>true,sectionExpansion:null,
   RelationshipExplanationModal:class{constructor(...args){opened.push(args)}open(){}},graphDialogSerial:serial,graphDialogs:dialogs,viewDefinition:{hierarchy:false},neighborhood:{center:a},hostLeaf:{id:'owning-leaf'}};
  const js=ts.transpileModule('const f='+expression,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;

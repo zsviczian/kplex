@@ -80,7 +80,7 @@ for(const mode of ['on-demand','eager']){
       assert.deepEqual(paths(i, 'People', 'vault'), ['folder:Research/People']);
       assert.deepEqual(paths(i, 'Research/People', 'vault'), ['folder:Research/People']);
       const allTags = paths(i, '#', 'vault');
-      assert.equal(allTags.length, 4); assert(allTags.every(path => path.startsWith('tag:')));
+      assert.equal(allTags.length, 5); assert(allTags.every(path => path.startsWith('tag:')));
       assert.deepEqual(paths(i, '##Research', 'vault'), []);
       assert.deepEqual(paths(i, '#not-a-tag', 'vault'), []);
       assert.deepEqual(paths(i, '#Research/Person/Müller', 'vault'), ['tag:Research/Person/Müller']);
