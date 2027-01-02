@@ -95,7 +95,11 @@ async function scenario(app, c) {
     c.progress = {phase: "baseline"};
     await p.activateView();
     await p.ensureIndexReady("vault-policy-test");
-    await until(() => checkActive(p) && p.index.get(origin) && p.index.get(secret), "Unfiltered persisted baseline");
+    await until(() => {
+      c.progress.index = {complete: p.initialIndexComplete, generation: p.index.activeSnapshotGeneration,
+        building: p.index.isBuilding(), origin: !!p.index.get(origin), secret: !!p.index.get(secret)};
+      return checkActive(p) && c.progress.index.origin && c.progress.index.secret;
+    }, "Unfiltered persisted baseline");
     const baseline = {pages: p.index.size, generation: p.index.activeSnapshotGeneration};
 
     if (c.hostExclusions) {
@@ -330,12 +334,12 @@ async function scenario(app, c) {
       else delete app.setting.shouldUsePopout;
     });
     const companionId = "obsidian-excalidraw-plugin";
-    const companion = app.plugins.plugins[companionId];
+    const installedExcalidraw = app.plugins.plugins[companionId];
     const manifest = app.plugins.manifests[companionId];
     const configured = base + "/Scripts/Child";
     app.plugins.plugins[companionId] = {settings: {scriptFolderPath: configured}};
     restores.push(() => {
-      if (companion) app.plugins.plugins[companionId] = companion;
+      if (installedExcalidraw) app.plugins.plugins[companionId] = installedExcalidraw;
       else delete app.plugins.plugins[companionId];
       if (manifest) app.plugins.manifests[companionId] = manifest;
     });
@@ -590,7 +594,7 @@ try {
     hostExclusions: process.env.KPLEX_HOST_EXCLUSIONS === "true",
   };
   await runControlledProbe("vault-policies", scenario, "Object.assign(c," + JSON.stringify(setup) + ");",
-    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/application/CanvasEditMode.ts", "src/settings.ts", "src/ui/FolderPathInput.tsx", "styles.css"], {maximumMs: 480_000});
+    ["src/main.ts", "src/adapters/obsidian/indexPathPolicy.ts", "src/application/CanvasEditMode.ts", "src/settings.ts", "src/ui/IndexExclusionsModal.ts", "src/ui/FolderPathInput.tsx", "styles.css"], {maximumMs: 480_000});
 } finally {
   try {
     if (staged) {
